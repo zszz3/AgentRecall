@@ -48,6 +48,8 @@ import type { SettingsSection } from "./features/settings/settings-dialog";
 import { WorkbenchPage } from "./features/workbench/workbench-page";
 import { useWorkbenchOverview } from "./features/workbench/use-workbench-overview";
 import { useAutomation } from "./features/automation/automation-provider";
+import { useSessionTreeState } from "./features/sessions/use-session-tree-state";
+import { buildSessionScopeFilters } from "./features/sessions/session-scope-filters";
 import { displayTagName, resumeActionLabel, resumeRouteMessage } from "./session-ui";
 
 const TeamWorkspacePage = lazy(() =>
@@ -137,6 +139,7 @@ export function App(): ReactElement {
     environments,
     tags,
   });
+  const sessionTree = useSessionTreeState();
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialSection, setSettingsInitialSection] = useState<SettingsSection>("terminal");
@@ -465,6 +468,15 @@ export function App(): ReactElement {
     () => buildSidebarTree(projects, environments, projectTags, catalog.projectPath, catalog.projectEnvironmentId),
     [projects, environments, projectTags, catalog.projectPath, catalog.projectEnvironmentId],
   );
+  const activeScopeFilters = buildSessionScopeFilters({
+    language,
+    environment: environments.find((environment) => environment.id === catalog.environmentId) ?? null,
+    project: selectedProject,
+    tag: catalog.tag,
+    clearEnvironment: catalog.clearEnvironmentScopeFilter,
+    clearProject: catalog.clearProjectScopeFilter,
+    clearTag: () => catalog.setTag(undefined),
+  });
   const searchPlaceholder = catalog.projectPath
     ? t(`Search within ${selectedProject?.label || "project"}`, `在 ${selectedProject?.label || "项目"} 中搜索`)
     : catalog.tag
@@ -575,12 +587,15 @@ export function App(): ReactElement {
                   language,
                   indexStatus,
                   sessionTotalCount: catalog.sessionTotalCount,
+                  sidebarSections: sessionTree.sections,
                   environmentId: catalog.environmentId,
                   projectPath: catalog.projectPath,
                   projectEnvironmentId: catalog.projectEnvironmentId,
                   tag: catalog.tag,
                   tags,
                   sidebarTree,
+                  collapsedProjectGroups: sessionTree.collapsedEnvironments,
+                  expandedTreeProjects: sessionTree.expandedProjects,
                   source: catalog.source,
                   origin: catalog.origin,
                   originCounts: catalog.originCounts,
@@ -591,6 +606,7 @@ export function App(): ReactElement {
                   searchRef: catalog.searchRef,
                   searchPlaceholder,
                   query: catalog.query,
+                  activeScopeFilters,
                   liveStatus: catalog.liveStatus,
                   customDateRange: catalog.customDateRange,
                   dateRange: catalog.dateRange,
@@ -608,17 +624,17 @@ export function App(): ReactElement {
                 }}
                 actions={{
                   refresh: () => void sessionActions.refreshNow(),
-                  selectAllSessions: () => {
-                    catalog.selectEnvironment("all");
-                    catalog.clearProjectFilter();
-                    catalog.setTag(undefined);
-                  },
+                  toggleSidebarSection: sessionTree.toggleSection,
+                  selectAllSessions: catalog.clearEnvironmentScopeFilter,
+                  toggleEnvironment: sessionTree.toggleEnvironment,
                   selectEnvironment: (nextEnvironmentId) => {
                     catalog.selectEnvironment(nextEnvironmentId);
                     catalog.clearProjectFilter();
                     catalog.setTag(undefined);
                   },
+                  toggleProject: sessionTree.toggleProject,
                   selectProject: catalog.selectProject,
+                  toggleProjectTag: catalog.toggleProjectTag,
                   deleteTag: sessionActions.setDeleteTagName,
                   setSource: catalog.setSource,
                   setOrigin: catalog.setOrigin,

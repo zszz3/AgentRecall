@@ -1,7 +1,7 @@
 /* ============================================================
    AgentRecall Studio Theme (Tailwind CSS v4 + shadcn/ui)
-   Light: Crisp Alabaster paper & Obsidian Ink (Vercel / Linear craft).
-   Dark:  Deep Carbon layered surfaces & Silver Ink.
+   Light: grey window frame, near-white page, white cards, violet brand.
+   Dark:  near-black frame, layered graphite surfaces, lavender brand.
    ============================================================ */
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
@@ -43,72 +43,72 @@
 
 :root {
   --radius: 0.5rem;
-  --background: #fafafa;
-  --foreground: #111216;
+  --background: #f8f8f9;
+  --foreground: #18181b;
   --card: #ffffff;
-  --card-foreground: #111216;
+  --card-foreground: #18181b;
   --popover: #ffffff;
-  --popover-foreground: #111216;
-  --primary: #18181b;
+  --popover-foreground: #18181b;
+  --primary: #5b4fd6;
   --primary-foreground: #ffffff;
-  --secondary: #f1f2f5;
-  --secondary-foreground: #272830;
-  --muted: #f2f3f6;
-  --muted-foreground: #666a77;
-  --accent: #ecedf2;
-  --accent-foreground: #111216;
-  --destructive: #d9383a;
-  --border: rgb(15 17 26 / 7%);
-  --input: rgb(15 17 26 / 12%);
-  --ring: #4f46e5;
-  --sidebar: #f2f2f5;
-  --sidebar-foreground: #18191f;
-  --sidebar-primary: #18181b;
+  --secondary: #f2f2f4;
+  --secondary-foreground: #3f3f46;
+  --muted: #f2f2f4;
+  --muted-foreground: #6b6b74;
+  --accent: rgba(15, 15, 20, 0.07);
+  --accent-foreground: #18181b;
+  --destructive: #c93a2c;
+  --border: rgba(15, 15, 20, 0.09);
+  --input: rgba(15, 15, 20, 0.16);
+  --ring: #5b4fd6;
+  --sidebar: #ececef;
+  --sidebar-foreground: #18181b;
+  --sidebar-primary: #5b4fd6;
   --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: rgb(15 17 26 / 5%);
-  --sidebar-accent-foreground: #111216;
-  --sidebar-border: rgb(15 17 26 / 7%);
-  --sidebar-ring: #4f46e5;
-  --success: #169354;
-  --warning: #b45309;
-  --accent-indigo: #4f46e5;
-  --card-shadow: 0 1px 2px rgb(15 17 26 / 4%), 0 0 0 1px rgb(15 17 26 / 6%);
-  --control-shadow: 0 1px 1px rgb(15 17 26 / 3%), 0 0 0 1px rgb(15 17 26 / 9%);
+  --sidebar-accent: rgba(15, 15, 20, 0.07);
+  --sidebar-accent-foreground: #18181b;
+  --sidebar-border: rgba(15, 15, 20, 0.09);
+  --sidebar-ring: #5b4fd6;
+  --success: #12795a;
+  --warning: #b26a00;
+  --accent-indigo: #5b4fd6;
+  --card-shadow: 0 0 0 1px rgba(15, 15, 20, 0.09);
+  --control-shadow: 0 0 0 1px rgba(15, 15, 20, 0.16);
   --control-shadow-primary: inset 0 1px 0 rgb(255 255 255 / 14%), 0 1px 2px rgb(0 0 0 / 16%);
   --focus-ring: 0 0 0 3px color-mix(in oklab, var(--ring) 20%, transparent);
 }
 
 :root[data-theme="dark"] {
-  --background: #131418;
-  --foreground: #f2f3f6;
-  --card: #1a1c22;
-  --card-foreground: #f2f3f6;
-  --popover: #20232b;
-  --popover-foreground: #f2f3f6;
-  --primary: #f4f4f6;
-  --primary-foreground: #111216;
-  --secondary: #22252e;
-  --secondary-foreground: #e5e7ec;
-  --muted: #20232b;
-  --muted-foreground: #8f94a3;
-  --accent: #272b36;
-  --accent-foreground: #f2f3f6;
-  --destructive: #f26c6c;
-  --border: rgb(255 255 255 / 7%);
-  --input: rgb(255 255 255 / 12%);
-  --ring: #818cf8;
-  --sidebar: #0c0d10;
-  --sidebar-foreground: #e8eaef;
-  --sidebar-primary: #f4f4f6;
-  --sidebar-primary-foreground: #111216;
-  --sidebar-accent: rgb(255 255 255 / 6%);
-  --sidebar-accent-foreground: #f2f3f6;
-  --sidebar-border: rgb(255 255 255 / 7%);
-  --sidebar-ring: #818cf8;
-  --success: #4ade80;
-  --warning: #fbbf24;
-  --accent-indigo: #818cf8;
-  --card-shadow: inset 0 0.5px 0 rgb(255 255 255 / 7%), 0 0 0 1px rgb(255 255 255 / 6%), 0 2px 6px rgb(0 0 0 / 32%);
-  --control-shadow: inset 0 0.5px 0 rgb(255 255 255 / 7%), 0 0 0 1px rgb(255 255 255 / 8%);
+  --background: #19191b;
+  --foreground: #f4f4f5;
+  --card: #212124;
+  --card-foreground: #f4f4f5;
+  --popover: #2a2a2d;
+  --popover-foreground: #f4f4f5;
+  --primary: #a097f6;
+  --primary-foreground: #17142e;
+  --secondary: #2a2a2d;
+  --secondary-foreground: #d4d4d8;
+  --muted: #151517;
+  --muted-foreground: #9d9da6;
+  --accent: rgba(255, 255, 255, 0.085);
+  --accent-foreground: #f4f4f5;
+  --destructive: #f07a63;
+  --border: rgba(255, 255, 255, 0.075);
+  --input: rgba(255, 255, 255, 0.14);
+  --ring: #a097f6;
+  --sidebar: #0f0f10;
+  --sidebar-foreground: #f4f4f5;
+  --sidebar-primary: #a097f6;
+  --sidebar-primary-foreground: #17142e;
+  --sidebar-accent: rgba(255, 255, 255, 0.085);
+  --sidebar-accent-foreground: #f4f4f5;
+  --sidebar-border: rgba(255, 255, 255, 0.075);
+  --sidebar-ring: #a097f6;
+  --success: #4cd3a8;
+  --warning: #f0b464;
+  --accent-indigo: #a097f6;
+  --card-shadow: 0 0 0 1px rgba(255, 255, 255, 0.075);
+  --control-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14);
   --control-shadow-primary: inset 0 1px 0 rgb(255 255 255 / 22%);
 }

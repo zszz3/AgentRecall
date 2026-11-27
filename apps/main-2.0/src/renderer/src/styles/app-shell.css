@@ -49,7 +49,6 @@
 [class*="backdrop"],
 .ui-menu,
 [role="menu"],
-.session-date-menu,
 .recent-search-dropdown {
   -webkit-app-region: no-drag;
 }
@@ -148,6 +147,7 @@
   min-height: 0;
 }
 
+.sessions-layout { flex: 1; }
 
 .sessions-page-head {
   display: flex;
@@ -155,8 +155,8 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-4);
-  padding-block: var(--space-3) var(--space-3);
-  border-bottom: 1px solid var(--border);
+  padding-block: var(--space-4) var(--space-3);
+  border-bottom: 1px solid var(--line-subtle);
 }
 
 /* Beats the generic stacked `.app-page-head > div:first-child` title block. */
@@ -171,7 +171,7 @@
 .sessions-head-meta {
   overflow: hidden;
   color: var(--ink-muted);
-  font-size: var(--type-sm);
+  font-size: var(--type-xs);
   font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -186,23 +186,22 @@
 }
 
 .sessions-head-actions .toolbar-icon-button {
-  width: var(--control-md);
-  height: var(--control-md);
+  width: 28px;
+  height: 28px;
 }
 
 .sessions-page-refresh {
   display: inline-flex;
-  height: var(--control-md);
+  height: 28px;
   flex: 0 0 auto;
   align-items: center;
   gap: var(--space-1);
   padding: 0 var(--space-3);
-  border: 0;
+  border: 1px solid var(--line);
   border-radius: var(--corner-sm);
   background: var(--surface);
-  box-shadow: var(--card-shadow);
   color: var(--ink-2);
-  font-size: var(--type-base);
+  font-size: var(--type-sm);
   font-weight: 500;
 }
 
@@ -224,14 +223,35 @@
   height: 100%;
   min-height: 0;
   margin: 0;
-  padding: var(--space-3) var(--space-2) var(--space-3);
-  background: var(--surface);
+  padding: var(--space-3) var(--space-2) var(--space-2);
+  border-right: 1px solid var(--line-subtle);
 }
 
 .sessions-page .content {
-  flex: 1;
+  height: 100%;
   min-height: 0;
-  padding: var(--space-3) var(--space-5) var(--space-3);
+  padding: var(--space-3) var(--space-4);
+}
+
+.session-sidebar-title {
+  display: flex;
+  min-height: 31px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 9px 7px;
+  color: var(--ink-muted);
+  font-size: var(--type-xs);
+}
+
+.session-sidebar-title strong {
+  color: var(--ink-2);
+  font-size: var(--type-base);
+  font-weight: 600;
+}
+
+.session-sidebar-title span {
+  font-size: var(--type-xs);
+  font-variant-numeric: tabular-nums;
 }
 
 .app:not([data-platform="darwin"]) .app-navigation {

@@ -252,10 +252,31 @@ export function useSessionCatalog({
     [],
   );
 
+  const clearProjectScopeFilter = useCallback((): void => {
+    clearProjectFilter();
+    setTag(undefined);
+  }, [clearProjectFilter]);
+
+  const clearEnvironmentScopeFilter = useCallback((): void => {
+    selectEnvironment("all");
+    clearProjectFilter();
+    setTag(undefined);
+  }, [clearProjectFilter, selectEnvironment]);
+
   const selectProject = useCallback((project: ProjectSummary): void => {
     setProjectPath(project.path);
     setProjectEnvironmentId(project.environmentId);
   }, []);
+
+  /** Clicking a project's tag scopes the list to that project and tag; clicking the active tag again clears only the tag. */
+  const toggleProjectTag = useCallback((project: ProjectSummary, tagName: string): void => {
+    if (tag === tagName && projectPath === project.path && projectEnvironmentId === project.environmentId) {
+      setTag(undefined);
+      return;
+    }
+    selectProject(project);
+    setTag(tagName);
+  }, [projectEnvironmentId, projectPath, selectProject, tag]);
 
   useEffect(() => {
     setPagination((current) => current.scopeKey === searchScopeKey
@@ -392,7 +413,10 @@ export function useSessionCatalog({
     goToPage,
     searchAllMatching,
     clearProjectFilter,
+    clearProjectScopeFilter,
+    clearEnvironmentScopeFilter,
     selectEnvironment,
     selectProject,
+    toggleProjectTag,
   };
 }
