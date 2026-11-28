@@ -989,10 +989,6 @@
   border-color: var(--border-strong);
 }
 
-.turn-card.failed {
-  border-left: 2px solid var(--danger);
-}
-
 .turn-card.aborted {
   border-left: 2px solid var(--warning, #b7791f);
 }
