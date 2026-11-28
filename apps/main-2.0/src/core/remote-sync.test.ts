@@ -11,6 +11,7 @@ import {
   fetchRemoteSessionMessagePage,
   syncRemoteEnvironment,
 } from "./remote-sync";
+import { remoteSessionKey } from "./session-environment";
 import type { SessionEnvironment } from "./types";
 
 function decodeCollectorScript(command: string): string {
@@ -244,8 +245,8 @@ describe("remote sync", () => {
         forkedFromId: parentId,
         forkedFromOrdinalExclusive: 8,
       });
-      await expect(store.getSessionFamily(`ssh:${environment.id}:codex-cli:session-id-only`)).resolves.toMatchObject({
-        forkOrigin: { rawId: parentId, sessionKey: `ssh:${environment.id}:codex-cli:${parentId}` },
+      await expect(store.getSessionFamily(remoteSessionKey(environment, "codex-cli", "session-id-only"))).resolves.toMatchObject({
+        forkOrigin: { rawId: parentId, sessionKey: remoteSessionKey(environment, "codex-cli", parentId) },
         parent: null,
       });
       await expect(store.getSession(`ssh:${environment.id}:codex-cli:semantic-session-id`)).resolves.toBeNull();
