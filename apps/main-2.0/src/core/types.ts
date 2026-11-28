@@ -50,6 +50,10 @@ export interface SessionEnvironment {
   port: number | null;
   authMode: SshAuthMode;
   identityFile: string | null;
+  /** Total collection command timeout; older environment snapshots use 90 seconds. */
+  collectionTimeoutSeconds?: number;
+  /** Collection output buffer in MiB; older environment snapshots use 128 MiB. */
+  collectionMaxBufferMiB?: number;
   enabled: boolean;
   syncState: EnvironmentSyncState;
   lastSyncedAt: number | null;
@@ -70,6 +74,8 @@ export interface EnvironmentUpsertInput {
   authMode?: SshAuthMode;
   identityFile?: string | null;
   password?: string | null;
+  collectionTimeoutSeconds?: number;
+  collectionMaxBufferMiB?: number;
   enabled?: boolean;
 }
 

@@ -9,6 +9,7 @@ import type {
 } from "../../../../core/types";
 import type { SettingsFeedback } from "../../app-types";
 import { localize, type LanguageMode } from "../../language";
+import { EnvironmentCollectionFields, useCollectionLimitsDraft } from "./environment-collection-fields";
 
 export function existingSshHostAliases(
   environments: Array<Pick<SessionEnvironment, "kind" | "hostAlias" | "enabled">>,
@@ -58,7 +59,9 @@ export function SshEnvironmentDialog({
   const [manualAuthMode, setManualAuthMode] = useState<SshAuthMode>("none");
   const [manualIdentityFile, setManualIdentityFile] = useState("");
   const [manualPassword, setManualPassword] = useState("");
-  const saving = feedback?.kind === "running";
+  const { draft, setDraft, readLimits } = useCollectionLimitsDraft();
+  const [pendingSave, setPendingSave] = useState(false);
+  const saving = pendingSave || feedback?.kind === "running";
   const existingAliases = useMemo(() => existingSshHostAliases(environments), [environments]);
   const disabledEnvironmentIds = useMemo(
     () => disabledSshEnvironmentIdsByHostAlias(environments),
@@ -101,16 +104,20 @@ export function SshEnvironmentDialog({
   }
 
   async function addSelectedHosts(): Promise<void> {
+    if (saving) return;
     const selectedHosts = hosts.filter((host) => selectedAliases.has(host.alias) && !existingAliases.has(host.alias));
     if (selectedHosts.length === 0) {
       setLocalError(l("Select at least one SSH config host.", "至少选择一个 SSH 配置主机。"));
       return;
     }
     try {
+      const limits = readLimits();
+      setPendingSave(true);
       setLocalError(null);
       for (const host of selectedHosts) {
+        const id = disabledEnvironmentIds.get(host.alias);
         await onSaveEnvironment({
-          id: disabledEnvironmentIds.get(host.alias),
+          id,
           kind: "ssh",
           label: host.alias,
           hostAlias: host.alias,
@@ -119,17 +126,23 @@ export function SshEnvironmentDialog({
           port: host.port,
           authMode: host.identityFile ? "identityFile" : "none",
           identityFile: host.identityFile,
+          ...(!id || draft.editedTimeout ? { collectionTimeoutSeconds: limits.collectionTimeoutSeconds } : {}),
+          ...(!id || draft.editedBuffer ? { collectionMaxBufferMiB: limits.collectionMaxBufferMiB } : {}),
           enabled: true,
         });
       }
       onClose();
     } catch (error) {
       setLocalError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setPendingSave(false);
     }
   }
 
   async function addManualHost(): Promise<void> {
+    if (saving) return;
     try {
+      const limits = readLimits();
       const normalized = normalizeManualSshDraft({
         label: manualLabel,
         host: manualHost,
@@ -140,6 +153,7 @@ export function SshEnvironmentDialog({
         password: manualPassword,
       });
       setLocalError(null);
+      setPendingSave(true);
       await onSaveEnvironment({
         kind: "ssh",
         label: normalized.label,
@@ -150,17 +164,20 @@ export function SshEnvironmentDialog({
         authMode: normalized.authMode,
         identityFile: normalized.identityFile,
         password: normalized.password,
+        ...limits,
         enabled: true,
       });
       onClose();
     } catch (error) {
       setLocalError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setPendingSave(false);
     }
   }
 
   return (
-    <div className="dialog-backdrop" onMouseDown={onClose}>
-      <section className="command-dialog ssh-dialog" onMouseDown={(event) => event.stopPropagation()}>
+    <div className="dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) onClose(); }}>
+      <section className="command-dialog ssh-dialog" role="dialog" aria-modal="true" aria-label={l("Add SSH", "添加 SSH")} onMouseDown={(event) => event.stopPropagation()}>
         <div className="dialog-title">
           <span>{l("Add SSH", "添加 SSH")}</span>
           <button type="button" className="icon-button" onClick={onClose} aria-label={l("Close", "关闭")}>
@@ -272,6 +289,10 @@ export function SshEnvironmentDialog({
               ) : null}
             </form>
           )}
+          <EnvironmentCollectionFields draft={draft} setDraft={setDraft} language={language} disabled={saving} />
+          {mode === "config" && [...selectedAliases].some((alias) => disabledEnvironmentIds.has(alias)) ? (
+            <p className="settings-hint">{l("Re-enabled connections keep any limit you leave unchanged.", "重新启用的连接会保留未编辑的限制。")}</p>
+          ) : null}
         </div>
         <div className="ssh-dialog-footer">
           <button

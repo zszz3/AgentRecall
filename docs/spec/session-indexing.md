@@ -116,6 +116,23 @@ IndexStatus 的 running、indexed、skipped、total、lastIndexedAt 和 error �
 
 前八项可从本页列出的索引器/Loader 测试及 [V2 查询 Hook](../../apps/main-2.0/src/renderer/src/features/sessions/use-session-catalog.ts)追踪；恢复/迁移还需检查所属操作的单独实现和测试，索引器测试不能代替它们。
 
+## SSH/WSL 环境采集限制
+
+统一应用的每个 SSH/WSL 环境可在添加连接时或“设置 → 连接 → 同步设置”中配置整轮采集命令的执行上限：
+
+| 字段 | 单位 | 默认值 | 可接受的整数范围 |
+| --- | --- | --- | --- |
+| collectionTimeoutSeconds | 秒 | 90 | 10–3600 |
+| collectionMaxBufferMiB | MiB | 128 | 1–256 |
+
+这些设置适用于手动、启动和后台环境刷新，以及远端恢复/迁移后的索引刷新；系统 SSH、密码认证 SSH 和 WSL 均使用本次环境配置。这里的超时是采集命令的总执行上限，并非 SSH 空闲写入超时。大型环境可先尝试 600 秒；只有收到缓冲超限提示时才提高缓冲上限。采集器会在本机将整份输出解码成字符串，缓冲上限不是实际内存用量上限。
+
+环境仓储在保存前校验整数与范围，SQLite 迁移为已有环境补上默认值。更新请求省略字段时保留已有设置；在 SSH 配置主机列表重新启用连接时，保留未编辑的限制。凭据保存失败时连同其他连接配置恢复原值。采集进行中保存新限制时，当前命令继续使用启动时的值，完成或失败后使用最新设置再采集；仅调整限制不会删除已有会话索引。
+
+普通消息分页、单文件获取、连接诊断和监听继续使用各自原有的执行限制。超时错误显示本次实际使用的秒数，缓冲超限错误显示本次 MiB 上限；整轮采集失败时不回显命令或原始输出。设置保存失败时保留输入供重试，保存进行中禁止重复提交。
+
+实现见 [环境仓储](../../apps/main-2.0/src/core/sqlite/environment-repository.ts)、[采集执行](../../apps/main-2.0/src/core/remote-sync.ts)和 [SSH 服务](../../apps/main-2.0/src/main/services/ssh-command-service.ts)。验证见 [持久化契约](../../apps/main-2.0/src/core/sqlite/lightweight-contract.test.ts)、[数据库升级](../../apps/main-2.0/src/core/sqlite/database.test.ts)、[执行限制](../../apps/main-2.0/src/core/remote-collection.test.ts)、[环境生命周期](../../apps/main-2.0/src/core/remote-environment-lifecycle.test.ts)、[桌面注入](../../apps/main-2.0/src/main/services/session-indexing-runtime.test.ts)和 [设置交互](../../apps/main-2.0/src/renderer/src/features/settings/environment-collection-settings.test.tsx)。
+
 ## V2 会话阅读缓存
 
 V2 在当前窗口内保留最近打开的普通会话摘要、Turn 目录和读取过的 Turn 正文。重新打开时先呈现与文件版本匹配的缓存，再从本地索引确认最新内容；刷新失败保留可读内容并显示原有错误反馈，会话不存在则关闭旧内容。相同读取合并进行，关闭或切换会话后的过期响应不覆盖当前页面。

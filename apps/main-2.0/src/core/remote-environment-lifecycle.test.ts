@@ -45,6 +45,8 @@ class LifecycleTestStore implements RemoteEnvironmentStore {
       port: input.port ?? null,
       authMode: input.authMode ?? "none",
       identityFile: input.identityFile ?? null,
+      collectionTimeoutSeconds: input.collectionTimeoutSeconds ?? existing?.collectionTimeoutSeconds ?? 90,
+      collectionMaxBufferMiB: input.collectionMaxBufferMiB ?? existing?.collectionMaxBufferMiB ?? 128,
       enabled: input.enabled ?? true,
       syncState: existing?.syncState ?? "idle",
       lastSyncedAt: existing?.lastSyncedAt ?? null,
@@ -141,6 +143,38 @@ async function flushPromises(): Promise<void> {
 }
 
 describe("RemoteEnvironmentLifecycle", () => {
+  it("retries with edited collection limits after an active failure without deleting indexed sessions", async () => {
+    const store = createStore();
+    const gate = createDeferred();
+    const syncEnvironment = vi.fn(async (environment: SessionEnvironment) => {
+      if (syncEnvironment.mock.calls.length === 1) await gate.promise;
+      if (syncEnvironment.mock.calls.length === 1) throw new Error("old timeout");
+      await upsertRemoteSession(store, environment);
+    });
+    const removeSessions = vi.spyOn(store, "deleteEnvironmentSessions");
+    const lifecycle = new RemoteEnvironmentLifecycle({ store, syncEnvironment, watchManager: createWatchManager() });
+    const environment = await lifecycle.saveEnvironment({ kind: "ssh", label: "limits", host: "test.invalid" });
+    await flushPromises();
+    store.upsertRemoteSession(environment);
+    await lifecycle.saveEnvironment({ ...environment, collectionTimeoutSeconds: 600, collectionMaxBufferMiB: 256 });
+    await flushPromises();
+    gate.reject(new Error("old timeout"));
+    await lifecycle.waitForIdle(environment.id);
+    expect(syncEnvironment.mock.calls.map(([env]) => env.collectionTimeoutSeconds)).toEqual([90, 600]);
+    expect(removeSessions).not.toHaveBeenCalled();
+    expect(store.searchSessions({ environmentId: environment.id })).toHaveLength(1);
+  });
+
+  it("restores collection limits when credential persistence rejects an update", async () => {
+    const store = createStore();
+    const environment = await store.upsertEnvironment({ kind: "ssh", label: "rollback", enabled: false, collectionTimeoutSeconds: 600, collectionMaxBufferMiB: 256 });
+    const lifecycle = new RemoteEnvironmentLifecycle({
+      store, watchManager: createWatchManager(), syncEnvironment: async () => undefined,
+      onEnvironmentSaved: () => { throw new Error("secure storage unavailable"); },
+    });
+    await expect(lifecycle.saveEnvironment({ ...environment, collectionTimeoutSeconds: 900, collectionMaxBufferMiB: 64 })).rejects.toThrow(/secure storage/);
+    expect(await store.getEnvironment(environment.id)).toMatchObject({ collectionTimeoutSeconds: 600, collectionMaxBufferMiB: 256 });
+  });
   it("skips password SSH during passive startup sync unless explicitly requested", async () => {
     const store = createStore();
     const syncEnvironment = vi.fn(async () => undefined);

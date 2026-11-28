@@ -160,7 +160,7 @@ export function createSessionIndexingRuntime(deps: {
         syncEnvironment: async (environment) => {
           await syncRemoteEnvironment(deps.getStore(), environment, {
             ...(environment.kind === "ssh"
-              ? { runSsh: (env, cmd) => deps.sshCommandService.run(env, cmd) }
+              ? { runSsh: (env, cmd, options) => deps.sshCommandService.run(env, cmd, options) }
               : {}),
             enabledOptionalSources: enabledRemoteOptionalSources(deps.getSettings()),
           });

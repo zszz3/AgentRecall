@@ -1138,6 +1138,19 @@
   scrollbar-gutter: stable;
 }
 
+.collection-limits-fields {
+  display: grid;
+  gap: 10px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.collection-limits-fields .settings-hint {
+  margin: 0;
+  line-height: 1.5;
+}
+
 .ssh-config-panel,
 .ssh-manual-form {
   min-height: 0;
@@ -1335,6 +1348,10 @@
   min-height: 54px;
   padding: 10px 14px;
   border-top: 1px solid var(--line);
+}
+
+.ssh-dialog-footer .settings-feedback {
+  flex: 1 1 190px;
 }
 
 .ssh-dialog-footer .primary,

@@ -1,9 +1,10 @@
-import type { ReactElement } from "react";
-import { Activity, Container, Laptop, Plus, RefreshCw, Server, Trash2 } from "lucide-react";
+import { useState, type ReactElement } from "react";
+import { Activity, Container, Laptop, Plus, RefreshCw, Server, SlidersHorizontal, Trash2 } from "lucide-react";
 
 import { formatRelativeTime } from "../../../../core/format-session";
 import type { RemoteHealthReport } from "../../../../core/remote-health";
-import type { SessionEnvironment } from "../../../../core/types";
+import type { EnvironmentUpsertInput, SessionEnvironment } from "../../../../core/types";
+import { EnvironmentSyncSettingsDialog } from "./environment-sync-settings-dialog";
 import { localize, type LanguageMode } from "../../language";
 import {
   environmentStatus,
@@ -22,6 +23,7 @@ export function ConnectionsSettings({
   onRefreshEnvironment,
   onDiagnoseEnvironment,
   onDeleteEnvironment,
+  onSaveEnvironment,
 }: {
   language: LanguageMode;
   platform: NodeJS.Platform;
@@ -33,8 +35,10 @@ export function ConnectionsSettings({
   onRefreshEnvironment: (environment: SessionEnvironment) => void;
   onDiagnoseEnvironment: (environment: SessionEnvironment) => void;
   onDeleteEnvironment: (environment: SessionEnvironment) => void;
+  onSaveEnvironment: (input: EnvironmentUpsertInput) => Promise<void>;
 }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
+  const [editingEnvironment, setEditingEnvironment] = useState<SessionEnvironment | null>(null);
 
   return (
     <section className="settings-pane connections-pane">
@@ -69,6 +73,10 @@ export function ConnectionsSettings({
               <span className="connection-status">{environmentStatusLabel(environment, language)}</span>
               {environment.kind !== "local" ? (
                 <div className="connection-actions">
+                  <button type="button" className="icon-button" onClick={() => setEditingEnvironment(environment)}
+                    title={l("Sync settings", "同步设置")} aria-label={l(`Sync settings ${environment.label}`, `同步设置 ${environment.label}`)}>
+                    <SlidersHorizontal size={14} />
+                  </button>
                   <button
                     className="icon-button"
                     disabled={diagnosing}
@@ -121,6 +129,8 @@ export function ConnectionsSettings({
           );
         })}
       </div>
+      {editingEnvironment ? <EnvironmentSyncSettingsDialog key={editingEnvironment.id} environment={editingEnvironment}
+        language={language} onSaveEnvironment={onSaveEnvironment} onClose={() => setEditingEnvironment(null)} /> : null}
     </section>
   );
 }

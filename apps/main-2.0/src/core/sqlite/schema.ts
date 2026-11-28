@@ -894,4 +894,14 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
           AND source IN ('codex-cli', 'codex-app', 'stepcode-codex', 'tcodex-cli')`,
     ],
   },
+  {
+    version: 3,
+    name: "add per-environment collection limits",
+    statements: [
+      `ALTER TABLE environments ADD COLUMN collection_timeout_seconds INTEGER NOT NULL DEFAULT 90
+        CHECK (typeof(collection_timeout_seconds) = 'integer' AND collection_timeout_seconds BETWEEN 10 AND 3600)`,
+      `ALTER TABLE environments ADD COLUMN collection_max_buffer_mib INTEGER NOT NULL DEFAULT 128
+        CHECK (typeof(collection_max_buffer_mib) = 'integer' AND collection_max_buffer_mib BETWEEN 1 AND 256)`,
+    ],
+  },
 ];

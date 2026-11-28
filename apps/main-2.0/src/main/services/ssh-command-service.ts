@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { Client, type ClientChannel, type ConnectConfig, type Prompt } from "ssh2";
 import { buildRemoteSyncSshArgs, formatRemoteSyncProcessError } from "../../core/remote-sync";
+import { formatRemoteCollectionError } from "../../core/remote-process-error";
 import { buildRemoteWatchCommand, startSystemWatcher, type WatchHandle } from "../../core/remote-watch";
 import type { SessionEnvironment } from "../../core/types";
 
@@ -8,6 +9,7 @@ export interface SshCommandOptions {
   input?: string;
   timeout?: number;
   maxBuffer?: number;
+  redactOutput?: boolean;
 }
 
 export interface SshCommandServiceOptions {
@@ -114,28 +116,37 @@ export class SshCommandService {
       const stdout: Buffer[] = [];
       const stderr: Buffer[] = [];
 
-      const finish = (error?: Error): void => {
+      const finish = (error?: Error | { killed: true } | { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" }): void => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         client.end();
         if (error) {
-          reject(error);
+          reject(!options.redactOutput && error instanceof Error ? error : processError(error));
           return;
         }
-        const stderrText = Buffer.concat(stderr).toString("utf8").trim();
         if (exitCode !== null && exitCode !== 0) {
-          reject(new Error(`SSH command failed with exit code ${exitCode}${stderrText ? `: ${stderrText}` : "."}`));
+          reject(processError({ code: exitCode }));
           return;
         }
         if (exitSignal) {
-          reject(new Error(`SSH command was terminated by signal ${exitSignal}${stderrText ? `: ${stderrText}` : "."}`));
+          reject(processError({ message: `SSH command was terminated by signal ${exitSignal}.` }));
           return;
         }
-        resolve(Buffer.concat(stdout).toString("utf8"));
+        try {
+          resolve(Buffer.concat(stdout).toString("utf8"));
+        } catch {
+          reject(processError({ message: "Could not decode SSH command output." }));
+        }
       };
 
-      const timer = setTimeout(() => finish(new Error(`SSH command timed out after ${timeoutMs} ms.`)), timeoutMs);
+      const processError = (error: { killed?: boolean; code?: string | number; message?: string }): Error => {
+        const limits = { timeout: timeoutMs, maxBuffer };
+        return new Error(options.redactOutput
+          ? formatRemoteCollectionError(error, stdoutSize + stderrSize, limits)
+          : formatRemoteSyncProcessError(error, Buffer.concat(stdout).toString("utf8"), Buffer.concat(stderr).toString("utf8"), limits));
+      };
+      const timer = setTimeout(() => finish({ killed: true }), timeoutMs);
       installPasswordAuthentication(client, config.password ?? "");
       client.once("error", (error) => finish(new Error(formatConnectionError(environment, error))));
       client.once("close", () => finish(new Error("SSH connection closed before the command completed.")));
@@ -146,22 +157,24 @@ export class SshCommandService {
             return;
           }
           stream.on("data", (chunk: Buffer | string) => {
+            if (settled) return;
             const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
             stdoutSize += buffer.length;
             if (stdoutSize + stderrSize > maxBuffer) {
-              finish(new Error(`SSH command output exceeded ${maxBuffer} bytes.`));
+              finish({ code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" });
               return;
             }
             stdout.push(buffer);
           });
           stream.stderr.on("data", (chunk: Buffer | string) => {
+            if (settled) return;
             const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
             stderrSize += buffer.length;
             if (stdoutSize + stderrSize > maxBuffer) {
-              finish(new Error(`SSH command output exceeded ${maxBuffer} bytes.`));
+              finish({ code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" });
               return;
             }
-            stderr.push(buffer);
+            if (!options.redactOutput) stderr.push(buffer);
           });
           stream.on("exit", (code: number | null, signal?: string) => {
             exitCode = code;
@@ -238,7 +251,10 @@ function runSystemSsh(
       },
       (error, stdout, stderr) => {
         if (error) {
-          reject(new Error(formatRemoteSyncProcessError(error, stdout, stderr)));
+          const limits = { timeout: options.timeout ?? DEFAULT_TIMEOUT_MS, maxBuffer: options.maxBuffer ?? DEFAULT_MAX_BUFFER };
+          reject(new Error(options.redactOutput
+            ? formatRemoteCollectionError(error, Buffer.byteLength(stdout) + Buffer.byteLength(stderr), limits)
+            : formatRemoteSyncProcessError(error, stdout, stderr, limits)));
         } else {
           resolve(stdout);
         }

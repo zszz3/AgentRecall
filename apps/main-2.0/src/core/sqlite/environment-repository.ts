@@ -7,6 +7,7 @@ import type {
 import type { EnvironmentRepository } from "../storage/repositories";
 import type { SqliteDatabase } from "./database";
 import { sqliteOptionalTime, sqliteTime } from "./values";
+import { environmentCollectionLimits } from "../environment-collection-limits";
 
 interface EnvironmentRow extends Record<string, unknown> {
   id: string;
@@ -19,6 +20,8 @@ interface EnvironmentRow extends Record<string, unknown> {
   port: number | null;
   auth_mode: SessionEnvironment["authMode"];
   identity_file: string | null;
+  collection_timeout_seconds: number;
+  collection_max_buffer_mib: number;
   enabled: number;
   sync_state: EnvironmentSyncState;
   last_synced_at: number | null;
@@ -39,6 +42,7 @@ function hydrateEnvironment(row: EnvironmentRow): SessionEnvironment {
     port: row.port === null ? null : Number(row.port),
     authMode: row.auth_mode,
     identityFile: row.identity_file,
+    ...environmentCollectionLimits({ collectionTimeoutSeconds: row.collection_timeout_seconds, collectionMaxBufferMiB: row.collection_max_buffer_mib }),
     enabled: Boolean(row.enabled),
     syncState: row.sync_state,
     lastSyncedAt: sqliteOptionalTime(row.last_synced_at),
@@ -61,7 +65,7 @@ function environmentIdBase(label: string): string {
 function truncateEnvironmentError(error: string | null): string | null {
   if (!error || error.length <= 600) return error;
   const bytes = Buffer.byteLength(error);
-  if (/^\s*\{"kind":\s*"(?:codex-session|codex-index|claude-project|claude-session-index)"/u.test(error)) {
+  if (/^\s*\{"kind":\s*"(?:codex-session|codex-guardian-review|codex-index|claude-project|claude-session-index|codebuddy-project|codewiz-session|opencode-session|qoder-project|omp-session)"/u.test(error)) {
     return `Remote sync error output was truncated (${formatBytes(bytes)}). The hidden output looked like session payload data, not a readable error.`;
   }
   return `${error.slice(0, 520)}... truncated ${formatBytes(bytes)}`;
@@ -75,7 +79,7 @@ function formatBytes(bytes: number): string {
 
 const ENVIRONMENT_COLUMNS = `
   id, kind, label, wsl_distribution, host_alias, host, "user" AS user_name, port, auth_mode,
-  identity_file, enabled, sync_state, last_synced_at, last_error, created_at, updated_at
+  identity_file, collection_timeout_seconds, collection_max_buffer_mib, enabled, sync_state, last_synced_at, last_error, created_at, updated_at
 `;
 
 export class SqliteEnvironmentRepository implements EnvironmentRepository {
@@ -97,6 +101,8 @@ export class SqliteEnvironmentRepository implements EnvironmentRepository {
   }
 
   async upsertEnvironment(input: EnvironmentUpsertInput): Promise<SessionEnvironment> {
+    // Validate supplied values before any mutation, including local-environment updates.
+    environmentCollectionLimits(input);
     const normalizedWslDistribution = input.kind === "wsl"
       ? input.wslDistribution?.trim() || null
       : null;
@@ -110,6 +116,10 @@ export class SqliteEnvironmentRepository implements EnvironmentRepository {
         : await this.findEnvironmentIdByHostAlias(input);
     const id = input.id || matchingId || await this.createUniqueEnvironmentId(input.label);
     const existing = await this.getEnvironment(id);
+    const collectionLimits = environmentCollectionLimits({
+      collectionTimeoutSeconds: input.collectionTimeoutSeconds ?? existing?.collectionTimeoutSeconds,
+      collectionMaxBufferMiB: input.collectionMaxBufferMiB ?? existing?.collectionMaxBufferMiB,
+    });
     const now = Date.now();
 
     if (id === "local") {
@@ -118,11 +128,12 @@ export class SqliteEnvironmentRepository implements EnvironmentRepository {
         `
           INSERT INTO environments (
             id, kind, label, wsl_distribution, host_alias, host, "user", port, auth_mode, identity_file,
-            enabled, sync_state, last_synced_at, last_error, created_at, updated_at
+            enabled, sync_state, last_synced_at, last_error, created_at, updated_at,
+            collection_timeout_seconds, collection_max_buffer_mib
           )
           VALUES (
             'local', 'local', 'Local', NULL, NULL, NULL, NULL, NULL, 'none', NULL,
-            1, ?, ?, ?, ?, ?
+            1, ?, ?, ?, ?, ?, ?, ?
           )
           ON CONFLICT (id) DO UPDATE SET
             kind = 'local',
@@ -134,6 +145,8 @@ export class SqliteEnvironmentRepository implements EnvironmentRepository {
             port = NULL,
             auth_mode = 'none',
             identity_file = NULL,
+            collection_timeout_seconds = excluded.collection_timeout_seconds,
+            collection_max_buffer_mib = excluded.collection_max_buffer_mib,
             enabled = 1,
             updated_at = excluded.updated_at
         `,
@@ -142,6 +155,8 @@ export class SqliteEnvironmentRepository implements EnvironmentRepository {
         existing?.lastError ?? null,
         createdAt,
         now,
+        collectionLimits.collectionTimeoutSeconds,
+        collectionLimits.collectionMaxBufferMiB,
       );
       return (await this.getEnvironment("local"))!;
     }
@@ -157,6 +172,7 @@ export class SqliteEnvironmentRepository implements EnvironmentRepository {
       port: input.kind === "wsl" ? null : input.port ?? null,
       authMode: input.kind === "wsl" ? "none" : input.authMode ?? "none",
       identityFile: input.kind === "wsl" ? null : input.identityFile ?? null,
+      ...collectionLimits,
       enabled: input.enabled ?? true,
       syncState: existing?.syncState ?? "idle",
       lastSyncedAt: existing?.lastSyncedAt ?? null,
@@ -168,9 +184,10 @@ export class SqliteEnvironmentRepository implements EnvironmentRepository {
       `
         INSERT INTO environments (
           id, kind, label, wsl_distribution, host_alias, host, "user", port, auth_mode, identity_file,
-          enabled, sync_state, last_synced_at, last_error, created_at, updated_at
+          enabled, sync_state, last_synced_at, last_error, created_at, updated_at,
+          collection_timeout_seconds, collection_max_buffer_mib
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (id) DO UPDATE SET
           kind = excluded.kind,
           label = excluded.label,
@@ -181,6 +198,8 @@ export class SqliteEnvironmentRepository implements EnvironmentRepository {
           port = excluded.port,
           auth_mode = excluded.auth_mode,
           identity_file = excluded.identity_file,
+          collection_timeout_seconds = excluded.collection_timeout_seconds,
+          collection_max_buffer_mib = excluded.collection_max_buffer_mib,
           enabled = excluded.enabled,
           updated_at = excluded.updated_at
       `,
@@ -200,6 +219,8 @@ export class SqliteEnvironmentRepository implements EnvironmentRepository {
       environment.lastError,
       environment.createdAt,
       environment.updatedAt,
+      collectionLimits.collectionTimeoutSeconds,
+      collectionLimits.collectionMaxBufferMiB,
     );
     return (await this.getEnvironment(id))!;
   }
