@@ -159,37 +159,6 @@
   border-bottom: 1px solid var(--line-subtle);
 }
 
-/* Beats the generic stacked `.app-page-head > div:first-child` title block. */
-.sessions-page-head > div.sessions-head-title {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  align-items: baseline;
-  gap: var(--space-3);
-}
-
-.sessions-head-meta {
-  overflow: hidden;
-  color: var(--ink-muted);
-  font-size: var(--type-xs);
-  font-variant-numeric: tabular-nums;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.sessions-head-actions {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: var(--space-1);
-  -webkit-app-region: no-drag;
-}
-
-.sessions-head-actions .toolbar-icon-button {
-  width: 28px;
-  height: 28px;
-}
-
 .sessions-page-refresh {
   display: inline-flex;
   height: 28px;

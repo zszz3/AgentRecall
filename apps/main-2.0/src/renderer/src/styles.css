@@ -142,7 +142,7 @@ select:focus-visible {
   overflow-y: auto;
   scrollbar-gutter: stable;
   overscroll-behavior: contain;
-  background: var(--frame);
+  background: var(--sidebar-bg);
 }
 
 @keyframes spin {
@@ -152,10 +152,15 @@ select:focus-visible {
 }
 
 .section-header {
-  margin: 12px 8px 4px;
-  color: var(--ink-muted);
-  font-size: var(--type-xs);
-  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: auto;
+  min-height: 24px;
+  padding: 0 6px;
+  border-radius: 6px;
+  text-align: left;
+  transition: background var(--duration-fast) var(--motion-ease-out), color var(--duration-fast) var(--motion-ease-out);
 }
 
 .section-header {
@@ -171,8 +176,8 @@ select:focus-visible {
 }
 
 .section-header:hover {
-  background: var(--hover);
-  color: var(--ink-2);
+  background: var(--panel-hover);
+  color: var(--text-dim);
 }
 
 .section-header svg {
@@ -231,7 +236,7 @@ select:focus-visible {
   padding: 0;
   margin-right: 4px;
   border-radius: 6px;
-  color: var(--ink-faint);
+  color: var(--text-faint);
   opacity: 0;
   transition: opacity var(--duration-fast) var(--motion-ease-out), background var(--duration-fast) var(--motion-ease-out), color var(--duration-fast) var(--motion-ease-out);
 }
@@ -261,20 +266,20 @@ select:focus-visible {
   width: 100%;
   min-height: 28px;
   padding: 0 9px;
-  border-radius: var(--corner-sm);
- color: var(--ink-muted);
+  border-radius: var(--radius-sm);
+ color: var(--text-muted);
  font-size: var(--type-xs);
  text-align: left;
  transition: background 0.12s ease, color 0.12s ease;
 }
 
 .tree-root:hover {
-  background: var(--hover);
-  color: var(--ink);
+  background: var(--panel-hover);
+  color: var(--text);
 }
 
 .tree-root.active {
-  background: var(--brand-soft);
+  background: var(--accent-soft);
   color: var(--brand);
   font-weight: 600;
 }
@@ -293,16 +298,16 @@ select:focus-visible {
   margin-left: 36px;
   padding: 0 7px;
   border: none;
-  border-radius: var(--corner-sm);
+  border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--ink-faint);
+  color: var(--text-faint);
   font-size: var(--type-xs);
   text-align: left;
 }
 
 .tree-project-more:hover {
-  background: var(--hover);
-  color: var(--ink);
+  background: var(--panel-hover);
+  color: var(--text);
 }
 
 .tree-env-row {
@@ -326,12 +331,12 @@ select:focus-visible {
  padding: 0;
   border: none;
   background: transparent;
-  color: var(--ink-faint);
+  color: var(--text-faint);
  transition: color 0.12s ease;
 }
 
 .tree-chevron:hover {
-  color: var(--ink);
+  color: var(--text);
 }
 
 .tree-chevron svg {
@@ -355,21 +360,21 @@ select:focus-visible {
   height: 24px;
   padding: 0 7px;
   border: none;
-  border-radius: var(--corner-sm);
+  border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--ink-muted);
+  color: var(--text-muted);
   font-size: var(--type-xs);
   text-align: left;
   transition: background var(--duration-fast) var(--motion-ease-out), color var(--duration-fast) var(--motion-ease-out);
 }
 
 .tree-label:hover {
-  background: var(--hover);
-  color: var(--ink);
+  background: var(--panel-hover);
+  color: var(--text);
 }
 
 .tree-label.active {
-  background: var(--brand-soft);
+  background: var(--accent-soft);
   color: var(--brand);
   font-weight: 600;
 }
@@ -378,7 +383,7 @@ select:focus-visible {
   flex: 0 0 auto;
   width: 13px;
   height: 13px;
-  color: var(--ink-faint);
+  color: var(--text-faint);
 }
 
 .tree-label.active svg {
@@ -398,7 +403,7 @@ select:focus-visible {
   flex: 0 0 auto;
   overflow: hidden;
   max-width: 78px;
-  color: var(--ink-faint);
+  color: var(--text-faint);
   font-size: var(--type-xs);
   font-style: normal;
   font-variant-numeric: tabular-nums;
@@ -414,16 +419,16 @@ select:focus-visible {
 
 .tree-tag-row {
   position: relative;
-  border-radius: var(--corner-sm);
+  border-radius: var(--radius-sm);
   transition: background var(--duration-fast) var(--motion-ease-out);
 }
 
 .tree-tag-row:hover {
-  background: var(--hover);
+  background: var(--panel-hover);
 }
 
 .tree-tag-row.active {
-  background: var(--brand-soft);
+  background: var(--accent-soft);
 }
 
 .tree-tag-row.active::before {
@@ -444,7 +449,7 @@ select:focus-visible {
 
 .tree-tag-row .tree-label:hover {
   background: transparent;
-  color: var(--ink);
+  color: var(--text);
 }
 
 .tree-tag-row.branch-tag .tree-label {
@@ -539,15 +544,15 @@ select:focus-visible {
   gap: 6px;
   max-width: 100%;
   padding: 7px 9px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--border);
   border-radius: 9px;
-  background: var(--inset);
-  color: var(--ink-2);
+  background: var(--panel-subtle);
+  color: var(--text-dim);
 }
 
 .message-attachments button:hover:not(:disabled) {
-  border-color: var(--brand-line);
-  color: var(--brand-hover);
+  border-color: var(--accent-line);
+  color: var(--accent-bright);
 }
 
 .message-attachments button:disabled {
@@ -561,7 +566,7 @@ select:focus-visible {
 }
 
 .message-attachments small {
-  color: var(--ink-faint);
+  color: var(--text-faint);
 }
 
 .attachment-preview-backdrop {
@@ -578,9 +583,9 @@ select:focus-visible {
   overflow: hidden;
   width: min(900px, 92vw);
   max-height: 88vh;
-  border: 1px solid var(--line);
+  border: 1px solid var(--border);
   border-radius: 14px;
-  background: var(--surface);
+  background: var(--panel-bg);
   box-shadow: 0 24px 80px rgba(0, 0, 0, 0.35);
 }
 
@@ -590,7 +595,7 @@ select:focus-visible {
   justify-content: space-between;
   gap: 16px;
   padding: 11px 14px;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--border);
 }
 
 .attachment-preview-dialog header button {
@@ -598,7 +603,7 @@ select:focus-visible {
   place-items: center;
   border: 0;
   background: transparent;
-  color: var(--ink-muted);
+  color: var(--text-muted);
 }
 
 .attachment-preview-dialog img {
@@ -619,9 +624,9 @@ select:focus-visible {
 
 /* Parent/subagent Session relationships */
 .subagent-session-tree {
-  margin-top: var(--space-3);
-  padding: var(--space-3) var(--space-4) 0;
-  border-top: 1px solid var(--line-subtle);
+  margin-top: 18px;
+  padding: 14px 18px 0;
+  border-top: 1px solid var(--border-subtle);
 }
 
 .subagent-load-error {
@@ -649,7 +654,7 @@ select:focus-visible {
 }
 
 .subagent-load-error button:hover {
-  background: var(--surface);
+  background: var(--panel-bg);
 }
 
 .subagent-parent {
@@ -660,32 +665,29 @@ select:focus-visible {
 .subagent-tree-head {
   display: flex;
   align-items: center;
-  gap: var(--space-1);
-  margin-bottom: var(--space-2);
-  color: var(--ink-2);
+  gap: 6px;
+  margin-bottom: 8px;
+  color: var(--brand);
   font-size: var(--type-xs);
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .subagent-tree-head h4 {
   margin: 0;
-  font-size: var(--type-xs);
-  font-weight: 500;
+  font-size: var(--type-sm);
 }
 
 .subagent-tree-list,
 .subagent-tree-children {
   display: flex;
   flex-direction: column;
-  gap: 0;
-  margin: 0 0 0 var(--space-5);
-  border-left: 1px solid var(--line-subtle);
+  gap: 6px;
 }
 
 .subagent-tree-children {
   margin: 6px 0 0 22px;
   padding-left: 8px;
-  border-left: 1px solid var(--line-subtle);
+  border-left: 1px solid var(--border-subtle);
 }
 
 .subagent-tree-row {
@@ -705,14 +707,14 @@ select:focus-visible {
   justify-content: center;
   padding: 0;
   border: 0;
-  border-radius: var(--corner-xs);
+  border-radius: 6px;
   background: transparent;
-  color: var(--ink-faint);
+  color: var(--text-muted);
 }
 
 .subagent-tree-toggle:hover {
-  background: var(--hover);
-  color: var(--ink);
+  background: var(--accent-soft);
+  color: var(--brand);
 }
 
 .subagent-session-card {
@@ -720,17 +722,18 @@ select:focus-visible {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  padding: var(--space-1) var(--space-2);
-  border: 0;
-  border-radius: var(--corner-sm);
-  background: transparent;
-  color: var(--ink);
+  gap: 4px;
+  padding: 9px 11px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--panel-subtle);
+  color: var(--text);
   text-align: left;
 }
 
 .subagent-session-card:hover {
-  background: var(--hover);
+  border-color: var(--brand);
+  background: var(--accent-soft);
 }
 
 .subagent-session-card strong,
@@ -741,19 +744,18 @@ select:focus-visible {
 }
 
 .subagent-session-card strong {
-  font-size: var(--type-sm);
-  font-weight: 500;
+  font-size: var(--type-xs);
 }
 
 .subagent-session-meta,
 .subagent-tree-truncated {
-  color: var(--ink-muted);
+  color: var(--text-muted);
   font-size: var(--type-xs);
 }
 
 .subagent-session-summary {
   overflow: hidden;
-  color: var(--ink-2);
+  color: var(--text-dim);
   font-size: var(--type-xs);
   line-height: 1.45;
   display: -webkit-box;
@@ -811,4 +813,63 @@ select:focus-visible {
 @keyframes update-progress-indeterminate {
   from { transform: translateX(-110%); }
   to { transform: translateX(250%); }
+}
+
+/* ============================================================ SESSION SIDEBAR */
+.primary.is-running svg {
+  animation: spin 0.9s linear infinite;
+}
+
+.section-header {
+  margin: 12px 8px 4px;
+  color: var(--text-muted);
+  font-size: var(--type-xs);
+  font-weight: 600;
+}
+
+.nav-group {
+  display: grid;
+  gap: 2px;
+}
+
+.nav-group button {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 28px;
+  padding: 0 9px;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  font-size: var(--type-xs);
+  text-align: left;
+  transition: background var(--duration-fast) var(--motion-ease-out), color var(--duration-fast) var(--motion-ease-out);
+}
+
+.nav-group button:hover {
+  background: var(--panel-hover);
+  color: var(--text);
+}
+
+.nav-group button.active {
+  background: var(--accent-soft);
+  color: var(--brand);
+  font-weight: 600;
+}
+
+.nav-group button.active::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: -10px;
+  width: 3px;
+  height: 16px;
+  border-radius: 0 3px 3px 0;
+  background: var(--brand);
+  transform: translateY(-50%);
+}
+
+.tag-delete:focus-visible {
+  opacity: 1;
 }

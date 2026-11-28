@@ -130,6 +130,42 @@
 
   --message-user-border: color-mix(in oklab, var(--primary) 20%, transparent);
 
+  /* Session list and detail palette (styles/sessions.css, styles/session-detail.css). */
+  --app-bg: #ffffff;
+  --sidebar-bg: #f8f9fc;
+  --panel-bg: #ffffff;
+  --panel-subtle: #f8f9fc;
+  --panel-hover: #f0f2f8;
+  --panel-active: #eceef6;
+  --surface-raised: var(--panel-bg);
+  --surface-subtle: var(--panel-subtle);
+  --row-bg: #ffffff;
+  --row-hover-bg: #f8f9fc;
+  --row-selected-bg: #f1effb;
+  --message-user-bg: #f7f5ff;
+  --border-subtle: #eef0f5;
+  --border-strong: #d4d8e3;
+  --text: #20212a;
+  --text-dim: #424653;
+  --text-secondary: var(--text-dim);
+  --text-muted: #676c7a;
+  --text-faint: #858b99;
+  --accent-hover: #5142b3;
+  --accent-bright: #5545bb;
+  --accent-soft: #eeeafa;
+  --accent-line: #8c7fd8;
+  --accent-ring: rgba(98, 83, 199, 0.16);
+  --accent-contrast: #ffffff;
+  --tag-bg: #f1f5f9;
+  --tag-text: #475569;
+  --running-bg: #fff7ed;
+  --running-text: #a45013;
+  --success-bg: #e6f4ef;
+  --success-text: #096b4b;
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.05);
+  --shadow-popover: 0 18px 48px rgba(0, 0, 0, 0.12);
+  --shadow-panel: -16px 0 48px rgba(0, 0, 0, 0.1);
+
   /* Tailwind sizes are in rem and assume a 16px root; body text is 14px. */
   font-family: var(--font-sans);
   font-size: 16px;
@@ -144,6 +180,37 @@ body {
 
 :root[data-theme="dark"] {
   color-scheme: dark;
+
+  --app-bg: #181818;
+  --sidebar-bg: #121212;
+  --panel-bg: #202020;
+  --panel-subtle: #262626;
+  --panel-hover: rgba(255, 255, 255, 0.06);
+  --panel-active: rgba(255, 255, 255, 0.08);
+  --row-bg: #202020;
+  --row-hover-bg: #262626;
+  --row-selected-bg: rgba(173, 156, 245, 0.12);
+  --message-user-bg: rgba(173, 156, 245, 0.07);
+  --border-subtle: rgba(255, 255, 255, 0.065);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --text: #f2f2f2;
+  --text-dim: #cdcdcd;
+  --text-muted: #a0a0a0;
+  --text-faint: #858585;
+  --accent-hover: #c0b3f6;
+  --accent-bright: #c9bdf9;
+  --accent-soft: rgba(176, 160, 240, 0.13);
+  --accent-line: #9c8adb;
+  --accent-ring: rgba(176, 160, 240, 0.2);
+  --accent-contrast: #211a3e;
+  --tag-bg: rgba(255, 255, 255, 0.05);
+  --tag-text: #cdcdcd;
+  --running-bg: rgba(244, 184, 110, 0.1);
+  --running-text: #f4b86e;
+  --success-bg: rgba(52, 199, 154, 0.15);
+  --success-text: #4fd6ad;
+  --shadow-popover: 0 24px 60px rgba(0, 0, 0, 0.5);
+  --shadow-panel: -16px 0 48px rgba(0, 0, 0, 0.34);
 
   --control: #2a2a2d;
   --hover: rgba(255, 255, 255, 0.05);
