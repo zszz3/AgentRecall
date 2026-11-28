@@ -134,13 +134,15 @@ function buildResumeRuntimeProcessSpec(
       args.push("--dangerously-skip-permissions");
     } else if (target === "codex" || target === "tcodex") {
       args.push("--dangerously-bypass-approvals-and-sandbox");
+    } else if (target === "omp") {
+      args.push("--auto-approve");
     }
   }
 
   // Local absolute CLI settings do not describe the SSH host. Interactive SSH
   // resolves these stable command names through the remote user's own shell.
   return {
-    command: useRemoteBinary && !stepcodeAgent && ["claude", "codex", "tclaude", "tcodex", "codebuddy"].includes(target)
+    command: useRemoteBinary && !stepcodeAgent && ["claude", "codex", "tclaude", "tcodex", "codebuddy", "omp"].includes(target)
       ? target
       : stepcodeAgent
         ? settings.stepcodeBinary
@@ -179,7 +181,7 @@ function requiresEncodedCmdCommand(
   return values.some((value) => value !== undefined && /[%!"\r\n]/.test(value));
 }
 
-function buildEncodedCmdCommand(
+export function buildEncodedCmdCommand(
   spec: Omit<ResumeProcessSpec, "displayCommand">,
   projectPath: string,
   withCwd: boolean,
@@ -458,7 +460,7 @@ export function getMigrationResumeProcessSpec(
   const shell = localShellKind(platform, settings);
   const spec = {
     command: migrationBinary(target, settings),
-    args: migrationResumeArgs(target, sessionId),
+    args: migrationResumeArgs(target, sessionId, options.homeDir),
     cwd: projectPath || undefined,
   };
   const commands = buildMigrationResumeCommands(spec, projectPath, true);
@@ -493,7 +495,7 @@ export function getSafeMigrationResumeCommand(
   if (target === "zcode") return zcodeMigrationResumeHint(sessionId);
   const platform = options.platform ?? process.platform;
   const command = migrationBinary(target, settings);
-  const args = migrationResumeArgs(target, sessionId);
+  const args = migrationResumeArgs(target, sessionId, options.homeDir);
 
   if (platform !== "win32") {
     const invocation = [safePosixMigrationToken(command), ...args.map(safePosixMigrationToken)].join(" ");

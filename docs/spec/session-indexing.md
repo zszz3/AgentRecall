@@ -30,11 +30,14 @@ V2 的本地索引执行归属独立常驻 Node 后台，桌面与 CLI/Gateway M
 
 - 本地 Codex 同时发现旧的 JSONL 和同一 Codex 目录下的 `thread_history_1.sqlite`、`state_5.sqlite`。分页会话从状态库取得身份、标题和项目，从历史库按原始 ordinal 读取 Turn 与条目快照，再复用 Codex 解析器；即使没有 `sessions/` 或原始 JSONL，也能索引。两库均以只读方式打开，每个线程在一个读事务内取得 Turn 和条目，释放事务后才向索引器交付。
 - 同一会话在 JSONL 与 SQLite 中同时存在时只交付一次，按原始条目 ID 更新消息；保留尚存 JSONL 的用量、附件和额外轨迹，已投影部分采用数据库状态；JSONL 比投影游标更新时，再重放尚未投影的尾部，避免旧快照覆盖新消息或回退结果。新鲜度包含数据库、WAL 及尚存 JSONL 的大小、修改时间，并按线程身份匹配已索引版本；版本未变化时跳过正文读取，变化后完整读取线程投影。归档线程的残留 JSONL 不再回退为普通会话；归档或移除的线程在完整扫描成功后按身份清理索引，不因共享库仍存在而保留过期记录。Codex 内置自动安全审查线程（如 `subagent.other = "guardian"` 或内部 `guardian` 来源的 `Guardian review`）不进入本地 SQLite/JSONL 与远程索引，也不解析上下文/源导出，已有历史记录及对应 WSL 过期摘要会在扫描或同步时自动清理，而用户主动派生的 `thread_spawn` 子代理会话保持正常索引。未完成投影且没有条目的线程继续使用 JSONL，未知表结构、损坏 JSON 和未知 Turn 状态明确报错。
+- Guardian 过滤也识别只标记 `thread_source: "guardian_review"` 的记录。SSH/WSL 采集器仅回报被排除记录的身份和文件路径，清理该环境中与路径匹配的旧索引，不删除源文件，也不根据 `parent_thread_id` 排除其他未知线程。
 - SQLite 分页来源在 AgentRecall 中只读，禁止用单文件删除操作移除共享历史库；单会话源快照导出只读取对应线程，并在尚有同线程 JSONL 时一起保留。当前覆盖默认本地 Codex 目录内 schema 1 的已投影、未归档线程；SSH/WSL 及自定义 SQLite 目录仍按原有入口处理。上下文、原始模型请求重建和旧迁移会话的 Resume 兼容处理只读取身份核验通过的对应 JSONL；没有该文件时返回上下文不可用或回退规范化消息导出，不把 SQLite 二进制当作 JSONL。数据库未保存的模型输入、用量或附件信息不能凭空重建，也不将未投影的祖先历史推定为已完整读取。
 - V2 分享 Codex SQLite 来源时，单会话大小按选中的线程快照校验，不以共享数据库体积拒绝小会话；逐文件和完整包上限继续生效。团队分享契约见[团队资产规格](team-assets.md)。
 - SQLite 来源回归见 [V1 测试](../../apps/main-1.0/src/core/session-loader-codex-history.test.ts)和 [V2 测试](../../apps/main-2.0/src/core/session-loader-codex-history.test.ts)，覆盖数据库独有会话、JSONL 并存及投影滞后、WAL 更新与入库、未变化版本跳过、归档清理、用户收藏保留、原始轮次状态、上下文/请求源映射，以及单线程导出与共享库删除保护；V2 分享体积边界见[分享测试](../../apps/main-2.0/src/main/services/team-session-sharing.test.ts)。
 
 - DeepSeek Harness 发现 `session.v1.jsonl.zstd` 至 `session.v4.jsonl.zstd`，并兼容旧的 `session.jsonl.zstd`。同一会话目录只读取最高支持版本，避免旧副本覆盖当前内容；新版 `role: tool` 结果和旧版嵌套工具结果均保留调用关联、正文与失败状态。
+- V2 的本地 DeepSeek Harness Resume 优先前置已运行的桌面窗口；此分支不启动桌面应用、不打开指定会话，也不更新该会话的最近恢复时间。前置失败时沿用 DSH Web 路径。SSH 和 WSL 路由不变。见 [Resume 路由测试](../../apps/main-2.0/src/main/services/session-command-service.test.ts)及[使用说明](../v2/session-lifecycle.md#继续迁移与共享恢复如何选择)。
+- Oh My Pi（omp）沿用 Pi 的 JSONL 树形格式，复用 Pi 解析：去掉文件开头固定宽度的 `title` 槽位后再读取会话头，标题依次取标题槽位、最后一条 `title_change`、会话头 `title`；用量同时统计助手消息和 `model_usage` 附带调用。`<会话>/<AgentId>.jsonl` 形式的子代理转录以同名父文件的会话头 id 作为父会话，只读取父文件开头而不解析全文。删除会话时同时移除其 `<会话>/` 产物目录（溢出文件与子代理转录），文件名不以 `_<rawId>` 结尾时不认领目录；删除子代理只移除它自己的文件和嵌套目录。迁移到 omp 与云端恢复总是以独占方式新建会话文件，写入后经 omp 加载器回读校验，不覆盖已有会话。SSH/WSL 采集端只回传摘要，消息分页与本地相同只取当前分支。
 - V2 文本尾部写入在同一事务内锁定会话，核对正文游标的大小和修改时间，再写消息、Turn 和源文件游标；过期写入失败并等待重试。它复用现有持久化字段，不新增磁盘格式。旧记录的派生版本、格式或尾部条件不满足时使用完整解析，不把旧记录当作有效增量检查点。
 - 批量写入中一条会话失败时，其他会话继续处理；失败会计入最终状态并保留诊断信息，不应将整轮显示为完全成功。
 - 失败退避、源版本变化和手动重试分别处理。完整扫描完成后才能据此清理已消失来源的失败记录；未完成扫描不能视为文件被删除。
@@ -44,6 +47,7 @@ V2 的本地索引执行归属独立常驻 Node 后台，桌面与 CLI/Gateway M
 ## 修改约束
 
 - 原始编码 Agent 会话文件默认是只读来源。Resume 由原 Agent 执行；迁移和恢复创建新副本。编辑或删除源数据必须有明确产品契约和确认界面。
+- Antigravity 桌面版和 CLI 均支持只读迁出。迁入 CLI 时写入 Markdown 交接文件，不创建索引记录；`indexed: false` 在此表示预期跳过，不是迁移失败。由 CLI 创建的原生会话沿用常规发现流程，见[本地迁移契约](../designs/2026-10-14-antigravity-session-source-design.md#本地迁移)。
 - 保留源数据的可还原性：模型可见消息、工具事件、附件、用量、压缩标记及父子关系必须能从源或持久化索引重建。
 - 解析与展示分离。Loader 规范化源格式；renderer 决定标签、分组和视觉密度，不改写存储语义。
 - 修改数据库或磁盘格式时，明确兼容、迁移或拒绝行为，使用合成的新旧记录验证，不能静默重新解释已有数据。
@@ -74,6 +78,7 @@ V2 的本地索引执行归属独立常驻 Node 后台，桌面与 CLI/Gateway M
 | --- | --- | --- |
 | 文件未变化、派生规则仍有效 | 跳过不必要正文读取/重建 | 已有会话和用户整理信息 |
 | Codex 文件追加且增量基线可用 | 读取追加部分并携带解析状态 | 未完成工具调用、活动 Turn、用量去重 |
+| 同一 Codex 会话有多个本地 JSONL rollout | 优先读取文件名中分段时间最新的可解析 rollout；无分段时间时使用文件修改时间 | 正文、文件路径和增量游标来自同一文件；已有 SQLite 投影优先 |
 | 派生规则失效或需要完整重建 | 从源重新推导 | 来源身份及已有用户状态 |
 | 仅 Codex 标题目录变化 | 刷新来源元数据 | 消息正文和工具记录 |
 | 一条记录失败 | 记录失败并继续可处理项 | 失败不可被无变化计数掩盖 |
@@ -110,6 +115,23 @@ IndexStatus 的 running、indexed、skipped、total、lastIndexedAt 和 error �
 | 恢复用户原始会话 | 创建或使用契约规定的副本，不借索引修改源文件 |
 
 前八项可从本页列出的索引器/Loader 测试及 [V2 查询 Hook](../../apps/main-2.0/src/renderer/src/features/sessions/use-session-catalog.ts)追踪；恢复/迁移还需检查所属操作的单独实现和测试，索引器测试不能代替它们。
+
+## SSH/WSL 环境采集限制
+
+统一应用的每个 SSH/WSL 环境可在添加连接时或“设置 → 连接 → 同步设置”中配置整轮采集命令的执行上限：
+
+| 字段 | 单位 | 默认值 | 可接受的整数范围 |
+| --- | --- | --- | --- |
+| collectionTimeoutSeconds | 秒 | 90 | 10–3600 |
+| collectionMaxBufferMiB | MiB | 128 | 1–256 |
+
+这些设置适用于手动、启动和后台环境刷新，以及远端恢复/迁移后的索引刷新；系统 SSH、密码认证 SSH 和 WSL 均使用本次环境配置。这里的超时是采集命令的总执行上限，并非 SSH 空闲写入超时。大型环境可先尝试 600 秒；只有收到缓冲超限提示时才提高缓冲上限。采集器会在本机将整份输出解码成字符串，缓冲上限不是实际内存用量上限。
+
+环境仓储在保存前校验整数与范围，SQLite 迁移为已有环境补上默认值。更新请求省略字段时保留已有设置；在 SSH 配置主机列表重新启用连接时，保留未编辑的限制。凭据保存失败时连同其他连接配置恢复原值。采集进行中保存新限制时，当前命令继续使用启动时的值，完成或失败后使用最新设置再采集；仅调整限制不会删除已有会话索引。
+
+普通消息分页、单文件获取、连接诊断和监听继续使用各自原有的执行限制。超时错误显示本次实际使用的秒数，缓冲超限错误显示本次 MiB 上限；整轮采集失败时不回显命令或原始输出。设置保存失败时保留输入供重试，保存进行中禁止重复提交。
+
+实现见 [环境仓储](../../apps/main-2.0/src/core/sqlite/environment-repository.ts)、[采集执行](../../apps/main-2.0/src/core/remote-sync.ts)和 [SSH 服务](../../apps/main-2.0/src/main/services/ssh-command-service.ts)。验证见 [持久化契约](../../apps/main-2.0/src/core/sqlite/lightweight-contract.test.ts)、[数据库升级](../../apps/main-2.0/src/core/sqlite/database.test.ts)、[执行限制](../../apps/main-2.0/src/core/remote-collection.test.ts)、[环境生命周期](../../apps/main-2.0/src/core/remote-environment-lifecycle.test.ts)、[桌面注入](../../apps/main-2.0/src/main/services/session-indexing-runtime.test.ts)和 [设置交互](../../apps/main-2.0/src/renderer/src/features/settings/environment-collection-settings.test.tsx)。
 
 ## V2 会话阅读缓存
 

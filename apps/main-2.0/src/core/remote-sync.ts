@@ -9,8 +9,11 @@ import { remoteSessionKey } from "./session-environment";
 import { execFile, type ExecFileOptions } from "node:child_process";
 import { inflateRawSync } from "node:zlib";
 import { runRemoteCommand, runRemoteCommandWithInput } from "./remote-process";
-import { SESSION_SOURCE_DESCRIPTORS, sessionSourceDescriptor } from "./session-sources";
+import { SESSION_SOURCE_DESCRIPTORS, sessionSourceDescriptor, type SessionSourceDescriptor } from "./session-sources";
 import { buildSshArgs } from "./ssh-config";
+import { environmentCollectionLimits } from "./environment-collection-limits";
+import { formatRemoteCollectionError, formatRemoteSyncProcessError } from "./remote-process-error";
+export { formatRemoteSyncProcessError } from "./remote-process-error";
 import type {
   IndexedSession,
   SessionEnvironment,
@@ -29,12 +32,19 @@ export interface RemoteSyncStatus {
 }
 
 export interface RemoteSyncOptions {
-  runSsh?: (environment: SessionEnvironment, remoteCommand: string) => Promise<string>;
+  runSsh?: (environment: SessionEnvironment, remoteCommand: string, options: RemoteCollectionExecOptions) => Promise<string>;
   enabledOptionalSources?: SessionSource[];
 }
 
+interface ExcludedCodexSession {
+  kind: "codex-guardian-review";
+  source: "codex-cli" | "tcodex-cli";
+  rawId: string;
+  path: string;
+}
+
 export interface RemoteSessionSummaryPayload {
-  kind: "codex-session" | "claude-project" | "codebuddy-project" | "codewiz-session" | "opencode-session" | "qoder-project";
+  kind: "codex-session" | "claude-project" | "codebuddy-project" | "codewiz-session" | "opencode-session" | "qoder-project" | "omp-session";
   source?: SessionSource;
   path: string;
   mtimeMs: number;
@@ -48,6 +58,8 @@ export interface RemoteSessionSummaryPayload {
   gitBranch?: string | null;
   isSubagent?: boolean;
   parentSessionId?: string | null;
+  forkedFromId?: string | null;
+  forkedFromOrdinalExclusive?: number | null;
   tokenUsage?: TokenUsage;
   tokenEvents?: TokenUsageEvent[];
   messageEvents?: SessionMessageEvent[];
@@ -57,10 +69,22 @@ export interface RemoteSessionFileFetchOptions {
   runSsh?: (environment: SessionEnvironment, remoteCommand: string) => Promise<string>;
 }
 
+export interface RemoteCollectionExecOptions {
+  timeout: number;
+  maxBuffer: number;
+  redactOutput?: boolean;
+}
+
 export const REMOTE_SYNC_EXEC_OPTIONS = {
   maxBuffer: 128 * 1024 * 1024,
   timeout: 90_000,
+  windowsHide: true,
 } satisfies ExecFileOptions;
+
+function collectionExecOptions(environment: SessionEnvironment): RemoteCollectionExecOptions {
+  const limits = environmentCollectionLimits(environment);
+  return { timeout: limits.collectionTimeoutSeconds * 1000, maxBuffer: limits.collectionMaxBufferMiB * 1024 * 1024, redactOutput: true };
+}
 
 // Shared Python message parser used by BOTH the lightweight summary collector and the
 // on-demand message pager. The summary `messageCount` must match the number of messages the
@@ -180,6 +204,19 @@ def parse_message(row, kind):
     if not text or (role == "user" and not meaningful_user(text)):
       return None
     return {"role": role, "content": text, "timestamp": ""}
+  if kind == "omp":
+    if row.get("type") != "message":
+      return None
+    message = row.get("message")
+    role = message.get("role") if isinstance(message, dict) else None
+    if role not in {"user", "assistant"}:
+      return None
+    text = text_from_blocks(message.get("content"))
+    if role == "user":
+      text = strip_injected_user_noise(text)
+    if not text or (role == "user" and not meaningful_user(text)):
+      return None
+    return {"role": role, "content": text, "timestamp": row.get("timestamp") if isinstance(row.get("timestamp"), str) else ""}
   if row.get("type") not in {"user", "assistant"}:
     return None
   message = row.get("message")
@@ -244,7 +281,57 @@ def visible_claude_rows(rows):
     if not isinstance(parent_uuid, str) or parent_uuid not in nodes:
       return rows
     current = nodes[parent_uuid]
-  return [row for row in rows if row.get("uuid") in visible]`;
+  return [row for row in rows if row.get("uuid") in visible]
+
+# Mirrors piActiveRows in session-loaders/alternative-sources.ts: v2+ omp transcripts
+# are trees, and only the branch ending at the last entry is the visible conversation.
+# Returns None when the file is not a readable omp session.
+def visible_omp_rows(rows):
+  if rows and rows[0].get("type") == "title":
+    rows = rows[1:]
+  if not rows:
+    return None
+  header = rows[0]
+  header_id = header.get("id")
+  if header.get("type") != "session" or not isinstance(header_id, str) or not header_id.strip():
+    return None
+  version = header.get("version")
+  if version is None:
+    version = 1
+  if not isinstance(version, int) or isinstance(version, bool) or version < 1 or version > 3:
+    return None
+  if version < 2:
+    return rows[1:]
+  nodes = {}
+  current = None
+  for row in rows[1:]:
+    row_id = row.get("id")
+    if not isinstance(row_id, str) or not row_id:
+      continue
+    if row_id in nodes:
+      return None
+    nodes[row_id] = row
+    current = row
+  if current is None:
+    return None
+  active = []
+  visited = set()
+  while current is not None:
+    row_id = current.get("id")
+    if row_id in visited:
+      return None
+    visited.add(row_id)
+    active.append(current)
+    if "parentId" not in current:
+      return None
+    parent_id = current.get("parentId")
+    if parent_id is None:
+      break
+    if not isinstance(parent_id, str) or parent_id not in nodes:
+      return None
+    current = nodes[parent_id]
+  active.reverse()
+  return active`;
 
 // Token usage accounting for the summary collector. Mirrors session-loader.ts
 // (extractCodexTokenEvents / extractClaudeTokenEvents) so the lightweight summary total matches
@@ -446,8 +533,8 @@ export async function syncRemoteEnvironment(
   await store.updateEnvironmentSyncState(environment.id, "syncing", { lastError: null });
   try {
     const enabledOptionalSources = new Set(options.enabledOptionalSources ?? []);
-    const output = await runSsh(environment, buildRemoteCollectorCommand([...enabledOptionalSources]));
-    const { payloads, summaries } = decodeRemoteSyncOutput(output);
+    const output = await runSsh(environment, buildRemoteCollectorCommand([...enabledOptionalSources]), collectionExecOptions(environment));
+    const { payloads, summaries, excludedCodexSessions } = decodeRemoteSyncOutput(output);
     const enabledSummaries = summaries.filter(
       (summary) => !isOptionalRemoteSource(summarySource(summary)) || enabledOptionalSources.has(summarySource(summary)),
     );
@@ -472,6 +559,7 @@ export async function syncRemoteEnvironment(
         item.codexIncrementalState,
       );
     }
+    await pruneExcludedCodexSessions(store, environment, excludedCodexSessions);
     await store.updateEnvironmentSyncState(environment.id, "watching", { lastSyncedAt: Date.now(), lastError: null });
     return { environmentId: environment.id, indexed: enabledSummaries.length + loaded.length, error: null };
   } catch (error) {
@@ -495,8 +583,8 @@ async function syncWslEnvironment(
     const output = await runWsl(environment, buildRemoteCollectorCommand([...enabledOptionalSources], {
       includeCodeWiz: true,
       includeOpenCode: true,
-    }));
-    const { payloads, summaries } = decodeRemoteSyncOutput(output);
+    }), collectionExecOptions(environment));
+    const { payloads, summaries, excludedCodexSessions } = decodeRemoteSyncOutput(output);
     const enabledSummaries = summaries.filter((summary) => isSupportedWslSource(summarySource(summary), enabledOptionalSources));
     for (const summary of enabledSummaries) {
       await store.upsertIndexedSessionSummary(
@@ -519,6 +607,7 @@ async function syncWslEnvironment(
         item.codexIncrementalState,
       );
     }
+    await pruneExcludedCodexSessions(store, environment, excludedCodexSessions);
     // RemoteWatchManager owns the WSL mode. Preserve polling until an event
     // watcher has actually been recreated and reported ready.
     const state = previousState;
@@ -533,6 +622,29 @@ async function syncWslEnvironment(
     await store.updateEnvironmentSyncState(environment.id, "error", { lastError: message });
     throw error;
   }
+}
+
+async function pruneExcludedCodexSessions(
+  store: SessionStore,
+  environment: SessionEnvironment,
+  excluded: ExcludedCodexSession[],
+): Promise<void> {
+  const keys: string[] = [];
+  for (const { source, rawId, path } of excluded) {
+    const sessionKeys = [remoteSessionKey(environment, source, rawId)];
+    if (environment.kind === "ssh" && source === "codex-cli") {
+      sessionKeys.push(`ssh:${environment.id}:codex:${rawId}`);
+    }
+    for (const key of sessionKeys) {
+      const session = await store.getSession(key);
+      // A different rollout can share the same indexed identity. Only prune
+      // records for the file explicitly identified by the collector.
+      if (session?.filePath === path && session.source === source && session.environmentId === environment.id) {
+        keys.push(key);
+      }
+    }
+  }
+  if (keys.length > 0) await store.deleteSessionRecords(keys, false);
 }
 
 async function migrateLegacyRemoteSessionRecord(store: SessionStore, session: IndexedSession): Promise<void> {
@@ -563,6 +675,10 @@ function remoteSummaryToIndexedSession(environment: SessionEnvironment, summary:
     gitBranch: summary.gitBranch,
     isSubagent: summary.isSubagent === true,
     parentSessionId: summary.parentSessionId ?? null,
+    ...(summary.forkedFromId ? {
+      forkedFromId: summary.forkedFromId,
+      forkedFromOrdinalExclusive: summary.forkedFromOrdinalExclusive ?? null,
+    } : {}),
     tokenUsage: summary.tokenUsage,
     environmentId: environment.id,
     environmentKind: environment.kind,
@@ -584,6 +700,7 @@ function summarySource(summary: RemoteSessionSummaryPayload): SessionSource {
   if (summary.kind === "codebuddy-project") return "codebuddy-cli";
   if (summary.kind === "codewiz-session") return "codewiz-cli";
   if (summary.kind === "opencode-session") return "opencode-cli";
+  if (summary.kind === "omp-session") return "omp-cli";
   return "claude-cli";
 }
 
@@ -594,6 +711,7 @@ function payloadSourceForPayload(payload: RemoteSessionFilePayload): SessionSour
   if (payload.kind === "codewiz-session") return "codewiz-cli";
   if (payload.kind === "opencode-session") return "opencode-cli";
   if (payload.kind === "qoder-project") return "qoder";
+  if (payload.kind === "omp-session") return "omp-cli";
   return "claude-cli";
 }
 
@@ -605,7 +723,8 @@ function isSupportedWslSource(source: SessionSource, enabledOptionalSources: Rea
     || (source === "codebuddy-cli" && enabledOptionalSources.has(source))
     || source === "codewiz-cli"
     || source === "opencode-cli"
-    || (source === "qoder" && enabledOptionalSources.has(source));
+    || (source === "qoder" && enabledOptionalSources.has(source))
+    || (source === "omp-cli" && enabledOptionalSources.has(source));
 }
 
 function isOptionalRemoteSource(source: SessionSource): boolean {
@@ -624,13 +743,20 @@ export function decodeRemotePayload(output: string): RemoteSessionFilePayload[] 
   return decodeRemoteSyncOutput(output).payloads;
 }
 
-function decodeRemoteSyncOutput(output: string): { payloads: RemoteSessionFilePayload[]; summaries: RemoteSessionSummaryPayload[] } {
+function decodeRemoteSyncOutput(output: string): {
+  payloads: RemoteSessionFilePayload[];
+  summaries: RemoteSessionSummaryPayload[];
+  excludedCodexSessions: ExcludedCodexSession[];
+} {
   const payloads: RemoteSessionFilePayload[] = [];
   const summaries: RemoteSessionSummaryPayload[] = [];
+  const excludedCodexSessions: ExcludedCodexSession[] = [];
   for (const [index, line] of output.split(/\r?\n/).entries()) {
     if (!line.trim()) continue;
     const parsed = parseRemotePayloadLine(line, index + 1);
-    if ("contentBase64" in parsed) {
+    if (parsed.kind === "codex-guardian-review") {
+      excludedCodexSessions.push(parsed);
+    } else if ("contentBase64" in parsed) {
       payloads.push({
         kind: parsed.kind,
         source: parsed.source,
@@ -643,7 +769,7 @@ function decodeRemoteSyncOutput(output: string): { payloads: RemoteSessionFilePa
       summaries.push(parsed);
     }
   }
-  return { payloads, summaries };
+  return { payloads, summaries, excludedCodexSessions };
 }
 
 export function buildRemoteSyncSshArgs(environment: SessionEnvironment, remoteCommand: string): string[] {
@@ -677,22 +803,24 @@ export function buildRemoteInteractiveSshArgs(
   ];
 }
 
-async function runSystemRemote(environment: SessionEnvironment, remoteCommand: string): Promise<string> {
+async function runSystemRemote(environment: SessionEnvironment, remoteCommand: string, options: RemoteCollectionExecOptions = REMOTE_SYNC_EXEC_OPTIONS): Promise<string> {
   const script = decodeInlinePythonCommand(remoteCommand);
   if (environment.kind === "wsl") {
-    if (script !== null) return runRemoteCommandWithInput(environment, "python3 -", script, REMOTE_SYNC_EXEC_OPTIONS);
-    return runRemoteCommand(environment, remoteCommand, REMOTE_SYNC_EXEC_OPTIONS);
+    if (script !== null) return runRemoteCommandWithInput(environment, "python3 -", script, options);
+    return runRemoteCommand(environment, remoteCommand, options);
   }
-  return runSystemSsh(environment, remoteCommand);
+  return runSystemSsh(environment, remoteCommand, options);
 }
 
-async function runSystemSsh(environment: SessionEnvironment, remoteCommand: string): Promise<string> {
+async function runSystemSsh(environment: SessionEnvironment, remoteCommand: string, options: RemoteCollectionExecOptions = REMOTE_SYNC_EXEC_OPTIONS): Promise<string> {
   const script = decodeInlinePythonCommand(remoteCommand);
   const args = buildRemoteSyncSshArgs(environment, script === null ? remoteCommand : "python3 -");
   return new Promise((resolve, reject) => {
-    const child = execFile("ssh", args, REMOTE_SYNC_EXEC_OPTIONS, (error, stdout, stderr) => {
-      if (error) reject(new Error(formatRemoteSyncProcessError(error, stdout, stderr)));
-      else resolve(stdout);
+    const { redactOutput, ...execOptions } = options;
+    const child = execFile("ssh", args, { ...execOptions, windowsHide: true }, (error, stdout, stderr) => {
+      if (!error) resolve(stdout);
+      else if (redactOutput) reject(new Error(formatRemoteCollectionError(error, Buffer.byteLength(stdout) + Buffer.byteLength(stderr), options)));
+      else reject(new Error(formatRemoteSyncProcessError(error, stdout, stderr, options)));
     });
     if (script !== null) child.stdin?.end(script);
   });
@@ -763,7 +891,7 @@ async function fetchWslSessionMessagePage(
   return decodeRemoteMessagePage(output);
 }
 
-export function remoteFamilyForSource(source: SessionSource): "claude" | "codex" | "codebuddy" | "codewiz" | "opencode" | "qoder" {
+export function remoteFamilyForSource(source: SessionSource): NonNullable<SessionSourceDescriptor["remoteFamily"]> {
   return sessionSourceDescriptor(source).remoteFamily ?? "codex";
 }
 
@@ -774,6 +902,7 @@ function remoteKindForSource(source: SessionSource): RemoteSessionFileKind {
   if (family === "codebuddy") return "codebuddy-project";
   if (family === "opencode") return "opencode-session";
   if (family === "qoder") return "qoder-project";
+  if (family === "omp") return "omp-session";
   return "codex-session";
 }
 
@@ -863,7 +992,7 @@ if kind in {"codewiz", "opencode"}:
   finally:
     db.close()
 else:
-  if kind in {"codex", "claude"}:
+  if kind in {"codex", "claude", "omp"}:
     rows = []
     with path.open("r", encoding="utf-8", errors="replace") as handle:
       for line in handle:
@@ -875,6 +1004,8 @@ else:
           rows.append(row)
     if kind == "codex":
       rows = visible_codex_rows(rows)
+    elif kind == "omp":
+      rows = visible_omp_rows(rows) or []
     else:
       rows = visible_claude_rows([row for row in rows if row.get("type") in {"user", "assistant"}])
     for row in rows:
@@ -939,42 +1070,8 @@ function decodeRemoteMessagePage(output: string): SessionMessage[] {
   });
 }
 
-export function formatRemoteSyncProcessError(error: unknown, stdout: string, stderr: string): string {
-  const processError = error as { code?: string | number | null; killed?: boolean; message?: string; signal?: string | null };
-  const reason = processError.killed
-    ? `SSH remote sync timed out after ${Math.round((REMOTE_SYNC_EXEC_OPTIONS.timeout ?? 0) / 1000)}s.`
-    : `SSH remote sync failed${processError.code ? ` with exit code ${processError.code}` : ""}.`;
-  const cleanStderr = stderr.trim();
-  if (cleanStderr) return `${reason} ${truncateRemoteError(cleanStderr)}`;
-
-  const stdoutBytes = Buffer.byteLength(stdout);
-  if (stdoutBytes > 0) {
-    if (looksLikeRemotePayload(stdout)) {
-      return `${reason} The remote produced ${formatBytes(stdoutBytes)} of session data before failing; the payload output is hidden to avoid flooding the app.`;
-    }
-    return `${reason} stdout: ${truncateRemoteError(stdout.trim())}`;
-  }
-
-  return `${reason} ${truncateRemoteError(processError.message || "No error details were returned.")}`;
-}
-
-function looksLikeRemotePayload(output: string): boolean {
-  return /^\s*\{"kind":\s*"(?:codex-session|codex-index|claude-project|claude-session-index|codebuddy-project|codewiz-session|opencode-session)"/.test(output);
-}
-
-function truncateRemoteError(value: string, maxChars = 1200): string {
-  if (value.length <= maxChars) return value;
-  return `${value.slice(0, maxChars)}... truncated ${formatBytes(Buffer.byteLength(value))}`;
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} bytes`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)}KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)}MB`;
-}
-
 type RemotePayloadWireRecord = Omit<RemoteSessionFilePayload, "content"> & { contentBase64: string };
-type RemoteSyncWireRecord = RemotePayloadWireRecord | RemoteSessionSummaryPayload;
+type RemoteSyncWireRecord = RemotePayloadWireRecord | RemoteSessionSummaryPayload | ExcludedCodexSession;
 
 const REMOTE_SESSION_FILE_KINDS = new Set<RemoteSessionFilePayload["kind"]>([
   "codex-session",
@@ -985,6 +1082,7 @@ const REMOTE_SESSION_FILE_KINDS = new Set<RemoteSessionFilePayload["kind"]>([
   "opencode-session",
   "codebuddy-project",
   "qoder-project",
+  "omp-session",
 ]);
 
 const REMOTE_SUMMARY_SOURCES = new Set<SessionSource>(
@@ -998,13 +1096,21 @@ function parseRemotePayloadLine(line: string, lineNumber: number): RemoteSyncWir
   let parsed: unknown;
   try {
     parsed = JSON.parse(line);
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    throw new Error(`Invalid remote payload at line ${lineNumber}: ${detail}`);
+  } catch {
+    // JSON.parse errors can quote remote session contents.
+    throw new Error(`Invalid remote payload at line ${lineNumber}: invalid JSON`);
   }
   if (!isRecord(parsed)) throw new Error(`Invalid remote payload at line ${lineNumber}: expected object`);
 
   const kind = parsed.kind;
+  if (kind === "codex-guardian-review") {
+    const { source, rawId, path } = parsed;
+    if ((source !== "codex-cli" && source !== "tcodex-cli") || typeof rawId !== "string" || !rawId
+      || typeof path !== "string" || !path) {
+      throw new Error(`Invalid remote payload at line ${lineNumber}: invalid excluded Codex session`);
+    }
+    return { kind, source, rawId, path };
+  }
   if (typeof kind !== "string" || !REMOTE_SESSION_FILE_KINDS.has(kind as RemoteSessionFilePayload["kind"])) {
     throw new Error(`Invalid remote payload at line ${lineNumber}: invalid kind`);
   }
@@ -1035,7 +1141,7 @@ function parseRemoteSummaryRecord(
   lineNumber: number,
   kind: RemoteSessionSummaryPayload["kind"],
 ): RemoteSessionSummaryPayload {
-  if (kind !== "codex-session" && kind !== "claude-project" && kind !== "codebuddy-project" && kind !== "codewiz-session" && kind !== "opencode-session") {
+  if (kind !== "codex-session" && kind !== "claude-project" && kind !== "codebuddy-project" && kind !== "codewiz-session" && kind !== "opencode-session" && kind !== "qoder-project" && kind !== "omp-session") {
     throw new Error(`Invalid remote payload at line ${lineNumber}: summaries must be session files`);
   }
   const rawId = stringField(parsed, "rawId");
@@ -1047,6 +1153,9 @@ function parseRemoteSummaryRecord(
   if (!rawId) throw new Error(`Invalid remote payload at line ${lineNumber}: missing rawId`);
   if (!Number.isFinite(timestamp) || timestamp < 0) throw new Error(`Invalid remote payload at line ${lineNumber}: invalid timestamp`);
   if (!Number.isFinite(messageCount) || messageCount < 0) throw new Error(`Invalid remote payload at line ${lineNumber}: invalid messageCount`);
+  const forkId = kind === "codex-session" ? stringField(parsed, "forkedFromId").trim() : "";
+  const forkedFromId = forkId && forkId !== rawId ? forkId : null;
+  const ordinal = parsed.forkedFromOrdinalExclusive;
   return {
     kind,
     source: remoteSourceField(parsed, lineNumber),
@@ -1062,6 +1171,11 @@ function parseRemoteSummaryRecord(
     gitBranch: stringField(parsed, "gitBranch") || null,
     isSubagent: parsed.isSubagent === true,
     parentSessionId: stringField(parsed, "parentSessionId") || null,
+    ...(forkedFromId ? {
+      forkedFromId,
+      forkedFromOrdinalExclusive: typeof ordinal === "number" && Number.isSafeInteger(ordinal) && ordinal >= 0
+        ? ordinal : null,
+    } : {}),
     tokenUsage: tokenUsageField(parsed, "tokenUsage"),
     tokenEvents: tokenEventsField(parsed, "tokenEvents", lineNumber),
     messageEvents: messageEventsField(parsed, "messageEvents", lineNumber),
@@ -1268,7 +1382,7 @@ def emit(record):
 
 def is_codex_guardian_review_source(source):
   if isinstance(source, str):
-    return source.strip().lower() == "guardian"
+    return source.strip().lower() == "guardian" or source == "guardian_review"
   if not isinstance(source, dict):
     return False
   subagent = source.get("subagent")
@@ -1300,6 +1414,8 @@ def emit_codex_summary(path, stat, titles, source):
   git_branch = ""
   is_subagent = False
   parent_session_id = None
+  forked_from_id = None
+  forked_from_ordinal_exclusive = None
   token_state = new_codex_token_state()
   rows = []
   try:
@@ -1324,6 +1440,7 @@ def emit_codex_summary(path, stat, titles, source):
               same_identity = meta_id == raw_id
             if same_identity:
               if is_codex_guardian_review_source(payload.get("source")) or is_codex_guardian_review_source(payload.get("thread_source")):
+                emit({"kind": "codex-guardian-review", "source": source, "rawId": raw_id, "path": str(path)})
                 return
               candidate_project_path = payload.get("cwd")
               if not usable_codex_project_path(project_path) and isinstance(candidate_project_path, str):
@@ -1341,6 +1458,13 @@ def emit_codex_summary(path, stat, titles, source):
               if payload.get("thread_source") == "subagent" and isinstance(payload.get("parent_thread_id"), str):
                 is_subagent = True
                 parent_session_id = parent_session_id or payload.get("parent_thread_id")
+              fork_id = payload.get("forked_from_id")
+              if isinstance(fork_id, str) and fork_id.strip() and fork_id.strip() != raw_id:
+                fork_id = fork_id.strip()
+                forked_from_id = forked_from_id or fork_id
+                ordinal = payload.get("forked_from_ordinal_exclusive")
+                if forked_from_id == fork_id and forked_from_ordinal_exclusive is None and type(ordinal) is int and ordinal >= 0:
+                  forked_from_ordinal_exclusive = ordinal
               parsed_timestamp = _iso_timestamp_ms(row.get("timestamp"))
               if parsed_timestamp is not None and not session_timestamp_found:
                 timestamp = parsed_timestamp
@@ -1393,6 +1517,8 @@ def emit_codex_summary(path, stat, titles, source):
     "gitBranch": git_branch,
     "isSubagent": is_subagent,
     "parentSessionId": parent_session_id,
+    "forkedFromId": forked_from_id,
+    "forkedFromOrdinalExclusive": forked_from_ordinal_exclusive,
     "tokenUsage": finalize_codex_tokens(token_state),
     "tokenEvents": finalize_codex_events(token_state),
   })
@@ -1731,6 +1857,123 @@ def emit_qoder_summary(path, stat):
     "tokenUsage": _tok_empty(),
     "tokenEvents": [],
   })
+def read_omp_session_id(path):
+  # The header is line 1 in legacy files and line 2 after the fixed-width title slot.
+  try:
+    with path.open("r", encoding="utf-8", errors="replace") as handle:
+      for _ in range(2):
+        line = handle.readline()
+        if not line:
+          break
+        try:
+          row = json.loads(line)
+        except Exception:
+          continue
+        if isinstance(row, dict) and row.get("type") == "session":
+          value = row.get("id")
+          return value.strip() if isinstance(value, str) and value.strip() else None
+  except Exception:
+    return None
+  return None
+def _omp_usage(usage):
+  output = _tok_num(usage.get("output"))
+  reasoning = _tok_num(usage.get("reasoning"))
+  return _tok_create(
+    _tok_num(usage.get("input")),
+    max(0, output - reasoning),
+    _tok_num(usage.get("cacheRead")) + _tok_num(usage.get("cacheWrite")),
+    reasoning,
+  )
+def _omp_timestamp(value):
+  if isinstance(value, (int, float)) and not isinstance(value, bool):
+    return int(value)
+  return _iso_timestamp_ms(value)
+omp_session_ids = {}
+def emit_omp_summary(path, stat):
+  rows = []
+  with path.open("r", encoding="utf-8", errors="replace") as handle:
+    for line in handle:
+      try:
+        row = json.loads(line)
+      except Exception:
+        continue
+      if isinstance(row, dict):
+        rows.append(row)
+  title_slot = ""
+  body = rows
+  if rows and rows[0].get("type") == "title":
+    value = rows[0].get("title")
+    title_slot = value.strip() if isinstance(value, str) else ""
+    body = rows[1:]
+  active = visible_omp_rows(rows)
+  if active is None:
+    return
+  header = body[0]
+  raw_id = header["id"].strip()
+  project_path = header.get("cwd").strip() if isinstance(header.get("cwd"), str) else ""
+  timestamp = _omp_timestamp(header.get("timestamp"))
+  if not project_path or timestamp is None:
+    return
+  first_question = ""
+  message_count = 0
+  message_events = []
+  for row in active:
+    parsed = parse_message(row, "omp")
+    if parsed:
+      message_events.append({"index": message_count, "timestamp": _tok_timestamp(parsed["timestamp"])})
+      message_count += 1
+      if parsed["role"] == "user" and not first_question:
+        first_question = parsed["content"]
+  if message_count == 0:
+    return
+  name = title_slot
+  if not name:
+    for row in body:
+      if row.get("type") == "session_info" and isinstance(row.get("name"), str):
+        name = row.get("name").strip()
+      elif row.get("type") == "title_change" and isinstance(row.get("title"), str):
+        name = row.get("title").strip()
+  if not name and isinstance(header.get("title"), str):
+    name = header.get("title").strip()
+  token_events = []
+  for index, row in enumerate(body):
+    key = "omp:%s" % (row.get("id") if isinstance(row.get("id"), str) and row.get("id") else index)
+    if row.get("type") == "model_usage" and isinstance(row.get("usage"), dict):
+      token_events.append(_tok_event(_omp_timestamp(row.get("timestamp")) or 0, key, _omp_usage(row.get("usage"))))
+    elif row.get("type") == "message" and isinstance(row.get("message"), dict):
+      message = row.get("message")
+      if message.get("role") == "assistant" and isinstance(message.get("usage"), dict):
+        event_timestamp = _omp_timestamp(message.get("timestamp"))
+        if event_timestamp is None:
+          event_timestamp = _omp_timestamp(row.get("timestamp")) or 0
+        token_events.append(_tok_event(event_timestamp, key, _omp_usage(message.get("usage"))))
+  # Subagent transcripts live at <parent-stem>/<AgentId>.jsonl next to <parent-stem>.jsonl.
+  parent_file = Path(str(path.parent) + ".jsonl")
+  parent_id = None
+  if parent_file.is_file():
+    key = str(parent_file)
+    if key not in omp_session_ids:
+      omp_session_ids[key] = read_omp_session_id(parent_file)
+    parent_id = omp_session_ids[key]
+  emit({
+    "kind": "omp-session",
+    "source": "omp-cli",
+    "path": str(path),
+    "mtimeMs": int(stat.st_mtime * 1000),
+    "size": stat.st_size,
+    "rawId": raw_id,
+    "projectPath": project_path,
+    "timestamp": timestamp,
+    "originalTitle": name or title_from(first_question) or raw_id,
+    "firstQuestion": first_question,
+    "messageCount": message_count,
+    "messageEvents": message_events,
+    "gitBranch": "",
+    "isSubagent": parent_id is not None,
+    "parentSessionId": parent_id or "",
+    "tokenUsage": _tok_total(token_events),
+    "tokenEvents": token_events,
+  })
 candidates = []
 sources = [
   ("codex-session", "codex-cli", home / ".codex" / "sessions", "*.jsonl"),
@@ -1768,6 +2011,8 @@ for _mtime, kind, source, path, _size in sorted(candidates, key=lambda item: ite
       emit_claude_summary(path, stat, claude_indexes.get(source, {}), source)
     elif kind == "qoder-project":
       emit_qoder_summary(path, stat)
+    elif kind == "omp-session":
+      emit_omp_summary(path, stat)
     else:
       emit_codebuddy_summary(path, stat)
   except Exception:
@@ -1782,6 +2027,7 @@ function buildRemoteCollectorCommand(
     "tcodex-cli": '("codex-session", "tcodex-cli", home / ".tcodex" / "sessions", "*.jsonl")',
     "codebuddy-cli": '("codebuddy-project", "codebuddy-cli", home / ".codebuddy" / "projects", "*.jsonl")',
     "qoder": '("qoder-project", "qoder", home / ".qoder" / "cache" / "projects", "*.jsonl")',
+    "omp-cli": '("omp-session", "omp-cli", home / ".omp" / "agent" / "sessions", "*.jsonl")',
   };
   const optionalSources = enabledOptionalSources.filter((source) => source in descriptors);
   const optionalCodexTitleIndexes = optionalSources.includes("tcodex-cli")

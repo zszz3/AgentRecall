@@ -1,12 +1,11 @@
 import { spawn } from "node:child_process";
-import { createRequire } from "node:module";
 import path from "node:path";
 import { ensureElectronRuntime } from "./ensure-electron-runtime.mjs";
 import { resolveNpmInvocation } from "./npm-command.mjs";
+import { assertWindowsDevEnvironment } from "./windows-dev-environment.mjs";
 
 const appDirectory = process.argv[2] || "apps/main-2.0";
 const supportedDirectories = new Set(["apps/main-2.0"]);
-const require = createRequire(import.meta.url);
 
 function runCommand(command, args, options) {
   return new Promise((resolve, reject) => {
@@ -31,6 +30,7 @@ function runCommand(command, args, options) {
 
 async function setupApplication() {
   const normalizedDirectory = path.normalize(appDirectory);
+  await assertWindowsDevEnvironment(process.cwd());
   const setupEnvironment = {
     ...process.env,
     AGENT_RECALL_SKIP_STATUSLINE_INSTALL: "1",
@@ -42,19 +42,17 @@ async function setupApplication() {
     env: setupEnvironment,
   });
 
-  const dependencyTools = require(path.resolve(normalizedDirectory, "bin", "staged-package-dependencies.cjs"));
-  await dependencyTools.restoreEmbeddedPostgresNativeLinks(path.resolve(normalizedDirectory, "node_modules"));
-
   await ensureElectronRuntime(normalizedDirectory);
 
   const electronCli = path.join(normalizedDirectory, "node_modules", "electron", "cli.js");
   const electronArguments = process.platform === "linux"
     ? [electronCli, "--no-sandbox", "--version"]
     : [electronCli, "--version"];
+  const { ELECTRON_RUN_AS_NODE: _runAsNode, ...electronEnvironment } = process.env;
   await runCommand(process.execPath, electronArguments, {
     label: "Electron runtime validation",
     shell: false,
-    env: process.env,
+    env: electronEnvironment,
   });
 }
 

@@ -19,7 +19,7 @@ function isGuardianTag(value: unknown): boolean {
  * while preserving user-spawned `thread_spawn` subagent sessions.
  */
 export function isCodexGuardianReviewSource(source: unknown): boolean {
-  if (isGuardianTag(source)) return true;
+  if (isGuardianTag(source) || source === "guardian_review") return true;
   if (!isPlainObject(source)) return false;
   const { subagent, internal } = source;
   if (isGuardianTag(subagent) || isGuardianTag(internal)) return true;
@@ -183,6 +183,8 @@ export function* readCodexSqliteHistory(
           git: { branch: text(thread.git_branch) || undefined },
           source: sourceValue,
           agent_path: text(thread.agent_path) || undefined,
+          forked_from_id: thread.forked_from_id,
+          forked_from_ordinal_exclusive: thread.forked_from_ordinal_exclusive,
         },
       }];
       const snapshot = { filePath, rawId: id, rolloutPath: text(thread.rollout_path), updatedAt: timestamp(updatedAt), projectionOffset: null, rows, stat };

@@ -26,6 +26,7 @@ export type SessionSource =
   | "qoder"
   | "qoder-ide"
   | "pi-cli"
+  | "omp-cli"
   | "deepseek-cli"
   | "kimi-cli"
   | "qwen-code"
@@ -49,6 +50,10 @@ export interface SessionEnvironment {
   port: number | null;
   authMode: SshAuthMode;
   identityFile: string | null;
+  /** Total collection command timeout; older environment snapshots use 90 seconds. */
+  collectionTimeoutSeconds?: number;
+  /** Collection output buffer in MiB; older environment snapshots use 128 MiB. */
+  collectionMaxBufferMiB?: number;
   enabled: boolean;
   syncState: EnvironmentSyncState;
   lastSyncedAt: number | null;
@@ -69,6 +74,8 @@ export interface EnvironmentUpsertInput {
   authMode?: SshAuthMode;
   identityFile?: string | null;
   password?: string | null;
+  collectionTimeoutSeconds?: number;
+  collectionMaxBufferMiB?: number;
   enabled?: boolean;
 }
 
@@ -105,10 +112,10 @@ export interface SessionMessageEvent {
   timestamp: number;
 }
 
-export type MigrationAgent = "claude" | "codex" | "codebuddy" | "codewiz" | "cursor" | "deepseek";
+export type MigrationAgent = "claude" | "codex" | "codebuddy" | "codewiz" | "cursor" | "deepseek" | "omp";
 // Local migration sources are independent of remote session sync support.
-export type MigrationSourceAgent = MigrationAgent | "zcode";
-export type MigrationTarget = MigrationAgent | "tclaude" | "tcodex" | "zcode";
+export type MigrationSourceAgent = MigrationAgent | "zcode" | "antigravity";
+export type MigrationTarget = MigrationAgent | "tclaude" | "tcodex" | "zcode" | "antigravity";
 export type RemoteSessionAgent = MigrationAgent | "hermes" | "pi";
 export type SessionMigrationStrategy = "complete" | "ai-compressed" | "locally-truncated";
 export type SessionMigrationStage = "reading" | "compressing" | "writing" | "indexing" | "launching";
@@ -368,6 +375,9 @@ export interface IndexedSession {
   environmentLabel?: string;
   isSubagent?: boolean;
   parentSessionId?: string | null;
+  forkedFromId?: string | null;
+  /** Exclusive source rollout record boundary, not a visible Turn index. */
+  forkedFromOrdinalExclusive?: number | null;
 }
 
 export interface IndexedSessionFileState {
@@ -676,7 +686,8 @@ export type LiveSessionFamily =
   | "zcode"
   | "cursor"
   | "trae"
-  | "qoder";
+  | "qoder"
+  | "omp";
 
 export interface LiveSession {
   family: LiveSessionFamily;
@@ -762,6 +773,7 @@ export interface CodexConversationLine {
     originator?: string;
     session_id?: string;
     forked_from_id?: string;
+    forked_from_ordinal_exclusive?: number;
     thread_source?: string;
     parent_thread_id?: string;
     agent_path?: string;

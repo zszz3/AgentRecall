@@ -8,6 +8,7 @@ import {
   Container,
   Edit3,
   EyeOff,
+  GitFork,
   Laptop,
   Server,
   Star,
@@ -111,8 +112,9 @@ export const SessionRow = memo(function SessionRow({
           >
             <Star size={14} fill={session.favorited ? "currentColor" : "none"} />
           </button>
-          {session.hidden ? <EyeOff size={14} /> : null}
+          {session.hidden ? <EyeOff size={14} role="img" aria-label={l("Hidden", "已隐藏")} /> : null}
           <span className="session-name" title={session.displayTitle}>{session.displayTitle}</span>
+          {session.forkedFromId ? <GitFork size={13} role="img" aria-label={l("Forked session", "分叉会话")} /> : null}
           <button
             className="title-edit-button"
             onClick={(event) => {

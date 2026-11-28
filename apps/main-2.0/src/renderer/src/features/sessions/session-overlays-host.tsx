@@ -41,8 +41,10 @@ const TeamUploadDialog = lazy(() =>
   import("../team-workspace/team-upload-dialog").then((module) => ({ default: module.TeamUploadDialog })));
 
 const DEFAULT_MIGRATION_TARGET_SETTINGS = {
+  includeAntigravityCli: false,
   includeTclaude: false,
   includeTcodex: false,
+  includeOmp: false,
 } satisfies MigrationTargetSettings;
 
 export interface SessionOverlaysHostProps {
@@ -423,6 +425,7 @@ export function SessionOverlaysHost(props: SessionOverlaysHostProps): ReactEleme
           onRefreshEnvironment={(environment) => void environmentActions.refresh(environment)}
           onDiagnoseEnvironment={(environment) => void environmentActions.diagnose(environment)}
           onDeleteEnvironment={(environment) => void environmentActions.remove(environment)}
+          onSaveEnvironment={environmentActions.save}
           onAddSsh={() => setSshDialogOpen(true)}
           onAddWsl={() => setWslDialogOpen(true)}
           onImportV1={importV1Data}

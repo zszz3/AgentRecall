@@ -4,7 +4,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import type { IndexStatus } from "../core/indexer";
-import type { PostgresRuntime } from "./postgres/managed-postgres";
+import { isSqliteConnectionUrl } from "../core/sqlite/database";
+
+export interface SessionDatabaseRuntime {
+  connectionUrl: string;
+  managed: boolean;
+  stop(): Promise<void>;
+}
 
 export interface SessionBackendClientOptions {
   userDataPath?: string;
@@ -35,10 +41,16 @@ export function requestLocalSessionBackend(action: string, body: unknown = {}, o
   return client.requestSessionBackend(action, body, { ...options, packagePath });
 }
 
-const leaseSchema = z.object({ connectionUrl: z.string().startsWith("postgres"), leaseId: z.string().regex(/^[a-f0-9]{64}$/) });
+const leaseSchema = z.object({
+  connectionUrl: z.string().refine(
+    (url) => isSqliteConnectionUrl(url),
+    "Expected a SQLite connection URL.",
+  ),
+  leaseId: z.string().regex(/^[a-f0-9]{64}$/),
+});
 const indexSchema = z.object({ running: z.boolean(), indexed: z.number(), skipped: z.number(), total: z.number(), lastIndexedAt: z.number().nullable(), error: z.string().nullable() });
 
-export interface DesktopSessionBackend extends PostgresRuntime {
+export interface DesktopSessionBackend extends SessionDatabaseRuntime {
   refresh(retryFailures: boolean, onProgress: (status: IndexStatus) => void): Promise<IndexStatus>;
 }
 

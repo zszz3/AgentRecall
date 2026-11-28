@@ -1,5 +1,6 @@
 import { TURN_DERIVATION_VERSION } from "../../core/turns/derive-turns";
-import { TEAM_SESSION_CACHE_VERSION, type PostgresTeamSessionRepository } from "../../core/postgres/team-session-repository";
+import { TEAM_SESSION_CACHE_VERSION } from "../../core/storage/types";
+import type { TeamSessionRepository } from "../../core/storage/repositories";
 import { encodeSessionBlocks, decodeSessionBlocks, sessionBlockManifestSchema, type SessionBlockBundle } from "./team-session-blocks";
 import fs from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
@@ -56,7 +57,7 @@ export interface TeamSessionContext { repository: string; projectIdentity: strin
 type Store = Pick<SessionStore, "getSession" | "searchSessions" | "getAllMessages" | "getTraceEvents" | "getSessionSourceArtifacts" | "getAttachmentFile" | "getSessionTurn">;
 interface Dependencies {
   store: Store;
-  cache?: PostgresTeamSessionRepository;
+  cache?: TeamSessionRepository;
   ensureDetails(sessionKey: string): Promise<void>;
   confirm(owner: number, message: string): Promise<boolean>;
   restore?(owner: number, target: MigrationTarget, session: PortableSession, signal: AbortSignal): Promise<string | null>;
@@ -407,7 +408,7 @@ export class TeamSessionSharing {
     if (!snapshot) throw new WorkspaceError("TEAM_SESSION_NOT_READY", "请先 Pull，等待共享会话准备完成后再导出。");
     const source = snapshot.records[0]?.source;
     const descriptor = MIGRATION_TARGETS.find(target => target.source === source || (source === "codex-app" && target.id === "codex"));
-    if (!descriptor) throw new WorkspaceError("TEAM_SESSION_RESTORE_UNSUPPORTED", "这条会话的 Agent 暂不支持导出为可 Resume 的 Session。");
+    if (!descriptor || descriptor.id === "antigravity") throw new WorkspaceError("TEAM_SESSION_RESTORE_UNSUPPORTED", "这条会话的 Agent 暂不支持导出为可 Resume 的 Session。");
     if (!this.dependencies.restore) throw new WorkspaceError("TEAM_SESSION_UNAVAILABLE", "会话恢复不可用，请重启应用。");
     const session: PortableSession = {
       sourceSessionKey: `team:${id}:${digest}`, sourceAgent: descriptor.family,

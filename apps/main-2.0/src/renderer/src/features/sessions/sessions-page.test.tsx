@@ -3,7 +3,7 @@
 import { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SavedSearch } from "../../../../core/store/saved-searches";
+import type { SavedSearch } from "../../../../core/storage/types";
 import { customDateRangeFromInputs, naturalDateRange } from "./date-presets";
 import { SessionsPage, type SessionsPageActions, type SessionsPageModel } from "./sessions-page";
 
@@ -185,7 +185,11 @@ describe("SessionsPage search tools", () => {
 
     const groupButton = buttonByLabel(container, "Group results");
     await act(async () => groupButton.click());
-    expect(groupButton.classList.contains("active")).toBe(true);
+    const groupMenu = document.querySelector('[role="menu"][aria-label="Group results"]')!;
+    const groupOption = (label: string) => [...groupMenu.querySelectorAll("button")].find((button) => button.textContent?.includes(label))!;
+    expect(groupOption("By date").getAttribute("aria-checked")).toBe("true");
+    await act(async () => groupOption("No groups").click());
+    expect(groupButton.classList.contains("active")).toBe(false);
 
     const recentButton = [...container.querySelectorAll<HTMLButtonElement>(".sort-filter button")]
       .find((button) => button.textContent === "Recent");
@@ -272,6 +276,31 @@ describe("SessionsPage search tools", () => {
       customDateRangeFromInputs("2026-09-30", "2026-10-02"),
     );
     expect(container.querySelector('[role="menu"][aria-label="Custom date range"]')).toBeNull();
+  });
+
+  it("preserves global tag actions and clears filters without changing the query or sort", async () => {
+    const actions = createActions();
+    const range = customDateRangeFromInputs("2026-09-30", "2026-10-02");
+    const model = { ...createModel(), tag: "important", query: "keep me", customDateRange: range };
+    await act(async () => root.render(<SessionsPage model={model} actions={actions} />));
+    await act(async () => buttonByLabel(container, "Tags").click());
+    const tagMenu = document.querySelector('[role="menu"][aria-label="Tags"]')!;
+    const remove = [...tagMenu.querySelectorAll("button")].find((button) => button.textContent?.includes("Delete selected tag"))!;
+    await act(async () => remove.click());
+    expect(actions.deleteTag).toHaveBeenCalledWith("important");
+    await act(async () => buttonByLabel(container, "Clear filters").click());
+    expect(actions.selectAllSessions).toHaveBeenCalledOnce();
+    expect(actions.setSource).toHaveBeenCalledWith("all");
+    expect(actions.setLiveStatus).toHaveBeenCalledWith("all");
+    expect(actions.setVisibility).toHaveBeenCalledWith("default");
+    expect(actions.setInvocationSurface).toHaveBeenCalledWith("all");
+    expect(actions.setOrigin).toHaveBeenCalledWith("ordinary");
+    expect(actions.setDateRange).toHaveBeenCalledWith("all");
+    expect(actions.clearCustomDateRange).toHaveBeenCalledOnce();
+    expect(actions.search).not.toHaveBeenCalled();
+    expect(actions.setSortBy).not.toHaveBeenCalled();
+    await act(async () => buttonByLabel(container, "Custom date range").click());
+    expect([...container.querySelectorAll<HTMLInputElement>(".date-filter-menu input[type=date]")].map((input) => input.value)).toEqual(["2026-09-30", "2026-10-02"]);
   });
 
   it("clears the active custom range when a rolling preset is chosen", async () => {

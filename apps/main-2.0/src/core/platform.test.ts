@@ -1,13 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { OPTIONAL_SESSION_SOURCE_DESCRIPTORS } from "./session-sources";
 import type { SessionSearchResult } from "./types";
+import { spawnDetached } from "./platform/shell-quoting";
 import {
   defaultSettings,
+  getMigrationResumeProcessSpec,
+  openMigrationResumeInTerminal,
   getRemoteMigrationCliVersionCommand,
   getResumeCommand,
+  getResumeProcessSpec,
+  getSafeMigrationResumeCommand,
   inspectMigrationCli,
   mergeAppSettings,
   stampExperienceCardsEnabledAt,
@@ -38,6 +43,78 @@ describe("app settings", () => {
         { platform: "win32" },
       ),
     ).toBe("cd 'C:\\workspace\\repo'; agy --resume b31a44b1-8807-416b-b0ac-c0f3471cb886");
+  });
+
+  it("inspects agy and passes one quoted handoff prompt to the chosen terminal", async () => {
+    const homeDir = path.resolve("test home");
+    const dir = path.join(homeDir, ".gemini", "antigravity-cli", "handoffs");
+    const prompt = `Read the migrated session handoff file at ${path.join(dir, "session.md")} and continue this conversation. Acknowledge once loaded and wait for my next instruction.`;
+    const args = ["--add-dir", dir, "-i", prompt];
+    const settings = { ...defaultSettings, antigravityCliBinary: "test-agy" };
+    const probe = vi.fn(async () => "agy 1.3.5-preview.1");
+    await inspectMigrationCli("antigravity", settings, probe);
+    expect(probe).toHaveBeenCalledWith("test-agy", ["--version"]);
+    for (const terminal of ["Cmd", "PowerShell", "Terminal", "iTerm", "Warp"] as const) {
+      const platform = terminal === "Cmd" || terminal === "PowerShell" ? "win32" : "darwin";
+      const snapshot = { ...settings, defaultTerminal: terminal };
+      const spec = getMigrationResumeProcessSpec("antigravity", "session", "", snapshot, { platform, homeDir });
+      expect(spec.args).toEqual(args);
+      const quote = terminal === "Cmd" ? '"' : "'";
+      const quoted = `${quote}${prompt}${quote}`;
+      expect(spec.displayCommand).toContain(quoted);
+      expect(getSafeMigrationResumeCommand("antigravity", "session", "", snapshot, { platform, homeDir })).toContain(quoted);
+      const launch = vi.fn(async (_command: string, _args: string[]) => {});
+      await openMigrationResumeInTerminal("antigravity", "session", "", snapshot, {
+        platform, homeDir, runProcess: launch, spawnDetached: launch, resolveMacApplicationName: async () => "iTerm2",
+      });
+      const command = launch.mock.calls[0][1].at(-1)!;
+      if (terminal === "Cmd") {
+        const encoded = command.match(/-EncodedCommand (\S+)/)![1];
+        expect(Buffer.from(encoded, "base64").toString("utf16le")).toContain(`--add-dir '${dir}' -i '${prompt}'`);
+      } else {
+        expect(command).toContain(platform === "darwin" ? quoted.replaceAll("\\", "\\\\") : quoted);
+      }
+    }
+    const spawnDetached = vi.fn(async () => {});
+    await openMigrationResumeInTerminal("antigravity", "session", "", settings, { platform: "linux", homeDir, spawnDetached });
+    expect(spawnDetached).toHaveBeenCalledWith("x-terminal-emulator", ["-e", "test-agy", ...args], undefined);
+  });
+
+  it("resumes Oh My Pi sessions with omp --resume locally, over SSH and in WSL", () => {
+    const rawId = "01a21d51-1646-7278-bbd8-acf55f0ec704";
+    const session = { source: "omp-cli", rawId, projectPath: "/repo/my app" } as SessionSearchResult;
+    const settings = { ...defaultSettings, ompBinary: "omp-test" };
+    expect(getResumeProcessSpec(session, settings, { platform: "darwin" })).toMatchObject({
+      command: "omp-test",
+      args: ["--resume", rawId],
+      cwd: "/repo/my app",
+    });
+    expect(getResumeCommand(session, settings, { platform: "darwin", skipPermissions: true }))
+      .toBe(`cd '/repo/my app' && omp-test --resume ${rawId} --auto-approve`);
+
+    // Remote hosts resolve the stable `omp` name instead of the local binary setting.
+    const remote = { ...session, projectPath: "/repo" };
+    const ssh = getResumeProcessSpec(remote, settings, { platform: "darwin", sshArgs: ["-tt", "--", "alice@example.com"] });
+    expect(ssh.command).toBe("ssh");
+    expect(ssh.args.at(-1)).toContain(`cd /repo && omp --resume ${rawId}`);
+    expect(ssh.args.join(" ")).not.toContain("omp-test");
+    const wsl = getResumeProcessSpec(remote, settings, { platform: "win32", wslDistribution: "Ubuntu" });
+    expect(wsl).toMatchObject({ command: "wsl.exe", args: expect.arrayContaining(["--distribution", "Ubuntu"]) });
+    expect(wsl.args.at(-1)).toContain(`cd /repo && omp --resume ${rawId}`);
+
+    expect(getMigrationResumeProcessSpec("omp", rawId, "/repo", settings, { platform: "darwin" }))
+      .toMatchObject({ command: "omp-test", args: ["--resume", rawId], cwd: "/repo" });
+    expect(getSafeMigrationResumeCommand("omp", rawId, "/repo", settings, { platform: "darwin" }))
+      .toBe(`cd /repo && omp-test --resume ${rawId}`);
+  });
+
+  it("probes omp --version without a minimum version", async () => {
+    const settings = { ...defaultSettings, ompBinary: "omp-test" };
+    const runner = vi.fn(async () => "omp/19.2.1\n");
+    await expect(inspectMigrationCli("omp", settings, runner)).resolves.toBeUndefined();
+    expect(runner).toHaveBeenCalledWith("omp-test", ["--version"]);
+    await expect(inspectMigrationCli("omp", settings, async () => "19.2.1\n"))
+      .rejects.toThrow("Oh My Pi CLI returned an unparseable version for omp from omp-test --version.");
   });
 
   it("keeps the WSL polling fallback within safe bounds", () => {
@@ -310,11 +387,12 @@ describe("remote migration CLI settings", () => {
       tclaudeBinary: "C:\\Tencent\\tclaude.exe",
       tcodexBinary: "C:\\Tencent\\tcodex.exe",
       deepseekBinary: "C:\\DeepSeek\\dsh.exe",
+      ompBinary: "C:\\Users\\me\\AppData\\Local\\omp\\omp.exe",
     });
     expect(settings).toMatchObject({
       claudeBinary: "claude", codexBinary: "codex", codeBuddyBinary: "codebuddy",
       codeWizBinary: "codewiz", cursorBinary: "cursor-agent", tclaudeBinary: "tclaude",
-      tcodexBinary: "tcodex", deepseekBinary: "dsh",
+      tcodexBinary: "tcodex", deepseekBinary: "dsh", ompBinary: "omp",
     });
   });
 });
@@ -384,13 +462,32 @@ it("hides background Windows CLI probes while keeping interactive resume termina
       command: "powershell.exe",
       options: expect.objectContaining({ windowsHide: true }),
     });
-    expect(spawnCalls[1]?.options).toMatchObject({
-      detached: true,
-      windowsHide: false,
-    });
+    // Console shells cannot be spawned detached (they would get no console), so the visible
+    // terminal is created by a hidden PowerShell `Start-Process` launcher.
+    expect(spawnCalls).toHaveLength(1);
+    const launcher = execFileCalls[1];
+    expect(launcher).toMatchObject({ command: "powershell.exe", options: expect.objectContaining({ windowsHide: true }) });
+    const script = Buffer.from(launcher.args[launcher.args.indexOf("-EncodedCommand") + 1], "base64").toString("utf16le");
+    expect(script).toContain("Start-Process -FilePath 'pwsh.exe'");
+    expect(script).toContain("codex resume codex-1");
   } finally {
     if (originalPlatform) Object.defineProperty(process, "platform", originalPlatform);
     vi.doUnmock("node:child_process");
     vi.resetModules();
   }
 });
+
+it.runIf(process.platform === "win32")("starts Windows console shells in their own console with arguments intact", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "agent-recall-console-launch-"));
+  const output = path.join(dir, "out.txt");
+  try {
+    // A space-separated command with an apostrophe crosses both the PowerShell and MSVC quoting layers.
+    await spawnDetached("cmd.exe", ["/d", "/c", `echo it's launched> ${output}`], dir);
+    // The shell runs as an independent process with no completion signal; poll its output file.
+    const deadline = Date.now() + 10_000;
+    while (!existsSync(output) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(readFileSync(output, "utf8").trim()).toBe("it's launched");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);

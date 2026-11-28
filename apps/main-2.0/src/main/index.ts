@@ -1,5 +1,6 @@
 import { TeamSessionDownloads } from "./services/team-session-downloads";
-import { PostgresTeamSessionRepository } from "../core/postgres/team-session-repository";
+import { connectSqliteDatabase, createTeamSessionRepository } from "./services/sqlite-storage";
+import type { SqliteDatabase } from "../core/sqlite/database";
 import {
   app,
   BrowserWindow,
@@ -19,7 +20,7 @@ import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { mergeCodexDesktopProjects, readCodexDesktopProjects } from "../core/codex-projects";
 import { indexMigratedSessionFile } from "../core/indexer";
-import { connectDesktopSessionBackend, type DesktopSessionBackend } from "./session-backend-client";
+import { connectDesktopSessionBackend, type DesktopSessionBackend, type SessionDatabaseRuntime } from "./session-backend-client";
 import { createStartupTaskScheduler } from "./startup-tasks";
 import { createInterfaceZoomController } from "./interface-zoom";
 import { installApplicationMenu, refreshApplicationMenuZoom } from "./application-menu";
@@ -34,6 +35,7 @@ import {
 } from "../core/platform";
 import { loadUsageQuotaSnapshot } from "../core/quota";
 import { repairLegacyAgentRecallCodexRollouts } from "../core/codex-migration-repair";
+import { activateDesktopAppForSource } from "../core/app-focus";
 import { setLiveSessionTerminalTitle } from "../core/session-focus";
 import { setSessionCustomTitleAndSyncTerminal } from "../core/session-title-sync";
 import { writeMigratedSession } from "../core/session-migration-writers";
@@ -43,7 +45,6 @@ import {
   writeDatabaseUrlPointer,
   writeSkillLibraryPointer,
 } from "../core/app-paths";
-import { PostgresDatabase } from "../core/postgres/database";
 import { fetchRemoteSessionMessagePage } from "../core/remote-sync";
 import { SessionStore } from "../core/session-store";
 import {
@@ -84,7 +85,7 @@ import {
   launchDetachedAppUpdateInstaller,
   type AppUpdateClient,
 } from "./services/app-update-service";
-import { SshCommandService } from "./services/ssh-command-service";
+import { SshCommandService, type SshCommandOptions } from "./services/ssh-command-service";
 import { SshCredentialService } from "./services/ssh-credential-service";
 import { AgentModelService } from "./services/agent-model-service";
 import { completeWithAgentModel, type AgentModelReply } from "../core/agent-model";
@@ -115,7 +116,6 @@ import { SessionCatalogService } from "./services/session-catalog-service";
 import { SessionCommandService } from "./services/session-command-service";
 import { RemoteSessionAccess } from "./services/remote-session-access";
 import { bootstrapApplicationPaths } from "./app-path-bootstrap";
-import type { PostgresRuntime } from "./postgres/managed-postgres";
 import { createWindowBoundsController, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH } from "./desktop/window-bounds";
 import { createNativeDialogs } from "./desktop/native-dialogs";
 import { createIslandOverlayWindowPort, islandConfigFromSettings } from "./desktop/island-overlay";
@@ -181,9 +181,9 @@ let teamWorkspaceService: TeamWorkspaceService | null = null;
 let disposeRegisteredIpc: (() => void) | null = null;
 let automationQuitReady = false;
 let automationQuitStarted = false;
-let postgresRuntime: PostgresRuntime | null = null;
-let postgresRuntimeStartup: Promise<PostgresRuntime> | null = null;
-let postgresDatabase: PostgresDatabase | null = null;
+let databaseRuntime: SessionDatabaseRuntime | null = null;
+let databaseRuntimeStartup: Promise<SessionDatabaseRuntime> | null = null;
+let appDatabase: SqliteDatabase | null = null;
 let sessionBackend: DesktopSessionBackend | null = null;
 let store: SessionStore;
 let quotaService: QuotaService;
@@ -212,8 +212,8 @@ const sshCommandService = new SshCommandService({
   getPassword: (environmentId) => sshCredentialService.getPassword(environmentId),
 });
 
-const runSshSessionCommand = (environment: SessionEnvironment, remoteCommand: string): Promise<string> =>
-  sshCommandService.run(environment, remoteCommand);
+const runSshSessionCommand = (environment: SessionEnvironment, remoteCommand: string, options?: SshCommandOptions): Promise<string> =>
+  sshCommandService.run(environment, remoteCommand, options);
 const runSshHealthCommand = (environment: SessionEnvironment, remoteCommand: string): Promise<string> =>
   sshCommandService.run(environment, remoteCommand, { maxBuffer: 512 * 1024, timeout: 20_000 });
 const runSshWithInput = (environment: SessionEnvironment, remoteCommand: string, input: string): Promise<string> =>
@@ -619,6 +619,7 @@ function liveSessionOptionsFromSettings(fresh = false) {
     includeCursor: settings.includeCursorAgent,
     includeCodeBuddy: settings.includeCodeBuddyCli,
     includeCodeWiz: settings.includeCodeWizCli,
+    includeOmp: settings.includeOmp,
   };
 }
 
@@ -629,7 +630,7 @@ function registerIpc(): void {
   if (!modelGatewayService) throw new Error("Model gateway service must be created before IPC registration.");
 
   const teamSharing = new TeamSessionSharing({
-    cache: new PostgresTeamSessionRepository(postgresDatabase!),
+    cache: createTeamSessionRepository(appDatabase!),
     store,
     ensureDetails: (key) => remoteSessionAccess.ensureDetails(key),
     confirm: (owner, message) => nativeDialogs.confirmTeamOperation(owner, message),
@@ -678,7 +679,7 @@ function registerIpc(): void {
       }),
     },
     teamSharing,
-    TeamSessionDownloads.worker(path.join(__dirname, "team-session-download-worker.js"), postgresRuntime!.connectionUrl),
+    TeamSessionDownloads.worker(path.join(__dirname, "team-session-download-worker.js"), databaseRuntime!.connectionUrl),
     {
       add: (input) => skillService.importSkillFiles(input),
       locate: (managedId) => skillService.librarySkillLocation(managedId),
@@ -731,6 +732,8 @@ function registerIpc(): void {
     copyText: (text) => clipboard.writeText(text),
     openExternal: (url) => shell.openExternal(url),
     openDeepSeekWebSession: (sessionId) => deepSeekWebWindow.showSession(sessionId),
+    activateRunningDeepSeekDesktop: async () =>
+      (await activateDesktopAppForSource("deepseek-cli", { runningOnly: true })).activated,
     chooseMarkdownPath: (defaultFileName) => nativeDialogs.chooseMarkdownExportPath(defaultFileName),
     chooseJsonFormat: () => nativeDialogs.chooseJsonExportFormat(),
     chooseJsonPath: (defaultFileName) => nativeDialogs.chooseJsonExportPath(defaultFileName),
@@ -811,7 +814,7 @@ if (!app.requestSingleInstanceLock()) {
 app.whenReady().then(async () => {
   await appUpdateService.registerRunningProcess();
   void installedRuntimeMonitor?.start();
-  postgresRuntimeStartup = connectDesktopSessionBackend({
+  databaseRuntimeStartup = connectDesktopSessionBackend({
     userDataPath: app.getPath("userData"),
     homeDir: app.getPath("home"),
     nodePath: process.env.AGENT_RECALL_NODE_PATH,
@@ -820,13 +823,13 @@ app.whenReady().then(async () => {
     sessionBackend = backend;
     return backend;
   });
-  postgresRuntime = await postgresRuntimeStartup;
+  databaseRuntime = await databaseRuntimeStartup;
   if (automationQuitStarted) return;
-  // Schema initialization and PostgreSQL lifetime belong to the shared backend.
-  // Desktop services retain their own pool for existing UI and automation queries.
-  postgresDatabase = PostgresDatabase.connect(postgresRuntime.connectionUrl);
+  // Schema initialization and database backend lifetime belong to the shared backend.
+  // Desktop services retain their own connection for UI and automation queries.
+  appDatabase = connectSqliteDatabase(databaseRuntime.connectionUrl);
   store = new SessionStore(
-    postgresDatabase,
+    appDatabase,
     Promise.resolve(),
     path.join(app.getPath("userData"), "session-attachments"),
   );
@@ -838,7 +841,7 @@ app.whenReady().then(async () => {
   }
   // Publish the live endpoint so standalone MCP clients use the same store.
   try {
-    writeDatabaseUrlPointer(postgresRuntime.connectionUrl, app.getPath("home"));
+    writeDatabaseUrlPointer(databaseRuntime.connectionUrl, app.getPath("home"));
   } catch {
     // Non-fatal: the MCP server can still use AGENT_RECALL_DATABASE_URL.
   }
@@ -858,8 +861,8 @@ app.whenReady().then(async () => {
 
   automationService = createConfiguredAutomationService({
     mainDir: __dirname,
-    database: postgresDatabase,
-    connectionUrl: () => postgresRuntime?.connectionUrl ?? null,
+    database: appDatabase,
+    connectionUrl: () => databaseRuntime?.connectionUrl ?? null,
     userDataPath: app.getPath("userData"),
     homePath: app.getPath("home"),
     appDataPath: app.getPath("appData"),
@@ -872,6 +875,8 @@ app.whenReady().then(async () => {
     setSetting: (key, value) => settingsStore.set(key, value),
     loadMcpSetup,
     mcpClients,
+    credentialEncryption: safeStorage,
+    openExternal: (url) => shell.openExternal(url),
     chooseEvaluationDatasetDirectory: (mode) => nativeDialogs.chooseEvaluationDatasetDirectory(mode),
   });
   experienceCardService = new ExperienceCardService({
@@ -989,10 +994,10 @@ app.whenReady().then(async () => {
   startupTasks.whenSettled(initialIndexSettled, () => appUpdateService.scheduleInitialCheck());
 }).catch(async (error) => {
   console.error(`Failed to start AgentRecall: ${error instanceof Error ? error.message : String(error)}`);
-  await postgresDatabase?.close().catch(() => undefined);
-  await postgresRuntime?.stop().catch(() => undefined);
-  postgresDatabase = null;
-  postgresRuntime = null;
+  await appDatabase?.close().catch(() => undefined);
+  await databaseRuntime?.stop().catch(() => undefined);
+  appDatabase = null;
+  databaseRuntime = null;
   app.quit();
 });
 
@@ -1030,17 +1035,17 @@ app.on("before-quit", (event) => {
   ]).then(async () => {
     // Quit can land during backend startup. Adopt the pending desktop lease
     // and release it only after all desktop database users have closed.
-    if (!postgresRuntime && postgresRuntimeStartup) {
-      postgresRuntime = await postgresRuntimeStartup.catch(() => null);
+    if (!databaseRuntime && databaseRuntimeStartup) {
+      databaseRuntime = await databaseRuntimeStartup.catch(() => null);
     }
-    await postgresDatabase?.close().catch((error) => {
+    await appDatabase?.close().catch((error) => {
       console.error(`Failed to close AgentRecall data store: ${error instanceof Error ? error.message : String(error)}`);
     });
-    postgresDatabase = null;
-    await postgresRuntime?.stop().catch((error) => {
+    appDatabase = null;
+    await databaseRuntime?.stop().catch((error) => {
       console.error(`Failed to release AgentRecall search backend: ${error instanceof Error ? error.message : String(error)}`);
     });
-    postgresRuntime = null;
+    databaseRuntime = null;
     sessionBackend = null;
   }).finally(() => {
     automationQuitReady = true;

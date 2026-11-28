@@ -40,7 +40,7 @@ import type {
   SessionSearchResult,
   SessionSortBy,
 } from "../../../../core/types";
-import type { SavedSearch } from "../../../../core/store/saved-searches";
+import type { SavedSearch } from "../../../../core/storage/types";
 import { AGENT_RECALL_INVOCATION_SURFACES } from "../../../../shared/runtime-invocation";
 import { customDateRangeFromInputs, NATURAL_DATE_PRESETS, naturalDateRange } from "./date-presets";
 import {
@@ -59,7 +59,8 @@ import type { LanguageMode } from "../../language";
 import { environmentTarget } from "../environments/environment-display";
 import { SearchBox } from "../search/search-box";
 import { GroupedResults } from "../search/grouped-results";
-import { GROUP_MODES, type GroupMode } from "../search/group-logic";
+import type { GroupMode } from "../search/group-logic";
+import { MenuButton } from "../../ui/menu";
 import { QueryBuilder } from "../search/query-builder";
 import {
   countActiveFilters,
@@ -170,6 +171,14 @@ export interface SessionsPageActions {
   openOrphanCleanup(): void;
 }
 
+function dateInputValue(timestamp: number): string {
+  const date = new Date(timestamp);
+  const year = String(date.getFullYear()).padStart(4, "0");
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
 export function SessionsPage({
   model,
   actions,
@@ -181,7 +190,7 @@ export function SessionsPage({
   const [queryBuilderOpen, setQueryBuilderOpen] = useState(false);
   const [savedSearchesOpen, setSavedSearchesOpen] = useState(false);
   const [savedSearches, setSavedSearches] = useState<SavedSearch[]>([]);
-  const [groupMode, setGroupMode] = useState<GroupMode>("flat");
+  const [groupMode, setGroupMode] = useState<GroupMode>("time");
   const [invocationMenuOpen, setInvocationMenuOpen] = useState(false);
   const invocationMenuRef = useRef<HTMLDivElement>(null);
   const [dateMenuOpen, setDateMenuOpen] = useState(false);
@@ -292,11 +301,25 @@ export function SessionsPage({
     void window.sessionSearch.deleteSavedSearch(id).then(loadSavedSearches).catch(() => undefined);
   }
 
-  function cycleGroupMode(): void {
-    setGroupMode((current) => {
-      const currentIndex = GROUP_MODES.indexOf(current);
-      return GROUP_MODES[(currentIndex + 1) % GROUP_MODES.length];
-    });
+  const groupItems: Array<[GroupMode, string]> = [
+    ["time", l("By date", "按日期")],
+    ["project", l("By project", "按项目")],
+    ["source", l("By agent", "按 Agent")],
+    ["flat", l("No groups", "不分组")],
+  ];
+  const hasFilters = model.environmentId !== "all" || Boolean(model.projectPath || model.tag || model.customDateRange)
+    || model.source !== "all" || model.liveStatus !== "all" || model.visibility !== "default"
+    || model.origin !== "ordinary" || model.dateRange !== "all";
+
+  function clearFilters(): void {
+    actions.selectAllSessions();
+    actions.setSource("all");
+    actions.setLiveStatus("all");
+    actions.setVisibility("default");
+    actions.setInvocationSurface("all");
+    actions.setOrigin("ordinary");
+    actions.setDateRange("all");
+    if (model.customDateRange) actions.clearCustomDateRange();
   }
 
   function renderSessionResults(sessions: SessionSearchResult[]): ReactElement {
@@ -395,14 +418,27 @@ export function SessionsPage({
               >
                 <Bookmark size={15} />
               </button>
-              <button
+              <MenuButton
                 className={`icon-button toolbar-icon-button ${groupMode !== "flat" ? "active" : ""}`}
-                onClick={cycleGroupMode}
-                title={l("Group results", "分组展示")}
-                aria-label={l("Group results", "分组展示")}
-              >
-                <Layers size={15} />
-              </button>
+                label={l("Group results", "分组展示")}
+                icon={<Layers size={15} />}
+                items={groupItems.map(([mode, label]) => ({ key: mode, label, checked: groupMode === mode, onSelect: () => setGroupMode(mode) }))}
+              />
+              {model.tags.length > 0 ? (
+                <MenuButton
+                  label={l("Tags", "标签")}
+                  icon={<Tag size={15} />}
+                  className="icon-button toolbar-icon-button"
+                  items={[
+                    { key: "all", label: l("All tags", "全部标签"), checked: !model.tag, onSelect: () => actions.setTag(undefined) },
+                    ...model.tags.map((tag) => ({ key: `tag:${tag}`, label: displayTagName(tag), checked: model.tag === tag, onSelect: () => actions.setTag(tag) })),
+                    ...(model.tag ? [{ key: "delete", label: l("Delete selected tag", "删除当前标签"), danger: true, onSelect: () => { if (model.tag) actions.deleteTag(model.tag); } }] : []),
+                  ]}
+                />
+              ) : null}
+              {hasFilters ? (
+                <button type="button" className="icon-button toolbar-icon-button" title={l("Clear filters", "清除筛选")} aria-label={l("Clear filters", "清除筛选")} onClick={clearFilters}><X size={15} /></button>
+              ) : null}
             </div>
           </div>
           <div className="toolbar-secondary">
@@ -469,7 +505,14 @@ export function SessionsPage({
                   aria-label={l("Custom date range", "自定义日期")}
                   aria-expanded={dateMenuOpen}
                   aria-haspopup="menu"
-                  onClick={() => setDateMenuOpen((open) => !open)}
+                  onClick={() => {
+                    if (!dateMenuOpen) {
+                      const range = model.customDateRange;
+                      setCustomStartDate(range ? dateInputValue(range.dayStart) : "");
+                      setCustomEndDate(range ? dateInputValue(Math.max(range.dayStart, range.dayEndExclusive - 1)) : "");
+                    }
+                    setDateMenuOpen(!dateMenuOpen);
+                  }}
                 >
                   <CalendarDays size={14} aria-hidden="true" />
                 </button>
@@ -822,7 +865,7 @@ function SessionSidebar({
             <span>{l("All Sessions", "全部会话")}</span>
           </button>
           {model.sidebarTree.map((group) => {
-            const groupId = group.projects[0]?.environmentId ?? "unknown";
+            const groupId = group.environment?.id ?? group.projects[0]?.environmentId ?? "unknown";
             const environmentCollapsed = model.collapsedProjectGroups.has(groupId);
             const environmentActive =
               model.environmentId === groupId && !model.projectPath && !model.tag;

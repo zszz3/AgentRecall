@@ -8,7 +8,7 @@ import { canDeleteSessionLocally, isSharedSessionSourceDatabase } from "./sessio
 import { sessionSourceDeletionPaths } from "./session-source-delete";
 import { readSessionSourceArtifacts } from "./session-source-archive";
 import type { LoadedSession, SessionSearchResult } from "./types";
-import { createInMemoryStore } from "./postgres/test-session-store";
+import { createInMemoryStore } from "./sqlite/test-session-store";
 import { syncDefaultSessionsInBatches } from "./indexer";
 import { extractSessionContextComponents } from "./session-context-components";
 import { resolveCodexResponsesRequest } from "./codex-request-export";
@@ -83,6 +83,8 @@ describe("Codex SQLite paginated history", () => {
       cwd: f.home, status: "completed", aggregatedOutput: "synthetic output", exitCode: 0 });
     f.thread("archived", 1);
     f.item("archived", 2, { type: "agentMessage", id: "private-answer", text: "archived answer" });
+    f.state.exec("ALTER TABLE threads ADD COLUMN forked_from_id TEXT; ALTER TABLE threads ADD COLUMN forked_from_ordinal_exclusive INTEGER");
+    f.state.exec("UPDATE threads SET forked_from_id = 'origin', forked_from_ordinal_exclusive = 7 WHERE id = 'history'");
     expect(fs.existsSync(path.join(f.root, "sessions"))).toBe(false);
     const loaded = mode === "sync" ? loadCodexSessions(f.root)
       : await collect(loadCodexSessionsAsyncIterator(f.root));
@@ -91,6 +93,7 @@ describe("Codex SQLite paginated history", () => {
       rawId: "history", sessionKey: "codex:history", source: "codex-app",
       projectPath: path.join(f.home, "project"), originalTitle: "Title history", gitBranch: "feature",
       filePath: f.historyPath, timestamp: 110000,
+      isSubagent: false, parentSessionId: null, forkedFromId: "origin", forkedFromOrdinalExclusive: 7,
     });
     expect(loaded[0].messages).toMatchObject([
       { role: "user", content: "SQLite 中的问题", sourceTurnId: "turn-1" },
@@ -330,7 +333,7 @@ describe("Codex SQLite paginated history", () => {
     fs.writeFileSync(jsonlGuardianRollout, JSON.stringify({
       type: "session_meta",
       timestamp: "1970-01-01T00:01:40Z",
-      payload: { id: "guardian-jsonl", cwd: f.home, title: "Guardian review", source: { subagent: { other: "guardian" } } },
+      payload: { id: "guardian-jsonl", cwd: f.home, thread_source: "guardian_review", parent_thread_id: "parent" },
     }) + "\n" + JSON.stringify({
       type: "response_item",
       timestamp: "1970-01-01T00:01:41Z",

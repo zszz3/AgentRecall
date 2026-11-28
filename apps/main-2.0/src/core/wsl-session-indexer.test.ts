@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { loadWslSessionDetailPayload, type RemoteSessionFilePayload } from "./remote-session-loader";
 import { remoteSessionKey } from "./session-environment";
-import { createInMemoryStore } from "./postgres/test-session-store";
+import { createInMemoryStore } from "./sqlite/test-session-store";
 import type { SessionEnvironment } from "./types";
 import { WslSessionIndexer } from "./wsl-session-indexer";
 
@@ -103,7 +103,7 @@ describe("WslSessionIndexer", () => {
       content: JSON.stringify({
         type: "session_meta",
         timestamp: "2026-07-26T10:00:00Z",
-        payload: { id: "guardian-wsl", cwd: "/repo", title: "Guardian review", source: { subagent: { other: "guardian" } } },
+        payload: { id: "guardian-wsl", cwd: "/repo", thread_source: "guardian_review", parent_thread_id: "parent" },
       }),
     };
     const onComplete = vi.fn();

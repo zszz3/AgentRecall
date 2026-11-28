@@ -10,6 +10,7 @@ import {
   loadCursorTranscriptFile,
   loadDefaultSessions,
   loadDefaultSessionsAsyncIterator,
+  loadOmpSessionsIterator,
   loadZcodeSessions,
   parseJsonlText,
   type SessionLoadOptions,
@@ -375,7 +376,7 @@ export async function syncDefaultSessionsInBatches(
       const previous = incrementalCodexFiles.get(filePath);
       if (!previous) return undefined;
       const session = await store.getSession(previous.sessionKey);
-      if (!session) return undefined;
+      if (!session || session.filePath !== filePath) return undefined;
       const tail = session.firstQuestion ? await store.getCodexMessageTail(previous.sessionKey, previous.offset) : null;
       if (tail) return { offset: previous.offset, loaded: { session, ...tail } };
       const messages = await store.getAllMessages(previous.sessionKey);
@@ -487,6 +488,9 @@ export async function indexMigratedSessionFile(
   filePath: string,
   sessionId?: string,
 ): Promise<IndexStatus> {
+  if (target === "antigravity") {
+    return { running: false, indexed: 0, skipped: 1, total: 1, lastIndexedAt: Date.now(), error: null };
+  }
   const loaded = loadMigratedSessionFile(target, filePath, sessionId);
   if (!loaded) {
     throw new Error(`Migrated ${target} session could not be loaded from ${filePath}.`);
@@ -513,6 +517,16 @@ function loadMigratedSessionFile(target: MigrationTarget, filePath: string, sess
   if (target === "deepseek") {
     const stat = safeStat(filePath);
     return loadDeepSeekCliSessionFile(filePath, stat);
+  }
+  if (target === "omp") {
+    // The directory loader links a subagent to the sibling `<parent-stem>.jsonl`; load only this file.
+    const resolved = path.resolve(filePath);
+    for (const loaded of loadOmpSessionsIterator(path.dirname(resolved), {
+      shouldSkipFile: (candidate) => path.resolve(candidate) !== resolved,
+    })) {
+      return loaded;
+    }
+    return null;
   }
 
   const descriptor = migrationTargetDescriptor(target);

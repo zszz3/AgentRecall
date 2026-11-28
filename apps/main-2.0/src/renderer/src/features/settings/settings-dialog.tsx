@@ -20,7 +20,7 @@ import type { AppSettings, AppSettingsUpdate } from "../../../../core/platform";
 import type { RemoteHealthReport } from "../../../../core/remote-health";
 import type { SessionSyncHookStatus } from "../../../../core/session-sync-queue";
 import type { V1ImportResult } from "../../../../core/v1-import";
-import type { SessionEnvironment } from "../../../../core/types";
+import type { EnvironmentUpsertInput, SessionEnvironment } from "../../../../core/types";
 import type { SettingsFeedback } from "../../app-types";
 import { localize, type LanguageMode } from "../../language";
 import type { MessageFontSizeScale } from "../../message-font-size";
@@ -82,6 +82,7 @@ export function SettingsDialog({
   onRefreshEnvironment,
   onDiagnoseEnvironment,
   onDeleteEnvironment,
+  onSaveEnvironment,
   onAddSsh,
   onAddWsl,
   onImportV1,
@@ -118,6 +119,7 @@ export function SettingsDialog({
   onRefreshEnvironment: (environment: SessionEnvironment) => void;
   onDiagnoseEnvironment: (environment: SessionEnvironment) => void;
   onDeleteEnvironment: (environment: SessionEnvironment) => void;
+  onSaveEnvironment: (input: EnvironmentUpsertInput) => Promise<void>;
   onAddSsh: () => void;
   onAddWsl?: () => void;
   onImportV1: () => Promise<V1ImportResult>;
@@ -252,6 +254,7 @@ export function SettingsDialog({
                 onRefreshEnvironment={onRefreshEnvironment}
                 onDiagnoseEnvironment={onDiagnoseEnvironment}
                 onDeleteEnvironment={onDeleteEnvironment}
+                onSaveEnvironment={onSaveEnvironment}
               />
             ) : null}
             {activeSection === "sources" ? (

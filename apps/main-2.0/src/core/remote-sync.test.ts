@@ -4,12 +4,14 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { inflateRawSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { createInMemoryStore } from "./postgres/test-session-store";
+import { createInMemoryStore } from "./sqlite/test-session-store";
 import {
   buildRemoteInteractiveSshArgs,
   buildRemoteSyncSshArgs,
+  fetchRemoteSessionMessagePage,
   syncRemoteEnvironment,
 } from "./remote-sync";
+import { remoteSessionKey } from "./session-environment";
 import type { SessionEnvironment } from "./types";
 
 function decodeCollectorScript(command: string): string {
@@ -87,7 +89,7 @@ describe("remote sync", () => {
     expect(passwordArgs).not.toContain("BatchMode=yes");
   });
 
-  it("keeps Codex parent and child sessions distinct when a child rollout contains inherited parent metadata", async () => {
+  it.each(["ssh", "wsl"] as const)("keeps Codex parent and child sessions distinct and prunes Guardian reviews during %s sync", async (kind) => {
     const store = createInMemoryStore();
     const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), "agent-recall-v2-remote-codex-"));
     const parentId = "parent-session";
@@ -176,6 +178,8 @@ describe("remote sync", () => {
           timestamp: "2026-08-20T06:35:00.000Z",
           payload: {
             session_id: "semantic-session-id",
+            forked_from_id: parentId,
+            forked_from_ordinal_exclusive: 8,
             cwd: "/workspace/legacy",
           },
         },
@@ -196,23 +200,50 @@ describe("remote sync", () => {
           payload: {
             id: guardianId,
             cwd: "/workspace/parent",
-            title: "Guardian review",
-            source: { subagent: { other: "guardian" } },
+            thread_source: "guardian_review",
+            parent_thread_id: parentId,
           },
+        },
+        {
+          type: "response_item",
+          payload: { type: "message", role: "user", content: [{ type: "input_text", text: "review prompt" }] },
+        },
+      ]);
+      writeJsonl(path.join(path.dirname(guardianPath), "guardian-duplicate-id.jsonl"), [
+        {
+          type: "session_meta",
+          payload: { id: parentId, thread_source: "guardian_review" },
         },
       ]);
       fs.utimesSync(parentPath, new Date(2_000), new Date(2_000));
       fs.utimesSync(childPath, new Date(1_000), new Date(1_000));
 
       const environment = await store.upsertEnvironment({
-        id: "ssh-devbox",
-        kind: "ssh",
+        id: `${kind}-devbox`,
+        kind,
         label: "devbox",
-        hostAlias: "devbox",
-        host: "devbox.example.com",
-        authMode: "none",
+        ...(kind === "ssh"
+          ? { hostAlias: "devbox", host: "devbox.example.com", authMode: "none" as const }
+          : { wslDistribution: "Ubuntu" }),
         enabled: true,
       });
+      await store.upsertIndexedSessionSummary({
+        sessionKey: `${kind}:${environment.id}:codex-cli:${guardianId}`,
+        rawId: guardianId,
+        source: "codex-cli",
+        projectPath: "/workspace/parent",
+        filePath: guardianPath,
+        originalTitle: "review prompt",
+        firstQuestion: "review prompt",
+        timestamp: Date.parse("2026-08-20T06:37:00.000Z"),
+        fileMtimeMs: fs.statSync(guardianPath).mtimeMs,
+        fileSize: fs.statSync(guardianPath).size,
+        prUrl: null,
+        prNumber: null,
+        environmentId: environment.id,
+        environmentKind: kind,
+        environmentLabel: environment.label,
+      }, 1);
       await syncRemoteEnvironment(store, environment, {
         runSsh: async (_environment, command) => executePythonScript(
           decodeCollectorScript(command),
@@ -220,25 +251,34 @@ describe("remote sync", () => {
         ),
       });
 
-      await expect(store.getSession(`ssh:${environment.id}:codex-cli:${parentId}`)).resolves.toMatchObject({
+      await expect(store.getSession(`${kind}:${environment.id}:codex-cli:${parentId}`)).resolves.toMatchObject({
         rawId: parentId,
         projectPath: "/workspace/parent",
         isSubagent: false,
         parentSessionId: null,
       });
-      await expect(store.getSession(`ssh:${environment.id}:codex-cli:${childId}`)).resolves.toMatchObject({
+      await expect(store.getSession(`${kind}:${environment.id}:codex-cli:${childId}`)).resolves.toMatchObject({
         rawId: childId,
         projectPath: "/workspace/child",
         isSubagent: true,
         parentSessionId: parentId,
         timestamp: Date.parse("2026-08-20T06:33:00.000Z"),
       });
-      await expect(store.getSession(`ssh:${environment.id}:codex-cli:session-id-only`)).resolves.toMatchObject({
+      await expect(store.getSession(`${kind}:${environment.id}:codex-cli:session-id-only`)).resolves.toMatchObject({
         rawId: "session-id-only",
         projectPath: "/workspace/legacy",
+        isSubagent: false,
+        parentSessionId: null,
+        forkedFromId: parentId,
+        forkedFromOrdinalExclusive: 8,
       });
-      await expect(store.getSession(`ssh:${environment.id}:codex-cli:semantic-session-id`)).resolves.toBeNull();
-      await expect(store.getSession(`ssh:${environment.id}:codex-cli:${guardianId}`)).resolves.toBeNull();
+      await expect(store.getSessionFamily(remoteSessionKey(environment, "codex-cli", "session-id-only"))).resolves.toMatchObject({
+        forkOrigin: { rawId: parentId, sessionKey: remoteSessionKey(environment, "codex-cli", parentId) },
+        parent: null,
+      });
+      await expect(store.getSession(`${kind}:${environment.id}:codex-cli:semantic-session-id`)).resolves.toBeNull();
+      await expect(store.getSession(`${kind}:${environment.id}:codex-cli:${guardianId}`)).resolves.toBeNull();
+      expect(fs.existsSync(guardianPath)).toBe(true);
       const rootSessions = await store.searchSessions({
         environmentId: environment.id,
         excludeSubagents: true,
@@ -317,6 +357,44 @@ db.close()
     }
   }, 20_000);
 
+  it("collects Qoder project sessions from the remote collector when Qoder is enabled", async () => {
+    const store = createInMemoryStore();
+    const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), "agent-recall-v2-remote-qoder-"));
+    const projectDir = path.join(tempHome, ".qoder", "cache", "projects", "repo-qoder-1a2b3c4d");
+    fs.mkdirSync(projectDir, { recursive: true });
+    fs.writeFileSync(path.join(projectDir, "qoder-session.jsonl"), [
+      JSON.stringify({ role: "user", message: { content: [{ type: "text", text: "qoder remote question" }] }, timestamp: "2026-06-04T08:01:00.000Z" }),
+      JSON.stringify({ role: "assistant", message: { content: [{ type: "text", text: "qoder remote answer" }] }, timestamp: "2026-06-04T08:01:05.000Z" }),
+    ].join("\n"));
+
+    try {
+      const environment = await store.upsertEnvironment({
+        id: "ssh-devbox",
+        kind: "ssh",
+        label: "devbox",
+        hostAlias: "devbox",
+        host: "devbox.example.com",
+        authMode: "none",
+        enabled: true,
+      });
+      await syncRemoteEnvironment(store, environment, {
+        enabledOptionalSources: ["qoder"],
+        runSsh: async (_environment, command) => executePythonScript(
+          decodeCollectorScript(command),
+          { env: { ...process.env, HOME: tempHome, USERPROFILE: tempHome } },
+        ),
+      });
+
+      const sessions = await store.searchSessions({ environmentId: environment.id });
+      expect(sessions).toEqual([
+        expect.objectContaining({ source: "qoder", firstQuestion: "qoder remote question" }),
+      ]);
+    } finally {
+      await store.close();
+      fs.rmSync(tempHome, { recursive: true, force: true });
+    }
+  }, 20_000);
+
   it("collects OpenCode sessions from the remote opencode.db with subagent relations", async () => {
     const store = createInMemoryStore();
     const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), "agent-recall-v2-remote-opencode-"));
@@ -381,4 +459,81 @@ db.close()
       fs.rmSync(tempHome, { recursive: true, force: true });
     }
   }, 20_000);
+
+  it("collects omp sessions over SSH and WSL only when enabled, keeping header ids and subagent links", async () => {
+    const store = createInMemoryStore();
+    const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), "agent-recall-v2-remote-omp-"));
+    const parentId = "01a00000-0000-7000-8000-00000000a001";
+    const childId = "01a00000-0000-7000-8000-00000000c001";
+    const stem = `2026-11-27T14-03-03-110Z_${parentId}`;
+    const bucket = path.join(tempHome, ".omp", "agent", "sessions", "--repo--");
+    const writeJsonl = (filePath: string, rows: unknown[]) => {
+      fs.mkdirSync(path.dirname(filePath), { recursive: true });
+      fs.writeFileSync(filePath, rows.map((row) => JSON.stringify(row)).join("\n"), "utf8");
+    };
+    const message = (id: string, parent: string | null, role: string, text: string, extra: Record<string, unknown> = {}) => ({
+      type: "message", id, parentId: parent, timestamp: "2026-11-27T14:03:04.000Z",
+      message: { role, content: [{ type: "text", text }], ...extra },
+    });
+    writeJsonl(path.join(bucket, `${stem}.jsonl`), [
+      { type: "title", v: 1, title: "Fix the build", source: "auto", updatedAt: "2026-11-27T14:05:00.000Z", pad: "   " },
+      { type: "session", version: 3, id: parentId, timestamp: "2026-11-27T14:03:03.110Z", cwd: "/repo" },
+      message("u1", null, "user", "first question"),
+      message("a1", "u1", "assistant", "first answer", { usage: { input: 10, output: 4, cacheRead: 0, cacheWrite: 0 } }),
+      message("u2a", "a1", "user", "abandoned branch"),
+      message("u2b", "a1", "user", "second question"),
+      { type: "model_usage", id: "mu1", parentId: "u2b", timestamp: "2026-11-27T14:03:06.000Z", usage: { input: 2, output: 1 } },
+      message("a2b", "mu1", "assistant", "second answer"),
+    ]);
+    writeJsonl(path.join(bucket, stem, "AgentX.jsonl"), [
+      { type: "session", version: 3, id: childId, timestamp: "2026-11-27T14:04:00.000Z", cwd: "/repo" },
+      message("c1", null, "user", "child task"),
+      message("c2", "c1", "assistant", "child done"),
+    ]);
+    // Spills in the artifacts folder are not sessions.
+    writeJsonl(path.join(bucket, stem, "local", "spill.jsonl"), [{ line: 1 }]);
+    const runSsh = async (_environment: SessionEnvironment, command: string) => executePythonScript(
+      decodeCollectorScript(command),
+      { env: { ...process.env, HOME: tempHome, USERPROFILE: tempHome } },
+    );
+
+    try {
+      const ssh = await store.upsertEnvironment({
+        id: "ssh-devbox", kind: "ssh", label: "devbox", hostAlias: "devbox", host: "devbox.example.com", authMode: "none", enabled: true,
+      });
+      await syncRemoteEnvironment(store, ssh, { runSsh });
+      await expect(store.getSession(`ssh:${ssh.id}:omp-cli:${parentId}`)).resolves.toBeNull();
+
+      await syncRemoteEnvironment(store, ssh, { runSsh, enabledOptionalSources: ["omp-cli"] });
+      const parent = await store.getSession(`ssh:${ssh.id}:omp-cli:${parentId}`);
+      expect(parent).toMatchObject({
+        rawId: parentId,
+        source: "omp-cli",
+        projectPath: "/repo",
+        originalTitle: "Fix the build",
+        timestamp: Date.parse("2026-11-27T14:03:03.110Z"),
+        messageCount: 4,
+        isSubagent: false,
+      });
+      await expect(store.getSession(`ssh:${ssh.id}:omp-cli:${childId}`)).resolves.toMatchObject({
+        rawId: childId,
+        isSubagent: true,
+        parentSessionId: parentId,
+      });
+      const rootSessions = await store.searchSessions({ environmentId: ssh.id, excludeSubagents: true });
+      expect(rootSessions.map((session) => session.rawId)).toEqual([parentId]);
+      const page = await fetchRemoteSessionMessagePage(ssh, parent!, 0, 10, { runSsh });
+      expect(page.map((item) => item.content)).toEqual(["first question", "first answer", "second question", "second answer"]);
+
+      const wsl = await store.upsertEnvironment({
+        id: "wsl-ubuntu", kind: "wsl", label: "WSL · Ubuntu", wslDistribution: "Ubuntu", enabled: true,
+      });
+      await syncRemoteEnvironment(store, wsl, { runSsh, enabledOptionalSources: ["omp-cli"] });
+      await expect(store.getSession(`wsl:${wsl.id}:omp-cli:${parentId}`)).resolves.toMatchObject({ rawId: parentId, environmentKind: "wsl" });
+      await expect(store.getSession(`wsl:${wsl.id}:omp-cli:${childId}`)).resolves.toMatchObject({ parentSessionId: parentId });
+    } finally {
+      await store.close();
+      fs.rmSync(tempHome, { recursive: true, force: true });
+    }
+  }, 30_000);
 });
