@@ -1,5 +1,6 @@
 import type { SessionStore } from "./session-store";
 import type { EnvironmentUpsertInput, SessionEnvironment } from "./types";
+import { environmentCollectionLimits } from "./environment-collection-limits";
 
 export type RemoteEnvironmentStore = Pick<
   SessionStore,
@@ -235,6 +236,12 @@ export class RemoteEnvironmentLifecycle {
     }
 
     if (generation !== this.generationFor(environmentId) && sameRemoteConnectionConfig(current, environment)) {
+      const oldLimits = environmentCollectionLimits(environment);
+      const newLimits = environmentCollectionLimits(current);
+      if (oldLimits.collectionTimeoutSeconds !== newLimits.collectionTimeoutSeconds
+        || oldLimits.collectionMaxBufferMiB !== newLimits.collectionMaxBufferMiB) {
+        return { handledStaleCompletion: true, syncLatest: true, dropPending: false };
+      }
       if (shouldStartWatcher) {
         await this.emitEnvironmentsUpdated();
         this.watchManager.start(current);
@@ -294,6 +301,7 @@ function environmentInput(environment: SessionEnvironment): EnvironmentUpsertInp
     port: environment.port,
     authMode: environment.authMode,
     identityFile: environment.identityFile,
+    ...environmentCollectionLimits(environment),
     enabled: environment.enabled,
   };
 }
@@ -311,6 +319,8 @@ function isEnabledSshEnvironment(environment: SessionEnvironment): boolean {
 }
 
 function sameEnvironmentConfig(a: SessionEnvironment, b: SessionEnvironment): boolean {
+  const aLimits = environmentCollectionLimits(a);
+  const bLimits = environmentCollectionLimits(b);
   return (
     a.id === b.id &&
     a.kind === b.kind &&
@@ -322,6 +332,8 @@ function sameEnvironmentConfig(a: SessionEnvironment, b: SessionEnvironment): bo
     a.port === b.port &&
     a.authMode === b.authMode &&
     a.identityFile === b.identityFile &&
+    aLimits.collectionTimeoutSeconds === bLimits.collectionTimeoutSeconds &&
+    aLimits.collectionMaxBufferMiB === bLimits.collectionMaxBufferMiB &&
     a.enabled === b.enabled
   );
 }

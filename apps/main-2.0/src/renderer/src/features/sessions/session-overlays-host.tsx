@@ -425,6 +425,7 @@ export function SessionOverlaysHost(props: SessionOverlaysHostProps): ReactEleme
           onRefreshEnvironment={(environment) => void environmentActions.refresh(environment)}
           onDiagnoseEnvironment={(environment) => void environmentActions.diagnose(environment)}
           onDeleteEnvironment={(environment) => void environmentActions.remove(environment)}
+          onSaveEnvironment={environmentActions.save}
           onAddSsh={() => setSshDialogOpen(true)}
           onAddWsl={() => setWslDialogOpen(true)}
           onImportV1={importV1Data}

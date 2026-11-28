@@ -1,6 +1,7 @@
 import { execFile, spawn, type ChildProcess, type ExecFileOptions } from "node:child_process";
 import { buildWslProcessSpec } from "./wsl";
 import type { SessionEnvironment } from "./types";
+import { formatRemoteSyncProcessError } from "./remote-process-error";
 
 export interface RemoteProcessSpec {
   command: string;
@@ -29,7 +30,7 @@ export async function runRemoteCommand(
       const stdoutText = toText(stdout);
       const stderrText = toText(stderr);
       if (error) {
-        reject(new Error(formatRemoteProcessError(error, stdoutText, stderrText)));
+        reject(new Error(formatRemoteProcessError(error, stdoutText, stderrText, options)));
         return;
       }
       resolve(stdoutText);
@@ -49,7 +50,7 @@ export async function runRemoteCommandWithInput(
       const stdoutText = toText(stdout);
       const stderrText = toText(stderr);
       if (error) {
-        reject(new Error(formatRemoteProcessError(error, stdoutText, stderrText)));
+        reject(new Error(formatRemoteProcessError(error, stdoutText, stderrText, options)));
         return;
       }
       resolve(stdoutText);
@@ -66,9 +67,11 @@ export function spawnRemoteCommand(
   return spawn(spec.command, spec.args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
 }
 
-export function formatRemoteProcessError(error: Error, stdout: string, stderr: string): string {
-  const detail = stderr.trim() || stdout.trim();
-  return detail || error.message;
+export function formatRemoteProcessError(error: Error, stdout: string, stderr: string, options: ExecFileOptions = REMOTE_PROCESS_EXEC_OPTIONS): string {
+  return formatRemoteSyncProcessError(error, stdout, stderr, {
+    timeout: options.timeout ?? REMOTE_PROCESS_EXEC_OPTIONS.timeout,
+    maxBuffer: options.maxBuffer ?? REMOTE_PROCESS_EXEC_OPTIONS.maxBuffer,
+  }, "WSL");
 }
 
 function toText(value: string | Buffer | undefined): string {

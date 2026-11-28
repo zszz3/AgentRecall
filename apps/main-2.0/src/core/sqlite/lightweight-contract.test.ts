@@ -136,6 +136,39 @@ describe("SQLite lightweight storage contract", () => {
     await expect(harness.environments.deleteEnvironment("local")).rejects.toThrow(/Local environment cannot be deleted/);
   });
 
+  it("EnvironmentRepository: defaults collection limits and preserves omitted values on update", async () => {
+    const ssh = await harness.environments.upsertEnvironment({ kind: "ssh", label: "limits", host: "test.invalid" });
+    expect(ssh).toMatchObject({ collectionTimeoutSeconds: 90, collectionMaxBufferMiB: 128 });
+    const configured = await harness.environments.upsertEnvironment({
+      ...ssh, collectionTimeoutSeconds: 600, collectionMaxBufferMiB: 256,
+    });
+    expect(configured).toMatchObject({ collectionTimeoutSeconds: 600, collectionMaxBufferMiB: 256 });
+    const renamed = await harness.environments.upsertEnvironment({ id: ssh.id, kind: "ssh", label: "renamed" });
+    expect(renamed).toMatchObject({ collectionTimeoutSeconds: 600, collectionMaxBufferMiB: 256 });
+    await expect(harness.environments.upsertEnvironment({
+      id: "local", kind: "local", label: "malicious update", collectionTimeoutSeconds: 0, collectionMaxBufferMiB: 0,
+    })).rejects.toThrow(/integer/i);
+    const wsl = await harness.environments.upsertEnvironment({
+      kind: "wsl", label: "Ubuntu limits", wslDistribution: "Ubuntu", collectionTimeoutSeconds: 3600, collectionMaxBufferMiB: 1024,
+    });
+    expect(wsl).toMatchObject({ collectionTimeoutSeconds: 3600, collectionMaxBufferMiB: 1024 });
+    await expect(harness.environments.upsertEnvironment({
+      ...wsl, collectionTimeoutSeconds: 10, collectionMaxBufferMiB: 1,
+    })).resolves.toMatchObject({ collectionTimeoutSeconds: 10, collectionMaxBufferMiB: 1 });
+  });
+
+  it.each([
+    ["collectionTimeoutSeconds", 9], ["collectionTimeoutSeconds", 3601], ["collectionTimeoutSeconds", 10.5],
+    ["collectionTimeoutSeconds", "600"], ["collectionTimeoutSeconds", null], ["collectionTimeoutSeconds", NaN],
+    ["collectionMaxBufferMiB", 0], ["collectionMaxBufferMiB", 1025], ["collectionMaxBufferMiB", 1.5],
+    ["collectionMaxBufferMiB", Infinity], ["collectionMaxBufferMiB", true],
+  ])("EnvironmentRepository: rejects invalid %s = %s before saving", async (field, value) => {
+    await expect(harness.environments.upsertEnvironment({
+      kind: "ssh", label: "invalid", [field]: value,
+    })).rejects.toThrow(/integer/i);
+    expect((await harness.environments.listEnvironments()).map((environment) => environment.id)).toEqual(["local"]);
+  });
+
   it("MetadataRepository: sync bindings, provider keys, and ordered migration records", async () => {
     await harness.seedSession("local:old");
     await harness.seedSession("local:new");

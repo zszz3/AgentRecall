@@ -5,6 +5,7 @@ import type { EnvironmentUpsertInput, SessionEnvironment } from "../../../../cor
 import type { WslDistributionInfo } from "../../../../core/wsl";
 import type { SettingsFeedback } from "../../app-types";
 import { localize, type LanguageMode } from "../../language";
+import { EnvironmentCollectionFields, useCollectionLimitsDraft } from "./environment-collection-fields";
 
 export function WslEnvironmentDialog({
   environments,
@@ -25,7 +26,9 @@ export function WslEnvironmentDialog({
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
-  const saving = feedback?.kind === "running";
+  const { draft, setDraft, readLimits } = useCollectionLimitsDraft();
+  const [pendingSave, setPendingSave] = useState(false);
+  const saving = pendingSave || feedback?.kind === "running";
   const existing = useMemo(
     () => new Set(environments.filter((environment) => environment.kind === "wsl").map((environment) => environment.wslDistribution).filter(Boolean)),
     [environments],
@@ -55,28 +58,34 @@ export function WslEnvironmentDialog({
   }, []);
 
   async function addDistribution(): Promise<void> {
+    if (saving) return;
     const distribution = selected.trim();
     if (!distribution) {
       setLocalError(l("Select a WSL distribution.", "请选择一个 WSL 发行版。"));
       return;
     }
     try {
+      const limits = readLimits();
+      setPendingSave(true);
       setLocalError(null);
       await onSaveEnvironment({
         kind: "wsl",
         label: distribution,
         wslDistribution: distribution,
+        ...limits,
         enabled: true,
       });
       onClose();
     } catch (error) {
       setLocalError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setPendingSave(false);
     }
   }
 
   return (
-    <div className="dialog-backdrop" onMouseDown={onClose}>
-      <section className="command-dialog ssh-dialog" onMouseDown={(event) => event.stopPropagation()}>
+    <div className="dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) onClose(); }}>
+      <section className="command-dialog ssh-dialog" role="dialog" aria-modal="true" aria-label={l("Add WSL", "添加 WSL")} onMouseDown={(event) => event.stopPropagation()}>
         <div className="dialog-title">
           <span>{l("Add WSL", "添加 WSL")}</span>
           <button type="button" className="icon-button" onClick={onClose} aria-label={l("Close", "关闭")}>
@@ -109,6 +118,7 @@ export function WslEnvironmentDialog({
               ) : null}
             </div>
           </div>
+          <EnvironmentCollectionFields draft={draft} setDraft={setDraft} language={language} disabled={saving} />
         </div>
         <div className="ssh-dialog-footer">
           <button type="button" className="secondary" disabled={refreshing || saving} onClick={() => void loadDistributions(true)}>

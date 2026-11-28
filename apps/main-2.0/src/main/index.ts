@@ -85,7 +85,7 @@ import {
   launchDetachedAppUpdateInstaller,
   type AppUpdateClient,
 } from "./services/app-update-service";
-import { SshCommandService } from "./services/ssh-command-service";
+import { SshCommandService, type SshCommandOptions } from "./services/ssh-command-service";
 import { SshCredentialService } from "./services/ssh-credential-service";
 import { AgentModelService } from "./services/agent-model-service";
 import { completeWithAgentModel, type AgentModelReply } from "../core/agent-model";
@@ -212,8 +212,8 @@ const sshCommandService = new SshCommandService({
   getPassword: (environmentId) => sshCredentialService.getPassword(environmentId),
 });
 
-const runSshSessionCommand = (environment: SessionEnvironment, remoteCommand: string): Promise<string> =>
-  sshCommandService.run(environment, remoteCommand);
+const runSshSessionCommand = (environment: SessionEnvironment, remoteCommand: string, options?: SshCommandOptions): Promise<string> =>
+  sshCommandService.run(environment, remoteCommand, options);
 const runSshHealthCommand = (environment: SessionEnvironment, remoteCommand: string): Promise<string> =>
   sshCommandService.run(environment, remoteCommand, { maxBuffer: 512 * 1024, timeout: 20_000 });
 const runSshWithInput = (environment: SessionEnvironment, remoteCommand: string, input: string): Promise<string> =>

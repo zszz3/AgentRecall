@@ -123,19 +123,21 @@ export class SshCommandService {
           reject(error);
           return;
         }
-        const stderrText = Buffer.concat(stderr).toString("utf8").trim();
         if (exitCode !== null && exitCode !== 0) {
-          reject(new Error(`SSH command failed with exit code ${exitCode}${stderrText ? `: ${stderrText}` : "."}`));
+          reject(processError({ code: exitCode }));
           return;
         }
         if (exitSignal) {
-          reject(new Error(`SSH command was terminated by signal ${exitSignal}${stderrText ? `: ${stderrText}` : "."}`));
+          reject(processError({ message: `SSH command was terminated by signal ${exitSignal}.` }));
           return;
         }
         resolve(Buffer.concat(stdout).toString("utf8"));
       };
 
-      const timer = setTimeout(() => finish(new Error(`SSH command timed out after ${timeoutMs} ms.`)), timeoutMs);
+      const processError = (error: { killed?: boolean; code?: string | number; message?: string }): Error => new Error(formatRemoteSyncProcessError(
+        error, Buffer.concat(stdout).toString("utf8"), Buffer.concat(stderr).toString("utf8"), { timeout: timeoutMs, maxBuffer },
+      ));
+      const timer = setTimeout(() => finish(processError({ killed: true })), timeoutMs);
       installPasswordAuthentication(client, config.password ?? "");
       client.once("error", (error) => finish(new Error(formatConnectionError(environment, error))));
       client.once("close", () => finish(new Error("SSH connection closed before the command completed.")));
@@ -149,7 +151,7 @@ export class SshCommandService {
             const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
             stdoutSize += buffer.length;
             if (stdoutSize + stderrSize > maxBuffer) {
-              finish(new Error(`SSH command output exceeded ${maxBuffer} bytes.`));
+              finish(processError({ code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" }));
               return;
             }
             stdout.push(buffer);
@@ -158,7 +160,7 @@ export class SshCommandService {
             const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
             stderrSize += buffer.length;
             if (stdoutSize + stderrSize > maxBuffer) {
-              finish(new Error(`SSH command output exceeded ${maxBuffer} bytes.`));
+              finish(processError({ code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" }));
               return;
             }
             stderr.push(buffer);
@@ -238,7 +240,9 @@ function runSystemSsh(
       },
       (error, stdout, stderr) => {
         if (error) {
-          reject(new Error(formatRemoteSyncProcessError(error, stdout, stderr)));
+          reject(new Error(formatRemoteSyncProcessError(error, stdout, stderr, {
+            timeout: options.timeout ?? DEFAULT_TIMEOUT_MS, maxBuffer: options.maxBuffer ?? DEFAULT_MAX_BUFFER,
+          })));
         } else {
           resolve(stdout);
         }

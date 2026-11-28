@@ -17,7 +17,7 @@ import {
 } from "../../core/platform";
 import { REMOTE_PROCESS_EXEC_OPTIONS, runRemoteCommand, runRemoteCommandWithInput } from "../../core/remote-process";
 import { restoreRemotePortableSession, type RemoteSessionRestoreDependencies } from "../../core/remote-session-restore";
-import { buildRemoteInteractiveSshArgs, syncRemoteEnvironment } from "../../core/remote-sync";
+import { buildRemoteInteractiveSshArgs, syncRemoteEnvironment, type RemoteCollectionExecOptions } from "../../core/remote-sync";
 import { remoteSessionKey } from "../../core/session-environment";
 import { collectMigrationDescendants, migrateSession, portableSessionFrom, sshMigrationTarget } from "../../core/session-migration";
 import { applyMigrationLengthPolicy, createMigrationCompressor } from "../../core/session-migration-compression";
@@ -206,7 +206,7 @@ export function createSessionMigrationCoordinator(deps: {
   resolveSummaryEndpoint: () => Promise<SummaryEndpoint | null>;
   buildCodexExecEndpoint: (settings: AppSettings) => SummaryEndpoint;
   remoteSessionAccess: RemoteSessionAccess;
-  runSshSessionCommand: (environment: SessionEnvironment, remoteCommand: string) => Promise<string>;
+  runSshSessionCommand: (environment: SessionEnvironment, remoteCommand: string, options?: RemoteCollectionExecOptions) => Promise<string>;
   runSshWithInput: (environment: SessionEnvironment, remoteCommand: string, input: string) => Promise<string>;
   enabledRemoteOptionalSources: (settings: AppSettings) => SessionSource[];
   tempDir: () => string;
@@ -475,7 +475,7 @@ export function createSessionMigrationCoordinator(deps: {
       record: (record) => deps.getStore().recordSessionMigration(record),
       refreshIndex: async () => {
         const store = deps.getStore();
-        await syncRemoteEnvironment(store, environment, {
+        await syncRemoteEnvironment(store, await store.getEnvironment(environment.id) ?? environment, {
           ...(environment.kind === "ssh" ? { runSsh: deps.runSshSessionCommand } : {}),
           enabledOptionalSources: deps.enabledRemoteOptionalSources(deps.getSettings()),
         });

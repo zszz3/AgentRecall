@@ -11,6 +11,9 @@ import { inflateRawSync } from "node:zlib";
 import { runRemoteCommand, runRemoteCommandWithInput } from "./remote-process";
 import { SESSION_SOURCE_DESCRIPTORS, sessionSourceDescriptor, type SessionSourceDescriptor } from "./session-sources";
 import { buildSshArgs } from "./ssh-config";
+import { environmentCollectionLimits } from "./environment-collection-limits";
+import { formatRemoteSyncProcessError } from "./remote-process-error";
+export { formatRemoteSyncProcessError } from "./remote-process-error";
 import type {
   IndexedSession,
   SessionEnvironment,
@@ -29,7 +32,7 @@ export interface RemoteSyncStatus {
 }
 
 export interface RemoteSyncOptions {
-  runSsh?: (environment: SessionEnvironment, remoteCommand: string) => Promise<string>;
+  runSsh?: (environment: SessionEnvironment, remoteCommand: string, options: RemoteCollectionExecOptions) => Promise<string>;
   enabledOptionalSources?: SessionSource[];
 }
 
@@ -64,10 +67,21 @@ export interface RemoteSessionFileFetchOptions {
   runSsh?: (environment: SessionEnvironment, remoteCommand: string) => Promise<string>;
 }
 
+export interface RemoteCollectionExecOptions {
+  timeout: number;
+  maxBuffer: number;
+}
+
 export const REMOTE_SYNC_EXEC_OPTIONS = {
   maxBuffer: 128 * 1024 * 1024,
   timeout: 90_000,
+  windowsHide: true,
 } satisfies ExecFileOptions;
+
+function collectionExecOptions(environment: SessionEnvironment): RemoteCollectionExecOptions {
+  const limits = environmentCollectionLimits(environment);
+  return { timeout: limits.collectionTimeoutSeconds * 1000, maxBuffer: limits.collectionMaxBufferMiB * 1024 * 1024 };
+}
 
 // Shared Python message parser used by BOTH the lightweight summary collector and the
 // on-demand message pager. The summary `messageCount` must match the number of messages the
@@ -516,7 +530,7 @@ export async function syncRemoteEnvironment(
   await store.updateEnvironmentSyncState(environment.id, "syncing", { lastError: null });
   try {
     const enabledOptionalSources = new Set(options.enabledOptionalSources ?? []);
-    const output = await runSsh(environment, buildRemoteCollectorCommand([...enabledOptionalSources]));
+    const output = await runSsh(environment, buildRemoteCollectorCommand([...enabledOptionalSources]), collectionExecOptions(environment));
     const { payloads, summaries, excludedCodexSessions } = decodeRemoteSyncOutput(output);
     const enabledSummaries = summaries.filter(
       (summary) => !isOptionalRemoteSource(summarySource(summary)) || enabledOptionalSources.has(summarySource(summary)),
@@ -566,7 +580,7 @@ async function syncWslEnvironment(
     const output = await runWsl(environment, buildRemoteCollectorCommand([...enabledOptionalSources], {
       includeCodeWiz: true,
       includeOpenCode: true,
-    }));
+    }), collectionExecOptions(environment));
     const { payloads, summaries, excludedCodexSessions } = decodeRemoteSyncOutput(output);
     const enabledSummaries = summaries.filter((summary) => isSupportedWslSource(summarySource(summary), enabledOptionalSources));
     for (const summary of enabledSummaries) {
@@ -782,21 +796,21 @@ export function buildRemoteInteractiveSshArgs(
   ];
 }
 
-async function runSystemRemote(environment: SessionEnvironment, remoteCommand: string): Promise<string> {
+async function runSystemRemote(environment: SessionEnvironment, remoteCommand: string, options: RemoteCollectionExecOptions = REMOTE_SYNC_EXEC_OPTIONS): Promise<string> {
   const script = decodeInlinePythonCommand(remoteCommand);
   if (environment.kind === "wsl") {
-    if (script !== null) return runRemoteCommandWithInput(environment, "python3 -", script, REMOTE_SYNC_EXEC_OPTIONS);
-    return runRemoteCommand(environment, remoteCommand, REMOTE_SYNC_EXEC_OPTIONS);
+    if (script !== null) return runRemoteCommandWithInput(environment, "python3 -", script, options);
+    return runRemoteCommand(environment, remoteCommand, options);
   }
-  return runSystemSsh(environment, remoteCommand);
+  return runSystemSsh(environment, remoteCommand, options);
 }
 
-async function runSystemSsh(environment: SessionEnvironment, remoteCommand: string): Promise<string> {
+async function runSystemSsh(environment: SessionEnvironment, remoteCommand: string, options: RemoteCollectionExecOptions = REMOTE_SYNC_EXEC_OPTIONS): Promise<string> {
   const script = decodeInlinePythonCommand(remoteCommand);
   const args = buildRemoteSyncSshArgs(environment, script === null ? remoteCommand : "python3 -");
   return new Promise((resolve, reject) => {
-    const child = execFile("ssh", args, REMOTE_SYNC_EXEC_OPTIONS, (error, stdout, stderr) => {
-      if (error) reject(new Error(formatRemoteSyncProcessError(error, stdout, stderr)));
+    const child = execFile("ssh", args, { ...options, windowsHide: true }, (error, stdout, stderr) => {
+      if (error) reject(new Error(formatRemoteSyncProcessError(error, stdout, stderr, options)));
       else resolve(stdout);
     });
     if (script !== null) child.stdin?.end(script);
@@ -1045,40 +1059,6 @@ function decodeRemoteMessagePage(output: string): SessionMessage[] {
     if ((role !== "user" && role !== "assistant") || !content) return [];
     return [{ index: Math.max(0, Math.floor(index)), role, content, timestamp: stringField(item, "timestamp") }];
   });
-}
-
-export function formatRemoteSyncProcessError(error: unknown, stdout: string, stderr: string): string {
-  const processError = error as { code?: string | number | null; killed?: boolean; message?: string; signal?: string | null };
-  const reason = processError.killed
-    ? `SSH remote sync timed out after ${Math.round((REMOTE_SYNC_EXEC_OPTIONS.timeout ?? 0) / 1000)}s.`
-    : `SSH remote sync failed${processError.code ? ` with exit code ${processError.code}` : ""}.`;
-  const cleanStderr = stderr.trim();
-  if (cleanStderr) return `${reason} ${truncateRemoteError(cleanStderr)}`;
-
-  const stdoutBytes = Buffer.byteLength(stdout);
-  if (stdoutBytes > 0) {
-    if (looksLikeRemotePayload(stdout)) {
-      return `${reason} The remote produced ${formatBytes(stdoutBytes)} of session data before failing; the payload output is hidden to avoid flooding the app.`;
-    }
-    return `${reason} stdout: ${truncateRemoteError(stdout.trim())}`;
-  }
-
-  return `${reason} ${truncateRemoteError(processError.message || "No error details were returned.")}`;
-}
-
-function looksLikeRemotePayload(output: string): boolean {
-  return /^\s*\{"kind":\s*"(?:codex-session|codex-guardian-review|codex-index|claude-project|claude-session-index|codebuddy-project|codewiz-session|opencode-session|omp-session)"/.test(output);
-}
-
-function truncateRemoteError(value: string, maxChars = 1200): string {
-  if (value.length <= maxChars) return value;
-  return `${value.slice(0, maxChars)}... truncated ${formatBytes(Buffer.byteLength(value))}`;
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} bytes`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)}KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)}MB`;
 }
 
 type RemotePayloadWireRecord = Omit<RemoteSessionFilePayload, "content"> & { contentBase64: string };

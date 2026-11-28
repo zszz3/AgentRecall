@@ -5,6 +5,7 @@ import { Worker } from "node:worker_threads";
 import { afterEach, describe, expect, it } from "vitest";
 import { SqliteDatabase } from "./database";
 import { SQLITE_MIGRATIONS } from "./schema";
+import { SqliteEnvironmentRepository } from "./environment-repository";
 
 describe("SqliteDatabase & schema", () => {
   const tempDirs: string[] = [];
@@ -34,20 +35,20 @@ describe("SqliteDatabase & schema", () => {
 
     expect(db.get<{ journal_mode: string }>("PRAGMA journal_mode")?.journal_mode).toBe("wal");
     expect(db.get<{ foreign_keys: number }>("PRAGMA foreign_keys")?.foreign_keys).toBe(1);
-    expect(db.all<{ version: number }>("SELECT version FROM schema_migrations")).toEqual([
-      { version: 1 },
-    ]);
+    expect(db.all<{ version: number }>("SELECT version FROM schema_migrations")).toEqual(
+      SQLITE_MIGRATIONS.map(({ version }) => ({ version })),
+    );
     // Local environment is seeded automatically
     expect(db.get<{ id: string; kind: string }>("SELECT id, kind FROM environments WHERE id = 'local'"))
       .toEqual({ id: "local", kind: "local" });
 
-    // Reopening with a failing v2 migration rolls back cleanly without recording v2
+    // Reopening with a failing next migration rolls back without recording it.
     await db.close();
     const broken = SqliteDatabase.open(dbPath, {
       migrations: [
         ...SQLITE_MIGRATIONS,
         {
-          version: 2,
+          version: SQLITE_MIGRATIONS.at(-1)!.version + 1,
           name: "broken migration",
           statements: [
             "CREATE TABLE temp_should_rollback (id INTEGER PRIMARY KEY)",
@@ -58,14 +59,41 @@ describe("SqliteDatabase & schema", () => {
     });
     openDbs.push(broken);
     await expect(broken.initialize()).rejects.toThrow();
-    expect(broken.all<{ version: number }>("SELECT version FROM schema_migrations")).toEqual([
-      { version: 1 },
-    ]);
+    expect(broken.all<{ version: number }>("SELECT version FROM schema_migrations")).toEqual(
+      SQLITE_MIGRATIONS.map(({ version }) => ({ version })),
+    );
     expect(
       broken.get<{ name: string }>(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'temp_should_rollback'",
       ),
     ).toBeUndefined();
+  });
+
+  it("upgrades existing SSH and WSL environments with defaults and persists edited collection limits across reopen", async () => {
+    const dbPath = makeTempDbPath();
+    const legacy = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS.slice(0, 1) });
+    openDbs.push(legacy);
+    await legacy.initialize();
+    for (const kind of ["ssh", "wsl"]) {
+      legacy.run(`INSERT INTO environments (id, kind, label, auth_mode, created_at, updated_at) VALUES (?, ?, ?, 'none', 1, 1)`, kind, kind, kind);
+    }
+    await legacy.close();
+    const upgraded = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS });
+    openDbs.push(upgraded);
+    await upgraded.initialize();
+    const environments = new SqliteEnvironmentRepository(upgraded);
+    for (const id of ["ssh", "wsl"]) {
+      expect(await environments.getEnvironment(id)).toMatchObject({ collectionTimeoutSeconds: 90, collectionMaxBufferMiB: 128 });
+    }
+    await environments.upsertEnvironment({ id: "ssh", kind: "ssh", label: "SSH", collectionTimeoutSeconds: 600, collectionMaxBufferMiB: 256 });
+    await upgraded.close();
+    const reopened = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS });
+    openDbs.push(reopened);
+    await reopened.initialize();
+    expect(await new SqliteEnvironmentRepository(reopened).getEnvironment("ssh"))
+      .toMatchObject({ collectionTimeoutSeconds: 600, collectionMaxBufferMiB: 256 });
+    expect(() => reopened.run("UPDATE environments SET collection_max_buffer_mib = 0 WHERE id = 'ssh'"))
+      .toThrow(/CHECK constraint/i);
   });
 
   it("supports nested savepoints and serializes concurrent async transactions cleanly", async () => {
