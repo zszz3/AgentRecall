@@ -149,9 +149,9 @@ describe("SQLite lightweight storage contract", () => {
       id: "local", kind: "local", label: "malicious update", collectionTimeoutSeconds: 0, collectionMaxBufferMiB: 0,
     })).rejects.toThrow(/integer/i);
     const wsl = await harness.environments.upsertEnvironment({
-      kind: "wsl", label: "Ubuntu limits", wslDistribution: "Ubuntu", collectionTimeoutSeconds: 3600, collectionMaxBufferMiB: 1024,
+      kind: "wsl", label: "Ubuntu limits", wslDistribution: "Ubuntu", collectionTimeoutSeconds: 3600, collectionMaxBufferMiB: 256,
     });
-    expect(wsl).toMatchObject({ collectionTimeoutSeconds: 3600, collectionMaxBufferMiB: 1024 });
+    expect(wsl).toMatchObject({ collectionTimeoutSeconds: 3600, collectionMaxBufferMiB: 256 });
     await expect(harness.environments.upsertEnvironment({
       ...wsl, collectionTimeoutSeconds: 10, collectionMaxBufferMiB: 1,
     })).resolves.toMatchObject({ collectionTimeoutSeconds: 10, collectionMaxBufferMiB: 1 });
@@ -160,7 +160,7 @@ describe("SQLite lightweight storage contract", () => {
   it.each([
     ["collectionTimeoutSeconds", 9], ["collectionTimeoutSeconds", 3601], ["collectionTimeoutSeconds", 10.5],
     ["collectionTimeoutSeconds", "600"], ["collectionTimeoutSeconds", null], ["collectionTimeoutSeconds", NaN],
-    ["collectionMaxBufferMiB", 0], ["collectionMaxBufferMiB", 1025], ["collectionMaxBufferMiB", 1.5],
+    ["collectionMaxBufferMiB", 0], ["collectionMaxBufferMiB", 257], ["collectionMaxBufferMiB", 1.5],
     ["collectionMaxBufferMiB", Infinity], ["collectionMaxBufferMiB", true],
   ])("EnvironmentRepository: rejects invalid %s = %s before saving", async (field, value) => {
     await expect(harness.environments.upsertEnvironment({

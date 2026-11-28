@@ -78,6 +78,7 @@ V2 的本地索引执行归属独立常驻 Node 后台，桌面与 CLI/Gateway M
 | --- | --- | --- |
 | 文件未变化、派生规则仍有效 | 跳过不必要正文读取/重建 | 已有会话和用户整理信息 |
 | Codex 文件追加且增量基线可用 | 读取追加部分并携带解析状态 | 未完成工具调用、活动 Turn、用量去重 |
+| 同一 Codex 会话有多个本地 JSONL rollout | 优先读取文件名中分段时间最新的可解析 rollout；无分段时间时使用文件修改时间 | 正文、文件路径和增量游标来自同一文件；已有 SQLite 投影优先 |
 | 派生规则失效或需要完整重建 | 从源重新推导 | 来源身份及已有用户状态 |
 | 仅 Codex 标题目录变化 | 刷新来源元数据 | 消息正文和工具记录 |
 | 一条记录失败 | 记录失败并继续可处理项 | 失败不可被无变化计数掩盖 |
@@ -122,13 +123,13 @@ IndexStatus 的 running、indexed、skipped、total、lastIndexedAt 和 error �
 | 字段 | 单位 | 默认值 | 可接受的整数范围 |
 | --- | --- | --- | --- |
 | collectionTimeoutSeconds | 秒 | 90 | 10–3600 |
-| collectionMaxBufferMiB | MiB | 128 | 1–1024 |
+| collectionMaxBufferMiB | MiB | 128 | 1–256 |
 
-这些设置适用于手动、启动和后台环境刷新，以及远端恢复/迁移后的索引刷新；系统 SSH、密码认证 SSH 和 WSL 均使用本次环境配置。这里的超时是采集命令的总执行上限，并非 SSH 空闲写入超时。大型环境可先尝试 600 秒 / 256 MiB；提高缓冲上限会允许更多本机内存占用。
+这些设置适用于手动、启动和后台环境刷新，以及远端恢复/迁移后的索引刷新；系统 SSH、密码认证 SSH 和 WSL 均使用本次环境配置。这里的超时是采集命令的总执行上限，并非 SSH 空闲写入超时。大型环境可先尝试 600 秒；只有收到缓冲超限提示时才提高缓冲上限。采集器会在本机将整份输出解码成字符串，缓冲上限不是实际内存用量上限。
 
-环境仓储在保存前校验整数与范围，SQLite 迁移为已有环境补上默认值。更新请求省略字段时保留已有设置；凭据保存失败时连同其他连接配置恢复原值。采集进行中保存新限制时，当前命令继续使用启动时的值，完成或失败后使用最新设置再采集；仅调整限制不会删除已有会话索引。
+环境仓储在保存前校验整数与范围，SQLite 迁移为已有环境补上默认值。更新请求省略字段时保留已有设置；在 SSH 配置主机列表重新启用连接时，保留未编辑的限制。凭据保存失败时连同其他连接配置恢复原值。采集进行中保存新限制时，当前命令继续使用启动时的值，完成或失败后使用最新设置再采集；仅调整限制不会删除已有会话索引。
 
-普通消息分页、单文件获取、连接诊断和监听继续使用各自原有的执行限制。超时错误显示本次实际使用的秒数，缓冲超限错误显示本次 MiB 上限；会话载荷不会出现在错误提示中。设置保存失败时保留输入供重试，保存进行中禁止重复提交。
+普通消息分页、单文件获取、连接诊断和监听继续使用各自原有的执行限制。超时错误显示本次实际使用的秒数，缓冲超限错误显示本次 MiB 上限；整轮采集失败时不回显命令或原始输出。设置保存失败时保留输入供重试，保存进行中禁止重复提交。
 
 实现见 [环境仓储](../../apps/main-2.0/src/core/sqlite/environment-repository.ts)、[采集执行](../../apps/main-2.0/src/core/remote-sync.ts)和 [SSH 服务](../../apps/main-2.0/src/main/services/ssh-command-service.ts)。验证见 [持久化契约](../../apps/main-2.0/src/core/sqlite/lightweight-contract.test.ts)、[数据库升级](../../apps/main-2.0/src/core/sqlite/database.test.ts)、[执行限制](../../apps/main-2.0/src/core/remote-collection.test.ts)、[环境生命周期](../../apps/main-2.0/src/core/remote-environment-lifecycle.test.ts)、[桌面注入](../../apps/main-2.0/src/main/services/session-indexing-runtime.test.ts)和 [设置交互](../../apps/main-2.0/src/renderer/src/features/settings/environment-collection-settings.test.tsx)。
 

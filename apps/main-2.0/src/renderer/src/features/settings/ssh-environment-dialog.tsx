@@ -115,8 +115,9 @@ export function SshEnvironmentDialog({
       setPendingSave(true);
       setLocalError(null);
       for (const host of selectedHosts) {
+        const id = disabledEnvironmentIds.get(host.alias);
         await onSaveEnvironment({
-          id: disabledEnvironmentIds.get(host.alias),
+          id,
           kind: "ssh",
           label: host.alias,
           hostAlias: host.alias,
@@ -125,7 +126,8 @@ export function SshEnvironmentDialog({
           port: host.port,
           authMode: host.identityFile ? "identityFile" : "none",
           identityFile: host.identityFile,
-          ...limits,
+          ...(!id || draft.editedTimeout ? { collectionTimeoutSeconds: limits.collectionTimeoutSeconds } : {}),
+          ...(!id || draft.editedBuffer ? { collectionMaxBufferMiB: limits.collectionMaxBufferMiB } : {}),
           enabled: true,
         });
       }
@@ -288,6 +290,9 @@ export function SshEnvironmentDialog({
             </form>
           )}
           <EnvironmentCollectionFields draft={draft} setDraft={setDraft} language={language} disabled={saving} />
+          {mode === "config" && [...selectedAliases].some((alias) => disabledEnvironmentIds.has(alias)) ? (
+            <p className="settings-hint">{l("Re-enabled connections keep any limit you leave unchanged.", "重新启用的连接会保留未编辑的限制。")}</p>
+          ) : null}
         </div>
         <div className="ssh-dialog-footer">
           <button

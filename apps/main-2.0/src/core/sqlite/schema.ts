@@ -884,12 +884,24 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
   },
   {
     version: 2,
+    name: "Persist Codex fork origins",
+    statements: [
+      "ALTER TABLE sessions ADD COLUMN forked_from_id TEXT",
+      "ALTER TABLE sessions ADD COLUMN forked_from_ordinal_exclusive INTEGER",
+      // Re-read existing headers once, including those of unchanged rollouts.
+      `UPDATE sessions SET content_indexed_mtime_ms = 0
+        WHERE storage_environment_id = 'local' AND team_snapshot_key IS NULL
+          AND source IN ('codex-cli', 'codex-app', 'stepcode-codex', 'tcodex-cli')`,
+    ],
+  },
+  {
+    version: 3,
     name: "add per-environment collection limits",
     statements: [
       `ALTER TABLE environments ADD COLUMN collection_timeout_seconds INTEGER NOT NULL DEFAULT 90
         CHECK (typeof(collection_timeout_seconds) = 'integer' AND collection_timeout_seconds BETWEEN 10 AND 3600)`,
       `ALTER TABLE environments ADD COLUMN collection_max_buffer_mib INTEGER NOT NULL DEFAULT 128
-        CHECK (typeof(collection_max_buffer_mib) = 'integer' AND collection_max_buffer_mib BETWEEN 1 AND 1024)`,
+        CHECK (typeof(collection_max_buffer_mib) = 'integer' AND collection_max_buffer_mib BETWEEN 1 AND 256)`,
     ],
   },
 ];

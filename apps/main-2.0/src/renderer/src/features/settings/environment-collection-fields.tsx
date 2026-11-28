@@ -6,6 +6,8 @@ import { localize, type LanguageMode } from "../../language";
 export interface CollectionLimitsDraft {
   timeout: string;
   buffer: string;
+  editedTimeout?: boolean;
+  editedBuffer?: boolean;
 }
 
 export function useCollectionLimitsDraft(environment: Pick<SessionEnvironment, "collectionTimeoutSeconds" | "collectionMaxBufferMiB"> = {}) {
@@ -35,12 +37,12 @@ export function EnvironmentCollectionFields({ draft, setDraft, language, disable
       <label className="ssh-form-field">
         <span>{l("Collection timeout (seconds)", "采集总超时（秒）")}</span>
         <input type="number" min={COLLECTION_TIMEOUT_SECONDS.min} max={COLLECTION_TIMEOUT_SECONDS.max} step="1" required disabled={disabled}
-          value={draft.timeout} onChange={(event) => setDraft({ ...draft, timeout: event.currentTarget.value })} />
+          value={draft.timeout} onChange={(event) => setDraft({ ...draft, timeout: event.currentTarget.value, editedTimeout: true })} />
       </label>
       <label className="ssh-form-field">
         <span>{l("Output buffer (MiB)", "输出缓冲上限（MiB）")}</span>
         <input type="number" min={COLLECTION_MAX_BUFFER_MIB.min} max={COLLECTION_MAX_BUFFER_MIB.max} step="1" required disabled={disabled}
-          value={draft.buffer} onChange={(event) => setDraft({ ...draft, buffer: event.currentTarget.value })} />
+          value={draft.buffer} onChange={(event) => setDraft({ ...draft, buffer: event.currentTarget.value, editedBuffer: true })} />
       </label>
       <p className="settings-hint">{l(
         "Limits apply to each full collection, not SSH idle time. Defaults: 90 seconds / 128 MiB. For large environments, try 600 seconds / 256 MiB. A larger buffer allows more local memory use.",

@@ -1,7 +1,8 @@
 import type { SessionEnvironment } from "./types";
 
 export const COLLECTION_TIMEOUT_SECONDS = { default: 90, min: 10, max: 3600 } as const;
-export const COLLECTION_MAX_BUFFER_MIB = { default: 128, min: 1, max: 1024 } as const;
+// The collector still decodes the whole output into a single V8 string.
+export const COLLECTION_MAX_BUFFER_MIB = { default: 128, min: 1, max: 256 } as const;
 
 /** Resolves legacy snapshots and validates values at the environment persistence boundary. */
 export function environmentCollectionLimits(
@@ -17,7 +18,7 @@ export function environmentCollectionLimits(
   }
   if (!Number.isInteger(collectionMaxBufferMiB)
     || collectionMaxBufferMiB < COLLECTION_MAX_BUFFER_MIB.min || collectionMaxBufferMiB > COLLECTION_MAX_BUFFER_MIB.max) {
-    throw new Error("Collection output buffer must be an integer from 1 to 1024 MiB.");
+    throw new Error(`Collection output buffer must be an integer from ${COLLECTION_MAX_BUFFER_MIB.min} to ${COLLECTION_MAX_BUFFER_MIB.max} MiB.`);
   }
   return { collectionTimeoutSeconds, collectionMaxBufferMiB };
 }

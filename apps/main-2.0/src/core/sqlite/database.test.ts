@@ -69,9 +69,32 @@ describe("SqliteDatabase & schema", () => {
     ).toBeUndefined();
   });
 
-  it("upgrades existing SSH and WSL environments with defaults and persists edited collection limits across reopen", async () => {
+  it("invalidates existing local Codex checkpoints once when adding fork metadata", async () => {
     const dbPath = makeTempDbPath();
     const legacy = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS.slice(0, 1) });
+    openDbs.push(legacy);
+    await legacy.initialize();
+    const insertSession = `INSERT INTO sessions (
+      session_key, raw_id, source, environment_id, project_path, file_path, original_title,
+      first_question, started_at, file_mtime_ms, file_size, indexed_at, content_indexed_mtime_ms
+    ) VALUES (?, 'example', ?, 'local', '', '/example.jsonl', 'Kept title', '', 100, 100, 42, 100, 100)`;
+    legacy.run(insertSession, "codex:example", "codex-cli");
+    legacy.run(insertSession, "claude:example", "claude-cli");
+    await legacy.close();
+
+    const db = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS });
+    openDbs.push(db);
+    await db.initialize();
+    expect(db.all(`SELECT session_key, original_title, forked_from_id, content_indexed_mtime_ms
+      FROM local_sessions ORDER BY session_key`)).toEqual([
+      { session_key: "claude:example", original_title: "Kept title", forked_from_id: null, content_indexed_mtime_ms: 100 },
+      { session_key: "codex:example", original_title: "Kept title", forked_from_id: null, content_indexed_mtime_ms: 0 },
+    ]);
+  });
+
+  it("upgrades existing SSH and WSL environments with defaults and persists edited collection limits across reopen", async () => {
+    const dbPath = makeTempDbPath();
+    const legacy = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS.slice(0, 2) });
     openDbs.push(legacy);
     await legacy.initialize();
     for (const kind of ["ssh", "wsl"]) {
@@ -92,7 +115,7 @@ describe("SqliteDatabase & schema", () => {
     await reopened.initialize();
     expect(await new SqliteEnvironmentRepository(reopened).getEnvironment("ssh"))
       .toMatchObject({ collectionTimeoutSeconds: 600, collectionMaxBufferMiB: 256 });
-    expect(() => reopened.run("UPDATE environments SET collection_max_buffer_mib = 0 WHERE id = 'ssh'"))
+    expect(() => reopened.run("UPDATE environments SET collection_max_buffer_mib = 257 WHERE id = 'ssh'"))
       .toThrow(/CHECK constraint/i);
   });
 

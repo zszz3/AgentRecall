@@ -172,7 +172,7 @@ describe("RemoteEnvironmentLifecycle", () => {
       store, watchManager: createWatchManager(), syncEnvironment: async () => undefined,
       onEnvironmentSaved: () => { throw new Error("secure storage unavailable"); },
     });
-    await expect(lifecycle.saveEnvironment({ ...environment, collectionTimeoutSeconds: 900, collectionMaxBufferMiB: 512 })).rejects.toThrow(/secure storage/);
+    await expect(lifecycle.saveEnvironment({ ...environment, collectionTimeoutSeconds: 900, collectionMaxBufferMiB: 64 })).rejects.toThrow(/secure storage/);
     expect(await store.getEnvironment(environment.id)).toMatchObject({ collectionTimeoutSeconds: 600, collectionMaxBufferMiB: 256 });
   });
   it("skips password SSH during passive startup sync unless explicitly requested", async () => {

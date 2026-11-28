@@ -12,7 +12,7 @@ import { runRemoteCommand, runRemoteCommandWithInput } from "./remote-process";
 import { SESSION_SOURCE_DESCRIPTORS, sessionSourceDescriptor, type SessionSourceDescriptor } from "./session-sources";
 import { buildSshArgs } from "./ssh-config";
 import { environmentCollectionLimits } from "./environment-collection-limits";
-import { formatRemoteSyncProcessError } from "./remote-process-error";
+import { formatRemoteCollectionError, formatRemoteSyncProcessError } from "./remote-process-error";
 export { formatRemoteSyncProcessError } from "./remote-process-error";
 import type {
   IndexedSession,
@@ -58,6 +58,8 @@ export interface RemoteSessionSummaryPayload {
   gitBranch?: string | null;
   isSubagent?: boolean;
   parentSessionId?: string | null;
+  forkedFromId?: string | null;
+  forkedFromOrdinalExclusive?: number | null;
   tokenUsage?: TokenUsage;
   tokenEvents?: TokenUsageEvent[];
   messageEvents?: SessionMessageEvent[];
@@ -70,6 +72,7 @@ export interface RemoteSessionFileFetchOptions {
 export interface RemoteCollectionExecOptions {
   timeout: number;
   maxBuffer: number;
+  redactOutput?: boolean;
 }
 
 export const REMOTE_SYNC_EXEC_OPTIONS = {
@@ -80,7 +83,7 @@ export const REMOTE_SYNC_EXEC_OPTIONS = {
 
 function collectionExecOptions(environment: SessionEnvironment): RemoteCollectionExecOptions {
   const limits = environmentCollectionLimits(environment);
-  return { timeout: limits.collectionTimeoutSeconds * 1000, maxBuffer: limits.collectionMaxBufferMiB * 1024 * 1024 };
+  return { timeout: limits.collectionTimeoutSeconds * 1000, maxBuffer: limits.collectionMaxBufferMiB * 1024 * 1024, redactOutput: true };
 }
 
 // Shared Python message parser used by BOTH the lightweight summary collector and the
@@ -672,6 +675,10 @@ function remoteSummaryToIndexedSession(environment: SessionEnvironment, summary:
     gitBranch: summary.gitBranch,
     isSubagent: summary.isSubagent === true,
     parentSessionId: summary.parentSessionId ?? null,
+    ...(summary.forkedFromId ? {
+      forkedFromId: summary.forkedFromId,
+      forkedFromOrdinalExclusive: summary.forkedFromOrdinalExclusive ?? null,
+    } : {}),
     tokenUsage: summary.tokenUsage,
     environmentId: environment.id,
     environmentKind: environment.kind,
@@ -809,9 +816,11 @@ async function runSystemSsh(environment: SessionEnvironment, remoteCommand: stri
   const script = decodeInlinePythonCommand(remoteCommand);
   const args = buildRemoteSyncSshArgs(environment, script === null ? remoteCommand : "python3 -");
   return new Promise((resolve, reject) => {
-    const child = execFile("ssh", args, { ...options, windowsHide: true }, (error, stdout, stderr) => {
-      if (error) reject(new Error(formatRemoteSyncProcessError(error, stdout, stderr, options)));
-      else resolve(stdout);
+    const { redactOutput, ...execOptions } = options;
+    const child = execFile("ssh", args, { ...execOptions, windowsHide: true }, (error, stdout, stderr) => {
+      if (!error) resolve(stdout);
+      else if (redactOutput) reject(new Error(formatRemoteCollectionError(error, Buffer.byteLength(stdout) + Buffer.byteLength(stderr), options)));
+      else reject(new Error(formatRemoteSyncProcessError(error, stdout, stderr, options)));
     });
     if (script !== null) child.stdin?.end(script);
   });
@@ -1087,9 +1096,9 @@ function parseRemotePayloadLine(line: string, lineNumber: number): RemoteSyncWir
   let parsed: unknown;
   try {
     parsed = JSON.parse(line);
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    throw new Error(`Invalid remote payload at line ${lineNumber}: ${detail}`);
+  } catch {
+    // JSON.parse errors can quote remote session contents.
+    throw new Error(`Invalid remote payload at line ${lineNumber}: invalid JSON`);
   }
   if (!isRecord(parsed)) throw new Error(`Invalid remote payload at line ${lineNumber}: expected object`);
 
@@ -1144,6 +1153,9 @@ function parseRemoteSummaryRecord(
   if (!rawId) throw new Error(`Invalid remote payload at line ${lineNumber}: missing rawId`);
   if (!Number.isFinite(timestamp) || timestamp < 0) throw new Error(`Invalid remote payload at line ${lineNumber}: invalid timestamp`);
   if (!Number.isFinite(messageCount) || messageCount < 0) throw new Error(`Invalid remote payload at line ${lineNumber}: invalid messageCount`);
+  const forkId = kind === "codex-session" ? stringField(parsed, "forkedFromId").trim() : "";
+  const forkedFromId = forkId && forkId !== rawId ? forkId : null;
+  const ordinal = parsed.forkedFromOrdinalExclusive;
   return {
     kind,
     source: remoteSourceField(parsed, lineNumber),
@@ -1159,6 +1171,11 @@ function parseRemoteSummaryRecord(
     gitBranch: stringField(parsed, "gitBranch") || null,
     isSubagent: parsed.isSubagent === true,
     parentSessionId: stringField(parsed, "parentSessionId") || null,
+    ...(forkedFromId ? {
+      forkedFromId,
+      forkedFromOrdinalExclusive: typeof ordinal === "number" && Number.isSafeInteger(ordinal) && ordinal >= 0
+        ? ordinal : null,
+    } : {}),
     tokenUsage: tokenUsageField(parsed, "tokenUsage"),
     tokenEvents: tokenEventsField(parsed, "tokenEvents", lineNumber),
     messageEvents: messageEventsField(parsed, "messageEvents", lineNumber),
@@ -1397,6 +1414,8 @@ def emit_codex_summary(path, stat, titles, source):
   git_branch = ""
   is_subagent = False
   parent_session_id = None
+  forked_from_id = None
+  forked_from_ordinal_exclusive = None
   token_state = new_codex_token_state()
   rows = []
   try:
@@ -1439,6 +1458,13 @@ def emit_codex_summary(path, stat, titles, source):
               if payload.get("thread_source") == "subagent" and isinstance(payload.get("parent_thread_id"), str):
                 is_subagent = True
                 parent_session_id = parent_session_id or payload.get("parent_thread_id")
+              fork_id = payload.get("forked_from_id")
+              if isinstance(fork_id, str) and fork_id.strip() and fork_id.strip() != raw_id:
+                fork_id = fork_id.strip()
+                forked_from_id = forked_from_id or fork_id
+                ordinal = payload.get("forked_from_ordinal_exclusive")
+                if forked_from_id == fork_id and forked_from_ordinal_exclusive is None and type(ordinal) is int and ordinal >= 0:
+                  forked_from_ordinal_exclusive = ordinal
               parsed_timestamp = _iso_timestamp_ms(row.get("timestamp"))
               if parsed_timestamp is not None and not session_timestamp_found:
                 timestamp = parsed_timestamp
@@ -1491,6 +1517,8 @@ def emit_codex_summary(path, stat, titles, source):
     "gitBranch": git_branch,
     "isSubagent": is_subagent,
     "parentSessionId": parent_session_id,
+    "forkedFromId": forked_from_id,
+    "forkedFromOrdinalExclusive": forked_from_ordinal_exclusive,
     "tokenUsage": finalize_codex_tokens(token_state),
     "tokenEvents": finalize_codex_events(token_state),
   })

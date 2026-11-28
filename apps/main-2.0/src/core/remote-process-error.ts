@@ -1,5 +1,23 @@
 import { COLLECTION_MAX_BUFFER_MIB, COLLECTION_TIMEOUT_SECONDS } from "./environment-collection-limits";
 
+interface RemoteProcessFailure {
+  code?: string | number | null;
+  killed?: boolean;
+  message?: string;
+}
+
+function failureReason(error: RemoteProcessFailure, options: { timeout: number; maxBuffer: number }, transport: string): string {
+  if (error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return `${transport} remote sync output exceeded ${options.maxBuffer / (1024 * 1024)} MiB.`;
+  if (error.killed) return `${transport} remote sync timed out after ${options.timeout / 1000}s.`;
+  return `${transport} remote sync failed${typeof error.code === "number" ? ` with exit code ${error.code}` : ""}.`;
+}
+
+/** Collection failures must never expose command text or either output stream. */
+export function formatRemoteCollectionError(error: RemoteProcessFailure, bytes: number, options: { timeout: number; maxBuffer: number }, transport = "SSH"): string {
+  const reason = failureReason(error, options, transport);
+  return bytes ? `${reason} Received ${formatBytes(bytes)} before failure; payload output is hidden.` : reason;
+}
+
 /** Formats remote process failures without exposing collected session payloads. */
 export function formatRemoteSyncProcessError(
   error: unknown,
@@ -8,12 +26,8 @@ export function formatRemoteSyncProcessError(
   options = { timeout: COLLECTION_TIMEOUT_SECONDS.default * 1000, maxBuffer: COLLECTION_MAX_BUFFER_MIB.default * 1024 * 1024 },
   transport = "SSH",
 ): string {
-  const processError = error as { code?: string | number | null; killed?: boolean; message?: string };
-  const reason = processError.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
-    ? `${transport} remote sync output exceeded ${options.maxBuffer / (1024 * 1024)} MiB.`
-    : processError.killed
-      ? `${transport} remote sync timed out after ${options.timeout / 1000}s.`
-      : `${transport} remote sync failed${processError.code ? ` with exit code ${processError.code}` : ""}.`;
+  const processError = error as RemoteProcessFailure;
+  const reason = failureReason(processError, options, transport);
   // A child-process error's message may itself contain the command and output.
   // Never append it when a session payload was returned on either stream.
   if (looksLikeRemotePayload(stdout) || looksLikeRemotePayload(stderr)) {

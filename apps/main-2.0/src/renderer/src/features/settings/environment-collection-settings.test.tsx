@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SessionEnvironment } from "../../../../core/types";
+import type { EnvironmentUpsertInput, SessionEnvironment } from "../../../../core/types";
 import { ConnectionsSettings } from "./connections-settings";
 import { SshEnvironmentDialog } from "./ssh-environment-dialog";
 import { WslEnvironmentDialog } from "./wsl-environment-dialog";
@@ -72,6 +72,22 @@ describe("environment collection settings interactions", () => {
       await flushMicrotasks();
     });
     expect(save).toHaveBeenCalledWith(expect.objectContaining({ kind, collectionTimeoutSeconds: 600, collectionMaxBufferMiB: 256 }));
+  });
+
+  it.each([false, true])("preserves untouched limits when re-enabling an SSH host (timeout edited: %s)", async (editTimeout) => {
+    const save = vi.fn(async (_input: EnvironmentUpsertInput) => undefined);
+    await act(async () => root.render(createElement(SshEnvironmentDialog, {
+      environments: [{ ...environment, hostAlias: "synthetic", enabled: false }],
+      language: "en", feedback: null, onSaveEnvironment: save, onClose: vi.fn(),
+    })));
+    await act(async () => container.querySelector<HTMLInputElement>('input[aria-label="Select synthetic"]')!.click());
+    if (editTimeout) await change("Collection timeout", "900");
+    await click("Add");
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ id: environment.id, enabled: true }));
+    const request = save.mock.lastCall?.[0];
+    if (editTimeout) expect(request).toHaveProperty("collectionTimeoutSeconds", 900);
+    else expect(request).not.toHaveProperty("collectionTimeoutSeconds");
+    expect(request).not.toHaveProperty("collectionMaxBufferMiB");
   });
 
   it("validates edits, preserves authentication, disables duplicate saves and retains failed input", async () => {
