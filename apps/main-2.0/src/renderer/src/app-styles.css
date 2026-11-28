@@ -12,7 +12,6 @@
 @import "./styles.css" layer(pages);
 @import "./styles/sessions.css" layer(pages);
 @import "./styles/session-detail.css" layer(pages);
-@import "./styles/trajectory.css" layer(pages);
 @import "./styles/skills.css" layer(pages);
 @import "./styles/settings.css" layer(pages);
 @import "./styles/team-workspace.css" layer(pages);
