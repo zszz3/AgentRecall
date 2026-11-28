@@ -20,13 +20,13 @@
   --selected: rgba(15, 15, 20, 0.07);
 
   --line: var(--border);
-  --line-subtle: rgba(15, 15, 20, 0.055);
+  --line-subtle: #e5e7eb;
   --line-strong: var(--input);
 
   --ink: var(--foreground);
-  --ink-2: #3f3f46;
+  --ink-2: #374151;
   --ink-muted: var(--muted-foreground);
-  --ink-faint: #8f8f98;
+  --ink-faint: #8a94a6;
 
   --brand: var(--primary);
   --brand-hover: #4b3fc4;
@@ -134,22 +134,22 @@
   --app-bg: #ffffff;
   --sidebar-bg: #f8f9fc;
   --panel-bg: #ffffff;
-  --panel-subtle: #f8f9fc;
-  --panel-hover: #f0f2f8;
-  --panel-active: #eceef6;
+  --panel-subtle: #f6f8fa;
+  --panel-hover: #eef1f5;
+  --panel-active: #e5e7eb;
   --surface-raised: var(--panel-bg);
   --surface-subtle: var(--panel-subtle);
   --row-bg: #ffffff;
-  --row-hover-bg: #f8f9fc;
+  --row-hover-bg: #f6f8fa;
   --row-selected-bg: #f1effb;
   --message-user-bg: #f7f5ff;
-  --border-subtle: #eef0f5;
-  --border-strong: #d4d8e3;
-  --text: #20212a;
-  --text-dim: #424653;
+  --border-subtle: #e5e7eb;
+  --border-strong: #cbd5e1;
+  --text: #111827;
+  --text-dim: #374151;
   --text-secondary: var(--text-dim);
-  --text-muted: #676c7a;
-  --text-faint: #858b99;
+  --text-muted: #6b7280;
+  --text-faint: #8a94a6;
   --accent-hover: #5142b3;
   --accent-bright: #5545bb;
   --accent-soft: #eeeafa;
@@ -181,22 +181,22 @@ body {
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  --app-bg: #181818;
-  --sidebar-bg: #121212;
-  --panel-bg: #202020;
-  --panel-subtle: #262626;
+  --app-bg: #0a0b0d;
+  --sidebar-bg: #0d0e11;
+  --panel-bg: #15171b;
+  --panel-subtle: #1a1d22;
   --panel-hover: rgba(255, 255, 255, 0.06);
   --panel-active: rgba(255, 255, 255, 0.08);
-  --row-bg: #202020;
-  --row-hover-bg: #262626;
+  --row-bg: #15171b;
+  --row-hover-bg: #1a1d22;
   --row-selected-bg: rgba(173, 156, 245, 0.12);
   --message-user-bg: rgba(173, 156, 245, 0.07);
   --border-subtle: rgba(255, 255, 255, 0.065);
   --border-strong: rgba(255, 255, 255, 0.14);
-  --text: #f2f2f2;
-  --text-dim: #cdcdcd;
-  --text-muted: #a0a0a0;
-  --text-faint: #858585;
+  --text: #eceef1;
+  --text-dim: #c9ced6;
+  --text-muted: #9aa1aa;
+  --text-faint: #626871;
   --accent-hover: #c0b3f6;
   --accent-bright: #c9bdf9;
   --accent-soft: rgba(176, 160, 240, 0.13);
