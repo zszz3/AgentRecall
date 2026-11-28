@@ -753,16 +753,6 @@ select:focus-visible {
   font-size: var(--type-xs);
 }
 
-.subagent-session-summary {
-  overflow: hidden;
-  color: var(--text-dim);
-  font-size: var(--type-xs);
-  line-height: 1.45;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-}
-
 .subagent-tree-truncated {
   margin: 8px 0 0 26px;
 }
