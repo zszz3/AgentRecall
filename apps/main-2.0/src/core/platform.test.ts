@@ -1,14 +1,19 @@
 import { describe, expect, it, vi } from "vitest";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { OPTIONAL_SESSION_SOURCE_DESCRIPTORS } from "./session-sources";
 import type { SessionSearchResult } from "./types";
+import { defaultGlobalShortcut, globalShortcutOptions, normalizeGlobalShortcut } from "./shortcuts";
+import { defaultTerminalFor, normalizeTerminal, terminalOptionsFor } from "./terminal-options";
 import { spawnDetached } from "./platform/shell-quoting";
 import {
   defaultSettings,
   getMigrationResumeProcessSpec,
+  openDeepSeekWebInTerminal,
   openMigrationResumeInTerminal,
+  openResumeInTerminal,
   getRemoteMigrationCliVersionCommand,
   getResumeCommand,
   getResumeProcessSpec,
@@ -20,7 +25,93 @@ import {
   remoteMigrationSettings,
 } from "./platform";
 
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...fs, realpath: vi.fn(fs.realpath) };
+});
+
 describe("app settings", () => {
+  it("offers Linux terminals and preserves existing shortcut choices", () => {
+    expect(terminalOptionsFor("linux")).toEqual(["SystemTerminal", "Konsole", "GnomeTerminal"]);
+    expect(normalizeTerminal("iTerm", "linux")).toBe("SystemTerminal");
+    expect(defaultTerminalFor("win32")).toBe("PowerShell");
+    expect(defaultTerminalFor("darwin")).toBe("Terminal");
+    expect(defaultGlobalShortcut("linux")).toBe("Ctrl+Alt+Space");
+    expect(globalShortcutOptions("linux").map(option => option.label)).toEqual(["Alt + Space", "Ctrl + Alt + Space", "Disabled"]);
+    expect(normalizeGlobalShortcut("Alt+Space", "linux")).toBe("Alt+Space");
+    expect(normalizeGlobalShortcut("", "linux")).toBe("");
+    expect(normalizeGlobalShortcut("CommandOrControl+Alt+Space", "linux")).toBe("Ctrl+Alt+Space");
+  });
+
+  it("tries other Linux terminals only when the default is missing", async () => {
+    const missing = Object.assign(new Error("not installed"), { code: "ENOENT" });
+    const launch = vi.fn().mockRejectedValueOnce(missing).mockResolvedValue(undefined);
+    const deps = { platform: "linux" as const, spawnDetached: launch };
+    await openMigrationResumeInTerminal("codex", "test", "", defaultSettings, deps);
+    expect(launch.mock.calls.map(([name]) => name)).toEqual(["x-terminal-emulator", "konsole"]);
+    launch.mockReset().mockRejectedValue(missing);
+    await expect(openMigrationResumeInTerminal("claude", "test", "", { ...defaultSettings, defaultTerminal: "GnomeTerminal" }, deps))
+      .rejects.toThrow(/gnome-terminal.*Settings/);
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(launch).toHaveBeenCalledWith("gnome-terminal", ["--", "claude", "--resume", "test"], undefined);
+    launch.mockClear();
+    await expect(openMigrationResumeInTerminal("codex", "test", "", defaultSettings, deps)).rejects.toThrow(/copy the resume command/);
+    expect(launch.mock.calls.map(([name]) => name)).toEqual(["x-terminal-emulator", "konsole", "gnome-terminal"]);
+    launch.mockReset().mockRejectedValue(Object.assign(new Error("permission denied"), { code: "EACCES" }));
+    await expect(openMigrationResumeInTerminal("codex", "test", "", defaultSettings, deps)).rejects.toThrow("permission denied");
+    expect(launch).toHaveBeenCalledTimes(1);
+    launch.mockClear();
+    await expect(openMigrationResumeInTerminal("claude", "test", path.join(__filename, "missing"), defaultSettings, deps))
+      .rejects.toThrow(/directory/);
+    expect(launch).not.toHaveBeenCalled();
+  });
+
+  it.runIf(process.platform === "linux")("falls back when the default terminal disappears after PATH lookup", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "recall-terminal-"));
+    const terminal = path.join(root, "x-terminal-emulator");
+    const launch = vi.fn(async () => {});
+    const missing = Object.assign(new Error("terminal link target disappeared"), { code: "ENOENT" });
+    vi.mocked(realpath).mockRejectedValueOnce(missing);
+    try {
+      writeFileSync(terminal, "", { mode: 0o700 });
+      vi.stubEnv("PATH", root);
+      await openMigrationResumeInTerminal("codex", "test", "", defaultSettings, { platform: "linux", spawnDetached: launch });
+      expect(realpath).toHaveBeenCalledWith(terminal);
+      expect(launch).toHaveBeenCalledExactlyOnceWith("konsole", ["-e", "codex", "resume", "test"], undefined);
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("opens DeepSeek Web without a working directory when its saved project is missing on Linux", async () => {
+    const launch = vi.fn(async () => {});
+    const settings = { ...defaultSettings, defaultTerminal: "Konsole" as const };
+    await openDeepSeekWebInTerminal(path.join(__filename, "missing"), settings, { platform: "linux", spawnDetached: launch });
+    expect(launch).toHaveBeenCalledExactlyOnceWith("konsole", ["-e", settings.deepseekBinary, "--profile", "web"], undefined);
+  });
+
+  it.runIf(process.platform === "linux")("runs a CLI in the original project with literal arguments and a sanitized title", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "recall-terminal-"));
+    const cwd = path.join(root, "project 'one'");
+    mkdirSync(cwd);
+    const cli = path.join(root, "record cli");
+    const recorded = path.join(cwd, "argv");
+    try {
+      // Simulate a terminal server whose working directory differs from the caller's.
+      writeFileSync(path.join(root, "konsole"), '#!/bin/sh\nshift\ncd / && exec "$@"\n', { mode: 0o700 });
+      writeFileSync(cli, '#!/bin/sh\nprintf "%s\\n" "$PWD" "$@" > argv\n', { mode: 0o700 });
+      vi.stubEnv("PATH", root);
+      const rawId = "one 'two' $three";
+      const session = { source: "claude-cli", rawId, displayTitle: "测试\n终端", projectPath: cwd } as SessionSearchResult;
+      await openResumeInTerminal(session, { ...defaultSettings, defaultTerminal: "Konsole", claudeBinary: cli });
+      await vi.waitFor(() => expect(readFileSync(recorded, "utf8")).toBe([cwd, "--resume", rawId, ""].join("\n")));
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("builds agy --resume commands for Antigravity CLI sessions across POSIX and Windows shells", () => {
     const session = {
       source: "antigravity-cli",
@@ -76,8 +167,8 @@ describe("app settings", () => {
       }
     }
     const spawnDetached = vi.fn(async () => {});
-    await openMigrationResumeInTerminal("antigravity", "session", "", settings, { platform: "linux", homeDir, spawnDetached });
-    expect(spawnDetached).toHaveBeenCalledWith("x-terminal-emulator", ["-e", "test-agy", ...args], undefined);
+    await openMigrationResumeInTerminal("antigravity", "session", "", { ...settings, defaultTerminal: "Konsole" }, { platform: "linux", homeDir, spawnDetached });
+    expect(spawnDetached).toHaveBeenCalledWith("konsole", ["-e", "test-agy", ...args], undefined);
   });
 
   it("resumes Oh My Pi sessions with omp --resume locally, over SSH and in WSL", () => {

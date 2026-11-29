@@ -1,3 +1,7 @@
+import { statSync } from "node:fs";
+import { realpath } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { basename } from "node:path";
 import { normalizeTerminal } from "../terminal-options";
 import { normalizeTerminalTitle, withPosixTerminalTitle } from "../terminal-title";
 import type { MigrationTarget, SessionSearchResult } from "../types";
@@ -10,6 +14,8 @@ import {
   buildWindowsResumeLaunchPlan,
   getMigrationResumeProcessSpec,
   getResumeCommand,
+  getResumeProcessSpec,
+  type ResumeProcessSpec,
   resolveSshArgs,
   type ResumeOpenOptions,
   type WindowsLaunch,
@@ -18,10 +24,13 @@ import {
   escapeAppleScript,
   existingDirectory,
   runProcess,
+  shellQuote,
   spawnDetached,
   type ProcessRunner,
   type ShellCommands,
 } from "./shell-quoting";
+
+const which = createRequire(import.meta.url)("which") as (name: string, options: { nothrow: true }) => Promise<string | null>;
 
 const ITERM_APPLICATION_NAMES = ["iTerm", "iTerm2"];
 
@@ -110,6 +119,50 @@ tell application "${escapeAppleScript(appName)}"
 end tell`;
 }
 
+async function openLinuxTerminal(
+  spec: Pick<ResumeProcessSpec, "command" | "args" | "cwd">,
+  terminal: AppSettings["defaultTerminal"],
+  launch: typeof spawnDetached,
+  title?: string,
+): Promise<void> {
+  const { cwd } = spec;
+  if (cwd && !statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new Error(`Project directory is unavailable: ${cwd}`);
+  }
+  // A terminal server may already be running in another directory. Set cwd
+  // inside the terminal, and pass the command and all user data as argv.
+  const command = [spec.command, ...spec.args];
+  if (cwd || title) {
+    const script = [
+      'if [ -n "$1" ]; then cd -- "$1" || exit 1; fi',
+      'if [ -n "$2" ]; then printf "\\033]0;%s\\007" "$2"; fi',
+      'shift 2',
+      'exec "$@"',
+    ].join("\n");
+    command.unshift("/bin/sh", "-c", script, "agent-recall", cwd ?? "", title ? normalizeTerminalTitle(title) : "");
+  }
+  const candidates = terminal === "Konsole" ? ["konsole"]
+    : terminal === "GnomeTerminal" ? ["gnome-terminal"]
+    : ["x-terminal-emulator", "konsole", "gnome-terminal"];
+  for (const candidate of candidates) {
+    try {
+      let args = [candidate === "gnome-terminal" ? "--" : "-e", ...command];
+      if (candidate === "x-terminal-emulator") {
+        const executable = await which(candidate, { nothrow: true });
+        // Ubuntu's Black Box alternative parses -e as a single shell-quoted argument.
+        if (executable && basename(await realpath(executable)) === "blackbox-terminal") {
+          args = ["-e", command.map(shellQuote).join(" ")];
+        }
+      }
+      await launch(candidate, args, cwd);
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
+  throw new Error(`Could not launch ${candidates.join(", ")}. Choose an installed terminal in Settings or copy the resume command.`);
+}
+
 async function openResumeInWindowsTerminal(
   session: SessionSearchResult,
   settings: AppSettings,
@@ -123,6 +176,11 @@ export async function openResumeInTerminal(
   settings: AppSettings,
   opts: ResumeOpenOptions = {},
 ): Promise<void> {
+  if (process.platform === "linux") {
+    const spec = getResumeProcessSpec(session, settings, opts);
+    await openLinuxTerminal(spec, settings.defaultTerminal, spawnDetached, session.displayTitle || session.originalTitle || session.rawId);
+    return;
+  }
   const sshArgs = resolveSshArgs(opts);
   const command = getResumeCommand(session, settings, { ...opts, withCwd: true });
   const title = session.displayTitle || session.originalTitle || session.rawId;
@@ -132,7 +190,6 @@ export async function openResumeInTerminal(
     return;
   }
   if (process.platform !== "darwin") {
-    // Linux / other: best-effort POSIX shell.
     await runProcess("sh", ["-lc", titledCommand]);
     return;
   }
@@ -286,8 +343,8 @@ export async function openMigrationResumeInTerminal(
     settings,
     { platform, homeDir: deps.homeDir },
   );
-  if (platform === "linux" && target === "antigravity") {
-    await (deps.spawnDetached ?? spawnDetached)("x-terminal-emulator", ["-e", spec.command, ...spec.args], spec.cwd);
+  if (platform === "linux") {
+    await openLinuxTerminal(spec, settings.defaultTerminal, deps.spawnDetached ?? spawnDetached);
     return;
   }
   const commands = buildMigrationResumeCommands(spec, projectPath, platform !== "win32");
@@ -310,6 +367,10 @@ export async function openDeepSeekWebInTerminal(
   deps: TerminalLaunchDeps = {},
 ): Promise<void> {
   const spec = { command: settings.deepseekBinary, args: ["--profile", "web"] };
+  if ((deps.platform ?? process.platform) === "linux") {
+    await openLinuxTerminal({ ...spec, cwd: existingDirectory(projectPath) || undefined }, settings.defaultTerminal, deps.spawnDetached ?? spawnDetached);
+    return;
+  }
   const commands = buildMigrationResumeCommands(spec, projectPath, (deps.platform ?? process.platform) !== "win32");
   const run = deps.runProcess ?? runProcess;
   if ((deps.platform ?? process.platform) === "darwin" && settings.defaultTerminal === "Warp") {

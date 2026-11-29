@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows-555555" alt="platform">
+  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Ubuntu%20x86__64-555555" alt="platform">
   <img src="https://img.shields.io/badge/Electron-42-47848F?logo=electron&logoColor=white" alt="Electron">
   <img src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=white" alt="React">
   <img src="https://img.shields.io/badge/Node-%E2%89%A5%2022.13-339933?logo=nodedotjs&logoColor=white" alt="Node">
@@ -64,8 +64,11 @@ You can also paste the following paragraph into an AI agent such as Claude Code 
 | --- | --- | --- |
 | macOS | `agent-recall` | `⌥ Option + Space` |
 | Windows | `agent-recall` | `Ctrl + Alt + Space` |
+| Ubuntu x86_64 (desktop validation in progress) | `agent-recall` | `Ctrl + Alt + Space` |
 
 After launch, the app stays in the menu bar or system tray. Settings, theme, language, and shortcuts can all be changed in the app. On macOS, run `agent-recall install-app` to create a local `AgentRecall.app`, which you can then open from Launchpad, Spotlight, or the Dock. Run `agent-recall --update` to update. See [Install.md](../Install.md) for complete installation, update, rollback, uninstall, and mirror instructions.
+
+On Ubuntu, run `agent-recall` again to reopen the window. Tray and global shortcut availability depend on your desktop environment. See the [installation guide](../Install.md#ubuntu-x86_64-桌面).
 
 > For more detailed usage instructions, see the [AgentRecall v1 Guide](./v1/guide.en.md).
 

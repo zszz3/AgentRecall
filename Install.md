@@ -11,7 +11,7 @@ npm install -g https://github.com/zszz3/AgentRecall/releases/latest/download/age
 agent-recall
 ```
 
-应用会自动准备内置 PostgreSQL 数据服务，不需要另外安装数据库。内置 PostgreSQL 需要从 npm 下载当前系统对应的平台组件，因此安装命令明确使用 npm 官方源（`--registry=https://registry.npmjs.org/`）；部分镜像缺少平台包却仍可能报告安装成功，请勿替换为其他 npm 镜像。
+本地搜索后台会自动创建 SQLite 数据库。
 
 `--registry` 只影响依赖下载，不会加速 GitHub Release 安装包。GitHub 连接超时时，可先通过浏览器或代理下载 `agent-recall.tgz`，再使用上面的 npm 官方源从本地文件安装。
 
@@ -27,7 +27,23 @@ Windows PowerShell 用：
 $env:ELECTRON_MIRROR = "https://npmmirror.com/mirrors/electron/"
 ```
 
-装好后，在任意终端运行 `agent-recall` 即可启动。应用常驻菜单栏或系统托盘，macOS 默认按 **⌥ Option + Space**、Windows 默认按 **Ctrl + Alt + Space** 唤起快速搜索，可在设置中修改或关闭。
+装好后，在任意终端运行 `agent-recall` 即可启动。应用常驻菜单栏或系统托盘，macOS 默认按 **⌥ Option + Space**、Windows 和 Ubuntu 默认按 **Ctrl + Alt + Space** 唤起快速搜索，可在设置中修改或关闭。
+
+### Ubuntu x86_64 桌面
+
+在已登录的图形会话中运行 `agent-recall`。如果托盘不可见或全局快捷键被桌面占用，再次运行同一命令可打开主窗口。在 KDE Plasma 的原生 Wayland 和 XWayland 下，已验证再次运行命令能显示原窗口；XWayland 下也验证了托盘菜单的 “Open AgentRecall”。全局快捷键受桌面环境影响：即使注册成功，按键也可能没有送达应用。
+
+在设置中选择系统默认终端、Konsole 或 GNOME Terminal。系统默认项首先使用 Ubuntu 的 `x-terminal-emulator`，找不到时依次尝试 Konsole、GNOME Terminal。请确认已安装相应的 Agent CLI，原项目目录仍然存在。在会话列表搜索 Claude Code 或 Codex 的一段消息，打开详情，再用 Resume 在该目录继续对话。
+
+若运行命令后没有窗口，退出已运行的实例，从图形会话的终端前台启动已安装的 Electron，查看第一条错误：
+
+```bash
+package_dir="$(npm root -g)/agent-recall"
+electron_bin="$(node -p 'require(process.argv[1])' "$package_dir/node_modules/electron")"
+"$electron_bin" "$package_dir"
+```
+
+若输出涉及沙箱或 user namespace，可用 `sysctl kernel.apparmor_restrict_unprivileged_userns` 查看当前策略，并向管理员提供 Electron 实际路径与对应的 AppArmor 拒绝记录。已在 Ubuntu 26.04.1 x86_64 的 KDE Plasma 图形会话验证启动，测试机的限制值为 0。默认策略下的安装包启动仍待验证。参见 [Ubuntu 官方说明](https://documentation.ubuntu.com/release-notes/24.04/)。
 
 ### 从 V1 或旧版 V2 预览版升级
 
