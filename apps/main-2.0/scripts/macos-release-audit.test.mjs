@@ -58,11 +58,17 @@ test("release audit does not count internal symlink targets twice", async t => {
   const audit = await auditMacosRelease(app);
   assert.equal(audit.status, "PASS"); assert.equal(audit.sizes.total, 2); assert.equal(audit.files, 1);
 });
+test("release audit allows a different account whose name starts with the build user's name", async t => {
+  const { app, resources } = await fixture(t);
+  await fs.writeFile(path.join(resources, "example.d.ts"), `// PWD: '${os.userInfo().homedir}example/project'`);
+  assert.equal((await auditMacosRelease(app)).status, "PASS");
+});
 for (const [name, file, text] of [
   ["environment file", ".env", "SYNTHETIC=1"],
   ["source map", "index.js.map", "{}"],
   ["private-key material", "key.txt", "-----BEGIN PRIVATE KEY-----\n" + "A".repeat(64)],
   ["build-host path", "index.js", os.userInfo().homedir + "/synthetic-source.js"],
+  ["bare build-host path", "example.txt", os.userInfo().homedir],
 ]) test(`release audit rejects ${name}`, async t => {
   const { app, resources } = await fixture(t);
   await fs.writeFile(path.join(resources, file), text);

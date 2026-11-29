@@ -169,11 +169,12 @@ test("manual contributor updates only write the default branch", async () => {
   assert.match(workflow, /contrib-readme-job:\s+if:\s+github\.ref == 'refs\/heads\/main'/);
 });
 
-test("scheduled release and star-history jobs only run in the canonical repository", async () => {
+test("release publication requires preparation on canonical main; star history requires the canonical repository", async () => {
   const releaseWorkflow = await readFile(".github/workflows/release.yml", "utf8");
   const starHistoryWorkflow = await readFile(".github/workflows/update-star-history.yml", "utf8");
   const guard = /^\s*if: github\.repository == 'zszz3\/AgentRecall'$/mu;
-  assert.match(releaseWorkflow.slice(releaseWorkflow.indexOf("  release:")), guard);
+  assert.match(releaseWorkflow, /prepare:\s*(?:#[^\n]*\s*)?if: github\.repository == 'zszz3\/AgentRecall' && github\.ref == 'refs\/heads\/main'/u);
+  assert.match(releaseWorkflow, /\n  release:\s+needs: \[prepare, macos-dmg\]/u);
   assert.match(starHistoryWorkflow.slice(starHistoryWorkflow.indexOf("  update:")), guard);
 });
 

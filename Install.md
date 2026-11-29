@@ -4,6 +4,14 @@ AgentRecall 2.0 统一了会话管理、轨迹与上下文分析、本地模型�
 
 ## 安装与启动
 
+### macOS Apple Silicon：DMG 预览版
+
+从对应版本的 [GitHub Release Assets](https://github.com/zszz3/AgentRecall/releases) 下载 `AgentRecall-<版本>-macos-arm64.dmg`。打开磁盘映像后，把 `AgentRecall.app` 拖到 `Applications`。这个独立桌面包不需要先安装 Node.js 或全局 npm 包。
+
+预览包未做 Apple 公证，Gatekeeper 可能阻止启动；遇到拦截，请使用下方的 npm 安装方式。DMG 不使用 npm 自更新，升级时下载新版本 DMG 并替换旧的 App。
+
+### npm：macOS 与 Windows
+
 先确认 Node.js 22.13+ 和 npm 可用，然后安装最新的 GitHub Release：
 
 ```bash

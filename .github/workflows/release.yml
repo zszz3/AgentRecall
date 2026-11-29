@@ -13,13 +13,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
-    # Releases are published from this repository only. A fork carries no
-    # release tags, so scheduled runs must skip there rather than fail.
-    if: github.repository == 'zszz3/AgentRecall'
+  prepare:
+    # Only the canonical main branch can prepare a public release.
+    if: github.repository == 'zszz3/AgentRecall' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+      release_required: ${{ steps.version.outputs.release_required }}
     steps:
       - name: Check out repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -120,12 +121,83 @@ jobs:
             --repository "$GITHUB_REPOSITORY" \
             --output "$GITHUB_WORKSPACE/release"
 
+      - name: Stage npm release assets
+        if: steps.version.outputs.release_required == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: npm-release
+          path: release/
+          if-no-files-found: error
+
+  macos-dmg:
+    needs: prepare
+    if: needs.prepare.outputs.release_required == 'true'
+    runs-on: macos-15
+    env:
+      RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Build and verify Apple Silicon DMG
+        run: |
+          test "$(node -p 'process.arch')" = arm64
+          npm --prefix apps/main-2.0 version "$RELEASE_VERSION" --no-git-tag-version --allow-same-version
+          npm run setup
+          npm run build
+          # The isolated smoke denies access to the runner user's home tree.
+          export TMPDIR="$(mktemp -d /private/tmp/agentrecall-macos.XXXXXX)"
+          node apps/main-2.0/scripts/package-release-macos.mjs > "$TMPDIR/package.json"
+          app_path="$(jq -er '.appPath' "$TMPDIR/package.json")"
+          node apps/main-2.0/scripts/smoke-local-macos.mjs "$app_path"
+          dmg_path="$(jq -er '.dmg.dmgPath' "$TMPDIR/package.json")"
+          mkdir -p release
+          dmg_name="AgentRecall-${RELEASE_VERSION}-macos-arm64.dmg"
+          cp "$dmg_path" "release/$dmg_name"
+          (cd release && shasum -a 256 "$dmg_name" > "$dmg_name.sha256")
+      - name: Stage macOS release assets
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-release
+          path: release/
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    needs: [prepare, macos-dmg]
+    if: needs.prepare.outputs.release_required == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          fetch-depth: 0
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Collect release assets
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: '*-release'
+          merge-multiple: true
+          path: release/
+      - name: Verify staged macOS assets
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        working-directory: release
+        run: sha256sum -c "AgentRecall-${RELEASE_VERSION}-macos-arm64.dmg.sha256"
+
       - name: Publish GitHub Release
-        if: steps.pending.outputs.publish == 'true' && steps.version.outputs.release_required == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.version.outputs.tag }}
-          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
           MERGED_SHA: ${{ github.sha }}
         run: |
           if ! git rev-parse "$RELEASE_TAG" >/dev/null 2>&1; then
@@ -143,7 +215,8 @@ jobs:
           else
             gh release create "$RELEASE_TAG" --draft --verify-tag --title "AgentRecall $RELEASE_TAG" --notes-file release/release-notes.md --latest
           fi
-          gh release upload "$RELEASE_TAG" release/*.tgz release/*.sha256 release/update.json --clobber
+          dmg_name="AgentRecall-${RELEASE_VERSION}-macos-arm64.dmg"
+          gh release upload "$RELEASE_TAG" release/*.tgz release/*.sha256 release/update.json "release/$dmg_name" --clobber
           verify_directory="$(mktemp -d)"
           trap 'rm -rf "$verify_directory"' EXIT
           gh release download "$RELEASE_TAG" \
@@ -152,10 +225,13 @@ jobs:
             --pattern "agent-recall.tgz" \
             --pattern "agent-recall.tgz.sha256" \
             --pattern "update.json" \
+            --pattern "$dmg_name" \
+            --pattern "$dmg_name.sha256" \
             --dir "$verify_directory"
           node apps/main-2.0/scripts/create-release-assets.mjs \
             --validate \
             --version "$RELEASE_VERSION" \
             --repository "$GITHUB_REPOSITORY" \
             --output "$verify_directory"
+          (cd "$verify_directory" && sha256sum -c "$dmg_name.sha256")
           gh release edit "$RELEASE_TAG" --draft=false --latest
