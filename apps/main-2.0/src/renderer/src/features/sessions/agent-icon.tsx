@@ -49,16 +49,17 @@ function iconMarkup(source: SessionSource): string | null {
 }
 
 /** The logo of the agent that wrote a Session; agents without a logo show their initial. */
-export function AgentIcon({ source, size = 16 }: { source: SessionSource; size?: number }): ReactElement {
+export function AgentIcon({ source, size = 16, decorative = false }: { source: SessionSource; size?: number; decorative?: boolean }): ReactElement {
   const label = SOURCE_LABEL[source] ?? source;
   const svg = iconMarkup(source);
   return (
     <span
       className="agent-icon inline-flex shrink-0 items-center justify-center text-foreground [&>svg]:size-full"
       style={{ width: size, height: size }}
-      role="img"
-      aria-label={label}
-      title={label}
+      aria-hidden={decorative || undefined}
+      role={decorative ? undefined : "img"}
+      aria-label={decorative ? undefined : label}
+      title={decorative ? undefined : label}
       dangerouslySetInnerHTML={svg ? { __html: svg } : undefined}
       data-agent={source}
     >

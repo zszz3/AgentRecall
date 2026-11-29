@@ -4,7 +4,6 @@ import type {
   ReactElement,
 } from "react";
 import {
-  Code2,
   Container,
   Edit3,
   EyeOff,
@@ -12,7 +11,6 @@ import {
   Laptop,
   Server,
   Star,
-  Terminal as TerminalIcon,
 } from "lucide-react";
 import { formatRelativeTime } from "../../../../core/format-session";
 import type {
@@ -37,6 +35,7 @@ import {
   sessionSortTimestamp,
   sourceUiFamily,
 } from "../../session-ui";
+import { AgentIcon } from "../sessions/agent-icon";
 
 export const SessionRow = memo(function SessionRow({
   session,
@@ -134,7 +133,7 @@ export const SessionRow = memo(function SessionRow({
           </span>
           {sessionAvailableSources(session).map((source) => (
             <span className={`source-badge ${sourceUiFamily(source)}`} key={source}>
-              {sourceUiFamily(source) === "claude" ? <Code2 size={13} /> : <TerminalIcon size={13} />}
+              <AgentIcon source={source} size={13} decorative />
               {SOURCE_LABEL[source]}
             </span>
           ))}

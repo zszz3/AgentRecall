@@ -76,6 +76,19 @@ describe("SessionsPage search tools", () => {
     expect(label?.textContent).toBe(tag);
   });
 
+  it("shows the bundled logos beside Codex and Oh My Pi source names", async () => {
+    const model = createModel();
+    model.sessions = [session("codex", false), { ...session("omp", false), source: "omp-cli" }];
+    await act(async () => root.render(<SessionsPage model={model} actions={createActions()} />));
+
+    for (const [source, name] of [["codex-cli", "Codex"], ["omp-cli", "Oh My Pi"]]) {
+      const icon = container.querySelector(`.source-badge .agent-icon[data-agent="${source}"]`);
+      expect(icon?.querySelector("svg")).not.toBeNull();
+      expect(icon?.getAttribute("aria-hidden")).toBe("true");
+      expect(icon?.parentElement?.textContent).toBe(name);
+    }
+  });
+
   it("wires advanced, saved, grouped, and sorted search controls", async () => {
     const savedSearch: SavedSearch = {
       id: 7,

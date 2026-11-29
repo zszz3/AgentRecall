@@ -138,6 +138,8 @@ Session 页面用于索引、搜索、查看和整理不同编码 Agent 的历�
 
 ### 会话来源
 
+会话列表在来源名称前显示对应图标。Oh My Pi 沿用 Pi 图标。
+
 | 类型 | 包含的来源 |
 | --- | --- |
 | 默认来源 | Claude Code CLI、Claude Desktop、Codex CLI、Codex Desktop |
