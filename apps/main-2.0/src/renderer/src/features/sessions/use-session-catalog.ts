@@ -264,17 +264,18 @@ export function useSessionCatalog({
   }, [clearProjectFilter, selectEnvironment]);
 
   const selectProject = useCallback((project: ProjectSummary): void => {
+    setEnvironmentId((current) => current === "all" ? current : project.environmentId);
     setProjectPath(project.path);
     setProjectEnvironmentId(project.environmentId);
   }, []);
 
   /** Clicking a project's tag scopes the list to that project and tag; clicking the active tag again clears only the tag. */
   const toggleProjectTag = useCallback((project: ProjectSummary, tagName: string): void => {
+    selectProject(project);
     if (tag === tagName && projectPath === project.path && projectEnvironmentId === project.environmentId) {
       setTag(undefined);
       return;
     }
-    selectProject(project);
     setTag(tagName);
   }, [projectEnvironmentId, projectPath, selectProject, tag]);
 

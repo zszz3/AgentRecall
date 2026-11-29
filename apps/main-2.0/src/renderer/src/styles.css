@@ -525,11 +525,6 @@ select:focus-visible {
   width: auto;
 }
 
-.toolbar-secondary {
-  overflow-x: auto;
-  overflow-y: hidden;
-}
-
 /* Session attachments */
 .message-attachments {
   display: flex;

@@ -258,7 +258,7 @@ describe("SessionsPage search tools", () => {
     nowSpy.mockRestore();
   });
 
-  it("applies explicit start and end dates from the calendar popover", async () => {
+  it("preserves unapplied dates when reopening the calendar and applies them on request", async () => {
     const actions = createActions();
     await act(async () => root.render(<SessionsPage model={createModel()} actions={actions} />));
     await act(async () => buttonByLabel(container, "Custom date range").click());
@@ -271,6 +271,13 @@ describe("SessionsPage search tools", () => {
     };
     await act(async () => setDateValue(startInput, "2026-09-30"));
     await act(async () => setDateValue(endInput, "2026-10-02"));
+    await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(container.querySelector(".date-filter-menu")).toBeNull();
+    expect(actions.setCustomDateRange).not.toHaveBeenCalled();
+
+    await act(async () => buttonByLabel(container, "Custom date range").click());
+    expect([...container.querySelectorAll<HTMLInputElement>(".date-filter-menu input[type=date]")]
+      .map((input) => input.value)).toEqual(["2026-09-30", "2026-10-02"]);
     await act(async () => buttonByLabel(container, "Apply date range").click());
     expect(actions.setCustomDateRange).toHaveBeenCalledExactlyOnceWith(
       customDateRangeFromInputs("2026-09-30", "2026-10-02"),

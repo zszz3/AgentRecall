@@ -197,6 +197,7 @@ export function SessionsPage({
   const dateMenuRef = useRef<HTMLDivElement>(null);
   const [customStartDate, setCustomStartDate] = useState("");
   const [customEndDate, setCustomEndDate] = useState("");
+  const { dayStart, dayEndExclusive } = model.customDateRange ?? {};
   const l = (en: string, zh: string): string => model.language === "zh" ? zh : en;
   const queryBuilderState = useMemo<QueryBuilderState>(() => ({
     source: model.source === "all" ? undefined : model.source,
@@ -253,6 +254,13 @@ export function SessionsPage({
       document.removeEventListener("keydown", closeOnEscape);
     };
   }, [dateMenuOpen]);
+
+  useEffect(() => {
+    setCustomStartDate(dayStart === undefined ? "" : dateInputValue(dayStart));
+    setCustomEndDate(dayEndExclusive === undefined || dayStart === undefined
+      ? ""
+      : dateInputValue(Math.max(dayStart, dayEndExclusive - 1)));
+  }, [dayStart, dayEndExclusive]);
 
   useEffect(() => {
     if (model.origin !== "agentrecall") setInvocationMenuOpen(false);
@@ -505,14 +513,7 @@ export function SessionsPage({
                   aria-label={l("Custom date range", "自定义日期")}
                   aria-expanded={dateMenuOpen}
                   aria-haspopup="menu"
-                  onClick={() => {
-                    if (!dateMenuOpen) {
-                      const range = model.customDateRange;
-                      setCustomStartDate(range ? dateInputValue(range.dayStart) : "");
-                      setCustomEndDate(range ? dateInputValue(Math.max(range.dayStart, range.dayEndExclusive - 1)) : "");
-                    }
-                    setDateMenuOpen(!dateMenuOpen);
-                  }}
+                  onClick={() => setDateMenuOpen((open) => !open)}
                 >
                   <CalendarDays size={14} aria-hidden="true" />
                 </button>
