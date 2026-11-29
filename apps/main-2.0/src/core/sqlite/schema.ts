@@ -904,4 +904,15 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
         CHECK (typeof(collection_max_buffer_mib) = 'integer' AND collection_max_buffer_mib BETWEEN 1 AND 256)`,
     ],
   },
+  {
+    version: 4,
+    name: "Refresh locally indexed OMP image attachments",
+    statements: [
+      `UPDATE sessions SET content_indexed_mtime_ms = 0
+        WHERE environment_id = 'local' AND storage_environment_id = 'local'
+          AND team_snapshot_key IS NULL AND source = 'omp-cli'
+          AND EXISTS (SELECT 1 FROM session_attachments
+            WHERE session_attachments.session_key = sessions.session_key AND preview_kind = 'image')`,
+    ],
+  },
 ];

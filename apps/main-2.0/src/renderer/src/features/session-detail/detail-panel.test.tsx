@@ -197,7 +197,10 @@ describe("DetailPanel", () => {
     expect(onOpenInvocationOwner).toHaveBeenCalledWith(expect.objectContaining({ invocationId: "inv-1" }));
     expect(buttons.find((b) => b.textContent?.includes("Workflow removed"))?.disabled).toBe(true);
 
-    expect(viewTab("Trajectory").getAttribute("aria-selected")).toBe("true");
+    expect([...container.querySelectorAll('[role="tablist"][aria-label="Session view"] [role="tab"]')]
+      .map((tab) => tab.textContent)).toEqual(["Turns", "Trajectory", "Context"]);
+    expect(viewTab("Turns").getAttribute("aria-selected")).toBe("true");
+    await act(async () => viewTab("Trajectory").click());
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true }));
     });
@@ -205,10 +208,9 @@ describe("DetailPanel", () => {
 
     await act(async () => viewTab("Context").click());
     expect(loadContext).toHaveBeenCalledWith(session.sessionKey);
-    expect(localStorage.getItem("agent-recall-session-detail-view")).toBe("context");
 
-    await act(async () => viewTab("Turns").click());
-    expect(localStorage.getItem("agent-recall-session-detail-view")).toBe("turns");
+    await renderPanel({ session: { ...session, sessionKey: "pi:another-session" }, turns: Array.from({ length: 101 }, (_, i) => ({ ...turn, id: `turn-${i}`, turnIndex: i })) });
+    expect(viewTab("Turns").getAttribute("aria-selected")).toBe("true");
     const turnList = container.querySelector(".turn-list");
     expect(turnList?.getAttribute("data-virtualized")).toBe("true");
     expect(turnList?.closest(".detail-body-chrome")).toBeNull();

@@ -92,6 +92,38 @@ describe("SqliteDatabase & schema", () => {
     ]);
   });
 
+  it("invalidates only existing local OMP checkpoints with images", async () => {
+    const dbPath = makeTempDbPath();
+    const legacy = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS.slice(0, 3) });
+    openDbs.push(legacy);
+    await legacy.initialize();
+    const insertSession = `INSERT INTO sessions (
+      session_key, raw_id, source, environment_id, storage_environment_id, project_path, file_path,
+      original_title, first_question, started_at, file_mtime_ms, file_size, indexed_at, content_indexed_mtime_ms
+    ) VALUES (?, ?, ?, 'local', ?, '', '/example.jsonl', 'Kept title', '', 100, 100, 42, 100, 100)`;
+    legacy.run(insertSession, "omp-image", "local-image", "omp-cli", "local");
+    legacy.run(insertSession, "omp-text", "local-text", "omp-cli", "local");
+    legacy.run(insertSession, "omp-remote", "remote-image", "omp-cli", "ssh-devbox");
+    legacy.run(insertSession, "pi-image", "local-image", "pi-cli", "local");
+    for (const key of ["omp-image", "omp-remote", "pi-image"]) {
+      legacy.run(`INSERT INTO session_attachments (
+        session_key, attachment_id, message_index, file_name, mime_type, preview_kind, status
+      ) VALUES (?, 'image', 0, 'image.png', 'image/png', 'image', 'available')`, key);
+    }
+    await legacy.close();
+
+    const upgraded = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS });
+    openDbs.push(upgraded);
+    await upgraded.initialize();
+    expect(upgraded.all(`SELECT session_key, original_title, content_indexed_mtime_ms FROM local_sessions ORDER BY session_key`))
+      .toEqual([
+        { session_key: "omp-image", original_title: "Kept title", content_indexed_mtime_ms: 0 },
+        { session_key: "omp-remote", original_title: "Kept title", content_indexed_mtime_ms: 100 },
+        { session_key: "omp-text", original_title: "Kept title", content_indexed_mtime_ms: 100 },
+        { session_key: "pi-image", original_title: "Kept title", content_indexed_mtime_ms: 100 },
+      ]);
+  });
+
   it("upgrades existing SSH and WSL environments with defaults and persists edited collection limits across reopen", async () => {
     const dbPath = makeTempDbPath();
     const legacy = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS.slice(0, 2) });

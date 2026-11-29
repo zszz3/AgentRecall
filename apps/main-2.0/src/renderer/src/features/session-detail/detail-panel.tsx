@@ -39,26 +39,6 @@ import { Segmented } from "../../ui/primitives";
 
 type DetailView = "trajectory" | "context" | "turns";
 
-const DETAIL_VIEW_STORAGE_KEY = "agent-recall-session-detail-view";
-
-function readDetailView(): DetailView {
-  try {
-    const stored = window.localStorage.getItem(DETAIL_VIEW_STORAGE_KEY);
-    return stored === "turns" || stored === "context" ? stored : "trajectory";
-  } catch {
-    // Storage can be unavailable (blocked or sandboxed); the trajectory is the default view then.
-    return "trajectory";
-  }
-}
-
-function storeDetailView(view: DetailView): void {
-  try {
-    window.localStorage.setItem(DETAIL_VIEW_STORAGE_KEY, view);
-  } catch {
-    // Without storage the choice lasts until the panel closes, which is all the reader loses.
-  }
-}
-
 function conversationRoleEmptyLabel(filter: Exclude<ConversationRoleFilter, "all">, language: LanguageMode): string {
   return filter === "user"
     ? localize(language, "No User messages in the loaded conversation.", "当前已加载内容中没有用户消息。")
@@ -200,7 +180,7 @@ export function DetailPanel({
     });
   };
 
-  const [view, setView] = useState<DetailView>(readDetailView);
+  const [view, setView] = useState<DetailView>("turns");
   const [trajectoryFindRequest, setTrajectoryFindRequest] = useState(0);
   /** The Turn a click on the context chart asked the trajectory to open at. */
   const [trajectoryTurnId, setTrajectoryTurnId] = useState<string | null>(null);
@@ -279,6 +259,8 @@ export function DetailPanel({
 
   useEffect(() => {
     pendingInitialScrollRef.current = session.sessionKey;
+    setView("turns");
+    setTrajectoryTurnId(null);
     setRoleFilter("all");
     setTurnSearchMatchCount(0);
     setPanelSearchOpen(false);
@@ -387,13 +369,11 @@ export function DetailPanel({
     if (next !== "turns") closePanelSearch();
     setTrajectoryTurnId(null);
     setView(next);
-    storeDetailView(next);
   };
 
   const openTurnInTrajectory = (turnId: string) => {
     setTrajectoryTurnId(turnId);
     setView("trajectory");
-    storeDetailView("trajectory");
   };
 
   return (
@@ -483,9 +463,9 @@ export function DetailPanel({
                 value={view}
                 onChange={chooseView}
                 options={[
+                  { value: "turns", label: l("Turns", "对话") },
                   { value: "trajectory", label: l("Trajectory", "轨迹") },
                   { value: "context", label: l("Context", "上下文") },
-                  { value: "turns", label: l("Turns", "对话") },
                 ]}
               />
             </div>

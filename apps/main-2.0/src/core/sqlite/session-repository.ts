@@ -718,6 +718,10 @@ export class SqliteSessionRepository {
         const materialized = materializeSessionAttachment(attachment, {
           cacheRoot: this.attachmentCacheRoot,
           sessionFilePath: session.filePath,
+          allowOmpBlob: session.source === "omp-cli"
+            && (session.environmentKind ?? "local") === "local"
+            && (session.environmentId ?? "local") === "local"
+            && (session.storageEnvironmentId ?? "local") === "local",
           attachmentId,
           remainingSessionBytes: remainingAttachmentBytes,
         });
