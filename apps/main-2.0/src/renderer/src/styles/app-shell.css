@@ -194,6 +194,7 @@
   margin: 0;
   padding: var(--space-3) var(--space-2) var(--space-2);
   border-right: 1px solid var(--line-subtle);
+  background: var(--surface);
 }
 
 .sessions-page .content {
