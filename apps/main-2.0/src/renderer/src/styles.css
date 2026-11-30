@@ -667,6 +667,10 @@ select:focus-visible {
   font-weight: 600;
 }
 
+.subagent-session-card .subagent-relation-label {
+  margin-bottom: 0;
+}
+
 .subagent-tree-head h4 {
   margin: 0;
   font-size: var(--type-sm);

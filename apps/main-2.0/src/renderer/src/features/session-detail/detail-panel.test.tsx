@@ -135,6 +135,25 @@ describe("DetailPanel", () => {
     expect(scrollTo).toHaveBeenLastCalledWith({ top: 0 });
   });
 
+  it("makes the parent label part of the button that opens the parent session", async () => {
+    const onOpenFamilySession = vi.fn();
+    await renderPanel({
+      onOpenFamilySession,
+      sessionFamily: {
+        parent: { ...session, sessionKey: "pi:parent", rawId: "parent", title: "Parent conversation" },
+        parentOriginTurnIndex: 2,
+        children: [],
+        truncated: false,
+      },
+    });
+
+    const button = [...container.querySelectorAll("button")]
+      .find((element) => element.textContent?.startsWith("Parent session · started in Turn 3"));
+    expect(button?.textContent).toContain("Parent conversation");
+    await act(async () => button?.querySelector<HTMLElement>(".subagent-relation-label")?.click());
+    expect(onOpenFamilySession).toHaveBeenCalledExactlyOnceWith("pi:parent");
+  });
+
   it("opens the fork origin separately from subagents and renders no link when it is unavailable", async () => {
     const onOpenFamilySession = vi.fn();
     const fork = { ...session, sessionKey: "codex:fork", rawId: "fork", source: "codex-cli" as const, forkedFromId: "origin" };
