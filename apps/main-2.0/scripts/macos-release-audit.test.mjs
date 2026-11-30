@@ -63,6 +63,27 @@ test("release audit allows a different account whose name starts with the build 
   await fs.writeFile(path.join(resources, "example.d.ts"), `// PWD: '${os.userInfo().homedir}example/project'`);
   assert.equal((await auditMacosRelease(app)).status, "PASS");
 });
+test("release audit distinguishes embedded SDK paths from the current CI workspace", async t => {
+  const { app, resources } = await fixture(t);
+  t.mock.method(os, "userInfo", () => ({ homedir: "/Users/runner" }));
+  const sdkDir = path.join(resources, "node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64");
+  await fs.mkdir(sdkDir, { recursive: true });
+  const binary = path.join(sdkDir, "claude");
+  const upstream = "/Users/runner/work/apps/apps/packages/desktop/claude-swift/Sources/Example.swift";
+  const cargo = "/Users/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/example/src/lib.rs";
+  const contents = `${"\0".repeat(1024 * 1024 - 20)}${upstream}\0${cargo}\0`;
+  await fs.writeFile(binary, contents);
+  assert.equal((await auditMacosRelease(app)).status, "PASS");
+
+  await fs.writeFile(binary, `${contents}/Users/runner/work/AgentRecall/AgentRecall/index.js\0`);
+  await assert.rejects(auditMacosRelease(app), /Build-host home path in artifact/);
+  await fs.writeFile(binary, `${contents}-----BEGIN PRIVATE KEY-----\n${"A".repeat(64)}`);
+  await assert.rejects(auditMacosRelease(app), /Credential-like material in artifact/);
+
+  await fs.writeFile(binary, contents);
+  await fs.writeFile(path.join(resources, "unexpected.js"), upstream);
+  await assert.rejects(auditMacosRelease(app), /Build-host home path in artifact.*unexpected\.js/);
+});
 for (const [name, file, text] of [
   ["environment file", ".env", "SYNTHETIC=1"],
   ["source map", "index.js.map", "{}"],

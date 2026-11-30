@@ -22,6 +22,8 @@ The standalone preview uses `dev.zszz3.agent-recall-v2.local-review`. A producti
 
 The pipeline copies the Electron App, stages runtime resources and production dependencies, sets the plist/icon/executable, signs nested code inside-out, signs the outer App, verifies and audits its contents, then creates and verifies the DMG. Runtime staging excludes development dependencies, tests, local evidence, source maps, and native build intermediates while retaining runtime assets and license notices.
 
+The build-host path audit distinguishes known upstream build paths in the bundled Claude macOS executable from paths on the current build host. The exception applies only to those prefixes in that executable; credential scanning still covers the whole artifact.
+
 Current signatures are ad-hoc, with timestamps disabled. No signing identity, certificate credentials, notarization, or stapling options are accepted. Ad-hoc verification does not establish that a downloaded App will pass Gatekeeper.
 
 The daily release workflow uses the same packager on Apple Silicon, runs the isolated app smoke, and attaches the versioned DMG and its SHA-256 checksum to the GitHub Release alongside the npm package. Both assets are downloaded and checked before the draft is published. See [the install guide](../Install.md#macos-apple-silicondmg-预览版) for preview limitations.
