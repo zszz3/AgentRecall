@@ -87,11 +87,9 @@ jobs:
         working-directory: apps/main-2.0
         run: node scripts/compute-release-version.mjs
 
-      - name: Install dependencies
+      - name: Install application dependencies
         if: steps.pending.outputs.publish == 'true' && steps.version.outputs.release_required == 'true'
-        run: |
-          npm ci
-          npm run setup
+        run: npm run setup
 
       - name: Test and build
         if: steps.pending.outputs.publish == 'true' && steps.version.outputs.release_required == 'true'

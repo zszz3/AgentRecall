@@ -145,6 +145,7 @@ test("workflows require branch notes and publish unified releases every day or o
   assert.match(releaseWorkflow, /working-directory: apps\/main-2\.0/);
   assert.match(releaseWorkflow, /npm test[\s\S]*npm run typecheck[\s\S]*npm run build/);
   assert.match(releaseWorkflow, /npm run setup/);
+  assert.doesNotMatch(releaseWorkflow, /^\s*(?:run: *)?npm ci\b/m);
   assert.match(releaseWorkflow, /cd apps\/main-2\.0 && node scripts\/pack-release\.mjs/);
   assert.match(releaseWorkflow, /apps\/main-2\.0\/scripts\/create-release-assets\.mjs/);
   assert.match(releaseWorkflow, /agent-recall-\$\{RELEASE_VERSION\}\.tgz/);
