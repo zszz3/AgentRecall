@@ -666,6 +666,7 @@
 }
 
 .workbench-token-value > strong {
+  flex: 0 0 auto;
   overflow: hidden;
   color: var(--ink);
   font-size: var(--type-sm);
@@ -676,7 +677,10 @@
 }
 
 .workbench-token-delta {
-  flex: 0 0 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: var(--type-xs);
   font-style: normal;
   font-weight: 600;

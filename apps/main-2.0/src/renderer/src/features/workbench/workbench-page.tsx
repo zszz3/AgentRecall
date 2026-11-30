@@ -426,7 +426,14 @@ export function WorkbenchPage({
                   <span className="workbench-token-value">
                     <strong>{usageLoading || usageFailed ? "—" : formatTokenCount(part.value)}</strong>
                     {part.delta && part.delta.kind !== "flat" ? (
-                      <em className={`workbench-token-delta is-${part.delta.kind}`}>{formatUsageDelta(part.delta)}</em>
+                      <em
+                        className={`workbench-token-delta is-${part.delta.kind}`}
+                        title={part.delta.percent === undefined
+                          ? undefined
+                          : l(`${part.delta.kind === "up" ? "+" : "-"}${part.delta.percent.toLocaleString()}% vs the previous period`, `较上一周期 ${part.delta.kind === "up" ? "+" : "-"}${part.delta.percent.toLocaleString()}%`)}
+                      >
+                        {formatUsageDelta(part.delta)}
+                      </em>
                     ) : null}
                   </span>
                 </div>

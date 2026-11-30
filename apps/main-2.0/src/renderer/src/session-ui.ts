@@ -10,6 +10,7 @@ import type {
   SessionStatsPeriod,
   SessionStatsSummary,
 } from "../../core/types";
+import { formatCompactNumber } from "./format-count";
 import { sshMigrationTarget, supportedMigrationTargets } from "../../core/session-migration";
 import { enabledMigrationTargets, migrationTargetDescriptor, type MigrationTargetSettings } from "../../core/migration-targets";
 import {
@@ -86,6 +87,8 @@ export type UsageDeltaKind = "new" | "up" | "down" | "flat";
 export interface UsageDelta {
   kind: UsageDeltaKind;
   percent?: number;
+  /** Current value divided by the previous one; set for increases. */
+  ratio?: number;
 }
 
 export function usageDelta(
@@ -96,12 +99,20 @@ export function usageDelta(
   if (previous === 0) return current === 0 ? { kind: "flat" } : { kind: "new" };
   if (current === previous) return { kind: "flat" };
   const change = ((current - previous) / previous) * 100;
-  return { kind: change > 0 ? "up" : "down", percent: Math.round(Math.abs(change)) };
+  return change > 0
+    ? { kind: "up", percent: Math.round(change), ratio: current / previous }
+    : { kind: "down", percent: Math.round(-change) };
 }
+
+/** Growth from at least ten times the previous value reads as a multiple so it stays short. */
+const MULTIPLE_FROM_RATIO = 10;
 
 export function formatUsageDelta(delta: UsageDelta): string {
   if (delta.kind === "new") return "NEW";
   if (delta.kind === "flat") return "0%";
+  if (delta.kind === "up" && (delta.ratio ?? 0) >= MULTIPLE_FROM_RATIO) {
+    return `×${formatCompactNumber(delta.ratio!)}`;
+  }
   return `${delta.kind === "up" ? "+" : "-"}${delta.percent ?? 0}%`;
 }
 
