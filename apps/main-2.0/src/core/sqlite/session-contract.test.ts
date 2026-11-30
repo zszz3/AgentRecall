@@ -536,6 +536,29 @@ describe("SQLite core session/search/stats/family contract", () => {
     expect(await h.sessions.listTags()).not.toContain("only-on-parent");
   });
 
+  it("omits empty Codex sessions before source deduplication and pagination without removing their records", async () => {
+    const originalTitle = "Codex search fixture";
+    const shared = makeSession({ originalTitle, rawId: "shared" });
+    await h.sessions.upsertIndexedSession({ ...shared, sessionKey: "codex:shared" }, []);
+    await h.sessions.upsertIndexedSession({ ...shared, sessionKey: "codex-app:shared", source: "codex-app" }, baseMessages);
+    await h.sessions.upsertIndexedSession(makeSession({
+      originalTitle, sessionKey: "codex:empty", rawId: "empty", timestamp: shared.timestamp + 60_000,
+    }), []);
+    await h.sessions.upsertIndexedSession(makeSession({
+      originalTitle, sessionKey: "claude:empty", rawId: "empty", source: "claude-cli",
+    }), []);
+
+    const filters = { query: originalTitle, excludeEmptyCodexSessions: true };
+    const page = await h.search.searchSessionPage({ ...filters, source: "codex", limit: 1 });
+    expect(page.sessions.map(({ sessionKey }) => sessionKey)).toEqual(["codex-app:shared"]);
+    expect(page).toMatchObject({ totalCount: 1, hasMore: false, originCounts: { all: 1 } });
+    expect((await h.search.searchSessions({ excludeEmptyCodexSessions: true })).map(({ sessionKey }) => sessionKey).sort())
+      .toEqual(["claude:empty", "codex-app:shared"]);
+    expect(await h.sessions.getSession("codex:empty")).toMatchObject({ messageCount: 0 });
+    expect((await h.search.searchSessions({ query: originalTitle })).map(({ sessionKey }) => sessionKey))
+      .toContain("codex:empty");
+  });
+
   it("matches search queries across FTS5 trigram, 2-char CJK, cross-turn AND, metadata, runtime origins, sorting, and Windows paths", async () => {
     const msg = (role: SessionMessage["role"], content: string, timestamp: string, index: number): SessionMessage => ({
       role, content, timestamp, index,

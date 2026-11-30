@@ -437,6 +437,7 @@ export interface SearchOptions {
   limit?: number;
   offset?: number;
   excludeSubagents?: boolean;
+  excludeEmptyCodexSessions?: boolean;
   prioritizeFavorites?: boolean;
   origin?: SessionOriginFilter;
   invocationSurface?: SessionInvocationSurfaceFilter;

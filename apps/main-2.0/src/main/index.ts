@@ -376,7 +376,11 @@ async function completeForAgentRecall(prompt: string, signal?: AbortSignal): Pro
   return agentModelService.complete(prompt, signal);
 }
 
-const visibleSearchOptions = (options: SearchOptions = {}): SearchOptions => ({ ...options, excludeSubagents: true });
+const visibleSearchOptions = (options: SearchOptions = {}): SearchOptions => ({
+  ...options,
+  excludeSubagents: true,
+  excludeEmptyCodexSessions: true,
+});
 const visibleStatsOptions = (options: SessionStatsOptions = {}): SessionStatsOptions => ({ ...options, excludeSubagents: true });
 const visibleProjectOptions = (): { excludeSubagents: boolean } => ({ excludeSubagents: true });
 const codexDesktopHome = (): string => process.env.CODEX_HOME?.trim() || path.join(app.getPath("home"), ".codex");

@@ -17,6 +17,7 @@ export async function searchLocalKnowledge(
     : [];
   const sessions = await store.searchSessions({
     query: args.query, source: args.source as SearchOptions["source"], projectPath: args.project, limit: args.limit, excludeSubagents: true,
+    excludeEmptyCodexSessions: true,
   });
   return {
     cards: cards.map((card) => ({

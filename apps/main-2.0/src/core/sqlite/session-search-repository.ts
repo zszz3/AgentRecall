@@ -396,6 +396,9 @@ export class SqliteSessionSearchRepository {
               base_sessions.session_key
           ) as source_rank
         from local_sessions base_sessions
+        ${options.excludeEmptyCodexSessions
+          ? "where (base_sessions.message_count > 0 or base_sessions.source not in ('codex-cli', 'codex-app', 'stepcode-codex', 'tcodex-cli'))"
+          : ""}
       ) sessions
       join environments on environments.id = sessions.environment_id
       ${bestTurnJoin}
