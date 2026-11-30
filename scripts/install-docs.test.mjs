@@ -24,5 +24,9 @@ test("Electron troubleshooting and install guide use the unified Latest release 
   assert.match(installGuide, /releases\/latest\/download\/agent-recall\.tgz/);
   assert.match(installGuide, /--registry=https:\/\/registry\.npmjs\.org\//);
   assert.doesNotMatch(installGuide, /--registry=https:\/\/registry\.npmmirror\.com/);
+  assert.match(installGuide, /apparmor_restrict_unprivileged_userns/);
+  assert.match(installGuide, /\/etc\/apparmor\.d\/agent-recall/);
+  assert.match(installGuide, /require\(process\.argv\[1\]\)' "\$package_dir\/node_modules\/electron" \| tail -n 1/);
+  assert.match(installGuide, /系统设置 → 快捷键/);
   assert.match(guide, /--registry=https:\/\/registry\.npmjs\.org\//);
 });

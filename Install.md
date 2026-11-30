@@ -31,19 +31,45 @@ $env:ELECTRON_MIRROR = "https://npmmirror.com/mirrors/electron/"
 
 ### Ubuntu x86_64 桌面
 
-在已登录的图形会话中运行 `agent-recall`。如果托盘不可见或全局快捷键被桌面占用，再次运行同一命令可打开主窗口。在 KDE Plasma 的原生 Wayland 和 XWayland 下，已验证再次运行命令能显示原窗口；XWayland 下也验证了托盘菜单的 “Open AgentRecall”。全局快捷键受桌面环境影响：即使注册成功，按键也可能没有送达应用。
+在已登录的图形会话中运行 `agent-recall`。如果托盘不可见或全局快捷键没有送达应用，再次运行同一命令可打开主窗口。在 Ubuntu 26.04.1 x86_64 的 KDE Plasma 6（原生 Wayland 与 XWayland）下，均已验证再次运行命令能可靠重新弹出原窗口，也已验证系统托盘菜单的「Open AgentRecall」。
+
+全局快捷键 `Ctrl + Alt + Space` 受桌面环境影响：在 KDE Plasma 6 Wayland 下按键可能不会送达应用。如需稳定使用键盘唤起，可在桌面环境的 **系统设置 → 快捷键** 中新增自定义命令快捷键，绑定执行 `agent-recall`（可用 `command -v agent-recall` 查看绝对路径）。
 
 在设置中选择系统默认终端、Konsole 或 GNOME Terminal。系统默认项首先使用 Ubuntu 的 `x-terminal-emulator`，找不到时依次尝试 Konsole、GNOME Terminal。请确认已安装相应的 Agent CLI，原项目目录仍然存在。在会话列表搜索 Claude Code 或 Codex 的一段消息，打开详情，再用 Resume 在该目录继续对话。
 
-若运行命令后没有窗口，退出已运行的实例，从图形会话的终端前台启动已安装的 Electron，查看第一条错误：
+#### 默认 AppArmor 策略与沙箱放行
+
+在 Ubuntu 24.04+ / 26.04.1 默认策略（`sysctl kernel.apparmor_restrict_unprivileged_userns` 为 `1`）下，npm 安装包内的 `chrome-sandbox` 为普通用户权限而非 `root:4755`，普通用户 `unconfined` 会话直接运行 `agent-recall` 会被 AppArmor 拦截并报 `setuid_sandbox_host` 错误退出；`agent-recall` 会在终端直接输出首条错误与 Electron 路径。
+
+可先用以下命令获取已安装 Electron 的绝对路径（`| tail -n 1` 用于过滤首次下载时的前置提示），必要时也可直接前台启动查看完整输出：
 
 ```bash
 package_dir="$(npm root -g)/agent-recall"
-electron_bin="$(node -p 'require(process.argv[1])' "$package_dir/node_modules/electron")"
+electron_bin="$(node -p 'require(process.argv[1])' "$package_dir/node_modules/electron" | tail -n 1)"
 "$electron_bin" "$package_dir"
 ```
 
-若输出涉及沙箱或 user namespace，可用 `sysctl kernel.apparmor_restrict_unprivileged_userns` 查看当前策略，并向管理员提供 Electron 实际路径与对应的 AppArmor 拒绝记录。已在 Ubuntu 26.04.1 x86_64 的 KDE Plasma 图形会话验证启动，测试机的限制值为 0。默认策略下的安装包启动仍待验证。参见 [Ubuntu 官方说明](https://documentation.ubuntu.com/release-notes/24.04/)。
+如需在默认 AppArmor 策略下放行，请由管理员任选其一（不要全局关闭 AppArmor 或默认 `--no-sandbox`）：
+
+1. **为该 Electron 路径添加 AppArmor 配置（推荐）**：将下方内容保存为 `/etc/apparmor.d/agent-recall`（替换 `<electron_bin>` 为上面的绝对路径），再执行 `sudo apparmor_parser -r /etc/apparmor.d/agent-recall`：
+
+   ```text
+   abi <abi/4.0>,
+   include <tunables/global>
+
+   profile agent-recall "<electron_bin>" flags=(unconfined) {
+     userns,
+   }
+   ```
+
+2. **或为 `chrome-sandbox` 设置 SUID 权限**（覆盖安装或更新 Electron 后需重新执行）：
+
+   ```bash
+   sandbox_bin="$(dirname "$electron_bin")/chrome-sandbox"
+   sudo chown root:root "$sandbox_bin" && sudo chmod 4755 "$sandbox_bin"
+   ```
+
+更多关于 Ubuntu 非特权 user namespace 限制的说明参见 [Ubuntu 官方说明](https://documentation.ubuntu.com/release-notes/24.04/)。
 
 ### 从 V1 或旧版 V2 预览版升级
 

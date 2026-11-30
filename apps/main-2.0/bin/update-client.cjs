@@ -1152,6 +1152,8 @@ async function ensureInstalledElectron(options = {}) {
   `;
   const distPath = path.join(electronModulePath, "dist");
   const pathFile = path.join(electronModulePath, "path.txt");
+  const targetPlatform = options.platform || process.platform;
+  const versionProbeArgs = targetPlatform === "linux" ? ["--no-sandbox", "--version"] : ["--version"];
   const validate = async () => {
     const resolved = await run(nodePath, ["-e", validationScript], {
       env: nodeEnvironment,
@@ -1160,7 +1162,7 @@ async function ensureInstalledElectron(options = {}) {
     });
     const executable = String(resolved?.stdout || "").trim();
     if (!executable || !fs.existsSync(executable)) throw new Error(`Electron executable is missing: ${executable || "unknown"}`);
-    const loaded = await run(executable, ["--version"], {
+    const loaded = await run(executable, versionProbeArgs, {
       env: electronEnvironment,
       timeout,
       maxBuffer: 4 * 1024 * 1024,
@@ -1172,7 +1174,7 @@ async function ensureInstalledElectron(options = {}) {
     }
     const installedVersion = (await fsp.readFile(path.join(distPath, "version"), "utf8")).trim();
     if (installedVersion !== expectedVersion) throw new Error(`Electron runtime version mismatch: expected ${expectedVersion}, got ${installedVersion || "unknown"}.`);
-    if (!isElectronRuntimeReady(packagePath)) throw new Error("Electron runtime files are incomplete.");
+    if (!isElectronRuntimeReady(packagePath, targetPlatform)) throw new Error("Electron runtime files are incomplete.");
   };
   const cleanupBackups = async (distBackup, pathBackup, cleanupPath) => {
     await fsp.rm(pathBackup, { force: true }).catch(() => undefined);
@@ -1318,13 +1320,13 @@ async function ensureInstalledElectron(options = {}) {
   }
 }
 
-function isElectronRuntimeReady(packagePath = packageRoot()) {
+function isElectronRuntimeReady(packagePath = packageRoot(), platform = process.platform) {
   const electronModulePath = path.join(packagePath, "node_modules", "electron");
   try {
     const relativeExecutable = fs.readFileSync(path.join(electronModulePath, "path.txt"), "utf8").trim();
     if (!relativeExecutable) return false;
     const distPath = path.join(electronModulePath, "dist");
-    const defaultAppPath = process.platform === "darwin"
+    const defaultAppPath = platform === "darwin"
       ? path.join(distPath, "Electron.app", "Contents", "Resources", "default_app.asar")
       : path.join(distPath, "resources", "default_app.asar");
     return (
@@ -1360,6 +1362,7 @@ async function ensureElectronRuntimeForLaunch(options = {}) {
     const packagePath = options.packagePath || packageRoot();
     await (options.ensureElectronImpl || ensureInstalledElectron)({
       packagePath,
+      platform: options.platform,
       timeoutMs: options.timeoutMs,
       execFileImpl: options.execFileImpl,
       env: options.env,
