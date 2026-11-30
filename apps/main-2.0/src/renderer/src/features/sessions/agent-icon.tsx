@@ -2,7 +2,7 @@ import type { ReactElement } from "react";
 import type { SessionSource } from "../../../../core/types";
 import { SOURCE_LABEL } from "../../session-ui";
 
-// Logos from LobeHub Icons (MIT); see THIRD_PARTY_NOTICES.md. The files are trusted build inputs.
+// Bundled artwork is a trusted build input; see THIRD_PARTY_NOTICES.md for sources.
 const FILES = import.meta.glob<string>("../../assets/agent-icons/*.svg", { query: "?raw", import: "default", eager: true });
 
 const ICON_FILE: Partial<Record<SessionSource, string>> = {
@@ -12,6 +12,8 @@ const ICON_FILE: Partial<Record<SessionSource, string>> = {
   "codex-app": "codex-color",
   "stepcode-claude": "stepfun-color",
   "stepcode-codex": "stepfun-color",
+  "tclaude-cli": "claudecode-color",
+  "tcodex-cli": "codex-color",
   "codebuddy-cli": "codebuddy-color",
   "workbuddy-cli": "workbuddy-color",
   openclaw: "openclaw-color",
@@ -23,8 +25,7 @@ const ICON_FILE: Partial<Record<SessionSource, string>> = {
   qoder: "qoder-color",
   "qoder-ide": "qoder-color",
   "pi-cli": "pi",
-  // omp (oh-my-pi) ships no logo of its own; it is a Pi fork.
-  "omp-cli": "pi",
+  "omp-cli": "oh-my-pi",
   "deepseek-cli": "deepseek-color",
   "kimi-cli": "kimi-color",
   "qwen-code": "qwen-color",

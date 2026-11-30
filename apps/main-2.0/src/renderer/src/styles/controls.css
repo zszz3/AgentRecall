@@ -152,6 +152,16 @@ button:disabled { cursor: not-allowed; }
   background: var(--hover);
   color: var(--ink);
 }
+:where(.bulk-result-actions > button.session-cleanup-button) {
+  border-color: var(--line-subtle);
+  background: var(--panel-subtle);
+  box-shadow: none;
+  color: var(--ink-muted);
+  font-size: var(--type-xs);
+}
+:where(.bulk-result-actions > button.session-cleanup-button):hover:not(:disabled) {
+  border-color: var(--line-strong);
+}
 :where(button.primary) {
   border-color: var(--brand);
   background: var(--brand);

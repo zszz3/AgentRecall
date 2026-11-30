@@ -76,17 +76,25 @@ describe("SessionsPage search tools", () => {
     expect(label?.textContent).toBe(tag);
   });
 
-  it("shows the bundled logos beside Codex and Oh My Pi source names", async () => {
+  it("shows bundled logos beside Codex, Oh My Pi and the T variants", async () => {
     const model = createModel();
-    model.sessions = [session("codex", false), { ...session("omp", false), source: "omp-cli" }];
+    const sources = [
+      ["codex-cli", "Codex"], ["omp-cli", "Oh My Pi"],
+      ["tclaude-cli", "TClaude"], ["tcodex-cli", "TCodex"],
+    ] as const;
+    model.sessions = sources.map(([source]) => ({ ...session(source, false), source }));
+    model.sessions.push({ ...session("codewiz", false), source: "codewiz-cli" });
     await act(async () => root.render(<SessionsPage model={model} actions={createActions()} />));
 
-    for (const [source, name] of [["codex-cli", "Codex"], ["omp-cli", "Oh My Pi"]]) {
+    for (const [source, name] of sources) {
       const icon = container.querySelector(`.source-badge .agent-icon[data-agent="${source}"]`);
       expect(icon?.querySelector("svg")).not.toBeNull();
       expect(icon?.getAttribute("aria-hidden")).toBe("true");
-      expect(icon?.parentElement?.textContent).toBe(name);
+      expect(icon?.parentElement?.textContent?.trim()).toBe(name);
     }
+    const codeWiz = container.querySelector('.source-badge .agent-icon[data-agent="codewiz-cli"]');
+    expect(codeWiz?.textContent).toBe("C");
+    expect(codeWiz?.parentElement?.textContent).toBe("CCodeWiz");
   });
 
   it("wires advanced, saved, grouped, and sorted search controls", async () => {

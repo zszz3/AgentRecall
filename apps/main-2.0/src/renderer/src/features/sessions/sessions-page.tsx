@@ -759,8 +759,8 @@ export function SessionsPage({
             {model.bulkSelectionActive ? (
               <button type="button" onClick={actions.exitBulkSelection} title={l("Exit multi-select", "退出多选")} aria-label={l("Exit multi-select", "退出多选")}><X size={13} /></button>
             ) : null}
-            <button type="button" onClick={actions.openDateCleanup}><CalendarDays size={13} />{l("Clean up", "按日期清理")}</button>
-            <button type="button" onClick={actions.openOrphanCleanup}><Trash2 size={13} />{l("Leftover Subagent Chats", "清理残留子对话")}</button>
+            <button type="button" className="session-cleanup-button" onClick={actions.openDateCleanup}><CalendarDays size={13} />{l("Clean up", "按日期清理")}</button>
+            <button type="button" className="session-cleanup-button" onClick={actions.openOrphanCleanup}><Trash2 size={13} />{l("Leftover Subagent Chats", "清理残留子对话")}</button>
           </div>
           {model.selected
             ? <span className="selected-path">
