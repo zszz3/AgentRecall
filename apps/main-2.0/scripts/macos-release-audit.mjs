@@ -5,10 +5,14 @@ import os from "node:os";
 import path from "node:path";
 import { isReleaseContentPath } from "./macos-runtime-dependencies.mjs";
 
-// This prebuilt SDK contains paths from Anthropic's runner, whose account
-// name collides with GitHub's macOS runner. Keep scanning the same binary
-// for our workspace, every other home path, and credential patterns.
-const CLAUDE_MACOS_BINARY = "Contents/Resources/app/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude";
+// These prebuilt Claude binaries all contain paths from Anthropic's runner,
+// whose account name collides with GitHub's macOS runner. The CLI's postinstall
+// also copies its macOS binary to the npm bin entry, despite the .exe suffix.
+const CLAUDE_MACOS_BINARIES = new Set([
+  "Contents/Resources/app/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude",
+  "Contents/Resources/app/node_modules/@anthropic-ai/claude-code-darwin-arm64/claude",
+  "Contents/Resources/app/node_modules/@anthropic-ai/claude-code/bin/claude.exe",
+]);
 const UPSTREAM_BUILD_PATHS = [
   "/Users/runner/work/apps/apps/packages/desktop/claude-swift/",
   "/Users/runner/work/apps/apps/packages/desktop/computer-use-input/target/",
@@ -64,7 +68,7 @@ export async function auditMacosRelease(appPath) {
         : relative.startsWith("Contents/Resources/app/node_modules/") ? "dependencies"
         : relative.startsWith("Contents/Resources/app/") ? "appResources" : "other";
       sizes[category] += stat.size;
-      const upstreamPaths = relative === CLAUDE_MACOS_BINARY ? UPSTREAM_BUILD_PATHS : [];
+      const upstreamPaths = CLAUDE_MACOS_BINARIES.has(relative) ? UPSTREAM_BUILD_PATHS : [];
       // Streaming scans also cover native binaries and large generated bundles.
       const handle = await fs.open(file, "r");
       try {
