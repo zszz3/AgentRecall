@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AgentModelReply } from "../../core/agent-model";
-import { AgentModelNotReadyError } from "../../core/agent-model-config";
+import { AgentModelNotReadyError, AgentModelUnavailableError } from "../../core/agent-model-config";
 import { SqliteDatabase } from "../../core/sqlite/database";
 import { SqliteMemoryCardRepository } from "../../core/sqlite/memory-card-repository";
 import { SQLITE_MIGRATIONS } from "../../core/sqlite/schema";
@@ -114,6 +114,19 @@ describe("ExperienceCardService", () => {
     await subject.afterIndexRun();
     expect(run).toHaveBeenCalledTimes(1);
     expect(await subject.status()).toMatchObject({ lastRunError: "Choose the model AgentRecall uses.", failures: [] });
+    expect(await repository.extractionState("a")).toMatchObject({ status: "pending", attempts: 0 });
+  });
+
+  it("stops the run without spending retries while the model rejects the key or cannot be reached", async () => {
+    for (const key of ["a", "b"]) await addSession(key);
+    const run = vi.fn(async () => {
+      throw new AgentModelUnavailableError("The model rejected the API key (401).");
+    });
+    const subject = service(run);
+    await subject.afterIndexRun();
+    await subject.afterIndexRun();
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(await subject.status()).toMatchObject({ lastRunError: "The model rejected the API key (401).", failures: [] });
     expect(await repository.extractionState("a")).toMatchObject({ status: "pending", attempts: 0 });
   });
 

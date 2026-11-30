@@ -1,5 +1,5 @@
 import type { AgentModelReply } from "../../core/agent-model";
-import { AgentModelNotReadyError } from "../../core/agent-model-config";
+import { AgentModelUnavailableError } from "../../core/agent-model-config";
 import {
   buildExtractionPrompt,
   extractionSearchTerms,
@@ -18,7 +18,7 @@ export interface ExperienceCardServiceDependencies {
   settings: () => ExperienceCardSettings;
   /**
    * One call to the AgentRecall model; it must reject when `signal` aborts, and
-   * with `AgentModelNotReadyError` while the model is not set up.
+   * with `AgentModelUnavailableError` while the model is not set up or cannot answer.
    */
   complete: (prompt: string, signal: AbortSignal) => Promise<AgentModelReply>;
   now?: () => Date;
@@ -114,8 +114,9 @@ export class ExperienceCardService implements ExperienceCardsIpcService {
       } catch (error) {
         // An aborted call is not the model's failure; the Session is picked again on a later pass.
         if (signal.aborted) return;
-        // No Session can succeed until the model is set up, so the run stops instead of spending their retries.
-        if (error instanceof AgentModelNotReadyError) throw error;
+        // No Session can succeed until the model is set up, accepts the key or is reachable,
+        // so the run stops instead of spending their retries; the next index refresh tries again.
+        if (error instanceof AgentModelUnavailableError) throw error;
         await repository.recordExtractionFailure(sessionKey, errorMessage(error), this.now(), RETRY_POLICY);
       }
     }

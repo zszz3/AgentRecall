@@ -66,7 +66,7 @@ export class AgentModelService implements AgentModelIpcService {
     const config = this.dependencies.config();
     const apiKey = config.provider ? await this.dependencies.keys.get(config.provider) : "";
     if (config.provider && config.provider !== AGENT_MODEL_CUSTOM_PROVIDER && !apiKey) {
-      throw new AgentModelNotReadyError("Save the API key of the AgentRecall model in Provider → AgentRecall model.");
+      throw new AgentModelNotReadyError("Save the API key of the AgentRecall model in Gateway, then try again.");
     }
     const timeout = AbortSignal.timeout(CALL_TIMEOUT_MS);
     return completeWithAgentModel(config, apiKey, prompt, signal ? AbortSignal.any([signal, timeout]) : timeout);

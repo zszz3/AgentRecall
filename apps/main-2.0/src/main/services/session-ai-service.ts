@@ -1,4 +1,5 @@
 import { net } from "electron";
+import { AgentModelUnavailableError } from "../../core/agent-model-config";
 import {
   isLocalCliEndpoint,
   runAiAssistantFallback,
@@ -170,7 +171,14 @@ export function createSessionAiService(deps: {
       // both pass the guard and start duplicate backfill runs.
       summaryBackfillRunning = true;
       try {
-        const endpoint = await resolveSummaryEndpoint();
+        let endpoint: SummaryEndpoint | null;
+        try {
+          endpoint = await resolveSummaryEndpoint();
+        } catch (error) {
+          // Background backfill waits until the Gateway model is set up; asking for a summary shows why.
+          if (error instanceof AgentModelUnavailableError) return;
+          throw error;
+        }
         if (!endpoint) return;
         const maxAgeMs = settings.summaryMaxAgeDays * 86_400_000;
         const candidates = await deps.getStore().listSessionsNeedingSummary(Date.now(), maxAgeMs, 25);
