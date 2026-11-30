@@ -51,7 +51,7 @@ export function useSessionDetail(onLoadError: (error: unknown) => void) {
     const cached = previous?.session.fileMtimeMs === session.fileMtimeMs && previous?.session.fileSize === session.fileSize ? previous : undefined;
     setDetail(cached?.session ?? session);
     setTurns(cached?.turns ?? []);
-    setMatchedTurnId(matchHit?.turnId ?? session.bestTurn?.turnId ?? null);
+    setMatchedTurnId(matchHit ? matchHit.turnId ?? session.bestTurn?.turnId ?? null : null);
     setMatchedMessageIndex(matchHit?.messageIndex ?? null);
     setTurnsLoading(!cached);
 
@@ -66,7 +66,7 @@ export function useSessionDetail(onLoadError: (error: unknown) => void) {
       const { session: fresh, turns: loadedTurns } = snapshot;
       setDetail(fresh);
       setTurns(loadedTurns);
-      setMatchedTurnId(matchHit?.turnId ?? fresh.bestTurn?.turnId ?? null);
+      setMatchedTurnId(matchHit ? matchHit.turnId ?? fresh.bestTurn?.turnId ?? null : null);
       setMatchedMessageIndex(matchHit?.messageIndex ?? null);
       setTurnsLoading(false);
     } catch (error) {

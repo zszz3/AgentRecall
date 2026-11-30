@@ -112,6 +112,29 @@ describe("DetailPanel", () => {
     ));
   }
 
+  it("resets the conversation scroll when opening or switching sessions", async () => {
+    const flushFrame = () => act(async () => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      window.requestAnimationFrame(() => resolve());
+      await promise;
+    });
+    const scrollTo = vi.mocked(HTMLElement.prototype.scrollTo);
+    await renderPanel({ turns: [turn] });
+    await flushFrame();
+    const body = container.querySelector<HTMLDivElement>(".detail-body")!;
+    expect(scrollTo.mock.contexts.at(-1)).toBe(body);
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 0 });
+
+    scrollTo.mockClear();
+    await renderPanel({
+      session: { ...session, sessionKey: "pi:message-session" },
+      messages: [{ role: "user", content: "Start here", index: 0, timestamp: "2026-08-10T10:00:00.000Z" }],
+    });
+    await flushFrame();
+    expect(scrollTo.mock.contexts.at(-1)).toBe(body);
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 0 });
+  });
+
   it("opens the fork origin separately from subagents and renders no link when it is unavailable", async () => {
     const onOpenFamilySession = vi.fn();
     const fork = { ...session, sessionKey: "codex:fork", rawId: "fork", source: "codex-cli" as const, forkedFromId: "origin" };

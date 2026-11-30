@@ -22,6 +22,11 @@
   box-shadow: var(--control-shadow);
   transition: border-color var(--duration-fast), box-shadow var(--duration-fast);
 }
+:where(.pagination-jump input[type="number"]) {
+  border-color: var(--line-subtle);
+  background-color: var(--panel-subtle);
+  box-shadow: none;
+}
 :where(input:not([type]), input[type="text"], input[type="password"],
   input[type="search"], input[type="url"], input[type="email"], input[type="number"],
   input[type="date"], input[type="datetime-local"], select) {
@@ -151,6 +156,10 @@ button:disabled { cursor: not-allowed; }
 .supabase-setup-actions button, .remote-session-action, .remote-conflict-actions button):hover:not(:disabled) {
   background: var(--hover);
   color: var(--ink);
+}
+:where(.detail-actions > button, .detail-action-group > button):where(:not(.primary, .danger)) {
+  border-color: var(--line-subtle);
+  box-shadow: none;
 }
 :where(.bulk-result-actions > button.session-cleanup-button) {
   border-color: var(--line-subtle);

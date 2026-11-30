@@ -83,8 +83,7 @@ export const SessionRow = memo(function SessionRow({
       className={`session-row ${selected ? "selected" : ""} ${bulkSelectionActive ? "bulk-selecting" : ""}`}
       onClick={() => {
         onSelect(session.sessionKey);
-        if (matchHits[0]) onOpenMatch(session, matchHits[0]);
-        else onOpen(session);
+        onOpen(session);
       }}
       onContextMenu={(event) => onContextMenu(event, session)}
     >

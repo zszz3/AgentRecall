@@ -97,6 +97,23 @@ describe("SessionsPage search tools", () => {
     expect(codeWiz?.parentElement?.textContent).toBe("CCodeWiz");
   });
 
+  it("opens a search result normally unless its message hit is clicked", async () => {
+    const actions = createActions();
+    const model = createModel();
+    const hit = { messageIndex: 4, role: "assistant" as const, timestamp: "2026-08-10T10:00:00.000Z", snippet: "migration result", matchedTerms: ["migration"] };
+    const result = { ...model.sessions[0]!, matchHits: [hit] };
+    model.sessions = [result];
+    await act(async () => root.render(<SessionsPage model={model} actions={actions} />));
+
+    await act(async () => container.querySelector<HTMLElement>(".session-row")!.click());
+    expect(actions.openSession).toHaveBeenCalledExactlyOnceWith(result);
+    expect(actions.openMatch).not.toHaveBeenCalled();
+
+    await act(async () => container.querySelector<HTMLButtonElement>(".search-match-hit")!.click());
+    expect(actions.openMatch).toHaveBeenCalledExactlyOnceWith(result, hit);
+    expect(actions.openSession).toHaveBeenCalledTimes(1);
+  });
+
   it("wires advanced, saved, grouped, and sorted search controls", async () => {
     const savedSearch: SavedSearch = {
       id: 7,

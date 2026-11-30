@@ -273,7 +273,7 @@ export function DetailPanel({
     if (turns !== null) {
       if (turnsLoading || turns.length === 0) return;
       const frame = window.requestAnimationFrame(() => {
-        if (matchedTurnId === null) bodyRef.current?.scrollTo({ top: bodyRef.current.scrollHeight });
+        if (matchedTurnId === null) bodyRef.current?.scrollTo({ top: 0 });
         pendingInitialScrollRef.current = null;
       });
       return () => window.cancelAnimationFrame(frame);
@@ -288,7 +288,7 @@ export function DetailPanel({
           bodyRef.current?.scrollTo({ top: 0 });
         }
       } else {
-        bodyRef.current?.scrollTo({ top: bodyRef.current.scrollHeight });
+        bodyRef.current?.scrollTo({ top: 0 });
       }
       pendingInitialScrollRef.current = null;
     });

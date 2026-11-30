@@ -7,7 +7,10 @@ import { useSessionDetail } from "./use-session-detail";
 
 it("paints cached turns immediately, revalidates, shares turn reads and isolates changed sessions", async () => {
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
-  const session = { sessionKey: "codex:a", fileMtimeMs: 1, fileSize: 10 } as SessionSearchResult;
+  const session = {
+    sessionKey: "codex:a", fileMtimeMs: 1, fileSize: 10,
+    bestTurn: { turnId: "turn-a", turnIndex: 0, sourceMessageIndex: 0, startedAt: null, snippet: "match", matchedTerms: ["match"] },
+  } as SessionSearchResult;
   const turns = [{ id: "turn-a" }] as SessionTurnSummary[];
   const api = { getSession: vi.fn().mockResolvedValue(session), listSessionTurns: vi.fn().mockResolvedValue(turns), getSessionTurn: vi.fn().mockResolvedValue({ id: "turn-a" }) };
   Object.defineProperty(window, "sessionSearch", { configurable: true, value: api });
@@ -18,7 +21,13 @@ it("paints cached turns immediately, revalidates, shares turn reads and isolates
   function Harness() { hook = useSessionDetail(error); return createElement("div", null, hook.turnsLoading ? "Loading" : hook.turns.map(t => t.id).join(",")); }
   try {
     await act(async () => root.render(createElement(Harness)));
+    await act(async () => hook.openLocal(session, {
+      messageIndex: 0, role: "assistant", timestamp: "2026-08-10T10:00:00.000Z", snippet: "match", matchedTerms: ["match"],
+    }));
+    expect(hook.matchedTurnId).toBe("turn-a");
     await act(async () => { await hook.openLocal(session); });
+    expect(hook.matchedTurnId).toBeNull();
+    expect(hook.matchedMessageIndex).toBeNull();
     await hook.loadTurn(session, "turn-a");
     await act(async () => hook.closeLocal());
     let finish!: (value: SessionSearchResult | null) => void;
@@ -27,6 +36,7 @@ it("paints cached turns immediately, revalidates, shares turn reads and isolates
     await act(async () => { opening = hook.openLocal(session); });
     expect(container.textContent).toBe("turn-a");
     expect(hook.turnsLoading).toBe(false);
+    expect(hook.matchedTurnId).toBeNull();
     await hook.loadTurn(session, "turn-a");
     expect(api.getSessionTurn).toHaveBeenCalledTimes(1);
     await act(async () => { finish(null); await opening; });
