@@ -18,6 +18,7 @@ import {
   wireAgentToGateway,
   type GatewayWiringContext,
 } from "../../core/gateway-agent-wiring";
+import { AgentModelNotReadyError } from "../../core/agent-model-config";
 import { LocalModelGateway, type GatewayLiveEvent, type ResolvedGatewayRoute } from "../../core/model-gateway";
 import type { ScannedAgentModelImports } from "../../core/agent-model-imports";
 import type { IslandSignalEvent } from "../../core/island-monitor";
@@ -243,7 +244,8 @@ export class ModelGatewayService {
   /**
    * Resolves the upstream route for AgentRecall's own built-in AI features (Memory,
    * AI Summaries, AI Search, Skill discovery) directly from the Gateway's saved providers,
-   * even when the local HTTP proxy server is turned off.
+   * even when the local HTTP proxy server is turned off. Rejects with
+   * `AgentModelNotReadyError` when the chosen remote provider has no saved key.
    */
   async resolveAgentRecallRoute(): Promise<ResolvedGatewayRoute | null> {
     const config = this.readConfig();
@@ -262,6 +264,10 @@ export class ModelGatewayService {
       const provider = enabledProviders.get(target.providerId);
       if (!provider) continue;
       const apiKey = await this.deps.keys.get(provider.id);
+      // Without a key a remote provider rejects every call; a server on this computer may need none.
+      if (!apiKey && !isLoopbackUrl(provider.baseUrl)) {
+        throw new AgentModelNotReadyError(`Save the API key of "${provider.name}" in Gateway, then try again.`);
+      }
       return {
         providerId: provider.id,
         providerName: provider.name,
@@ -608,4 +614,11 @@ export class ModelGatewayService {
     this.lifecycleQueue = pending.catch(() => undefined);
     return pending;
   }
+}
+
+function isLoopbackUrl(baseUrl: string): boolean {
+  const trimmed = baseUrl.trim();
+  if (!URL.canParse(trimmed)) return false;
+  const host = new URL(trimmed).hostname;
+  return host === "localhost" || host === "[::1]" || /^127(?:\.\d{1,3}){3}$/.test(host);
 }

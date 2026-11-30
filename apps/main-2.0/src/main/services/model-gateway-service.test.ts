@@ -3,6 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { IslandSignalEvent } from "../../core/island-monitor";
+import { AgentModelNotReadyError } from "../../core/agent-model-config";
 import { ModelGatewayService } from "./model-gateway-service";
 
 describe("ModelGatewayService", () => {
@@ -102,5 +103,27 @@ describe("ModelGatewayService", () => {
     await service.removeProvider(antId);
     const fallbackRoute = await service.resolveAgentRecallRoute();
     expect(fallbackRoute).toMatchObject({ providerName: "DeepSeek", model: "deepseek-chat" });
+
+    // A remote provider without a key cannot answer, so AgentRecall's own calls stop with a setup message;
+    // a provider on this computer may run without one.
+    const keyless = await service.saveProvider({
+      name: "Keyless",
+      protocol: "openai_chat",
+      baseUrl: "https://api.example.com/v1",
+      defaultModel: "m1",
+    });
+    const keylessId = keyless.config.providers.find((p) => p.name === "Keyless")!.id;
+    await service.setAgentRecallModel({ providerId: keylessId, model: "m1" });
+    await expect(service.resolveAgentRecallRoute()).rejects.toThrow(AgentModelNotReadyError);
+    await expect(service.resolveAgentRecallRoute()).rejects.toThrow('Save the API key of "Keyless" in Gateway, then try again.');
+    const local = await service.saveProvider({
+      name: "Local",
+      protocol: "openai_chat",
+      baseUrl: "http://127.0.0.1:11434/v1",
+      defaultModel: "llama",
+    });
+    const localId = local.config.providers.find((p) => p.name === "Local")!.id;
+    await service.setAgentRecallModel({ providerId: localId, model: "llama" });
+    expect(await service.resolveAgentRecallRoute()).toMatchObject({ providerName: "Local", apiKey: "" });
   });
 });

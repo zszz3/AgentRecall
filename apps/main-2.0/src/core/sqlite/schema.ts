@@ -916,4 +916,20 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
           AND source IN ('deepseek-cli', 'antigravity', 'antigravity-cli')`,
     ],
   },
+  {
+    version: 5,
+    name: "Retry experience card extractions that failed on model setup",
+    statements: [
+      // A rejected key, rate limit or network outage now stops the run without
+      // failing Sessions; give back the Sessions those errors had used up.
+      `UPDATE memory_extraction_state
+        SET status = 'pending', attempts = 0, next_retry_at = NULL
+        WHERE status = 'failed'
+          AND (last_error LIKE 'The model call failed: 401%'
+            OR last_error LIKE 'The model call failed: 403%'
+            OR last_error LIKE 'The model call failed: 429%'
+            OR last_error LIKE 'The model call failed: Connection error%'
+            OR last_error LIKE 'The model call failed: Request timed out%')`,
+    ],
+  },
 ];
