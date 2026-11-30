@@ -672,29 +672,35 @@ describe("SQLite core session/search/stats/family contract", () => {
       .toEqual(["codex:sort-exact", "codex:sort-recent"]);
   });
 
-  it("computes stats deduplication, hidden-session rescue, negative cache clamping, DST boundaries, and trends identically", async () => {
+  it("computes stats deduplication, subagent usage, negative cache clamping, DST boundaries, and trends identically", async () => {
     await h.sessions.upsertIndexedSession(makeSession(), baseMessages, baseTokens, baseTraces);
+    // A subagent repeats the parent's call it was forked from and makes one call of its own.
     await h.sessions.upsertIndexedSession(
       makeSession({ sessionKey: "codex:subagent-a", rawId: "subagent-a", filePath: "/fixtures/sub.jsonl", isSubagent: true }),
       baseMessages,
-      [{ ...baseTokens[0], inputTokens: 900, outputTokens: 0, cachedInputTokens: 0, cacheCreationInputTokens: 0, reasoningOutputTokens: 0, totalTokens: 900 }],
+      [
+        baseTokens[0],
+        { ...baseTokens[0], dedupeKey: "subagent-own", inputTokens: 900, outputTokens: 0, cachedInputTokens: 0, cacheCreationInputTokens: 0, reasoningOutputTokens: 0, totalTokens: 900 },
+      ],
       baseTraces,
     );
 
     const visible = await h.stats.getStats({ period: "allTime", excludeSubagents: true }, Date.parse("2026-07-20T12:00:00.000Z"));
-    expect(visible.total.totalTokens).toBe(175);
-    expect(visible.dailyTokenUsage.reduce((sum, d) => sum + d.totalTokens, 0)).toBe(175);
+    expect(visible.total.sessionCount).toBe(1);
+    expect(visible.total.totalTokens).toBe(1075);
+    expect(visible.dailyTokenUsage.reduce((sum, d) => sum + d.totalTokens, 0)).toBe(1075);
 
     const every = await h.stats.getStats({ period: "allTime" }, Date.parse("2026-07-20T12:00:00.000Z"));
-    expect(every.total.totalTokens).toBe(900);
+    expect(every.total.sessionCount).toBe(2);
+    expect(every.total.totalTokens).toBe(1075);
 
     const followingDay = Date.parse("2026-07-21T12:00:00.000Z");
     const todayStats = await h.stats.getStats({ period: "today", excludeSubagents: true }, followingDay);
     expect(todayStats.total.totalTokens).toBe(0);
-    expect(todayStats.previousTotal?.totalTokens).toBe(175);
+    expect(todayStats.previousTotal?.totalTokens).toBe(1075);
 
     const trend = await h.stats.getStatsTrend({ period: "today", excludeSubagents: true }, Date.parse("2026-07-20T12:00:00.000Z"));
-    expect(trend).toMatchObject({ period: "today", granularity: "day", buckets: [{ totalTokens: 175 }] });
+    expect(trend).toMatchObject({ period: "today", granularity: "day", buckets: [{ totalTokens: 1075 }] });
 
     // Negative cache_creation_input_tokens clamped to 0 in daily aggregates
     await h.sessions.deleteSessionRecords(["codex:session-a", "codex:subagent-a"]);
