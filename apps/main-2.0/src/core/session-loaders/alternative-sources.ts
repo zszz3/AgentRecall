@@ -1636,6 +1636,9 @@ function loadAntigravitySessionFile(
   const messages: SessionMessage[] = [];
   const traceDrafts: TraceEventDraft[] = [];
   const tokenEntries = new Map<string, TokenUsageEvent>();
+  // Step numbers restart in every conversation, so usage keys carry the
+  // conversation; usage totals keep one row per key across all Sessions.
+  const usageKey = (stepIndex: number) => `antigravity:${conversationId}:${stepIndex}`;
   const pendingCalls: Array<{ callId: string; title: string }> = [];
   const createdAtByStep = new Map<number, string>();
   const transcriptCallsByRealId = new Map<string, { callId: string; title: string; timestamp: string }>();
@@ -1661,7 +1664,7 @@ function loadAntigravitySessionFile(
     if (numberField(row, "input_tokens") || numberField(row, "output_tokens") || numberField(row, "cache_read_tokens")) {
       putTokenEvent(tokenEntries, tokenEvent(
         timestampMs(timestamp),
-        `antigravity:${stepIndex}`,
+        usageKey(stepIndex),
         numberField(row, "input_tokens"),
         numberField(row, "output_tokens"),
         numberField(row, "cache_read_tokens"),
@@ -1810,12 +1813,12 @@ function loadAntigravitySessionFile(
   }
   for (const [stepIndex, usage] of conversationDb?.usageByStep ?? []) {
     // A transcript that already reported this step's usage is authoritative.
-    if (tokenEntries.has(`antigravity:${stepIndex}`)) continue;
+    if (tokenEntries.has(usageKey(stepIndex))) continue;
     const timestamp = createdAtByStep.get(stepIndex);
     if (!timestamp) continue;
     putTokenEvent(tokenEntries, tokenEvent(
       timestampMs(timestamp),
-      `antigravity:${stepIndex}`,
+      usageKey(stepIndex),
       usage.inputTokens,
       usage.outputTokens,
       usage.cachedInputTokens,

@@ -92,9 +92,20 @@ describe("SqliteDatabase & schema", () => {
     ]);
   });
 
-  it("invalidates only existing local OMP checkpoints with images", async () => {
+  it.each([
+    { startingVersion: "v3", migrationCount: 3, preview: false, usageCheckpoint: 0, imageCheckpoint: 0 },
+    { startingVersion: "main v4", migrationCount: 4, preview: false, usageCheckpoint: 100, imageCheckpoint: 0 },
+    { startingVersion: "preview v4", migrationCount: 3, preview: true, usageCheckpoint: 0, imageCheckpoint: 100 },
+  ])("refreshes only outstanding usage and OMP image checkpoints from $startingVersion", async ({
+    migrationCount, preview, usageCheckpoint, imageCheckpoint,
+  }) => {
     const dbPath = makeTempDbPath();
-    const legacy = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS.slice(0, 3) });
+    const migrations = SQLITE_MIGRATIONS.slice(0, migrationCount);
+    if (preview) {
+      // The fixture models a preview database after OMP images were reindexed.
+      migrations.push({ version: 4, name: "Refresh locally indexed OMP image attachments", statements: [] });
+    }
+    const legacy = SqliteDatabase.open(dbPath, { migrations });
     openDbs.push(legacy);
     await legacy.initialize();
     const insertSession = `INSERT INTO sessions (
@@ -110,6 +121,9 @@ describe("SqliteDatabase & schema", () => {
         session_key, attachment_id, message_index, file_name, mime_type, preview_kind, status
       ) VALUES (?, 'image', 0, 'image.png', 'image/png', 'image', 'available')`, key);
     }
+    for (const source of ["deepseek-cli", "antigravity-cli", "antigravity", "claude-cli"]) {
+      legacy.run(insertSession, source, "example", source, "local");
+    }
     await legacy.close();
 
     const upgraded = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS });
@@ -117,7 +131,11 @@ describe("SqliteDatabase & schema", () => {
     await upgraded.initialize();
     expect(upgraded.all(`SELECT session_key, original_title, content_indexed_mtime_ms FROM local_sessions ORDER BY session_key`))
       .toEqual([
-        { session_key: "omp-image", original_title: "Kept title", content_indexed_mtime_ms: 0 },
+        { session_key: "antigravity", original_title: "Kept title", content_indexed_mtime_ms: usageCheckpoint },
+        { session_key: "antigravity-cli", original_title: "Kept title", content_indexed_mtime_ms: usageCheckpoint },
+        { session_key: "claude-cli", original_title: "Kept title", content_indexed_mtime_ms: 100 },
+        { session_key: "deepseek-cli", original_title: "Kept title", content_indexed_mtime_ms: usageCheckpoint },
+        { session_key: "omp-image", original_title: "Kept title", content_indexed_mtime_ms: imageCheckpoint },
         { session_key: "omp-remote", original_title: "Kept title", content_indexed_mtime_ms: 100 },
         { session_key: "omp-text", original_title: "Kept title", content_indexed_mtime_ms: 100 },
         { session_key: "pi-image", original_title: "Kept title", content_indexed_mtime_ms: 100 },

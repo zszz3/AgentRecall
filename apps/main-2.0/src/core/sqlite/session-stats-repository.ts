@@ -159,12 +159,16 @@ export class SqliteSessionStatsRepository {
   ): Promise<SessionStats> {
     const range = resolveStatsRange(options, now);
     const originPredicate = sqliteSessionOriginPredicate(options.origin);
+    // Subagent sessions stay out of session and message counts, but their model
+    // calls were billed, so token totals always include them. Calls a subagent
+    // repeated from its parent share the parent's dedupe key and count once.
+    const tokenPredicates = originPredicate ? [originPredicate] : [];
     const sessionPredicates = [
       ...(options.excludeSubagents ? ["sessions.is_subagent = 0"] : []),
-      ...(originPredicate ? [originPredicate] : []),
+      ...tokenPredicates,
     ];
-    const { total, bySource } = this.aggregateStatsForRange(range, sessionPredicates);
-    const sessionAnd = sessionPredicates.map((predicate) => `and ${predicate}`).join(" ");
+    const { total, bySource } = this.aggregateStatsForRange(range, sessionPredicates, tokenPredicates);
+    const tokenAnd = tokenPredicates.map((predicate) => `and ${predicate}`).join(" ");
 
     const historyDays = options.dailyHistoryDays === 30
       || options.dailyHistoryDays === 90
@@ -209,7 +213,7 @@ export class SqliteSessionStatsRepository {
           from token_events events
           join local_sessions sessions on sessions.session_key = events.session_key
           where events.occurred_at >= ? and events.occurred_at <= ?
-            ${sessionAnd}
+            ${tokenAnd}
         )
         select
           buckets.bucket_index,
@@ -251,7 +255,7 @@ export class SqliteSessionStatsRepository {
 
     const previousRange = resolvePreviousStatsRange(range);
     const previousTotal = previousRange
-      ? this.aggregateStatsForRange(previousRange, sessionPredicates).total
+      ? this.aggregateStatsForRange(previousRange, sessionPredicates, tokenPredicates).total
       : null;
 
     return { total, bySource, dailyTokenUsage, range, previousTotal };
@@ -260,6 +264,7 @@ export class SqliteSessionStatsRepository {
   private aggregateStatsForRange(
     range: StatsRange,
     sessionPredicates: readonly string[],
+    tokenPredicates: readonly string[],
   ): Pick<SessionStats, "total" | "bySource"> {
     const sessionWhere = sessionPredicates.length > 0
       ? `where ${sessionPredicates.join(" and ")}`
@@ -323,7 +328,7 @@ export class SqliteSessionStatsRepository {
 
     const tokenWhere = [
       ...(since === null ? [] : ["events.occurred_at >= ? and events.occurred_at <= ?"]),
-      ...sessionPredicates,
+      ...tokenPredicates,
     ];
     const tokenParams: SQLInputValue[] = since === null ? [] : [since, until];
     let effectiveTokenRows = this.database.all<{
@@ -399,7 +404,7 @@ export class SqliteSessionStatsRepository {
             coalesce(sum(reasoning_output_tokens), 0) as reasoning_output_tokens,
             coalesce(sum(total_tokens), 0) as total_tokens
           from local_sessions sessions
-          ${sessionWhere}
+          ${tokenPredicates.length > 0 ? `where ${tokenPredicates.join(" and ")}` : ""}
           group by source
         `,
       );
@@ -456,13 +461,8 @@ export class SqliteSessionStatsRepository {
     const window = resolveStatsTrendWindow(period, now);
     if (!window) return { period, granularity: null, buckets: [] };
     const originPredicate = sqliteSessionOriginPredicate(options.origin);
-    const trendSessionPredicates = [
-      ...(options.excludeSubagents ? ["sessions.is_subagent = 0"] : []),
-      ...(originPredicate ? [originPredicate] : []),
-    ];
-    const sessionAnd = trendSessionPredicates
-      .map((predicate) => `and ${predicate}`)
-      .join(" ");
+    // Token totals include subagent calls regardless of excludeSubagents; see getStats.
+    const tokenAnd = originPredicate ? `and ${originPredicate}` : "";
 
     const rows = this.database.all<{
       occurred_at: number | string;
@@ -490,7 +490,7 @@ export class SqliteSessionStatsRepository {
           join local_sessions sessions on sessions.session_key = events.session_key
           where events.occurred_at >= ?
             and events.occurred_at <= ?
-            ${sessionAnd}
+            ${tokenAnd}
         )
         select occurred_at, total_tokens
         from ranked

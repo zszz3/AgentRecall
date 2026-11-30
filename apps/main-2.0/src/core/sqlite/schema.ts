@@ -906,13 +906,34 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
   },
   {
     version: 4,
-    name: "Refresh locally indexed OMP image attachments",
+    name: "Recount DeepSeek Harness fork and Antigravity usage",
     statements: [
+      // DeepSeek Harness usage keys now name the call so fork copies match their
+      // parent, and Antigravity keys carry the conversation; re-read unchanged
+      // files once so stored usage rows take the new keys.
+      `UPDATE sessions SET content_indexed_mtime_ms = 0
+        WHERE storage_environment_id = 'local' AND team_snapshot_key IS NULL
+          AND source IN ('deepseek-cli', 'antigravity', 'antigravity-cli')`,
+    ],
+  },
+  {
+    version: 5,
+    name: "Refresh OMP images and reconcile preview migration history",
+    statements: [
+      // PR previews used version 4 for OMP images. Refresh only the indexes
+      // not already invalidated by the recorded version 4 migration.
+      `UPDATE sessions SET content_indexed_mtime_ms = 0
+        WHERE storage_environment_id = 'local' AND team_snapshot_key IS NULL
+          AND source IN ('deepseek-cli', 'antigravity', 'antigravity-cli')
+          AND EXISTS (SELECT 1 FROM schema_migrations
+            WHERE version = 4 AND name = 'Refresh locally indexed OMP image attachments')`,
       `UPDATE sessions SET content_indexed_mtime_ms = 0
         WHERE environment_id = 'local' AND storage_environment_id = 'local'
           AND team_snapshot_key IS NULL AND source = 'omp-cli'
           AND EXISTS (SELECT 1 FROM session_attachments
-            WHERE session_attachments.session_key = sessions.session_key AND preview_kind = 'image')`,
+            WHERE session_attachments.session_key = sessions.session_key AND preview_kind = 'image')
+          AND NOT EXISTS (SELECT 1 FROM schema_migrations
+            WHERE version = 4 AND name = 'Refresh locally indexed OMP image attachments')`,
     ],
   },
 ];
