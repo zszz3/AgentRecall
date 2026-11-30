@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { execFile as execFileCallback, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -1656,7 +1656,15 @@ test("validates Electron files without importing its auto-downloading entry poin
   await writeFile(path.join(root, "dist", executable), "v42.3.0");
   await writeFile(path.join(root, "dist", app), "fixture");
   await writeFile(path.join(root, "dist", "version"), "42.3.0");
-  await ensureInstalledElectron({ packagePath, execFileImpl: electronFixtureExec, timeoutMs: 1000, homeDir: packagePath });
+  let probeArgs;
+  await ensureInstalledElectron({
+    packagePath, timeoutMs: 1000, homeDir: packagePath,
+    execFileImpl(command, args, options) {
+      if (command === path.join(root, "dist", executable)) probeArgs = args;
+      return electronFixtureExec(command, args, options);
+    },
+  });
+  assert.deepEqual(probeArgs, process.platform === "linux" ? ["--no-sandbox", "--version"] : ["--version"]);
 });
 
 
@@ -1707,111 +1715,4 @@ test("executes real Windows .cmd launchers inside directories with spaces withou
     }
   }
   assert.deepEqual(content, expectedArgs);
-});
-
-test("uses --no-sandbox only for Linux Electron version probes", async () => {
-  for (const targetPlatform of ["linux", "darwin"]) {
-    const packagePath = await temporaryDirectory(`agent-recall-electron-probe-${targetPlatform}-`);
-    const root = path.join(packagePath, "node_modules", "electron");
-    const executable = targetPlatform === "darwin" ? "Electron.app/Contents/MacOS/Electron" : "electron";
-    const app = targetPlatform === "darwin" ? "Electron.app/Contents/Resources/default_app.asar" : "resources/default_app.asar";
-    await mkdir(path.dirname(path.join(root, "dist", executable)), { recursive: true });
-    await mkdir(path.dirname(path.join(root, "dist", app)), { recursive: true });
-    await writeFile(path.join(root, "package.json"), JSON.stringify({ version: "42.3.0" }));
-    await writeFile(path.join(root, "path.txt"), executable);
-    await writeFile(path.join(root, "dist", executable), "v42.3.0");
-    await writeFile(path.join(root, "dist", app), "fixture");
-    await writeFile(path.join(root, "dist", "version"), "42.3.0");
-
-    let probedArgs = null;
-    await ensureInstalledElectron({
-      packagePath,
-      platform: targetPlatform,
-      timeoutMs: 1_000,
-      execFileImpl: async (command, args) => {
-        if (command === process.execPath) {
-          return { stdout: path.join(root, "dist", executable), stderr: "" };
-        }
-        probedArgs = args;
-        return { stdout: "v42.3.0\n", stderr: "" };
-      },
-    });
-    assert.deepEqual(probedArgs, targetPlatform === "linux" ? ["--no-sandbox", "--version"] : ["--version"]);
-  }
-});
-
-test("reports Linux sandbox crashes and succeeds on clean handoff or healthy launch through agent-recall CLI", {
-  skip: process.platform !== "linux",
-}, async () => {
-  const packagePath = await temporaryDirectory("agent-recall-linux-cli-launch-");
-  const home = path.join(packagePath, "home");
-  const binDir = path.join(packagePath, "bin");
-  const electronDir = path.join(packagePath, "node_modules", "electron");
-  const distDir = path.join(electronDir, "dist");
-  const fakeElectron = path.join(distDir, "electron");
-  await mkdir(home, { recursive: true });
-  await mkdir(binDir, { recursive: true });
-  await mkdir(path.join(distDir, "resources"), { recursive: true });
-  await writeFile(path.join(packagePath, "package.json"), JSON.stringify({ name: "agent-recall", version: "2.0.0" }));
-  await Promise.all(
-    ["agent-recall.cjs", "update-client.cjs", "staged-package-dependencies.cjs"].map((file) =>
-      copyFile(new URL(`../bin/${file}`, import.meta.url), path.join(binDir, file)),
-    ),
-  );
-  await writeFile(path.join(electronDir, "package.json"), JSON.stringify({ version: "42.3.0" }));
-  await writeFile(path.join(electronDir, "index.js"), 'module.exports = require("node:path").join(__dirname, "dist", "electron");\n');
-  await writeFile(path.join(electronDir, "path.txt"), "electron");
-  await writeFile(path.join(distDir, "version"), "42.3.0");
-  await writeFile(path.join(distDir, "resources", "default_app.asar"), "ok");
-
-  const runCli = (script) => writeFile(fakeElectron, script, { mode: 0o755 }).then(() =>
-    execFileAsync(process.execPath, [path.join(binDir, "agent-recall.cjs"), "--no-update-check"], {
-      env: { ...process.env, HOME: home },
-      timeout: 10_000,
-    }),
-  );
-
-  // 1. Sandbox crash: must fail non-zero and report diagnostic guidance.
-  await assert.rejects(
-    runCli([
-      "#!/bin/sh",
-      'if [ "$1" = "--no-sandbox" ] && [ "$2" = "--version" ]; then echo v42.3.0; exit 0; fi',
-      'echo "[123:FATAL:sandbox/linux/suid/client/setuid_sandbox_host.cc:166] SUID sandbox not configured" >&2',
-      "exit 1",
-    ].join("\n") + "\n"),
-    (error) => {
-      assert.equal(error.code, 1);
-      assert.match(error.stderr, /AgentRecall 启动失败/);
-      assert.match(error.stderr, /setuid_sandbox_host/);
-      assert.match(error.stderr, /chrome-sandbox/);
-      return true;
-    },
-  );
-
-  // 2. Single-instance clean handoff (exit 0) must succeed without stderr.
-  const handoff = await runCli([
-    "#!/bin/sh",
-    'if [ "$1" = "--no-sandbox" ] && [ "$2" = "--version" ]; then echo v42.3.0; exit 0; fi',
-    "exit 0",
-  ].join("\n") + "\n");
-  assert.equal(handoff.stderr, "");
-
-  // 3. Healthy long-lived Electron process must detach cleanly after grace window.
-  const pidFile = path.join(packagePath, "healthy.pid");
-  try {
-    const healthy = await runCli([
-      "#!/bin/sh",
-      'if [ "$1" = "--no-sandbox" ] && [ "$2" = "--version" ]; then echo v42.3.0; exit 0; fi',
-      `echo $$ > "${pidFile}"`,
-      "sleep 10",
-    ].join("\n") + "\n");
-    assert.equal(healthy.stderr, "");
-  } finally {
-    try {
-      const childPid = Number((await readFile(pidFile, "utf8")).trim());
-      if (Number.isInteger(childPid) && childPid > 0) process.kill(childPid, "SIGTERM");
-    } catch {
-      // Child may have already exited.
-    }
-  }
 });

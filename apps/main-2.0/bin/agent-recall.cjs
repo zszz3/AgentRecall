@@ -5,7 +5,6 @@
 // Node (rather than a double-clicked .app bundle) means macOS Gatekeeper does
 // not require code signing or notarization.
 const { spawn } = require("node:child_process");
-const fsSync = require("node:fs");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
@@ -104,25 +103,7 @@ async function scheduleUpdate(manifest, { stopApp }) {
   if (exitCode !== 0) throw new Error("更新未完成，请查看上方错误信息。");
 }
 
-const LINUX_STARTUP_WATCH_MS = 1_500;
-const LINUX_STDERR_READ_LIMIT = 16 * 1024;
-
-async function readBoundedText(filePath, limit) {
-  let handle;
-  try {
-    handle = await fs.open(filePath, "r");
-    const buffer = Buffer.alloc(limit);
-    const { bytesRead } = await handle.read(buffer, 0, limit, 0);
-    return buffer.subarray(0, bytesRead).toString("utf8");
-  } catch {
-    // Stderr log may be empty or unreadable if the child aborted before writing.
-    return "";
-  } finally {
-    await handle?.close().catch(() => undefined);
-  }
-}
-
-async function launchApp() {
+function launchApp() {
   // The `electron` dependency resolves to the path of the Electron executable.
   const electronPath = require("electron");
   const appPath = path.join(__dirname, "..");
@@ -134,106 +115,12 @@ async function launchApp() {
     delete environment.AGENT_RECALL_RELEASE_BUILD;
   }
   delete environment.ELECTRON_RUN_AS_NODE;
-
-  if (process.platform !== "linux") {
-    const child = spawn(electronPath, [appPath], { detached: true, stdio: "ignore", env: environment });
-    child.on("error", (error) => {
-      console.error("Failed to launch AgentRecall:", error.message);
-      process.exitCode = 1;
-    });
-    child.unref();
-    return;
-  }
-
-  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "agent-recall-launch-"));
-  const stderrPath = path.join(tempDir, "stderr.log");
-  const cleanup = () => fs.rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
-
-  let stderrFd;
-  let child;
-  try {
-    // Redirect stderr to a temp file instead of a pipe so detaching after the
-    // startup grace window cannot deliver SIGPIPE to Electron later.
-    stderrFd = fsSync.openSync(stderrPath, "w", 0o600);
-    child = spawn(electronPath, [appPath], {
-      detached: true,
-      stdio: ["ignore", "ignore", stderrFd],
-      env: environment,
-    });
-  } catch (error) {
-    if (stderrFd !== undefined) {
-      try { fsSync.closeSync(stderrFd); } catch { /* Best-effort close before temp cleanup. */ }
-      stderrFd = undefined;
-    }
-    await cleanup();
-    console.error("Failed to launch AgentRecall:", error instanceof Error ? error.message : String(error));
+  const child = spawn(electronPath, [appPath], { detached: true, stdio: "ignore", env: environment });
+  child.on("error", (error) => {
+    console.error("Failed to launch AgentRecall:", error.message);
     process.exitCode = 1;
-    return;
-  } finally {
-    if (stderrFd !== undefined) {
-      try { fsSync.closeSync(stderrFd); } catch { /* Child owns its duplicated fd. */ }
-    }
-  }
-
-  await new Promise((resolve) => {
-    let handled = false;
-    const finish = async (failed) => {
-      clearTimeout(timer);
-      child.off("error", onError);
-      child.off("exit", onExit);
-      await cleanup();
-      if (failed) process.exitCode = 1;
-      resolve();
-    };
-    const onError = (error) => {
-      if (handled) return;
-      handled = true;
-      console.error("Failed to launch AgentRecall:", error.message);
-      void finish(true);
-    };
-    const onExit = async (code, signal) => {
-      if (handled) return;
-      handled = true;
-      clearTimeout(timer);
-      if (code === 0 && !signal) {
-        // Single-instance handoff: the second process forwarded focus and exited cleanly.
-        void finish(false);
-        return;
-      }
-      const stderrText = await readBoundedText(stderrPath, LINUX_STDERR_READ_LIMIT);
-      const lines = stderrText.replace(/\r\n?/g, "\n").split("\n").map((line) => line.trim()).filter(Boolean);
-      const firstLine = lines.find((line) => /\bFATAL\b/i.test(line))
-        || lines.find((line) => /\bERROR\b/i.test(line))
-        || lines[0]
-        || "";
-      let apparmorUserns = null;
-      try {
-        apparmorUserns = fsSync.readFileSync("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", "utf8").trim();
-      } catch {
-        // Non-Ubuntu kernels or restricted procfs may not expose this sysctl.
-      }
-      const sandboxFailure = /setuid_sandbox_host|chrome-sandbox|no usable sandbox|user namespace|userns/i.test(stderrText)
-        || (signal === "SIGTRAP" && apparmorUserns === "1");
-      const summary = [
-        `AgentRecall 启动失败（Electron 进程异常退出：${signal ? `信号 ${signal}` : `退出码 ${code ?? 1}`}）。`,
-        `Electron 路径：${electronPath}`,
-        firstLine ? `首条错误：${firstLine}` : "",
-        sandboxFailure
-          ? `检测到 Linux 沙箱受限${apparmorUserns === "1" ? "（kernel.apparmor_restrict_unprivileged_userns=1）" : ""}，请参考 Install.md 为上述 Electron 路径配置 AppArmor userns 放行，或将 ${path.join(path.dirname(electronPath), "chrome-sandbox")} 设为 root:4755。`
-          : "",
-      ].filter(Boolean).join("\n");
-      process.stderr.write(`${summary}\n`);
-      void finish(true);
-    };
-    const timer = setTimeout(() => {
-      if (handled) return;
-      handled = true;
-      child.unref();
-      void finish(false);
-    }, LINUX_STARTUP_WATCH_MS);
-    child.once("error", onError);
-    child.once("exit", onExit);
   });
+  child.unref();
 }
 
 async function main() {
@@ -380,7 +267,7 @@ async function main() {
       process.stdout.write("提示：运行 `agent-recall install-app` 后，可以像普通 App 一样从 Launchpad / Spotlight 打开。\n");
     }
   }
-  await launchApp();
+  launchApp();
 }
 
 main().catch((error) => {
