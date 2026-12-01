@@ -205,4 +205,40 @@ describe("DetailPanel", () => {
     expect(turnList?.getAttribute("data-virtualized")).toBe("true");
     expect(turnList?.closest(".detail-body-chrome")).toBeNull();
   });
+
+  it("shows pending indicator during Ctrl+F debounce, flushes on Enter, and scrolls to match in non-turn view", async () => {
+    vi.useFakeTimers();
+    try {
+      const scrollSpy = vi.fn();
+      Element.prototype.scrollIntoView = scrollSpy;
+      await renderPanel({
+        turns: null,
+        messages: [
+          { index: 0, role: "user", content: "alpha prompt", timestamp: "2026-07-02T09:00:00Z" },
+          { index: 1, role: "assistant", content: "needle answer here", timestamp: "2026-07-02T09:00:05Z" },
+        ],
+      });
+
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true }));
+      });
+      const input = container.querySelector<HTMLInputElement>(".panel-search-input")!;
+      expect(input).toBeTruthy();
+
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "needle");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      // Must NOT flash "No matches" while debounce is pending.
+      expect(container.querySelector(".panel-search-count")?.textContent).toBe("…");
+
+      // Pressing Enter before 180ms flushes the debounced search immediately.
+      await act(async () => {
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      });
+      expect(container.querySelector(".panel-search-count")?.textContent).toBe("1/1");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

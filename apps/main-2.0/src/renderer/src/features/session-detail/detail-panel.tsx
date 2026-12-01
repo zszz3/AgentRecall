@@ -222,9 +222,12 @@ export function DetailPanel({
     return () => window.clearTimeout(timer);
   }, [panelSearchOpen, panelSearchQuery]);
 
+  const activePanelSearchQuery = panelSearchOpen ? debouncedPanelSearchQuery : "";
+  const panelSearchPending = panelSearchOpen && panelSearchQuery !== debouncedPanelSearchQuery;
+
   const panelSearchTerms = useMemo(
-    () => (debouncedPanelSearchQuery ? searchHighlightTerms(debouncedPanelSearchQuery) : []),
-    [debouncedPanelSearchQuery],
+    () => (activePanelSearchQuery ? searchHighlightTerms(activePanelSearchQuery) : []),
+    [activePanelSearchQuery],
   );
 
   const panelSearchMatchKeys = useMemo(
@@ -248,7 +251,7 @@ export function DetailPanel({
     if (turns === null && panelSearchMatchKeys.length > 0) {
       requestAnimationFrame(() => scrollToPanelMatch(0));
     }
-  }, [panelSearchQuery, roleFilter, showTools, turns]);
+  }, [activePanelSearchQuery, roleFilter, showTools, turns]);
 
   useEffect(() => {
     setCurrentMatchIndex((current) => panelSearchMatchCount === 0
@@ -269,6 +272,11 @@ export function DetailPanel({
   };
 
   const nextPanelMatch = () => {
+    if (panelSearchPending) {
+      setDebouncedPanelSearchQuery(panelSearchQuery);
+      setCurrentMatchIndex(0);
+      return;
+    }
     if (panelSearchMatchCount === 0) return;
     const next = (currentMatchIndex + 1) % panelSearchMatchCount;
     setCurrentMatchIndex(next);
@@ -276,6 +284,11 @@ export function DetailPanel({
   };
 
   const prevPanelMatch = () => {
+    if (panelSearchPending) {
+      setDebouncedPanelSearchQuery(panelSearchQuery);
+      setCurrentMatchIndex(0);
+      return;
+    }
     if (panelSearchMatchCount === 0) return;
     const prev = (currentMatchIndex - 1 + panelSearchMatchCount) % panelSearchMatchCount;
     setCurrentMatchIndex(prev);
@@ -285,6 +298,7 @@ export function DetailPanel({
   const closePanelSearch = () => {
     setPanelSearchOpen(false);
     setPanelSearchQuery("");
+    setDebouncedPanelSearchQuery("");
     setCurrentMatchIndex(0);
   };
 
@@ -294,6 +308,7 @@ export function DetailPanel({
     setTurnSearchMatchCount(0);
     setPanelSearchOpen(false);
     setPanelSearchQuery("");
+    setDebouncedPanelSearchQuery("");
     setCurrentMatchIndex(0);
   }, [session.sessionKey]);
 
@@ -426,6 +441,7 @@ export function DetailPanel({
               query={panelSearchQuery}
               matchCount={panelSearchMatchCount}
               currentMatchIndex={currentMatchIndex}
+              searching={panelSearchPending}
               language={language}
               onQueryChange={(value) => {
                 setPanelSearchQuery(value);
@@ -606,9 +622,9 @@ export function DetailPanel({
                     timelineKey={item.key}
                     sessionKey={session.sessionKey}
                     message={item.message}
-                    query={debouncedPanelSearchQuery || query}
+                    query={activePanelSearchQuery || query}
                     language={language}
-                    highlight={debouncedPanelSearchQuery ? panelSearchMatchKeySet.has(item.key) : false}
+                    highlight={activePanelSearchQuery ? panelSearchMatchKeySet.has(item.key) : false}
                   />
                 ) : (
                   <TraceEventBlock key={item.key} timelineKey={item.key} event={item.event} language={language} />
