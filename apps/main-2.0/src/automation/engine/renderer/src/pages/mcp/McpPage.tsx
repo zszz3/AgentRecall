@@ -245,16 +245,6 @@ export function McpPage({
           </button>
         </div>
       </header>
-      <div className="mcp-gateway-overview">
-        <div>
-          <span>{zh ? "直接工具" : "Direct tools"}</span>
-          <strong>list_skills · get_skill · search_resources · get_resource · search_sessions · get_session</strong>
-        </div>
-        <div>
-          <span>{zh ? "渐进式索引" : "Progressive index"}</span>
-          <strong>search_tools → get_tool → call_tool</strong>
-        </div>
-      </div>
       {model.error ? (
         <div className="workbench-error" role="alert">
           {model.error}
