@@ -36,6 +36,7 @@ export function useSkillsController(language: LanguageMode): {
   localLoading: boolean;
   localError: string | null;
   load(options?: { refreshUsage?: boolean; silent?: boolean }): Promise<void>;
+  seedSnapshot(next: InstalledSkillsSnapshot | null): void;
   ensureLoaded(): void;
   ensureLocalLoaded(): void;
   refreshLoadedLocal(): void;
@@ -53,6 +54,7 @@ export function useSkillsController(language: LanguageMode): {
   const [localSnapshot, setLocalSnapshot] = useState<InstalledSkillsSnapshot | null>(null);
   const [localLoading, setLocalLoading] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const snapshotRef = useRef<InstalledSkillsSnapshot>(EMPTY_SKILLS);
   const syncSnapshotRef = useRef<SkillSyncSnapshot>(EMPTY_SKILL_SYNC);
   const loadedRef = useRef(false);
   const loadSequenceRef = useRef(0);
@@ -65,8 +67,18 @@ export function useSkillsController(language: LanguageMode): {
   );
 
   useEffect(() => {
+    snapshotRef.current = snapshot;
+  }, [snapshot]);
+
+  useEffect(() => {
     syncSnapshotRef.current = syncSnapshot;
   }, [syncSnapshot]);
+
+  const seedSnapshot = useCallback((next: InstalledSkillsSnapshot | null): void => {
+    if (!next || next.scannedAt === 0 || loadedRef.current || snapshotRef.current.scannedAt > 0) return;
+    snapshotRef.current = next;
+    setSnapshot(next);
+  }, []);
 
   const load = useCallback(async (
     options: { refreshUsage?: boolean; silent?: boolean } = {},
@@ -74,7 +86,8 @@ export function useSkillsController(language: LanguageMode): {
     const requestId = ++loadSequenceRef.current;
     const refreshUsage = options.refreshUsage ?? false;
     const silent = options.silent ?? false;
-    setLoading(true);
+    const showLoading = !(silent && snapshotRef.current.scannedAt > 0);
+    if (showLoading) setLoading(true);
     setFeedback(refreshUsage && !silent
       ? { kind: "running", message: t("Refreshing skill usage...", "正在刷新 Skill 使用统计...") }
       : null);
@@ -360,6 +373,7 @@ export function useSkillsController(language: LanguageMode): {
     localLoading,
     localError,
     load,
+    seedSnapshot,
     ensureLoaded,
     ensureLocalLoaded,
     refreshLoadedLocal,

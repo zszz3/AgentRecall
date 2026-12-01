@@ -2,7 +2,8 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
-import type { SessionSearchResult, SessionTurnSummary } from "../../../../core/types";
+import type { SessionSearchResult, SessionTurnDetail, SessionTurnSummary } from "../../../../core/types";
+import { sessionReadCache } from "./session-read-cache";
 import { useSessionDetail } from "./use-session-detail";
 
 it("paints cached turns immediately, revalidates, shares turn reads and isolates changed sessions", async () => {
@@ -61,5 +62,29 @@ it("keeps cached content on refresh errors and ignores results after switching o
     await act(async () => { finish(session); await opening; });
     expect(hook.detail).toBeNull();
     expect(hook.turns).toEqual([]);
+  } finally { await act(async () => root.unmount()); }
+});
+
+it("reuses cached trajectory turns during background revalidation instead of re-querying listSessionTurns", async () => {
+  Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+  const session = { sessionKey: "deepseek:a", fileMtimeMs: 10, fileSize: 200 } as SessionSearchResult;
+  const cachedTrajectory = [{ id: "turn-from-trajectory", messages: [], spans: [] }] as unknown as SessionTurnDetail[];
+  const api = {
+    getSession: vi.fn().mockResolvedValue(session),
+    listSessionTurns: vi.fn().mockResolvedValue([{ id: "turn-from-list" }]),
+  };
+  Object.defineProperty(window, "sessionSearch", { configurable: true, value: api });
+  const cache = sessionReadCache(window.sessionSearch);
+  await cache.trajectories.read(JSON.stringify([session.sessionKey, JSON.stringify([session.fileMtimeMs, session.fileSize])]), async () => cachedTrajectory);
+
+  let hook!: ReturnType<typeof useSessionDetail>;
+  const root = createRoot(document.createElement("div"));
+  function Harness() { hook = useSessionDetail(vi.fn()); return null; }
+  try {
+    await act(async () => root.render(createElement(Harness)));
+    await act(async () => { await hook.openLocal(session); });
+    expect(api.getSession).toHaveBeenCalledTimes(1);
+    expect(api.listSessionTurns).not.toHaveBeenCalled();
+    expect(hook.turns).toEqual(cachedTrajectory);
   } finally { await act(async () => root.unmount()); }
 });

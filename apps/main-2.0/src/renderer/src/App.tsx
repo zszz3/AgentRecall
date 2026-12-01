@@ -345,6 +345,12 @@ export function App(): ReactElement {
   }, [remoteSessions.cache.initialized, remoteSessions.ensureLoaded, remoteSessionsOpen]);
 
   useEffect(() => {
+    if (feeds.workbenchSkillsSnapshot) {
+      skills.seedSnapshot?.(feeds.workbenchSkillsSnapshot);
+    }
+  }, [feeds.workbenchSkillsSnapshot, skills.seedSnapshot]);
+
+  useEffect(() => {
     if (activePage === "skills") skills.ensureLoaded();
   }, [activePage, skills.ensureLoaded]);
 
@@ -665,9 +671,9 @@ export function App(): ReactElement {
             </KeepAlivePane>
           ) : null}
 
-          <Suspense fallback={<div className="app-page-loading" role="status">{t("Loading feature...", "正在加载功能...")}</div>}>
-            {visitedPages.has("skills") || activePage === "skills" ? (
-              <KeepAlivePane active={activePage === "skills"}>
+          {visitedPages.has("skills") || activePage === "skills" ? (
+            <KeepAlivePane active={activePage === "skills"}>
+              <Suspense fallback={<div className="app-page-loading" role="status">{t("Loading feature...", "正在加载功能...")}</div>}>
                 <SkillsPage
                   onOpenTeamSpace={openTeamSpace}
                   snapshot={skills.snapshot}
@@ -701,10 +707,12 @@ export function App(): ReactElement {
                   initialDiscoveryOpen={pageRequest?.page === "skills"}
                   onInitialDiscoveryConsumed={consumePageRequest}
                 />
-              </KeepAlivePane>
-            ) : null}
+              </Suspense>
+            </KeepAlivePane>
+          ) : null}
 
-            {activePage === "evaluation" ? (
+          {activePage === "evaluation" ? (
+            <Suspense fallback={<div className="app-page-loading" role="status">{t("Loading feature...", "正在加载功能...")}</div>}>
               <EvaluationFeaturePage
                 language={language}
                 enabled={Boolean(appSettings?.evalEnabled)}
@@ -723,9 +731,11 @@ export function App(): ReactElement {
                 }}
                 onNavigationGuardChange={setPageNavigationGuard}
               />
-            ) : null}
+            </Suspense>
+          ) : null}
 
-            {activePage === "runtimes" ? (
+          {activePage === "runtimes" ? (
+            <Suspense fallback={<div className="app-page-loading" role="status">{t("Loading feature...", "正在加载功能...")}</div>}>
               <RuntimeFeaturePage
                 language={language}
                 initialChannelId={pageRequest?.page === "runtimes" ? pageRequest.channelId : undefined}
@@ -734,16 +744,24 @@ export function App(): ReactElement {
                 onInitialAgentConsumed={consumePageRequest}
                 onNavigationGuardChange={setPageNavigationGuard}
               />
-            ) : null}
+            </Suspense>
+          ) : null}
 
-            {visitedPages.has("mcp") || activePage === "mcp" ? (
-              <KeepAlivePane active={activePage === "mcp"}>
-                <McpFeaturePage language={language} onOpenTeamSpace={openTeamSpace} />
-              </KeepAlivePane>
-            ) : null}
+          {visitedPages.has("mcp") || activePage === "mcp" ? (
+            <KeepAlivePane active={activePage === "mcp"}>
+              <Suspense fallback={<div className="app-page-loading" role="status">{t("Loading feature...", "正在加载功能...")}</div>}>
+                <McpFeaturePage
+                  language={language}
+                  onOpenTeamSpace={openTeamSpace}
+                  initialServers={feeds.workbenchMcpServers}
+                />
+              </Suspense>
+            </KeepAlivePane>
+          ) : null}
 
-            {visitedPages.has("memories") || activePage === "memories" ? (
-              <KeepAlivePane active={activePage === "memories"}>
+          {visitedPages.has("memories") || activePage === "memories" ? (
+            <KeepAlivePane active={activePage === "memories"}>
+              <Suspense fallback={<div className="app-page-loading" role="status">{t("Loading feature...", "正在加载功能...")}</div>}>
                 <MemoryPage
                   language={language}
                   settings={appSettings}
@@ -768,25 +786,29 @@ export function App(): ReactElement {
                     })().catch(reportSessionDetailError);
                   }}
                 />
-              </KeepAlivePane>
-            ) : null}
+              </Suspense>
+            </KeepAlivePane>
+          ) : null}
 
-            {visitedPages.has("instructions") || activePage === "instructions" ? (
-              <KeepAlivePane active={activePage === "instructions"}>
+          {visitedPages.has("instructions") || activePage === "instructions" ? (
+            <KeepAlivePane active={activePage === "instructions"}>
+              <Suspense fallback={<div className="app-page-loading" role="status">{t("Loading feature...", "正在加载功能...")}</div>}>
                 <InstructionsPage language={language} onOpenTeamSpace={openTeamSpace} />
-              </KeepAlivePane>
-            ) : null}
+              </Suspense>
+            </KeepAlivePane>
+          ) : null}
 
-            {visitedPages.has("providers") || activePage === "providers" ? (
-              <KeepAlivePane active={activePage === "providers"}>
+          {visitedPages.has("providers") || activePage === "providers" ? (
+            <KeepAlivePane active={activePage === "providers"}>
+              <Suspense fallback={<div className="app-page-loading" role="status">{t("Loading feature...", "正在加载功能...")}</div>}>
                 <ProviderPage
                   language={language}
                   requestedView={pageRequest?.page === "providers" ? pageRequest.view : null}
                   onRequestedViewConsumed={consumePageRequest}
                 />
-              </KeepAlivePane>
-            ) : null}
-          </Suspense>
+              </Suspense>
+            </KeepAlivePane>
+          ) : null}
 
           {visitedPages.has("team-space") || activePage === "team-space" ? (
             <KeepAlivePane active={activePage === "team-space"}>

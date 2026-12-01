@@ -200,7 +200,7 @@ export function createSessionIndexingRuntime(deps: {
           if (deps.isQuitting()) return status;
           indexStatus = status;
           indexProgressPublisher.publish(indexStatus, true);
-          emitEnvironmentsUpdated();
+          if (status.indexed > 0) emitEnvironmentsUpdated();
           deps.onIndexCompleted();
           return indexStatus;
         })

@@ -6,6 +6,7 @@ import {
   type SkillUsageSource,
 } from "../skill-usage";
 import type {
+  SkillPerformanceBaseline,
   SkillPerformanceSignals,
   SkillSyncBinding,
   SkillSyncDirection,
@@ -303,7 +304,46 @@ export class SqliteSkillRepository {
     }));
   }
 
-  async getSkillPerformanceSignals(skill: string): Promise<SkillPerformanceSignals> {
+  async getSkillPerformanceBaseline(): Promise<SkillPerformanceBaseline> {
+    const baselineTurns = this.database.all<{
+      total_tokens: number;
+      error_count: number;
+      duration_ms: number | null;
+    }>(
+      `
+        select
+          turns.total_tokens,
+          turns.error_count,
+          case
+            when turns.started_at is not null and turns.ended_at is not null
+            then (turns.ended_at - turns.started_at)
+            else null
+          end as duration_ms
+        from session_turns turns
+        where turns.synthetic = 0
+      `,
+    );
+
+    const baselineTokens = baselineTurns.map((row) => Number(row.total_tokens));
+    const baselineDurations = baselineTurns
+      .map((row) => (row.duration_ms === null ? null : Number(row.duration_ms)))
+      .filter((value): value is number => value !== null && Number.isFinite(value));
+    const baselineErrorRatio = baselineTurns.length === 0
+      ? null
+      : baselineTurns.filter((row) => Number(row.error_count) > 0).length / baselineTurns.length;
+
+    return {
+      baselineTurnCount: baselineTurns.length,
+      baselineMedianTotalTokens: percentileCont05(baselineTokens),
+      baselineMedianDurationMs: percentileCont05(baselineDurations),
+      baselineErrorTurnRatio: baselineErrorRatio,
+    };
+  }
+
+  async getSkillPerformanceSignals(
+    skill: string,
+    baseline?: SkillPerformanceBaseline,
+  ): Promise<SkillPerformanceSignals> {
     const sampleTurns = this.database.all<{
       total_tokens: number;
       error_count: number;
@@ -356,24 +396,7 @@ export class SqliteSkillRepository {
       skill,
     );
 
-    const baselineTurns = this.database.all<{
-      total_tokens: number;
-      error_count: number;
-      duration_ms: number | null;
-    }>(
-      `
-        select
-          turns.total_tokens,
-          turns.error_count,
-          case
-            when turns.started_at is not null and turns.ended_at is not null
-            then (turns.ended_at - turns.started_at)
-            else null
-          end as duration_ms
-        from session_turns turns
-        where turns.synthetic = 0
-      `,
-    );
+    const resolvedBaseline = baseline ?? await this.getSkillPerformanceBaseline();
 
     const sampleTokens = sampleTurns.map((row) => Number(row.total_tokens));
     const sampleDurations = sampleTurns
@@ -383,23 +406,12 @@ export class SqliteSkillRepository {
       ? null
       : sampleTurns.filter((row) => Number(row.error_count) > 0).length / sampleTurns.length;
 
-    const baselineTokens = baselineTurns.map((row) => Number(row.total_tokens));
-    const baselineDurations = baselineTurns
-      .map((row) => (row.duration_ms === null ? null : Number(row.duration_ms)))
-      .filter((value): value is number => value !== null && Number.isFinite(value));
-    const baselineErrorRatio = baselineTurns.length === 0
-      ? null
-      : baselineTurns.filter((row) => Number(row.error_count) > 0).length / baselineTurns.length;
-
     return {
       sampleSize: sampleTurns.length,
       medianTotalTokens: percentileCont05(sampleTokens),
       medianDurationMs: percentileCont05(sampleDurations),
       errorTurnRatio: sampleErrorRatio,
-      baselineTurnCount: baselineTurns.length,
-      baselineMedianTotalTokens: percentileCont05(baselineTokens),
-      baselineMedianDurationMs: percentileCont05(baselineDurations),
-      baselineErrorTurnRatio: baselineErrorRatio,
+      ...resolvedBaseline,
     };
   }
 

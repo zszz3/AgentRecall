@@ -46,11 +46,11 @@ export function useAppIpcSubscriptions(options: AppIpcSubscriptionsOptions) {
     const offIndex = window.sessionSearch.onIndexStatus((nextStatus) => {
       indexStatusEventVersionRef.current += 1;
       applyIndexStatus(nextStatus);
-      if (!nextStatus.running) {
+      if (!nextStatus.running && nextStatus.indexed > 0) {
         const current = handlersRef.current;
         setSessionFamilyRefreshVersion((value) => value + 1);
         if (current.activePage === "sessions") void current.load();
-        if (nextStatus.indexed > 0) void current.refreshDetail();
+        void current.refreshDetail();
         void current.loadSidebarMetadata();
         void current.loadStats(true);
         void current.loadWorkbenchSessions();
