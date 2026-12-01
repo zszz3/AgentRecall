@@ -405,21 +405,36 @@ interface DeepSeekUsageFold {
   tokenEvents: TokenUsageEvent[];
 }
 
-function deepSeekTotalUsage(events: DeepSeekSessionEvent[], sessionId: string): DeepSeekUsageFold {
+function deepSeekTotalUsage(events: DeepSeekSessionEvent[]): DeepSeekUsageFold {
   const totals: DeepSeekUsage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, reasoningTokens: 0, cacheWriteTokens: 0 };
   const tokenEvents: TokenUsageEvent[] = [];
   let last: { turn: number; step: number; usage: DeepSeekUsage } | null = null;
   for (const event of events) {
     const sample = deepSeekUsageOfEvent(event);
     if (sample === null || sample.turn < 0 || sample.step < 0) continue;
-    const dedupeKey = `deepseek:${sessionId}:${sample.turn}:${sample.step}`;
+    const usage = sample.usage;
+    const timestamp = deepSeekEventTimeMs(event);
+    // The key names the call rather than the session: a forked session starts
+    // with a verbatim copy of its parent's log, so copied calls share the
+    // parent's keys and count once, also after the parent session is deleted.
+    const dedupeKey = [
+      "deepseek",
+      sample.turn,
+      sample.step,
+      timestamp,
+      usage.inputTokens,
+      usage.outputTokens,
+      usage.cacheReadTokens,
+      usage.cacheWriteTokens,
+      usage.reasoningTokens,
+    ].join(":");
     if (last !== null && last.turn === sample.turn && last.step === sample.step) {
       if (
-        last.usage.inputTokens === sample.usage.inputTokens
-        && last.usage.outputTokens === sample.usage.outputTokens
-        && last.usage.cacheReadTokens === sample.usage.cacheReadTokens
-        && last.usage.reasoningTokens === sample.usage.reasoningTokens
-        && last.usage.cacheWriteTokens === sample.usage.cacheWriteTokens
+        last.usage.inputTokens === usage.inputTokens
+        && last.usage.outputTokens === usage.outputTokens
+        && last.usage.cacheReadTokens === usage.cacheReadTokens
+        && last.usage.reasoningTokens === usage.reasoningTokens
+        && last.usage.cacheWriteTokens === usage.cacheWriteTokens
       ) continue;
       totals.inputTokens -= last.usage.inputTokens;
       totals.outputTokens -= last.usage.outputTokens;
@@ -428,25 +443,25 @@ function deepSeekTotalUsage(events: DeepSeekSessionEvent[], sessionId: string): 
       totals.cacheWriteTokens -= last.usage.cacheWriteTokens;
       tokenEvents.pop();
     }
-    totals.inputTokens += sample.usage.inputTokens;
-    totals.outputTokens += sample.usage.outputTokens;
-    totals.cacheReadTokens += sample.usage.cacheReadTokens;
-    totals.reasoningTokens += sample.usage.reasoningTokens;
-    totals.cacheWriteTokens += sample.usage.cacheWriteTokens;
+    totals.inputTokens += usage.inputTokens;
+    totals.outputTokens += usage.outputTokens;
+    totals.cacheReadTokens += usage.cacheReadTokens;
+    totals.reasoningTokens += usage.reasoningTokens;
+    totals.cacheWriteTokens += usage.cacheWriteTokens;
     tokenEvents.push({
-      inputTokens: sample.usage.inputTokens,
-      outputTokens: sample.usage.outputTokens,
-      cachedInputTokens: sample.usage.cacheReadTokens,
-      ...(sample.usage.cacheWriteTokens > 0
-        ? { cacheCreationInputTokens: sample.usage.cacheWriteTokens }
+      inputTokens: usage.inputTokens,
+      outputTokens: usage.outputTokens,
+      cachedInputTokens: usage.cacheReadTokens,
+      ...(usage.cacheWriteTokens > 0
+        ? { cacheCreationInputTokens: usage.cacheWriteTokens }
         : {}),
-      reasoningOutputTokens: sample.usage.reasoningTokens,
-      totalTokens: sample.usage.inputTokens
-        + sample.usage.outputTokens
-        + sample.usage.cacheReadTokens
-        + sample.usage.cacheWriteTokens
-        + sample.usage.reasoningTokens,
-      timestamp: deepSeekEventTimeMs(event),
+      reasoningOutputTokens: usage.reasoningTokens,
+      totalTokens: usage.inputTokens
+        + usage.outputTokens
+        + usage.cacheReadTokens
+        + usage.cacheWriteTokens
+        + usage.reasoningTokens,
+      timestamp,
       dedupeKey,
     });
     last = sample;
@@ -634,7 +649,7 @@ export interface DeepSeekSessionView {
  * user/assistant messages, tool trace events, the latest title, and usage.
  */
 export function projectDeepSeekSession(log: DeepSeekSessionLog, source: SessionFormat = "deepseek"): DeepSeekSessionView {
-  const fold = deepSeekTotalUsage(log.events, log.header.id);
+  const fold = deepSeekTotalUsage(log.events);
   return {
     title: deepSeekTitle(log.events),
     messages: deepSeekSessionMessages(log),

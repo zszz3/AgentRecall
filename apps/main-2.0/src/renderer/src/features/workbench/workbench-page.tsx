@@ -407,7 +407,16 @@ export function WorkbenchPage({
           <div className="usage-metrics">
             <UsageMetric value={usageLoading || usageFailed ? "—" : formatCompactNumber(usage.total.sessionCount)} label={l("Sessions", "会话")} />
             <UsageMetric value={usageLoading || usageFailed ? "—" : formatCompactNumber(usage.total.messageCount)} label={l("Messages", "消息")} />
-            <UsageMetric value={usageLoading || usageFailed ? "—" : formatTokenCount(usage.total.totalTokens)} label="Token" />
+            <UsageMetric
+              value={usageLoading || usageFailed ? "—" : formatTokenCount(usage.total.totalTokens)}
+              label="Token"
+              detail={usageLoading || usageFailed || usage.total.cachedInputTokens <= 0
+                ? undefined
+                : l(
+                    `${formatTokenCount(usage.total.totalTokens - usage.total.cachedInputTokens)} without cache reads`,
+                    `不含缓存读取 ${formatTokenCount(usage.total.totalTokens - usage.total.cachedInputTokens)}`,
+                  )}
+            />
           </div>
           <div className="workbench-usage-breakdown" aria-label={l("Token breakdown", "Token 明细")}>
             <div className="workbench-token-parts">
@@ -417,7 +426,14 @@ export function WorkbenchPage({
                   <span className="workbench-token-value">
                     <strong>{usageLoading || usageFailed ? "—" : formatTokenCount(part.value)}</strong>
                     {part.delta && part.delta.kind !== "flat" ? (
-                      <em className={`workbench-token-delta is-${part.delta.kind}`}>{formatUsageDelta(part.delta)}</em>
+                      <em
+                        className={`workbench-token-delta is-${part.delta.kind}`}
+                        title={part.delta.percent === undefined
+                          ? undefined
+                          : l(`${part.delta.kind === "up" ? "+" : "-"}${part.delta.percent.toLocaleString()}% vs the previous period`, `较上一周期 ${part.delta.kind === "up" ? "+" : "-"}${part.delta.percent.toLocaleString()}%`)}
+                      >
+                        {formatUsageDelta(part.delta)}
+                      </em>
                     ) : null}
                   </span>
                 </div>
@@ -786,10 +802,11 @@ function WorkbenchFeatureCard({
   );
 }
 
-function UsageMetric({ value, label }: { value: string; label: string }): ReactElement {
+function UsageMetric({ value, label, detail }: { value: string; label: string; detail?: string }): ReactElement {
   return (
-    <div className="workbench-metric" aria-label={`${label}: ${value}`}>
+    <div className="workbench-metric" aria-label={detail ? `${label}: ${value}, ${detail}` : `${label}: ${value}`}>
       <strong>{value}</strong><span>{label}</span>
+      {detail ? <small>{detail}</small> : null}
     </div>
   );
 }

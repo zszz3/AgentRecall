@@ -340,7 +340,7 @@ describe("Antigravity sessions", () => {
       totalTokens: 9620,
     });
     expect(loaded.tokenEvents).toEqual([
-      expect.objectContaining({ dedupeKey: "antigravity:1", timestamp: Date.parse("2026-09-15T08:00:01Z") }),
+      expect.objectContaining({ dedupeKey: `antigravity:${CONVERSATION_ID}:1`, timestamp: Date.parse("2026-09-15T08:00:01Z") }),
     ]);
   });
 
@@ -448,7 +448,7 @@ describe("Antigravity sessions", () => {
       }),
     ]);
     expect(loaded.tokenEvents).toEqual([
-      expect.objectContaining({ dedupeKey: "antigravity:1", inputTokens: 11751, outputTokens: 225 }),
+      expect.objectContaining({ dedupeKey: `antigravity:${conversationId}:1`, inputTokens: 11751, outputTokens: 225 }),
     ]);
     expect(loaded.session.tokenUsage).toMatchObject({ inputTokens: 11751, outputTokens: 225, totalTokens: 11976 });
   });

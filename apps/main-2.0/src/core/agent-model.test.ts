@@ -3,7 +3,12 @@ import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { completeWithAgentModel, listAgentModelProviders, resolveAgentModel } from "./agent-model";
-import { AgentModelNotReadyError, defaultAgentModelConfig, type AgentModelConfig } from "./agent-model-config";
+import {
+  AgentModelNotReadyError,
+  AgentModelUnavailableError,
+  defaultAgentModelConfig,
+  type AgentModelConfig,
+} from "./agent-model-config";
 
 type Reply = (response: ServerResponse) => void;
 
@@ -95,9 +100,23 @@ describe("AgentRecall model", () => {
       response.writeHead(401, { "content-type": "application/json" });
       response.end(JSON.stringify({ error: { message: "Invalid API key" } }));
     });
-    await expect(completeWithAgentModel(rejected.config, "bad", "hi", AbortSignal.timeout(10_000)))
-      .rejects.toThrow(/^The model call failed: 401.*Invalid API key/);
+    const rejection = completeWithAgentModel(rejected.config, "bad", "hi", AbortSignal.timeout(10_000));
+    await expect(rejection).rejects.toThrow(AgentModelUnavailableError);
+    await expect(rejection).rejects.toThrow(/^The model rejected the API key \(401\)\. .*Invalid API key/);
     expect(rejected.requests[0]?.authorization).toBe("Bearer bad");
+
+    const failing = await endpoint((response) => {
+      response.writeHead(500, { "content-type": "application/json" });
+      response.end(JSON.stringify({ error: { message: "boom" } }));
+    });
+    const serverError = completeWithAgentModel(failing.config, "", "hi", AbortSignal.timeout(10_000));
+    await expect(serverError).rejects.toThrow(/^The model call failed: 500/);
+    await expect(serverError).rejects.not.toThrow(AgentModelUnavailableError);
+
+    const unreachable = { ...rejected.config, baseUrl: "http://127.0.0.1:1/v1" };
+    const offline = completeWithAgentModel(unreachable, "", "hi", AbortSignal.timeout(10_000));
+    await expect(offline).rejects.toThrow(AgentModelUnavailableError);
+    await expect(offline).rejects.toThrow(/^Could not reach the model: /);
 
     const cutOff = await endpoint(streamed(["{\"cards\":"], "length"));
     await expect(completeWithAgentModel(cutOff.config, "", "hi", AbortSignal.timeout(10_000)))

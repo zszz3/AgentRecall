@@ -100,7 +100,7 @@ describe("deepseek harness session parser", () => {
         reasoningOutputTokens: 2,
         totalTokens: 20,
         timestamp: 1700000000006,
-        dedupeKey: "deepseek:session-abc:1:1",
+        dedupeKey: "deepseek:1:1:1700000000006:10:3:2:3:2",
       }]);
       expect(messages.map((message) => message.role)).toEqual(["user", "assistant"]);
       expect(messages[0].content).toBe("请修复登录 bug");
@@ -128,6 +128,49 @@ describe("deepseek harness session parser", () => {
       deleteDeepSeekCliSessionDirectory(logPath);
       expect(fs.existsSync(sessionDir)).toBe(false);
       expect(fs.existsSync(root)).toBe(true);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("gives the calls a fork copied from its parent the parent's usage keys", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "agent-recall-dsh-fork-"));
+    try {
+      const { zstdCompressSync } = await import("node:zlib");
+      const usage = (inputTokens: number) => ({ inputTokens, outputTokens: 2, cacheReadTokens: 100, cacheWriteTokens: 0, reasoningTokens: 0 });
+      const parentLog = [
+        { type: "turn/start", seq: 0, time: 1700000000001, data: { turn: 1 } },
+        { type: "user/message", seq: 1, time: 1700000000002, data: { id: "m1", role: "user", content: [{ type: "text", text: "父会话的问题" }], source: { kind: "user" } }, surfaceOp: "append" },
+        { type: "assistant/message", seq: 2, time: 1700000000003, data: { turn: 1, step: 1, message: { id: "m2", role: "assistant", content: [{ type: "text", text: "父会话的回答" }], source: { kind: "model" } }, usage: usage(50) }, surfaceOp: "append" },
+        { type: "turn/end", seq: 3, time: 1700000000004, data: { turn: 1, reason: { kind: "completed" } } },
+      ];
+      const write = (id: string, lines: object[]) => {
+        const logPath = path.join(root, "sessions", "--work-fork--", id, "session.v4.jsonl.zstd");
+        fs.mkdirSync(path.dirname(logPath), { recursive: true });
+        fs.writeFileSync(logPath, zstdCompressSync(Buffer.from(lines.map((line) => JSON.stringify(line)).join("\n") + "\n")));
+      };
+      write("session-parent", [
+        { type: "session", version: 4, id: "session-parent", createdAt: 1700000000000, cwd: "/work/fork", delegationDepth: 0 },
+        ...parentLog,
+      ]);
+      write("fork-child", [
+        { type: "session", version: 4, id: "fork-child", parentSession: "session-parent", createdAt: 1700000000000, cwd: "/work/fork", delegationDepth: 1 },
+        ...parentLog,
+        { type: "session/end-seed", seq: 4, time: 1700000000005, data: { inherited: true } },
+        { type: "turn/start", seq: 5, time: 1700000000006, data: { turn: 2 } },
+        { type: "user/message", seq: 6, time: 1700000000007, data: { id: "m3", role: "user", content: [{ type: "text", text: "分支任务" }], source: { kind: "user" } }, surfaceOp: "append" },
+        { type: "assistant/message", seq: 7, time: 1700000000008, data: { turn: 2, step: 1, message: { id: "m4", role: "assistant", content: [{ type: "text", text: "分支的回答" }], source: { kind: "model" } }, usage: usage(7) }, surfaceOp: "append" },
+      ]);
+
+      const loaded = loadDeepSeekCliSessions(root);
+      const parent = loaded.find((entry) => entry.session.rawId === "session-parent")!;
+      const fork = loaded.find((entry) => entry.session.rawId === "fork-child")!;
+      expect(fork.messages.map((message) => message.content)).toEqual(["父会话的问题", "父会话的回答", "分支任务", "分支的回答"]);
+      const [parentCall] = (parent.tokenEvents ?? []).map((event) => event.dedupeKey);
+      const forkCalls = (fork.tokenEvents ?? []).map((event) => event.dedupeKey);
+      expect(forkCalls).toHaveLength(2);
+      expect(forkCalls[0]).toBe(parentCall);
+      expect(forkCalls[1]).not.toBe(parentCall);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

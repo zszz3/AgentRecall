@@ -100,9 +100,13 @@ export function agentModelLabel(config: AgentModelConfig | undefined): string | 
 }
 
 /**
- * The AgentRecall model cannot be called until the user finishes its setup. It
- * is not a failure of the work that needed the model, so callers stop instead
- * of recording that work as failed. It keeps the plain `Error` name because
- * Electron shows the name in front of the message when the error crosses IPC.
+ * The AgentRecall model cannot answer any request right now: it rejects the
+ * API key, rate-limits every call, or cannot be reached. It is not a failure of
+ * the work that needed the model, so callers stop instead of recording that
+ * work as failed. It keeps the plain `Error` name because Electron shows the
+ * name in front of the message when the error crosses IPC.
  */
-export class AgentModelNotReadyError extends Error {}
+export class AgentModelUnavailableError extends Error {}
+
+/** The AgentRecall model cannot be called until the user finishes its setup. */
+export class AgentModelNotReadyError extends AgentModelUnavailableError {}

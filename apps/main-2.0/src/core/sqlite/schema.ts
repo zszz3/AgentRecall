@@ -904,4 +904,32 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
         CHECK (typeof(collection_max_buffer_mib) = 'integer' AND collection_max_buffer_mib BETWEEN 1 AND 256)`,
     ],
   },
+  {
+    version: 4,
+    name: "Recount DeepSeek Harness fork and Antigravity usage",
+    statements: [
+      // DeepSeek Harness usage keys now name the call so fork copies match their
+      // parent, and Antigravity keys carry the conversation; re-read unchanged
+      // files once so stored usage rows take the new keys.
+      `UPDATE sessions SET content_indexed_mtime_ms = 0
+        WHERE storage_environment_id = 'local' AND team_snapshot_key IS NULL
+          AND source IN ('deepseek-cli', 'antigravity', 'antigravity-cli')`,
+    ],
+  },
+  {
+    version: 5,
+    name: "Retry experience card extractions that failed on model setup",
+    statements: [
+      // A rejected key, rate limit or network outage now stops the run without
+      // failing Sessions; give back the Sessions those errors had used up.
+      `UPDATE memory_extraction_state
+        SET status = 'pending', attempts = 0, next_retry_at = NULL
+        WHERE status = 'failed'
+          AND (last_error LIKE 'The model call failed: 401%'
+            OR last_error LIKE 'The model call failed: 403%'
+            OR last_error LIKE 'The model call failed: 429%'
+            OR last_error LIKE 'The model call failed: Connection error%'
+            OR last_error LIKE 'The model call failed: Request timed out%')`,
+    ],
+  },
 ];

@@ -92,6 +92,61 @@ describe("SqliteDatabase & schema", () => {
     ]);
   });
 
+  it("re-reads local DeepSeek Harness and Antigravity sessions once to recount their usage", async () => {
+    const dbPath = makeTempDbPath();
+    const legacy = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS.slice(0, 3) });
+    openDbs.push(legacy);
+    await legacy.initialize();
+    const insertSession = `INSERT INTO sessions (
+      session_key, raw_id, source, environment_id, project_path, file_path, original_title,
+      first_question, started_at, file_mtime_ms, file_size, indexed_at, content_indexed_mtime_ms
+    ) VALUES (?, 'example', ?, 'local', '', '/example.jsonl', 'Kept title', '', 100, 100, 42, 100, 100)`;
+    for (const source of ["deepseek-cli", "antigravity-cli", "antigravity", "claude-cli"]) {
+      legacy.run(insertSession, `${source}:example`, source);
+    }
+    await legacy.close();
+
+    const db = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS });
+    openDbs.push(db);
+    await db.initialize();
+    expect(db.all("SELECT source, content_indexed_mtime_ms FROM local_sessions ORDER BY source")).toEqual([
+      { source: "antigravity", content_indexed_mtime_ms: 0 },
+      { source: "antigravity-cli", content_indexed_mtime_ms: 0 },
+      { source: "claude-cli", content_indexed_mtime_ms: 100 },
+      { source: "deepseek-cli", content_indexed_mtime_ms: 0 },
+    ]);
+  });
+
+  it("gives back experience card extractions that failed only because the model rejected the key or was unreachable", async () => {
+    const dbPath = makeTempDbPath();
+    const legacy = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS.slice(0, 4) });
+    openDbs.push(legacy);
+    await legacy.initialize();
+    const failures = {
+      key: "The model call failed: 401: invalid api key",
+      offline: "The model call failed: Connection error.: getaddrinfo ENOTFOUND api.deepseek.com",
+      reply: "The model reply was not valid JSON.",
+    };
+    for (const [name, error] of Object.entries(failures)) {
+      legacy.run(`INSERT INTO sessions (
+        session_key, raw_id, source, environment_id, project_path, file_path, original_title,
+        first_question, started_at, file_mtime_ms, file_size, indexed_at
+      ) VALUES (?, ?, 'codex-cli', 'local', '', '/example.jsonl', '', '', 100, 100, 42, 100)`, name, name);
+      legacy.run(`INSERT INTO memory_extraction_state (session_key, status, attempts, next_retry_at, last_error, updated_at)
+        VALUES (?, 'failed', 5, NULL, ?, 100)`, name, error);
+    }
+    await legacy.close();
+
+    const db = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS });
+    openDbs.push(db);
+    await db.initialize();
+    expect(db.all("SELECT session_key, status, attempts FROM memory_extraction_state ORDER BY session_key")).toEqual([
+      { session_key: "key", status: "pending", attempts: 0 },
+      { session_key: "offline", status: "pending", attempts: 0 },
+      { session_key: "reply", status: "failed", attempts: 5 },
+    ]);
+  });
+
   it("upgrades existing SSH and WSL environments with defaults and persists edited collection limits across reopen", async () => {
     const dbPath = makeTempDbPath();
     const legacy = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS.slice(0, 2) });

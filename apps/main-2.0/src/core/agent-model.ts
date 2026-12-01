@@ -5,6 +5,7 @@ import { builtinProviders, getBuiltinModels, type BuiltinProvider } from "@earen
 import {
   AGENT_MODEL_CUSTOM_PROVIDER,
   AgentModelNotReadyError,
+  AgentModelUnavailableError,
   agentModelConfigured,
   type AgentModelApi,
   type AgentModelConfig,
@@ -87,7 +88,7 @@ export function catalogProviderOrigin(provider: string): string | null {
 /** Resolves the saved choice to a pi-ai model; a model id the catalog does not list reuses the provider's endpoint. */
 export function resolveAgentModel(config: AgentModelConfig): Model<Api> {
   if (!agentModelConfigured(config)) {
-    throw new AgentModelNotReadyError("Set up the AgentRecall model in Provider → AgentRecall model.");
+    throw new AgentModelNotReadyError("Add a model service in Gateway, then try again.");
   }
   if (config.provider === AGENT_MODEL_CUSTOM_PROVIDER) {
     const model: Model<Api> = {
@@ -109,7 +110,7 @@ export function resolveAgentModel(config: AgentModelConfig): Model<Api> {
     return { ...model, compat };
   }
   if (!listAgentModelProviders().some((provider) => provider.id === config.provider)) {
-    throw new AgentModelNotReadyError(`AgentRecall does not support the provider "${config.provider}". Choose another one in Provider → AgentRecall model.`);
+    throw new AgentModelNotReadyError(`AgentRecall does not support the provider "${config.provider}". Choose another model in Gateway.`);
   }
   const models = builtinChatModels(config.provider);
   const known = models.find((model) => model.id === config.model);
@@ -141,7 +142,7 @@ export async function completeWithAgentModel(
     const timedOut = signal.reason instanceof Error && signal.reason.name === "TimeoutError";
     throw new Error(timedOut ? "The model did not answer in time." : "The model call was cancelled.");
   }
-  if (reply.stopReason === "error") throw new Error(`The model call failed: ${reply.errorMessage || "unknown error"}`);
+  if (reply.stopReason === "error") throw modelCallError(reply.errorMessage || "unknown error");
   if (reply.stopReason === "length") throw new Error("The model reached its output limit before finishing the answer.");
   const text = reply.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("").trim();
   if (!text) throw new Error("The model returned an empty answer.");
@@ -149,6 +150,25 @@ export async function completeWithAgentModel(
   const inputTokens = usage.input + usage.cacheRead + usage.cacheWrite;
   // A provider that leaves usage out of the stream reports every count as 0, which no real call produces.
   return inputTokens > 0 ? { text, model: model.id, inputTokens, outputTokens: usage.output } : { text, model: model.id };
+}
+
+/**
+ * Keeps errors that no other request could avoid apart from errors of this
+ * request. pi-ai starts provider errors with the HTTP status and reports
+ * network failures as "Connection error." or "Request timed out.".
+ */
+function modelCallError(message: string): Error {
+  const status = /^(\d{3})\b/.exec(message)?.[1];
+  if (status === "401" || status === "403") {
+    return new AgentModelUnavailableError(`The model rejected the API key (${status}). Check the key in Gateway, then try again. ${message}`);
+  }
+  if (status === "429") {
+    return new AgentModelUnavailableError(`The model is limiting requests (429). AgentRecall tries again later. ${message}`);
+  }
+  if (/^(Connection error|Request timed out)\b/.test(message)) {
+    return new AgentModelUnavailableError(`Could not reach the model: ${message}`);
+  }
+  return new Error(`The model call failed: ${message}`);
 }
 
 /** `provider` must be a listed id; the catalog getter is typed for literal provider ids only. */
