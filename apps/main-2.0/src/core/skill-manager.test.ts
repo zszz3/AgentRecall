@@ -152,6 +152,29 @@ describe("deleteInstalledSkill", () => {
       .toThrow("Codex system skills cannot be deleted from this app.");
     expect(fs.existsSync(directoryPath)).toBe(true);
   });
+
+  it("refuses to delete read-only Claude plugin Skills", () => {
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-recall-delete-plugin-skill-"));
+    temporaryDirectories.push(homeDir);
+    const codexHome = path.join(homeDir, ".codex");
+    const claudePluginsDir = path.join(homeDir, ".claude", "plugins");
+    const directoryPath = path.join(claudePluginsDir, "cache", "demo-plugin", "skills", "fixture-plugin-skill");
+    const skillPath = writeSkill(directoryPath, "Fixture Plugin Skill");
+    fs.mkdirSync(claudePluginsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(claudePluginsDir, "installed_plugins.json"),
+      JSON.stringify({
+        plugins: {
+          "demo-plugin@local": [{ installPath: path.join(claudePluginsDir, "cache", "demo-plugin") }],
+        },
+      }),
+      "utf8",
+    );
+
+    expect(() => deleteInstalledSkill(skillPath, { homeDir, codexHome, claudePluginsDir, projectDirs: [] }))
+      .toThrow("Claude plugin skills cannot be deleted from this app.");
+    expect(fs.existsSync(directoryPath)).toBe(true);
+  });
 });
 
 function writeSkill(directoryPath: string, name: string): string {

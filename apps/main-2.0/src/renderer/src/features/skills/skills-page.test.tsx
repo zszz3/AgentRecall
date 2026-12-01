@@ -276,13 +276,105 @@ it("separates Global and Project scopes, groups project Skills by repository, an
   expect(groups()).toEqual(["app-b"]);
   expect(items()).toEqual(["one-bite-teaching", "repo-only-skill"]);
 
-  // Searching searches across both Global and Projects regardless of active scope.
+  // Searching by project name matches only that project without leaking sibling repos or Global.
   const searchInput = container.querySelector<HTMLInputElement>('input[aria-label="Search Skills"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(searchInput, "app-a");
+    searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(groups()).toEqual(["Project · app-a"]);
+
+  // Searching by skill name matches across both Global and all matching Projects.
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(searchInput, "one-bite");
     searchInput.dispatchEvent(new Event("input", { bubbles: true }));
   });
   expect(groups()).toEqual(["Global", "Project · app-a", "Project · app-b"]);
+});
+
+it("targets the selected project copy for inspection and deletion in multi-project and dual-scope views", async () => {
+  library = [managed("shared-skill")];
+  listSkillImportCandidates.mockResolvedValue(snapshot(
+    {
+      ...skill("shared-skill", "codex-project"),
+      path: "/repos/app-a/.agents/skills/shared-skill/SKILL.md",
+      directoryPath: "/repos/app-a/.agents/skills/shared-skill",
+      rootPath: "/repos/app-a/.agents/skills",
+    },
+    {
+      ...skill("shared-skill", "claude-project"),
+      path: "/repos/app-b/.claude/skills/shared-skill/SKILL.md",
+      directoryPath: "/repos/app-b/.claude/skills/shared-skill",
+      rootPath: "/repos/app-b/.claude/skills",
+    },
+    {
+      ...skill("repo-only", "codex-project"),
+      path: "/repos/app-a/.agents/skills/repo-only/SKILL.md",
+      directoryPath: "/repos/app-a/.agents/skills/repo-only",
+      rootPath: "/repos/app-a/.agents/skills",
+    },
+    {
+      ...skill("repo-only", "claude-project"),
+      path: "/repos/app-b/.claude/skills/repo-only/SKILL.md",
+      directoryPath: "/repos/app-b/.claude/skills/repo-only",
+      rootPath: "/repos/app-b/.claude/skills",
+    },
+  ));
+  await render();
+
+  // Switch to Projects and filter exclusively to app-b.
+  const scopeTabs = [...container.querySelectorAll<HTMLButtonElement>('[aria-label="Skill scope"] [role="tab"]')];
+  await act(async () => scopeTabs[1]!.click());
+  const projectSelect = container.querySelector<HTMLSelectElement>('select[aria-label="Filter by project"]')!;
+  await act(async () => {
+    projectSelect.value = "/repos/app-b";
+    projectSelect.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+
+  // Clicking dual-scope shared-skill under app-b inspects app-b's copy (not global library) and offers View global copy.
+  await act(async () => item("shared-skill").click());
+  expect(container.querySelector(".catalog-facts")?.textContent).toContain("/repos/app-b/.claude/skills/shared-skill");
+  expect(button("View global copy")).toBeTruthy();
+
+  // Deleting repo-only while viewing app-b confirms with app-b's exact path and deletes app-b, never app-a.
+  await act(async () => item("repo-only").click());
+  expect(container.querySelector(".catalog-facts")?.textContent).toContain("/repos/app-b/.claude/skills/repo-only");
+  await openMore();
+  await act(async () => menuItem("Delete from project").click());
+  expect(container.querySelector(".catalog-confirm")?.textContent).toContain("/repos/app-b/.claude/skills/repo-only");
+  await act(async () => button("Delete", container.querySelector(".catalog-confirm")!).click());
+  expect(deleteSkill).toHaveBeenCalledWith("/repos/app-b/.claude/skills/repo-only/SKILL.md");
+});
+
+it("keeps selection highlighted after switching from project selection to global search and hides delete on claude-plugin Skills", async () => {
+  library = [managed("alpha", ["codex"])];
+  listSkillImportCandidates.mockResolvedValue(snapshot(
+    skill("plugin-tool", "claude-plugin"),
+    {
+      ...skill("repo-only", "claude-project"),
+      path: "/repos/app-b/.claude/skills/repo-only/SKILL.md",
+      directoryPath: "/repos/app-b/.claude/skills/repo-only",
+      rootPath: "/repos/app-b/.claude/skills",
+    },
+  ));
+  await render();
+
+  // Read-only claude-plugin Skill must never expose delete.
+  await act(async () => item("plugin-tool").click());
+  await openMore();
+  expect(menuItems()).toEqual(["Finder", "Copy path"]);
+  await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+
+  // Select a project skill, then search for a global-only skill: the matched global row must stay highlighted.
+  const scopeTabs = [...container.querySelectorAll<HTMLButtonElement>('[aria-label="Skill scope"] [role="tab"]')];
+  await act(async () => scopeTabs[1]!.click());
+  await act(async () => item("repo-only").click());
+  const searchInput = container.querySelector<HTMLInputElement>('input[aria-label="Search Skills"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(searchInput, "alpha");
+    searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(item("alpha").getAttribute("aria-current")).toBe("true");
 });
 
 it("filters global Skills by Agent and supports collapsing groups", async () => {
