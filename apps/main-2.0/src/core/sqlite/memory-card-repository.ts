@@ -138,92 +138,118 @@ export class SqliteMemoryCardRepository {
   async pickExtractionSessions(options: { enabledAt: string; now: string; limit: number }): Promise<string[]> {
     const enabledAtMs = optionalTimeMs(options.enabledAt) ?? 0;
     const nowMs = optionalTimeMs(options.now) ?? Date.now();
-    return this.database.transaction(async (tx) => {
-      const turnRows = tx.all<{
-        session_key: string;
-        turn_index: number;
-        status: string;
-        started_at: number;
-        user_len: number;
-        assistant_len: number;
-        tool_len: number;
-      }>(
-        `
-          select
-            turns.session_key,
-            turns.turn_index,
-            turns.status,
-            turns.started_at,
-            length(turns.user_text) as user_len,
-            length(turns.assistant_text) as assistant_len,
-            length(turns.tool_text) as tool_len
-          from session_turns turns
-          join local_sessions sessions on sessions.session_key = turns.session_key
-          left join memory_extraction_state state on state.session_key = turns.session_key
-          where turns.started_at >= ?
-            and turns.turn_index > coalesce(state.last_extracted_turn_index, -1)
-            and not (${SQLITE_AGENTRECALL_CREATED_SESSION_SQL})
-          order by turns.session_key, turns.turn_index
-        `,
-        enabledAtMs,
-      );
+    // Omit ORDER BY so SQLite ranges on session_turns_started_idx instead of
+    // scanning the entire session_turns table; each session's turns are sorted in JS.
+    const turnRows = this.database.all<{
+      session_key: string;
+      turn_index: number;
+      status: string;
+      started_at: number;
+      user_len: number;
+      assistant_len: number;
+      tool_len: number;
+    }>(
+      `
+        select
+          turns.session_key,
+          turns.turn_index,
+          turns.status,
+          turns.started_at,
+          length(turns.user_text) as user_len,
+          length(turns.assistant_text) as assistant_len,
+          length(turns.tool_text) as tool_len
+        from session_turns turns
+        join local_sessions sessions on sessions.session_key = turns.session_key
+        left join memory_extraction_state state on state.session_key = turns.session_key
+        where turns.started_at >= ?
+          and turns.turn_index > coalesce(state.last_extracted_turn_index, -1)
+          and not (${SQLITE_AGENTRECALL_CREATED_SESSION_SQL})
+      `,
+      enabledAtMs,
+    );
+    if (turnRows.length === 0) return [];
 
-      const grouped = new Map<string, { parts: string[]; running: boolean; latestAt: number }>();
-      for (const row of turnRows) {
-        const entry = grouped.get(row.session_key) ?? { parts: [], running: false, latestAt: -Infinity };
-        entry.parts.push(`${row.turn_index}:${row.status}:${row.user_len}:${row.assistant_len}:${row.tool_len}`);
-        if (row.status === "running") entry.running = true;
-        if (Number(row.started_at) > entry.latestAt) entry.latestAt = Number(row.started_at);
-        grouped.set(row.session_key, entry);
+    const grouped = new Map<string, { entries: Array<{ turnIndex: number; part: string }>; running: boolean; latestAt: number }>();
+    for (const row of turnRows) {
+      const entry = grouped.get(row.session_key) ?? { entries: [], running: false, latestAt: -Infinity };
+      const turnIndex = Number(row.turn_index);
+      entry.entries.push({
+        turnIndex,
+        part: `${turnIndex}:${row.status}:${row.user_len}:${row.assistant_len}:${row.tool_len}`,
+      });
+      if (row.status === "running") entry.running = true;
+      if (Number(row.started_at) > entry.latestAt) entry.latestAt = Number(row.started_at);
+      grouped.set(row.session_key, entry);
+    }
+
+    const sessionKeys = [...grouped.keys()];
+    const placeholders = sessionKeys.map(() => "?").join(", ");
+    const existingRows = this.database.all<{
+      session_key: string;
+      observed_signature: string | null;
+      status: MemoryExtractionStatus;
+      next_retry_at: number | null;
+    }>(
+      `select session_key, observed_signature, status, next_retry_at
+       from memory_extraction_state
+       where session_key in (${placeholders})`,
+      ...sessionKeys,
+    );
+    const existingByKey = new Map(existingRows.map((row) => [row.session_key, row]));
+
+    const toInsert: Array<{ sessionKey: string; signature: string }> = [];
+    const toUpdate: Array<{ sessionKey: string; signature: string }> = [];
+    const ready: Array<{ sessionKey: string; latestAt: number }> = [];
+    for (const [sessionKey, info] of grouped) {
+      info.entries.sort((left, right) => left.turnIndex - right.turnIndex);
+      const signature = createHash("md5").update(info.entries.map((item) => item.part).join(",")).digest("hex");
+      const existing = existingByKey.get(sessionKey);
+      if (!existing) {
+        toInsert.push({ sessionKey, signature });
+        continue;
       }
+      if (existing.observed_signature !== signature) {
+        toUpdate.push({ sessionKey, signature });
+        continue;
+      }
+      if (info.running) continue;
+      if (existing.next_retry_at !== null && Number(existing.next_retry_at) > nowMs) continue;
+      if (existing.status === "failed" && existing.next_retry_at === null) continue;
+      ready.push({ sessionKey, latestAt: info.latestAt });
+    }
 
-      const ready: Array<{ sessionKey: string; latestAt: number }> = [];
-      for (const [sessionKey, info] of grouped) {
-        const signature = createHash("md5").update(info.parts.join(",")).digest("hex");
-        const existing = tx.get<{
-          observed_signature: string | null;
-          status: MemoryExtractionStatus;
-          next_retry_at: number | null;
-        }>(
-          "select observed_signature, status, next_retry_at from memory_extraction_state where session_key = ?",
-          sessionKey,
-        );
-        if (!existing) {
+    if (toInsert.length > 0 || toUpdate.length > 0) {
+      await this.database.transaction(async (tx) => {
+        for (const item of toInsert) {
           tx.run(
             `
-              insert into memory_extraction_state (session_key, observed_signature, status, updated_at)
+              insert or ignore into memory_extraction_state (session_key, observed_signature, status, updated_at)
               values (?, ?, 'pending', ?)
             `,
-            sessionKey,
-            signature,
+            item.sessionKey,
+            item.signature,
             nowMs,
           );
-          continue;
         }
-        if (existing.observed_signature !== signature) {
+        for (const item of toUpdate) {
           tx.run(
             `
               update memory_extraction_state
               set observed_signature = ?, updated_at = ?
               where session_key = ?
             `,
-            signature,
+            item.signature,
             nowMs,
-            sessionKey,
+            item.sessionKey,
           );
-          continue;
         }
-        if (info.running) continue;
-        if (existing.next_retry_at !== null && Number(existing.next_retry_at) > nowMs) continue;
-        if (existing.status === "failed" && existing.next_retry_at === null) continue;
-        ready.push({ sessionKey, latestAt: info.latestAt });
-      }
+      });
+    }
 
-      ready.sort((left, right) =>
-        right.latestAt - left.latestAt
-        || (left.sessionKey < right.sessionKey ? -1 : left.sessionKey > right.sessionKey ? 1 : 0));
-      return ready.slice(0, Math.max(0, options.limit)).map((item) => item.sessionKey);
-    });
+    ready.sort((left, right) =>
+      right.latestAt - left.latestAt
+      || (left.sessionKey < right.sessionKey ? -1 : left.sessionKey > right.sessionKey ? 1 : 0));
+    return ready.slice(0, Math.max(0, options.limit)).map((item) => item.sessionKey);
   }
 
   async loadExtractionInput(sessionKey: string, enabledAt: string): Promise<MemoryExtractionInput | null> {

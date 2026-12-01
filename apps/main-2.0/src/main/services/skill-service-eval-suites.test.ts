@@ -193,4 +193,60 @@ describe("SkillService skill regression suites", () => {
     await service.deleteSkillEvalSuite("exp-1");
     expect(evaluations.deleteDataset).not.toHaveBeenCalled();
   });
+
+  it("reuses one baseline across triggered skills and skips signal queries for untriggered skills", async () => {
+    const baseline = {
+      baselineTurnCount: 100,
+      baselineMedianTotalTokens: 1_000,
+      baselineMedianDurationMs: 2_000,
+      baselineErrorTurnRatio: 0.05,
+    };
+    const getSkillPerformanceBaseline = vi.fn(async () => baseline);
+    const getSkillPerformanceSignals = vi.fn(async (skill: string, shared?: typeof baseline) => ({
+      sampleSize: skill === "alpha" ? 6 : 2,
+      medianTotalTokens: skill === "alpha" ? 4_000 : 1_200,
+      medianDurationMs: 2_000,
+      errorTurnRatio: 0.05,
+      ...(shared ?? baseline),
+    }));
+    const listSkillToolOutcomes = vi.fn(async () => []);
+    const store = {
+      listSkillUsageOverview: vi.fn(async () => [
+        { skill: "alpha", agent: "claude", totalTriggers: 6, triggers7d: 6, triggers30d: 6, lastTriggeredAt: NOW, linkedTriggers: 6 },
+        { skill: "beta", agent: "codex", totalTriggers: 2, triggers7d: 2, triggers30d: 2, lastTriggeredAt: NOW, linkedTriggers: 2 },
+      ]),
+      getSkillPerformanceBaseline,
+      getSkillPerformanceSignals,
+      listSkillToolOutcomes,
+    };
+    const service = new SkillService({
+      getStore: () => store as never,
+      getSettings: () => ({ evalEnabled: true }) as never,
+      getHookSetup: vi.fn() as never,
+      copyText: vi.fn(),
+      revealPath: vi.fn(async () => undefined),
+      now: () => NOW,
+      logError: vi.fn(),
+    });
+    vi.spyOn(service, "listSkills").mockResolvedValue({
+      skills: [
+        { name: "alpha", agent: "claude" },
+        { name: "unused-one", agent: "claude" },
+        { name: "unused-two", agent: "codex" },
+      ],
+    } as never);
+
+    const counts = await service.getSkillFindingCounts();
+
+    expect(getSkillPerformanceBaseline).toHaveBeenCalledTimes(1);
+    expect(getSkillPerformanceSignals).toHaveBeenCalledTimes(2);
+    expect(getSkillPerformanceSignals).toHaveBeenNthCalledWith(1, "alpha", baseline);
+    expect(getSkillPerformanceSignals).toHaveBeenNthCalledWith(2, "beta", baseline);
+    expect(listSkillToolOutcomes).toHaveBeenCalledTimes(2);
+    expect(counts).toEqual([
+      { skill: "alpha", low: 1, medium: 0 },
+      { skill: "unused-one", low: 1, medium: 0 },
+      { skill: "unused-two", low: 1, medium: 0 },
+    ]);
+  });
 });

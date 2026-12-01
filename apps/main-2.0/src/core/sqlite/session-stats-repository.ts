@@ -126,7 +126,46 @@ function formatTrendBucketLabel(
   return `${month}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
-function dailyRanges(now: number, count: number): Array<Pick<SessionDailyTokenUsage, "dayStart" | "dayEndExclusive">> {
+interface DailyRangeBucket extends Pick<SessionDailyTokenUsage, "dayStart" | "dayEndExclusive"> {
+  dayKey: string;
+}
+
+interface DailyUsageAggregateRow extends Record<string, unknown> {
+  day_key: string;
+  input_tokens: number | string;
+  output_tokens: number | string;
+  cached_input_tokens: number | string;
+  cache_creation_input_tokens: number | string;
+  reasoning_output_tokens: number | string;
+  total_tokens: number | string;
+}
+
+const DAILY_ROLLUP_TZ_META_KEY = "tz_signature";
+const MAX_INCREMENTAL_DIRTY_DAYS = 31;
+
+function localDayKey(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+function localDayRange(dayKey: string): { start: number; endExclusive: number } | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(dayKey);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]) - 1;
+  const day = Number(match[3]);
+  const start = new Date(year, month, day, 0, 0, 0, 0);
+  const end = new Date(year, month, day + 1, 0, 0, 0, 0);
+  return { start: start.getTime(), endExclusive: end.getTime() };
+}
+
+function localTimezoneSignature(): string {
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+  const jan = new Date(2026, 0, 1).getTimezoneOffset();
+  const jul = new Date(2026, 6, 1).getTimezoneOffset();
+  return `${tz}:${jan}:${jul}`;
+}
+
+function dailyRanges(now: number, count: number): DailyRangeBucket[] {
   const today = new Date(now);
   today.setHours(0, 0, 0, 0);
   return Array.from({ length: count }, (_, index) => {
@@ -134,7 +173,11 @@ function dailyRanges(now: number, count: number): Array<Pick<SessionDailyTokenUs
     start.setDate(today.getDate() - (count - 1 - index));
     const end = new Date(start);
     end.setDate(start.getDate() + 1);
-    return { dayStart: start.getTime(), dayEndExclusive: end.getTime() };
+    return {
+      dayKey: localDayKey(start),
+      dayStart: start.getTime(),
+      dayEndExclusive: end.getTime(),
+    };
   });
 }
 
@@ -177,29 +220,85 @@ export class SqliteSessionStatsRepository {
       ? options.dailyHistoryDays
       : 7;
     const days = dailyRanges(now, historyDays);
-    const dayBucketPayload = JSON.stringify(
-      days.map((day, index) => [index, day.dayStart, day.dayEndExclusive]),
-    );
-    const dailyRows = this.database.all<{
-      bucket_index: number;
-      input_tokens: number | string;
-      output_tokens: number | string;
-      cached_input_tokens: number | string;
-      cache_creation_input_tokens: number | string;
-      reasoning_output_tokens: number | string;
-      total_tokens: number | string;
-    }>(
+    const dailyRows = this.queryDailyUsageRows(days, Math.trunc(now), tokenAnd);
+
+    const dailyTotals = new Map(days.map((day) => [day.dayKey, normalizedTokenUsage()]));
+    for (const row of dailyRows) {
+      const usage = dailyTotals.get(row.day_key);
+      if (!usage) continue;
+      usage.inputTokens += numberValue(row.input_tokens);
+      usage.outputTokens += numberValue(row.output_tokens);
+      usage.cachedInputTokens += numberValue(row.cached_input_tokens);
+      const cacheCreated = numberValue(row.cache_creation_input_tokens);
+      if (cacheCreated > 0) usage.cacheCreationInputTokens = (usage.cacheCreationInputTokens ?? 0) + cacheCreated;
+      usage.reasoningOutputTokens += numberValue(row.reasoning_output_tokens);
+      usage.totalTokens += numberValue(row.total_tokens);
+    }
+    const dailyTokenUsage = days.map<SessionDailyTokenUsage>((day) => ({
+      dayStart: day.dayStart,
+      dayEndExclusive: day.dayEndExclusive,
+      ...dailyTotals.get(day.dayKey)!,
+    }));
+
+    const previousRange = resolvePreviousStatsRange(range);
+    const previousTotal = previousRange
+      ? this.aggregateStatsForRange(previousRange, sessionPredicates, tokenPredicates).total
+      : null;
+
+    return { total, bySource, dailyTokenUsage, range, previousTotal };
+  }
+
+  private queryDailyUsageRows(
+    days: readonly DailyRangeBucket[],
+    untilMs: number,
+    tokenAnd: string,
+  ): DailyUsageAggregateRow[] {
+    if (days.length === 0) return [];
+    if (!tokenAnd && this.syncDailyTokenUsage()) {
+      const rows: DailyUsageAggregateRow[] = [];
+      if (days.length > 1) {
+        const firstPastKey = days[0].dayKey;
+        const lastPastKey = days[days.length - 2].dayKey;
+        rows.push(
+          ...this.database.all<DailyUsageAggregateRow>(
+            `
+              select
+                day_key,
+                input_tokens,
+                output_tokens,
+                cached_input_tokens,
+                cache_creation_input_tokens,
+                reasoning_output_tokens,
+                total_tokens
+              from daily_token_usage
+              where day_key >= ? and day_key <= ?
+            `,
+            firstPastKey,
+            lastPastKey,
+          ),
+        );
+      }
+      // Always compute the partial "today" bucket directly up to `untilMs` so
+      // historical `now` cutoffs and in-flight writes stay exact.
+      const todayBucket = days[days.length - 1];
+      if (untilMs >= todayBucket.dayStart) {
+        rows.push(...this.aggregateDailyUsageRange(todayBucket.dayStart, untilMs, ""));
+      }
+      return rows;
+    }
+    return this.aggregateDailyUsageRange(days[0].dayStart, untilMs, tokenAnd);
+  }
+
+  private aggregateDailyUsageRange(
+    sinceMs: number,
+    untilMs: number,
+    tokenAnd: string,
+  ): DailyUsageAggregateRow[] {
+    return this.database.all<DailyUsageAggregateRow>(
       `
-        with day_buckets as (
+        with ranked as (
           select
-            cast(json_extract(value, '$[0]') as integer) as bucket_index,
-            cast(json_extract(value, '$[1]') as integer) as day_start,
-            cast(json_extract(value, '$[2]') as integer) as day_end
-          from json_each(?)
-        ),
-        ranked as (
-          select
-            events.occurred_at,
+            date(events.occurred_at / 1000, 'unixepoch', 'localtime') as day_key,
             events.input_tokens,
             events.output_tokens,
             events.cached_input_tokens,
@@ -216,49 +315,165 @@ export class SqliteSessionStatsRepository {
             ${tokenAnd}
         )
         select
-          buckets.bucket_index,
-          sum(ranked.input_tokens) as input_tokens,
-          sum(ranked.output_tokens) as output_tokens,
-          sum(ranked.cached_input_tokens) as cached_input_tokens,
-          sum(max(ranked.cache_creation_input_tokens, 0)) as cache_creation_input_tokens,
-          sum(ranked.reasoning_output_tokens) as reasoning_output_tokens,
-          sum(ranked.total_tokens) as total_tokens
+          day_key,
+          sum(input_tokens) as input_tokens,
+          sum(output_tokens) as output_tokens,
+          sum(cached_input_tokens) as cached_input_tokens,
+          sum(max(cache_creation_input_tokens, 0)) as cache_creation_input_tokens,
+          sum(reasoning_output_tokens) as reasoning_output_tokens,
+          sum(total_tokens) as total_tokens
         from ranked
-        join day_buckets buckets
-          on ranked.occurred_at >= buckets.day_start
-         and ranked.occurred_at < buckets.day_end
-        where ranked.row_rank = 1
-        group by buckets.bucket_index
+        where row_rank = 1
+        group by day_key
       `,
-      dayBucketPayload,
-      days[0].dayStart,
-      Math.trunc(now),
+      sinceMs,
+      untilMs,
     );
+  }
 
-    const dailyTotals = new Map(days.map((day) => [day.dayStart, normalizedTokenUsage()]));
-    for (const row of dailyRows) {
-      const day = days[row.bucket_index];
-      const usage = day ? dailyTotals.get(day.dayStart) : undefined;
-      if (!usage) continue;
-      usage.inputTokens += numberValue(row.input_tokens);
-      usage.outputTokens += numberValue(row.output_tokens);
-      usage.cachedInputTokens += numberValue(row.cached_input_tokens);
-      const cacheCreated = numberValue(row.cache_creation_input_tokens);
-      if (cacheCreated > 0) usage.cacheCreationInputTokens = (usage.cacheCreationInputTokens ?? 0) + cacheCreated;
-      usage.reasoningOutputTokens += numberValue(row.reasoning_output_tokens);
-      usage.totalTokens += numberValue(row.total_tokens);
+  private syncDailyTokenUsage(): boolean {
+    const currentTz = localTimezoneSignature();
+    const meta = this.database.get<{ value: string }>(
+      "select value from daily_token_usage_meta where key = ?",
+      DAILY_ROLLUP_TZ_META_KEY,
+    );
+    const tzMatched = meta?.value === currentTz;
+    if (tzMatched) {
+      const dirtyCheck = this.database.get<{ day_key: string }>(
+        "select day_key from daily_token_usage_dirty limit 1",
+      );
+      if (!dirtyCheck) return true;
     }
-    const dailyTokenUsage = days.map<SessionDailyTokenUsage>((day) => ({
-      ...day,
-      ...dailyTotals.get(day.dayStart)!,
-    }));
 
-    const previousRange = resolvePreviousStatsRange(range);
-    const previousTotal = previousRange
-      ? this.aggregateStatsForRange(previousRange, sessionPredicates, tokenPredicates).total
-      : null;
+    try {
+      this.database.transactionSync((tx) => {
+        const innerMeta = tx.get<{ value: string }>(
+          "select value from daily_token_usage_meta where key = ?",
+          DAILY_ROLLUP_TZ_META_KEY,
+        );
+        const dirtyRows = innerMeta?.value === currentTz
+          ? tx.all<{ day_key: string }>("select day_key from daily_token_usage_dirty")
+          : null;
 
-    return { total, bySource, dailyTokenUsage, range, previousTotal };
+        if (dirtyRows && dirtyRows.length === 0) return;
+
+        if (!dirtyRows || dirtyRows.length > MAX_INCREMENTAL_DIRTY_DAYS) {
+          tx.run("delete from daily_token_usage");
+          tx.run("delete from daily_token_usage_dirty");
+          tx.run(`
+            with ranked as (
+              select
+                date(events.occurred_at / 1000, 'unixepoch', 'localtime') as day_key,
+                events.input_tokens,
+                events.output_tokens,
+                events.cached_input_tokens,
+                events.cache_creation_input_tokens,
+                events.reasoning_output_tokens,
+                events.total_tokens,
+                row_number() over (
+                  partition by events.dedupe_key
+                  order by events.total_tokens desc, events.occurred_at
+                ) as row_rank
+              from token_events events
+              join local_sessions sessions on sessions.session_key = events.session_key
+            )
+            insert into daily_token_usage (
+              day_key, input_tokens, output_tokens, cached_input_tokens,
+              cache_creation_input_tokens, reasoning_output_tokens, total_tokens
+            )
+            select
+              day_key,
+              sum(input_tokens),
+              sum(output_tokens),
+              sum(cached_input_tokens),
+              sum(max(cache_creation_input_tokens, 0)),
+              sum(reasoning_output_tokens),
+              sum(total_tokens)
+            from ranked
+            where row_rank = 1
+            group by day_key
+          `);
+          tx.run(
+            `insert into daily_token_usage_meta (key, value) values (?, ?)
+             on conflict (key) do update set value = excluded.value`,
+            DAILY_ROLLUP_TZ_META_KEY,
+            currentTz,
+          );
+          return;
+        }
+
+        for (const { day_key: dayKey } of dirtyRows) {
+          const dayRange = localDayRange(dayKey);
+          if (dayRange) {
+            const aggregate = tx.get<DailyUsageAggregateRow & { event_count: number | string }>(
+              `
+                with ranked as (
+                  select
+                    events.input_tokens,
+                    events.output_tokens,
+                    events.cached_input_tokens,
+                    events.cache_creation_input_tokens,
+                    events.reasoning_output_tokens,
+                    events.total_tokens,
+                    row_number() over (
+                      partition by events.dedupe_key
+                      order by events.total_tokens desc, events.occurred_at
+                    ) as row_rank
+                  from token_events events
+                  join local_sessions sessions on sessions.session_key = events.session_key
+                  where events.occurred_at >= ? and events.occurred_at < ?
+                )
+                select
+                  count(*) as event_count,
+                  coalesce(sum(input_tokens), 0) as input_tokens,
+                  coalesce(sum(output_tokens), 0) as output_tokens,
+                  coalesce(sum(cached_input_tokens), 0) as cached_input_tokens,
+                  coalesce(sum(max(cache_creation_input_tokens, 0)), 0) as cache_creation_input_tokens,
+                  coalesce(sum(reasoning_output_tokens), 0) as reasoning_output_tokens,
+                  coalesce(sum(total_tokens), 0) as total_tokens
+                from ranked
+                where row_rank = 1
+              `,
+              dayRange.start,
+              dayRange.endExclusive,
+            );
+            if (aggregate && numberValue(aggregate.event_count) > 0) {
+              tx.run(
+                `
+                  insert into daily_token_usage (
+                    day_key, input_tokens, output_tokens, cached_input_tokens,
+                    cache_creation_input_tokens, reasoning_output_tokens, total_tokens
+                  )
+                  values (?, ?, ?, ?, ?, ?, ?)
+                  on conflict (day_key) do update set
+                    input_tokens = excluded.input_tokens,
+                    output_tokens = excluded.output_tokens,
+                    cached_input_tokens = excluded.cached_input_tokens,
+                    cache_creation_input_tokens = excluded.cache_creation_input_tokens,
+                    reasoning_output_tokens = excluded.reasoning_output_tokens,
+                    total_tokens = excluded.total_tokens
+                `,
+                dayKey,
+                numberValue(aggregate.input_tokens),
+                numberValue(aggregate.output_tokens),
+                numberValue(aggregate.cached_input_tokens),
+                numberValue(aggregate.cache_creation_input_tokens),
+                numberValue(aggregate.reasoning_output_tokens),
+                numberValue(aggregate.total_tokens),
+              );
+            } else {
+              tx.run("delete from daily_token_usage where day_key = ?", dayKey);
+            }
+          }
+          tx.run("delete from daily_token_usage_dirty where day_key = ?", dayKey);
+        }
+      });
+      return true;
+    } catch (error) {
+      // Read-only database connections cannot materialize rollups; fall back to live grouping.
+      if (error instanceof Error && /readonly/iu.test(error.message)) return false;
+      throw error;
+    }
   }
 
   private aggregateStatsForRange(

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { McpSecretKind, McpServerDefinition } from "../../../../shared/mcp/types";
 import { agentRecallAutomationService } from "../../app/services/agent-recall-service";
 
@@ -28,52 +28,68 @@ function sortServers(items: McpServerDefinition[]): McpServerDefinition[] {
   });
 }
 
-export function useMcpRegistry() {
-  const [servers, setServers] = useState<McpServerDefinition[]>([]);
-  const [selectedId, setSelectedId] = useState<string>();
-  const [draft, setDraft] = useState<McpServerDefinition>();
+function defaultSelectedServer(items: readonly McpServerDefinition[]): McpServerDefinition | undefined {
+  return items.find((item) => !item.managed) ?? items[0];
+}
+
+function cloneServerDraft(server: McpServerDefinition | undefined): McpServerDefinition | undefined {
+  return server
+    ? {
+        ...server,
+        args: [...server.args],
+        env: { ...server.env },
+        tools: [...server.tools],
+        disabledTools: [...(server.disabledTools ?? [])],
+      }
+    : undefined;
+}
+
+export function useMcpRegistry(initialServers?: readonly McpServerDefinition[] | null) {
+  const initiallySeededRef = useRef(Boolean(initialServers));
+  const [servers, setServers] = useState<McpServerDefinition[]>(() => (initialServers ? [...initialServers] : []));
+  const [selectedId, setSelectedId] = useState<string | undefined>(() =>
+    initialServers ? defaultSelectedServer(initialServers)?.id : undefined,
+  );
+  const [draft, setDraft] = useState<McpServerDefinition | undefined>(() =>
+    initialServers ? cloneServerDraft(defaultSelectedServer(initialServers)) : undefined,
+  );
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState<
     "load" | "save" | "test" | "restart" | "oauth" | "secret" | "delete" | undefined
-  >("load");
+  >(() => (initialServers ? undefined : "load"));
   const [error, setError] = useState<string>();
   const selected = useMemo(
     () => servers.find((item) => item.id === selectedId),
     [servers, selectedId],
   );
 
-  const load = useCallback(async () => {
-    setBusy("load");
+  useEffect(() => {
+    let active = true;
+    const silent = initiallySeededRef.current;
+    if (!silent) setBusy("load");
     setError(undefined);
-    try {
-      const items = await agentRecallAutomationService().listMcpServers();
-      setServers(items);
-      setSelectedId((current) =>
-        items.some((item) => item.id === current)
-          ? current
-          : (items.find((item) => !item.managed) ?? items[0])?.id,
-      );
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusy(undefined);
-    }
+    void (async () => {
+      try {
+        const items = await agentRecallAutomationService().listMcpServers();
+        if (!active) return;
+        setServers(items);
+        setSelectedId((current) =>
+          items.some((item) => item.id === current)
+            ? current
+            : defaultSelectedServer(items)?.id,
+        );
+      } catch (cause) {
+        if (active) setError(cause instanceof Error ? cause.message : String(cause));
+      } finally {
+        if (active && !silent) setBusy(undefined);
+      }
+    })();
+    return () => {
+      active = false;
+    };
   }, []);
   useEffect(() => {
-    void load();
-  }, [load]);
-  useEffect(() => {
-    setDraft(
-      selected
-        ? {
-            ...selected,
-            args: [...selected.args],
-            env: { ...selected.env },
-            tools: [...selected.tools],
-            disabledTools: [...(selected.disabledTools ?? [])],
-          }
-        : undefined,
-    );
+    setDraft(cloneServerDraft(selected));
     setDirty(false);
   }, [selected]);
 

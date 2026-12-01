@@ -130,6 +130,8 @@ export const SQLITE_SESSION_TURN_SUMMARY_SQL = `
       select 1
       from trace_spans trigger_spans
       where trigger_spans.turn_id = turns.id
+        and trigger_spans.kind = 'event'
+        and json_extract(trigger_spans.attributes, '$.collaboration') is not null
         and json_extract(trigger_spans.attributes, '$.eventType') = 'codex.collaboration.message'
         and json_extract(trigger_spans.attributes, '$.collaboration.triggerTurn') in (1, 'true')
     ) as agent_triggered,
@@ -137,6 +139,8 @@ export const SQLITE_SESSION_TURN_SUMMARY_SQL = `
       select 1
       from trace_spans new_task_spans
       where new_task_spans.turn_id = turns.id
+        and new_task_spans.kind = 'event'
+        and json_extract(new_task_spans.attributes, '$.collaboration') is not null
         and json_extract(new_task_spans.attributes, '$.eventType') = 'codex.collaboration.message'
         and json_extract(new_task_spans.attributes, '$.collaboration.direction') = 'incoming'
         and json_extract(new_task_spans.attributes, '$.collaboration.triggerTurn') in (1, 'true')

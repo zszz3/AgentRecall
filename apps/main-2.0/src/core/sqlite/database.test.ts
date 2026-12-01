@@ -373,4 +373,44 @@ describe("SqliteDatabase & schema", () => {
     db.exec("INSERT INTO session_turns_fts(session_turns_fts) VALUES ('integrity-check')");
     db.exec("INSERT INTO memory_cards_fts(memory_cards_fts) VALUES ('integrity-check')");
   });
+
+  it("creates session family, collaboration span, and context indexes used by query plans", async () => {
+    const db = SqliteDatabase.open(":memory:", { migrations: SQLITE_MIGRATIONS });
+    openDbs.push(db);
+    await db.initialize();
+
+    const planText = (sql: string, ...params: string[]) =>
+      db.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, ...params).map((row) => row.detail).join("\n");
+
+    expect(planText(
+      `SELECT session_key FROM local_sessions WHERE environment_id = ? AND source = ? AND parent_session_id = ? AND hidden = 0`,
+      "local",
+      "deepseek-cli",
+      "parent-1",
+    )).toContain("sessions_family_parent_idx");
+    expect(planText(
+      `SELECT session_key FROM local_sessions WHERE environment_id = ? AND raw_id = ?`,
+      "local",
+      "raw-1",
+    )).toContain("sessions_family_raw_idx");
+    expect(planText(
+      `SELECT count(*) FROM trace_spans WHERE turn_id = ? AND kind = 'tool'`,
+      "turn-1",
+    )).toContain("trace_spans_turn_kind_idx");
+    expect(planText(
+      `SELECT 1 FROM trace_spans WHERE turn_id = ? AND kind = 'event' AND json_extract(attributes, '$.collaboration') IS NOT NULL AND json_extract(attributes, '$.eventType') = 'codex.collaboration.message'`,
+      "turn-1",
+    )).toContain("trace_spans_collab_idx");
+    expect(planText(
+      `SELECT occurred_at FROM token_events WHERE session_key = ? ORDER BY occurred_at, dedupe_key`,
+      "deepseek:s1",
+    )).toContain("token_events_session_time_idx");
+    expect(planText(
+      `SELECT max(coalesce(ended_at, started_at)) FROM session_turns WHERE session_key = ?`,
+      "deepseek:s1",
+    )).toContain("session_turns_activity_idx");
+    expect(planText(
+      `SELECT total_tokens, error_count, started_at, ended_at FROM session_turns WHERE synthetic = 0`,
+    )).toContain("COVERING INDEX session_turns_baseline_idx");
+  });
 });

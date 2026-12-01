@@ -710,6 +710,26 @@ describe("SQLite core session/search/stats/family contract", () => {
     const bulkStats = await h.stats.getStats({ period: "allTime", dailyHistoryDays: 30 }, bulkNow);
     expect(bulkStats.dailyTokenUsage.reduce((sum, d) => sum + d.totalTokens, 0)).toBe(1500);
     expect(bulkStats.dailyTokenUsage.reduce((sum, d) => sum + (d.cacheCreationInputTokens ?? 0), 0)).toBe(300);
+
+    // Mid-day `now` cutoff on today's bucket and incremental cleanup on session deletion
+    const middayDay = new Date(bulkNow);
+    middayDay.setDate(middayDay.getDate() + 2);
+    const morningCutoff = new Date(middayDay);
+    morningCutoff.setHours(6, 0, 0, 0);
+    const afternoonEvent = new Date(middayDay);
+    afternoonEvent.setHours(18, 0, 0, 0);
+    await h.sessions.upsertIndexedSession(
+      makeSession({ sessionKey: "codex:midday", rawId: "midday" }),
+      [],
+      [{ ...baseTokens[0], dedupeKey: "midday-late", timestamp: afternoonEvent.getTime(), inputTokens: 400, outputTokens: 0, cachedInputTokens: 0, cacheCreationInputTokens: 0, reasoningOutputTokens: 0, totalTokens: 400 }],
+    );
+    const beforeAfternoon = await h.stats.getStats({ period: "today", dailyHistoryDays: 7 }, morningCutoff.getTime());
+    expect(beforeAfternoon.dailyTokenUsage.at(-1)?.totalTokens).toBe(0);
+    const afterAfternoon = await h.stats.getStats({ period: "today", dailyHistoryDays: 7 }, afternoonEvent.getTime());
+    expect(afterAfternoon.dailyTokenUsage.at(-1)?.totalTokens).toBe(400);
+    await h.sessions.deleteSessionRecords(["codex:session-a", "codex:midday"]);
+    const clearedStats = await h.stats.getStats({ period: "today", dailyHistoryDays: 30 }, afternoonEvent.getTime());
+    expect(clearedStats.dailyTokenUsage.reduce((sum, d) => sum + d.totalTokens, 0)).toBe(0);
   });
 
   it("resolves session families, spawn turns, unmatched-turn fallbacks, and nested descendants identically", async () => {

@@ -270,6 +270,15 @@ describe("SQLite domain repositories contract", () => {
     expect(signals.baselineTurnCount).toBe(3);
     expect(signals.baselineMedianTotalTokens).toBe(1_000);
 
+    const baseline = await h.skills.getSkillPerformanceBaseline?.();
+    expect(baseline).toEqual({
+      baselineTurnCount: signals.baselineTurnCount,
+      baselineMedianTotalTokens: signals.baselineMedianTotalTokens,
+      baselineMedianDurationMs: signals.baselineMedianDurationMs,
+      baselineErrorTurnRatio: signals.baselineErrorTurnRatio,
+    });
+    await expect(h.skills.getSkillPerformanceSignals("Review", baseline)).resolves.toEqual(signals);
+
     const groups = await h.skills.listSkillVersionGroups("review");
     expect(groups.map((g) => g.skillHash)).toEqual(["hash-b", "hash-a", null]);
 

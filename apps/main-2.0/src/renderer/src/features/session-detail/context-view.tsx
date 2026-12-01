@@ -6,6 +6,7 @@ import type { SessionContextSample } from "../../../../core/types";
 import { formatTokenCount } from "../../format-count";
 import { localize, type LanguageMode } from "../../language";
 import { ipcErrorText } from "../status/status-messages";
+import { sessionReadCache } from "../sessions/session-read-cache";
 import { Button, IconButton, Notice } from "../../ui/primitives";
 import { contextCallWidth, contextChart, type ContextPoint } from "./context-chart";
 
@@ -15,6 +16,7 @@ const MAX_ZOOM = 16;
 const CHART_HEIGHT = 300;
 const TOP_GAP = 12;
 const TURN_LABEL_GAP = 72;
+const LOADING_INDICATOR_DELAY_MS = 120;
 
 function niceStep(peak: number): number {
   const rough = peak / 4;
@@ -46,8 +48,21 @@ export function ContextView({
   loadContext?: (sessionKey: string) => Promise<SessionContextSample[]>;
 }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
-  const [samples, setSamples] = useState<SessionContextSample[] | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const cacheKey = JSON.stringify([sessionKey, version]);
+  const contextCache = !loadContext && window.sessionSearch
+    ? sessionReadCache(window.sessionSearch).contexts
+    : null;
+  const cachedSamples = contextCache?.peek(cacheKey);
+
+  const [samplesState, setSamplesState] = useState<{
+    sessionKey: string;
+    samples: SessionContextSample[] | null;
+  }>(() => ({ sessionKey, samples: cachedSamples ?? null }));
+  const [loadErrorState, setLoadErrorState] = useState<{
+    sessionKey: string;
+    message: string;
+  } | null>(null);
+  const [showLoading, setShowLoading] = useState(false);
   const [hovered, setHovered] = useState<number | null>(null);
   /** Show the tip left of the cursor when it would run past the visible part of the chart. */
   const [tipOnLeft, setTipOnLeft] = useState(false);
@@ -55,27 +70,49 @@ export function ContextView({
   /** Multiplies the width that shows about a hundred Turns at once. */
   const [zoom, setZoom] = useState(1);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const positionedRef = useRef(false);
+  const positionedSessionRef = useRef<string | null>(null);
   /** Where in the chart, and where on screen, to keep the same call after a zoom. */
   const anchorRef = useRef<{ fraction: number; offset: number } | null>(null);
 
+  const samples = samplesState.sessionKey === sessionKey
+    ? samplesState.samples
+    : (cachedSamples ?? null);
+  const loadError = loadErrorState?.sessionKey === sessionKey ? loadErrorState.message : null;
+
   useEffect(() => {
-    setSamples(null);
     setHovered(null);
     setZoom(1);
-    positionedRef.current = false;
   }, [sessionKey]);
 
   useEffect(() => {
+    if (samples !== null || loadError !== null) {
+      setShowLoading(false);
+      return;
+    }
+    setShowLoading(false);
+    const timer = window.setTimeout(() => setShowLoading(true), LOADING_INDICATOR_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [loadError, samples, sessionKey]);
+
+  useEffect(() => {
     let active = true;
-    setLoadError(null);
-    const load = loadContext ?? window.sessionSearch.getSessionContext;
-    load(sessionKey).then(
-      (loaded) => { if (active) setSamples(loaded); },
-      (error: unknown) => { if (active) setLoadError(ipcErrorText(error)); },
+    setLoadErrorState((current) => (current?.sessionKey === sessionKey ? null : current));
+    if (contextCache) {
+      const hit = contextCache.peek(cacheKey);
+      if (hit !== undefined) {
+        setSamplesState({ sessionKey, samples: hit });
+        return;
+      }
+    }
+    const request = contextCache
+      ? contextCache.read(cacheKey, () => window.sessionSearch.getSessionContext(sessionKey))
+      : (loadContext ?? window.sessionSearch.getSessionContext)(sessionKey);
+    request.then(
+      (loaded) => { if (active) setSamplesState({ sessionKey, samples: loaded }); },
+      (error: unknown) => { if (active) setLoadErrorState({ sessionKey, message: ipcErrorText(error) }); },
     );
     return () => { active = false; };
-  }, [loadContext, sessionKey, version]);
+  }, [cacheKey, contextCache, loadContext, sessionKey]);
 
   const chart = useMemo(() => contextChart(samples ?? []), [samples]);
   const hasPoints = chart.points.length > 0;
@@ -138,11 +175,11 @@ export function ContextView({
   // Open at the Turn the reader came for, otherwise at the newest calls.
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
-    if (positionedRef.current || !scroller || chart.points.length === 0 || viewport === 0) return;
-    positionedRef.current = true;
+    if (positionedSessionRef.current === sessionKey || !scroller || chart.points.length === 0 || viewport === 0) return;
+    positionedSessionRef.current = sessionKey;
     const turn = matchedTurnId === null ? undefined : chart.turns.find((item) => item.turnId === matchedTurnId);
     scroller.scrollLeft = turn ? Math.max(0, turn.index * callWidth - 40) : scroller.scrollWidth;
-  }, [callWidth, chart, matchedTurnId, viewport]);
+  }, [callWidth, chart, matchedTurnId, sessionKey, viewport]);
 
   const layers = useMemo(() => {
     const zero = chart.points.map(() => 0);
@@ -166,7 +203,7 @@ export function ContextView({
   const { summary } = chart;
 
   if (loadError) return <Notice kind="error">{l(`Could not load the context: ${loadError}`, `没能读取上下文记录：${loadError}`)}</Notice>;
-  if (samples === null) return <div className="context-empty">{l("Loading the context…", "正在读取上下文记录…")}</div>;
+  if (samples === null) return <div className="context-empty">{showLoading ? l("Loading the context…", "正在读取上下文记录…") : null}</div>;
   if (chart.points.length === 0) {
     return (
       <div className="context-empty">

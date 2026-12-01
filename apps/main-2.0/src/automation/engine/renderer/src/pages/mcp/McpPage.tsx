@@ -112,9 +112,17 @@ function argsEqual(left: string[], right: string[]): boolean {
   return left.length === right.length && left.every((value, index) => value === right[index]);
 }
 
-export function McpPage({ language = "en", headerExtra }: { language?: Language; headerExtra?: ReactNode }) {
+export function McpPage({
+  language = "en",
+  headerExtra,
+  initialServers,
+}: {
+  language?: Language;
+  headerExtra?: ReactNode;
+  initialServers?: readonly McpServerDefinition[] | null;
+}) {
   const zh = language === "zh";
-  const model = useMcpRegistry();
+  const model = useMcpRegistry(initialServers);
   const [previewTool, setPreviewTool] = useState<McpToolDefinition>();
   const [importOpen, setImportOpen] = useState(false);
   const [jsonEditOpen, setJsonEditOpen] = useState(false);

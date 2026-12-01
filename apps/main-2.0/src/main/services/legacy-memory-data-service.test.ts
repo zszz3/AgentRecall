@@ -90,4 +90,22 @@ describe("LegacyMemoryDataService", () => {
     await expect(service.remove()).resolves.toEqual({ present: false, sizeBytes: 0 });
     expect(calls).toBe(2);
   });
+
+  it("caches measured size for an existing directory and clears cache on removal", async () => {
+    const { dataDir, pointerPath } = fixture();
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.writeFileSync(path.join(dataDir, "a.bin"), Buffer.alloc(4096));
+    const service = new LegacyMemoryDataService({ dataDir, pointerPath });
+
+    const first = await service.status();
+    expect(first.present).toBe(true);
+    expect(first.sizeBytes).toBeGreaterThanOrEqual(4096);
+
+    // Second call returns cached status without re-measuring.
+    const second = await service.status();
+    expect(second).toBe(first);
+
+    await expect(service.remove()).resolves.toEqual({ present: false, sizeBytes: 0 });
+    await expect(service.status()).resolves.toEqual({ present: false, sizeBytes: 0 });
+  });
 });

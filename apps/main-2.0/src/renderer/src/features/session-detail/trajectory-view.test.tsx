@@ -254,4 +254,66 @@ describe("TrajectoryView", () => {
     expect(host!.querySelector(".trajectory-context")).toBeNull();
     expect(host!.querySelector(".trajectory-overview")).toBeNull();
   });
+
+  it("reuses cached trajectory and context across remounts and delays the loading text on cold reads", async () => {
+    vi.useFakeTimers();
+    try {
+      let resolveTrajectory!: (value: SessionTurnDetail[]) => void;
+      const api = {
+        getSessionTrajectory: vi.fn(() => new Promise<SessionTurnDetail[]>((resolve) => {
+          resolveTrajectory = resolve;
+        })),
+        getSessionContext: vi.fn(async () => []),
+      };
+      Object.defineProperty(window, "sessionSearch", { configurable: true, value: api });
+
+      host = document.createElement("div");
+      document.body.append(host);
+      root = createRoot(host);
+      await act(async () => {
+        root!.render(
+          <TrajectoryView
+            sessionKey="deepseek:cached"
+            version='[1,100]'
+            language="en"
+            matchedTurnId={null}
+            findRequest={0}
+            onLoadTurn={async () => fullFirstTurn}
+          />,
+        );
+      });
+      // Fast loads should not flash a loading message before the delay elapses.
+      expect(host.textContent).not.toContain("Loading the trajectory");
+      await act(async () => { vi.advanceTimersByTime(150); });
+      expect(host.textContent).toContain("Loading the trajectory");
+
+      await act(async () => {
+        resolveTrajectory(preview);
+        await Promise.resolve();
+      });
+      expect(host.querySelector(".trajectory-count")?.textContent).toBe("2 Turns · 3 calls");
+
+      // Unmount and remount the same session version: renders synchronously from cache with no new IPC.
+      await act(async () => { root!.unmount(); });
+      root = createRoot(host);
+      await act(async () => {
+        root!.render(
+          <TrajectoryView
+            sessionKey="deepseek:cached"
+            version='[1,100]'
+            language="en"
+            matchedTurnId={null}
+            findRequest={0}
+            onLoadTurn={async () => fullFirstTurn}
+          />,
+        );
+      });
+      expect(host.querySelector(".trajectory-count")?.textContent).toBe("2 Turns · 3 calls");
+      expect(api.getSessionTrajectory).toHaveBeenCalledTimes(1);
+      expect(api.getSessionContext).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+      Reflect.deleteProperty(window, "sessionSearch");
+    }
+  });
 });
