@@ -79,8 +79,12 @@ const OPTIONAL_SOURCE_SETTINGS = OPTIONAL_SESSION_SOURCE_DESCRIPTORS.map((descri
 // Keeps visited pages mounted for instant tab switching while preventing hidden pages
 // from re-rendering whenever the active page triggers state updates in App.
 const KeepAlivePane = memo(
-  function KeepAlivePane({ active, children }: { active: boolean; children: ReactNode }): ReactElement {
-    return <div className="app-page-slot" hidden={!active}>{children}</div>;
+  function KeepAlivePane({ active, fallback, children }: { active: boolean; fallback?: ReactNode; children: ReactNode }): ReactElement {
+    return (
+      <div className="app-page-slot" hidden={!active}>
+        {fallback ? <Suspense fallback={fallback}>{children}</Suspense> : children}
+      </div>
+    );
   },
   (prev, next) => !prev.active && !next.active,
 );
@@ -502,6 +506,8 @@ export function App(): ReactElement {
     sessionActions.setContextMenu({ x: event.clientX, y: event.clientY, session });
   }, [catalog.setSelectedKey, sessionActions.setContextMenu]);
 
+  const pageLoadingFallback = <div className="app-page-loading" role="status">{t("Loading feature...", "正在加载功能...")}</div>;
+
   return (
     <main className="app" data-theme={resolvedTheme} data-platform={RUNTIME_PLATFORM} onClick={() => sessionActions.setContextMenu(null)}>
       <div className="titlebar-drag" />
@@ -672,47 +678,45 @@ export function App(): ReactElement {
           ) : null}
 
           {visitedPages.has("skills") || activePage === "skills" ? (
-            <KeepAlivePane active={activePage === "skills"}>
-              <Suspense fallback={<div className="app-page-loading" role="status">{t("Loading feature...", "正在加载功能...")}</div>}>
-                <SkillsPage
-                  onOpenTeamSpace={openTeamSpace}
-                  snapshot={skills.snapshot}
-                  syncSnapshot={skills.syncSnapshot}
-                  loading={skills.loading}
-                  feedback={skills.feedback}
-                  localSnapshot={skills.localSnapshot}
-                  localLoading={skills.localLoading}
-                  localError={skills.localError}
-                  language={language}
-                  revealLabel={FILE_MANAGER_LABEL}
-                  onRefresh={() => void skills.load({ refreshUsage: true })}
-                  onEnsureLocalLoaded={skills.ensureLocalLoaded}
-                  onRefreshLoadedLocal={skills.refreshLoadedLocal}
-                  onRefreshLocal={skills.refreshLocal}
-                  onUpload={(skill, force) => skills.upload(skill, force)}
-                  onInstallRemote={(remoteSkillId) => skills.installRemote(remoteSkillId)}
-                  onFetchVersion={(remoteSkillId) => skills.fetchVersion(remoteSkillId)}
-                  onRefreshRemote={() => void skills.load({ silent: true })}
-                  onCopySetupSql={() => void skills.copySetupSql()}
-                  onOpenSqlEditor={() => window.sessionSearch.openSupabaseSqlEditor("skills")}
-                  onCopyPath={(skillPath) =>
-                    void sessionActions.runUtilityAction(t("Copying skill path", "正在复制 Skill 路径"), () => window.sessionSearch.copySkillPath(skillPath), t("Skill path copied.", "Skill 路径已复制。"))
-                  }
-                  onReveal={(skillPath) =>
-                    void sessionActions.runUtilityAction(`Opening ${FILE_MANAGER_LABEL}`, () => window.sessionSearch.revealSkill(skillPath), `${FILE_MANAGER_LABEL} opened.`)
-                  }
-                  onDelete={(skill) => skills.deleteSkill(skill)}
-                  evalBadgeCounts={Boolean(appSettings?.evalEnabled) ? feeds.evalFindingCounts : undefined}
-                  onNavigateToEval={(skillName) => void openPage({ page: "evaluation", skill: skillName })}
-                  initialDiscoveryOpen={pageRequest?.page === "skills"}
-                  onInitialDiscoveryConsumed={consumePageRequest}
-                />
-              </Suspense>
+            <KeepAlivePane active={activePage === "skills"} fallback={pageLoadingFallback}>
+              <SkillsPage
+                onOpenTeamSpace={openTeamSpace}
+                snapshot={skills.snapshot}
+                syncSnapshot={skills.syncSnapshot}
+                loading={skills.loading}
+                feedback={skills.feedback}
+                localSnapshot={skills.localSnapshot}
+                localLoading={skills.localLoading}
+                localError={skills.localError}
+                language={language}
+                revealLabel={FILE_MANAGER_LABEL}
+                onRefresh={() => void skills.load({ refreshUsage: true })}
+                onEnsureLocalLoaded={skills.ensureLocalLoaded}
+                onRefreshLoadedLocal={skills.refreshLoadedLocal}
+                onRefreshLocal={skills.refreshLocal}
+                onUpload={(skill, force) => skills.upload(skill, force)}
+                onInstallRemote={(remoteSkillId) => skills.installRemote(remoteSkillId)}
+                onFetchVersion={(remoteSkillId) => skills.fetchVersion(remoteSkillId)}
+                onRefreshRemote={() => void skills.load({ silent: true })}
+                onCopySetupSql={() => void skills.copySetupSql()}
+                onOpenSqlEditor={() => window.sessionSearch.openSupabaseSqlEditor("skills")}
+                onCopyPath={(skillPath) =>
+                  void sessionActions.runUtilityAction(t("Copying skill path", "正在复制 Skill 路径"), () => window.sessionSearch.copySkillPath(skillPath), t("Skill path copied.", "Skill 路径已复制。"))
+                }
+                onReveal={(skillPath) =>
+                  void sessionActions.runUtilityAction(`Opening ${FILE_MANAGER_LABEL}`, () => window.sessionSearch.revealSkill(skillPath), `${FILE_MANAGER_LABEL} opened.`)
+                }
+                onDelete={(skill) => skills.deleteSkill(skill)}
+                evalBadgeCounts={Boolean(appSettings?.evalEnabled) ? feeds.evalFindingCounts : undefined}
+                onNavigateToEval={(skillName) => void openPage({ page: "evaluation", skill: skillName })}
+                initialDiscoveryOpen={pageRequest?.page === "skills"}
+                onInitialDiscoveryConsumed={consumePageRequest}
+              />
             </KeepAlivePane>
           ) : null}
 
           {activePage === "evaluation" ? (
-            <Suspense fallback={<div className="app-page-loading" role="status">{t("Loading feature...", "正在加载功能...")}</div>}>
+            <Suspense fallback={pageLoadingFallback}>
               <EvaluationFeaturePage
                 language={language}
                 enabled={Boolean(appSettings?.evalEnabled)}
@@ -735,7 +739,7 @@ export function App(): ReactElement {
           ) : null}
 
           {activePage === "runtimes" ? (
-            <Suspense fallback={<div className="app-page-loading" role="status">{t("Loading feature...", "正在加载功能...")}</div>}>
+            <Suspense fallback={pageLoadingFallback}>
               <RuntimeFeaturePage
                 language={language}
                 initialChannelId={pageRequest?.page === "runtimes" ? pageRequest.channelId : undefined}
@@ -748,80 +752,66 @@ export function App(): ReactElement {
           ) : null}
 
           {visitedPages.has("mcp") || activePage === "mcp" ? (
-            <KeepAlivePane active={activePage === "mcp"}>
-              <Suspense fallback={<div className="app-page-loading" role="status">{t("Loading feature...", "正在加载功能...")}</div>}>
-                <McpFeaturePage
-                  language={language}
-                  onOpenTeamSpace={openTeamSpace}
-                  initialServers={feeds.workbenchMcpServers}
-                />
-              </Suspense>
+            <KeepAlivePane active={activePage === "mcp"} fallback={pageLoadingFallback}>
+              <McpFeaturePage language={language} onOpenTeamSpace={openTeamSpace} initialServers={feeds.workbenchMcpServers} />
             </KeepAlivePane>
           ) : null}
 
           {visitedPages.has("memories") || activePage === "memories" ? (
-            <KeepAlivePane active={activePage === "memories"}>
-              <Suspense fallback={<div className="app-page-loading" role="status">{t("Loading feature...", "正在加载功能...")}</div>}>
-                <MemoryPage
-                  language={language}
-                  settings={appSettings}
-                  gatewayModelLabel={feeds.gatewayBuiltInModelLabel}
-                  onSettingsChange={updateSettings}
-                  onOpenAgentModel={openAgentModel}
-                  onViewSource={(sessionKey, turnIndex) => {
-                    void (async () => {
-                      const session = await window.sessionSearch.getSession(sessionKey);
-                      if (!session) throw new Error(localize(language, "The source Session is no longer indexed.", "来源会话已不在索引中。"));
-                      const turn = (await window.sessionSearch.listSessionTurns(sessionKey)).find((item) => item.turnIndex === turnIndex);
-                      if (!(await navigateToPage("sessions"))) return;
-                      window.requestAnimationFrame(() => void sessionDetail.openLocal(session, turn ? {
-                        messageIndex: turn.sourceMessageIndex ?? 0,
-                        role: "user",
-                        timestamp: turn.startedAt ?? "",
-                        snippet: "",
-                        matchedTerms: [],
-                        turnId: turn.id,
-                        turnIndex,
-                      } : undefined));
-                    })().catch(reportSessionDetailError);
-                  }}
-                />
-              </Suspense>
+            <KeepAlivePane active={activePage === "memories"} fallback={pageLoadingFallback}>
+              <MemoryPage
+                language={language}
+                settings={appSettings}
+                gatewayModelLabel={feeds.gatewayBuiltInModelLabel}
+                onSettingsChange={updateSettings}
+                onOpenAgentModel={openAgentModel}
+                onViewSource={(sessionKey, turnIndex) => {
+                  void (async () => {
+                    const session = await window.sessionSearch.getSession(sessionKey);
+                    if (!session) throw new Error(localize(language, "The source Session is no longer indexed.", "来源会话已不在索引中。"));
+                    const turn = (await window.sessionSearch.listSessionTurns(sessionKey)).find((item) => item.turnIndex === turnIndex);
+                    if (!(await navigateToPage("sessions"))) return;
+                    window.requestAnimationFrame(() => void sessionDetail.openLocal(session, turn ? {
+                      messageIndex: turn.sourceMessageIndex ?? 0,
+                      role: "user",
+                      timestamp: turn.startedAt ?? "",
+                      snippet: "",
+                      matchedTerms: [],
+                      turnId: turn.id,
+                      turnIndex,
+                    } : undefined));
+                  })().catch(reportSessionDetailError);
+                }}
+              />
             </KeepAlivePane>
           ) : null}
 
           {visitedPages.has("instructions") || activePage === "instructions" ? (
-            <KeepAlivePane active={activePage === "instructions"}>
-              <Suspense fallback={<div className="app-page-loading" role="status">{t("Loading feature...", "正在加载功能...")}</div>}>
-                <InstructionsPage language={language} onOpenTeamSpace={openTeamSpace} />
-              </Suspense>
+            <KeepAlivePane active={activePage === "instructions"} fallback={pageLoadingFallback}>
+              <InstructionsPage language={language} onOpenTeamSpace={openTeamSpace} />
             </KeepAlivePane>
           ) : null}
 
           {visitedPages.has("providers") || activePage === "providers" ? (
-            <KeepAlivePane active={activePage === "providers"}>
-              <Suspense fallback={<div className="app-page-loading" role="status">{t("Loading feature...", "正在加载功能...")}</div>}>
-                <ProviderPage
-                  language={language}
-                  requestedView={pageRequest?.page === "providers" ? pageRequest.view : null}
-                  onRequestedViewConsumed={consumePageRequest}
-                />
-              </Suspense>
+            <KeepAlivePane active={activePage === "providers"} fallback={pageLoadingFallback}>
+              <ProviderPage
+                language={language}
+                requestedView={pageRequest?.page === "providers" ? pageRequest.view : null}
+                onRequestedViewConsumed={consumePageRequest}
+              />
             </KeepAlivePane>
           ) : null}
 
           {visitedPages.has("team-space") || activePage === "team-space" ? (
-            <KeepAlivePane active={activePage === "team-space"}>
-              <Suspense fallback={<p role="status">{t("Loading team space…", "正在读取团队空间…")}</p>}>
-                <TeamWorkspacePage
-                  drafts={teamPushDrafts}
-                  onPushed={(keys) => setTeamPushDrafts((previous) => previous.filter((item) => !keys.includes(item.item.key)))}
-                  onSkillCopied={() => void skills.load({ refreshUsage: true })}
-                  language={language}
-                  settingsOpen={settingsOpen}
-                  onOpenSettings={() => { setSettingsInitialSection("team"); setSettingsOpen(true); }}
-                />
-              </Suspense>
+            <KeepAlivePane active={activePage === "team-space"} fallback={<p role="status">{t("Loading team space…", "正在读取团队空间…")}</p>}>
+              <TeamWorkspacePage
+                drafts={teamPushDrafts}
+                onPushed={(keys) => setTeamPushDrafts((previous) => previous.filter((item) => !keys.includes(item.item.key)))}
+                onSkillCopied={() => void skills.load({ refreshUsage: true })}
+                language={language}
+                settingsOpen={settingsOpen}
+                onOpenSettings={() => { setSettingsInitialSection("team"); setSettingsOpen(true); }}
+              />
             </KeepAlivePane>
           ) : null}
         </div>
