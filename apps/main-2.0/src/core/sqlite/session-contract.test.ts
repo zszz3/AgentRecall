@@ -712,9 +712,11 @@ describe("SQLite core session/search/stats/family contract", () => {
     expect(bulkStats.dailyTokenUsage.reduce((sum, d) => sum + (d.cacheCreationInputTokens ?? 0), 0)).toBe(300);
 
     // Mid-day `now` cutoff on today's bucket and incremental cleanup on session deletion
-    const morningCutoff = new Date(bulkNow);
+    const middayDay = new Date(bulkNow);
+    middayDay.setDate(middayDay.getDate() + 2);
+    const morningCutoff = new Date(middayDay);
     morningCutoff.setHours(6, 0, 0, 0);
-    const afternoonEvent = new Date(bulkNow);
+    const afternoonEvent = new Date(middayDay);
     afternoonEvent.setHours(18, 0, 0, 0);
     await h.sessions.upsertIndexedSession(
       makeSession({ sessionKey: "codex:midday", rawId: "midday" }),
