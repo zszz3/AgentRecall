@@ -412,8 +412,9 @@ export class SqliteSessionSearchRepository {
         and ${activeFilters.join(" and ")}
     `;
 
-    const filteredSessionsSql = buildFilteredSessionsSql(pageFilters, true);
-    const countsFilteredSessionsSql = buildFilteredSessionsSql(baseFilters, false);
+    const needsAvailableSources = Boolean(options.source && options.source !== "all");
+    const filteredSessionsSql = buildFilteredSessionsSql(pageFilters, needsAvailableSources);
+    const countsFilteredSessionsSql = buildFilteredSessionsSql(baseFilters, needsAvailableSources);
 
     const rows = this.database.all<SqliteSessionRow>(
       `
@@ -466,7 +467,7 @@ export class SqliteSessionSearchRepository {
             ? numberValue(countsRow?.agentrecall_count)
             : numberValue(countsRow?.all_count)
         : numberValue(this.database.get<{ total_count: number | string }>(
-            `${bestTurnsCte.sql} select count(*) as total_count ${buildFilteredSessionsSql(pageFilters, false)}`,
+            `${bestTurnsCte.sql} select count(*) as total_count ${buildFilteredSessionsSql(pageFilters, needsAvailableSources)}`,
             ...bestTurnsCte.params,
             ...pageFilterParams,
           )?.total_count);
