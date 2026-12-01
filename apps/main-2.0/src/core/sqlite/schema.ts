@@ -1004,4 +1004,25 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
         WHERE synthetic = 0`,
     ],
   },
+  {
+    version: 9,
+    name: "Add lookup indexes for turn derivation, runtime bindings, session paths, and skill queries",
+    statements: [
+      `CREATE INDEX IF NOT EXISTS session_turns_derivation_idx
+        ON session_turns (session_key, derivation_version)`,
+      `CREATE INDEX IF NOT EXISTS runtime_session_bindings_lookup_idx
+        ON runtime_session_bindings (environment_id, runtime_session_id, runtime_id, relation)`,
+      `CREATE INDEX IF NOT EXISTS sessions_file_path_idx
+        ON sessions (file_path)
+        WHERE team_snapshot_key IS NULL`,
+      `CREATE INDEX IF NOT EXISTS sessions_raw_id_idx
+        ON sessions (raw_id, file_mtime_ms DESC)
+        WHERE team_snapshot_key IS NULL`,
+      `CREATE INDEX IF NOT EXISTS sessions_mtime_idx
+        ON sessions (file_mtime_ms DESC)
+        WHERE team_snapshot_key IS NULL AND hidden = 0`,
+      `CREATE INDEX IF NOT EXISTS skill_usage_events_lower_skill_idx
+        ON skill_usage_events (lower(skill), occurred_at DESC)`,
+    ],
+  },
 ];

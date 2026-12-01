@@ -679,52 +679,85 @@ export class SqliteSessionStatsRepository {
     // Token totals include subagent calls regardless of excludeSubagents; see getStats.
     const tokenAnd = originPredicate ? `and ${originPredicate}` : "";
 
-    const rows = this.database.all<{
-      occurred_at: number | string;
-      total_tokens: number | string;
-    }>(
-      `
-        with ranked as (
-          select
-            events.occurred_at,
-            events.total_tokens,
-            row_number() over (
-              partition by events.dedupe_key
-              order by
-                events.total_tokens desc,
-                case sessions.source
-                  when 'codex-cli' then 1
-                  when 'claude-cli' then 1
-                  when 'codex-app' then 2
-                  when 'claude-app' then 2
-                  else 9
-                end,
-                events.occurred_at
-            ) as row_rank
-          from token_events events
-          join local_sessions sessions on sessions.session_key = events.session_key
-          where events.occurred_at >= ?
-            and events.occurred_at <= ?
-            ${tokenAnd}
-        )
-        select occurred_at, total_tokens
-        from ranked
-        where row_rank = 1
-      `,
-      Math.trunc(window.since),
-      Math.trunc(window.until),
-    );
-
     const totals = new Map<number, number>();
-    for (const row of rows) {
-      const bucketStart = startOfTrendBucket(
-        timeValue(row.occurred_at),
-        window.granularity,
+    if (!tokenAnd && this.syncDailyTokenUsage()) {
+      const sinceDayKey = localDayKey(new Date(window.since));
+      const untilDate = new Date(window.until);
+      const todayKey = localDayKey(untilDate);
+      const todayStart = new Date(untilDate);
+      todayStart.setHours(0, 0, 0, 0);
+
+      const pastRows = this.database.all<{ day_key: string; total_tokens: number | string }>(
+        `
+          select day_key, total_tokens
+          from daily_token_usage
+          where day_key >= ? and day_key < ?
+        `,
+        sinceDayKey,
+        todayKey,
       );
-      totals.set(
-        bucketStart,
-        (totals.get(bucketStart) ?? 0) + numberValue(row.total_tokens),
+      for (const row of pastRows) {
+        const range = localDayRange(row.day_key);
+        if (!range) continue;
+        const bucketStart = startOfTrendBucket(range.start, window.granularity);
+        totals.set(bucketStart, (totals.get(bucketStart) ?? 0) + numberValue(row.total_tokens));
+      }
+      const liveStartMs = Math.max(Math.trunc(window.since), todayStart.getTime());
+      const liveEndMs = Math.trunc(window.until);
+      if (liveEndMs >= liveStartMs) {
+        for (const row of this.aggregateDailyUsageRange(liveStartMs, liveEndMs, "")) {
+          const range = localDayRange(row.day_key);
+          if (!range) continue;
+          const bucketStart = startOfTrendBucket(range.start, window.granularity);
+          totals.set(bucketStart, (totals.get(bucketStart) ?? 0) + numberValue(row.total_tokens));
+        }
+      }
+    } else {
+      const rows = this.database.all<{
+        occurred_at: number | string;
+        total_tokens: number | string;
+      }>(
+        `
+          with ranked as (
+            select
+              events.occurred_at,
+              events.total_tokens,
+              row_number() over (
+                partition by events.dedupe_key
+                order by
+                  events.total_tokens desc,
+                  case sessions.source
+                    when 'codex-cli' then 1
+                    when 'claude-cli' then 1
+                    when 'codex-app' then 2
+                    when 'claude-app' then 2
+                    else 9
+                  end,
+                  events.occurred_at
+              ) as row_rank
+            from token_events events
+            join local_sessions sessions on sessions.session_key = events.session_key
+            where events.occurred_at >= ?
+              and events.occurred_at <= ?
+              ${tokenAnd}
+          )
+          select occurred_at, total_tokens
+          from ranked
+          where row_rank = 1
+        `,
+        Math.trunc(window.since),
+        Math.trunc(window.until),
       );
+      for (const row of rows) {
+        const bucketStart = startOfTrendBucket(
+          timeValue(row.occurred_at),
+          window.granularity,
+        );
+        totals.set(
+          bucketStart,
+          (totals.get(bucketStart) ?? 0) + numberValue(row.total_tokens),
+        );
+      }
     }
 
     const buckets = window.buckets.map((bucket) => ({

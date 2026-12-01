@@ -1,9 +1,9 @@
-import {
-  skillUsageSnapshotFromEvents,
-  type SkillUsageAgent,
-  type SkillUsageEvent,
-  type SkillUsageSnapshot,
-  type SkillUsageSource,
+import type {
+  SkillUsageAgent,
+  SkillUsageEvent,
+  SkillUsageSnapshot,
+  SkillUsageSource,
+  SkillUsageStat,
 } from "../skill-usage";
 import type {
   SkillPerformanceBaseline,
@@ -171,17 +171,20 @@ export class SqliteSkillRepository {
             events.source_path,
             events.event_index,
             (
-              select sessions.session_key
-              from local_sessions sessions
-              where
-                (
-                  events.session_id is not null
+              select matched.session_key
+              from (
+                select sessions.session_key, sessions.file_mtime_ms
+                from local_sessions sessions
+                where events.session_id is not null
                   and sessions.raw_id = events.session_id
                   and sessions.source in ('claude-cli', 'claude-app', 'codex-cli', 'codex-app')
                   and sessions.storage_environment_id = 'local'
-                )
-                or sessions.file_path = events.source_path
-              order by sessions.file_mtime_ms desc
+                union all
+                select sessions.session_key, sessions.file_mtime_ms
+                from local_sessions sessions
+                where sessions.file_path = events.source_path
+              ) matched
+              order by matched.file_mtime_ms desc
               limit 1
             ) as linked_session_key
           from skill_usage_events events
@@ -276,14 +279,14 @@ export class SqliteSkillRepository {
             where exists (
               select 1
               from local_sessions sessions
-              where
-                (
-                  events.session_id is not null
-                  and sessions.raw_id = events.session_id
-                  and sessions.source in ('claude-cli', 'claude-app')
-                  and sessions.storage_environment_id = 'local'
-                )
-                or sessions.file_path = events.source_path
+              where events.session_id is not null
+                and sessions.raw_id = events.session_id
+                and sessions.source in ('claude-cli', 'claude-app')
+                and sessions.storage_environment_id = 'local'
+            ) or exists (
+              select 1
+              from local_sessions sessions
+              where sessions.file_path = events.source_path
             )
           ) as linked_triggers
         from skill_usage_events events
@@ -354,17 +357,20 @@ export class SqliteSkillRepository {
           select
             events.occurred_at,
             (
-              select sessions.session_key
-              from local_sessions sessions
-              where
-                (
-                  events.session_id is not null
+              select matched.session_key
+              from (
+                select sessions.session_key, sessions.file_mtime_ms
+                from local_sessions sessions
+                where events.session_id is not null
                   and sessions.raw_id = events.session_id
                   and sessions.source in ('claude-cli', 'claude-app')
                   and sessions.storage_environment_id = 'local'
-                )
-                or sessions.file_path = events.source_path
-              order by sessions.file_mtime_ms desc
+                union all
+                select sessions.session_key, sessions.file_mtime_ms
+                from local_sessions sessions
+                where sessions.file_path = events.source_path
+              ) matched
+              order by matched.file_mtime_ms desc
               limit 1
             ) as linked_session_key
           from skill_usage_events events
@@ -455,17 +461,20 @@ export class SqliteSkillRepository {
           select
             events.occurred_at,
             (
-              select sessions.session_key
-              from local_sessions sessions
-              where
-                (
-                  events.session_id is not null
+              select matched.session_key
+              from (
+                select sessions.session_key, sessions.file_mtime_ms
+                from local_sessions sessions
+                where events.session_id is not null
                   and sessions.raw_id = events.session_id
                   and sessions.source in ('claude-cli', 'claude-app', 'codex-cli', 'codex-app')
                   and sessions.storage_environment_id = 'local'
-                )
-                or sessions.file_path = events.source_path
-              order by sessions.file_mtime_ms desc
+                union all
+                select sessions.session_key, sessions.file_mtime_ms
+                from local_sessions sessions
+                where sessions.file_path = events.source_path
+              ) matched
+              order by matched.file_mtime_ms desc
               limit 1
             ) as linked_session_key
           from skill_usage_events events
@@ -567,27 +576,59 @@ export class SqliteSkillRepository {
     const sourceCountRow = this.database.get<{ count: number }>(
       "select count(*) as count from skill_usage_sources",
     );
-    const events = this.database.all<{
-      agent: SkillUsageEvent["agent"];
+    const rows = this.database.all<{
+      agent: SkillUsageAgent;
       skill: string;
-      occurred_at: number | string;
+      event_count: number | string;
+      last_used_at: number | string;
     }>(
       `
-        select agent, skill, occurred_at
+        select
+          agent,
+          min(skill) as skill,
+          count(*) as event_count,
+          max(occurred_at) as last_used_at
         from skill_usage_events
-        order by source_path, event_index
+        group by agent, lower(skill)
       `,
     );
-    const hydrated = events.map<SkillUsageEvent>((event) => ({
-      agent: event.agent,
-      skill: event.skill,
-      timestamp: timeValue(event.occurred_at),
-    }));
-    return skillUsageSnapshotFromEvents(
-      hydrated,
-      "",
-      Number(sourceCountRow?.count || 0) > 0 || hydrated.length > 0,
+    const byKey = new Map<string, SkillUsageStat>();
+    const byAgentName: Record<string, SkillUsageStat> = {};
+    let totalEvents = 0;
+    for (const row of rows) {
+      const count = Number(row.event_count);
+      const lastUsedAt = timeValue(row.last_used_at);
+      totalEvents += count;
+      const key = row.skill.toLowerCase();
+      const agentKey = `${row.agent}:${row.skill.trim().toLowerCase()}`;
+      const existingAgent = byAgentName[agentKey];
+      if (existingAgent) {
+        existingAgent.count += count;
+        if (lastUsedAt > existingAgent.lastUsedAt) existingAgent.lastUsedAt = lastUsedAt;
+      } else {
+        byAgentName[agentKey] = { skill: row.skill, count, lastUsedAt };
+      }
+      const existing = byKey.get(key);
+      if (existing) {
+        existing.count += count;
+        if (lastUsedAt > existing.lastUsedAt) existing.lastUsedAt = lastUsedAt;
+      } else {
+        byKey.set(key, { skill: row.skill, count, lastUsedAt });
+      }
+    }
+    const byName: Record<string, SkillUsageStat> = {};
+    for (const [key, stat] of byKey) byName[key] = stat;
+    const stats = [...byKey.values()].sort(
+      (a, b) => b.count - a.count || b.lastUsedAt - a.lastUsedAt || a.skill.localeCompare(b.skill),
     );
+    return {
+      path: "",
+      exists: Number(sourceCountRow?.count || 0) > 0 || totalEvents > 0,
+      totalEvents,
+      stats,
+      byName,
+      byAgentName,
+    };
   }
 
   async upsertSkillSyncBinding(binding: SkillSyncBinding): Promise<void> {
