@@ -264,7 +264,12 @@ export class RemoteSessionService {
     const session = await this.prepareSessionForUpload(store, initialSession);
     const descendants = descendantSessions(
       session,
-      await store.searchSessions({ limit: 100_000, excludeSubagents: false }),
+      await store.searchSessions({
+        environmentId: session.environmentId,
+        source: session.source,
+        limit: 10_000,
+        excludeSubagents: false,
+      }),
     );
     await this.runBounded(descendants, 4, async (descendant) => {
       await this.prepareSessionForUpload(store, descendant);
@@ -565,7 +570,12 @@ export class RemoteSessionService {
     try {
       const store = this.dependencies.getStore();
       const source = migrationTargetDescriptor(target).source;
-      const all = await store.searchSessions({ limit: 100_000, excludeSubagents: false });
+      const all = await store.searchSessions({
+        query: targetSessionId,
+        environmentId,
+        limit: 50,
+        excludeSubagents: false,
+      });
       const candidates = all.filter((session) =>
         session.rawId === targetSessionId && session.source === source && session.environmentId === environmentId);
       const fallback = all.filter((session) => session.rawId === targetSessionId && session.environmentId === environmentId);

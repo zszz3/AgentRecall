@@ -412,5 +412,27 @@ describe("SqliteDatabase & schema", () => {
     expect(planText(
       `SELECT total_tokens, error_count, started_at, ended_at FROM session_turns WHERE synthetic = 0`,
     )).toContain("COVERING INDEX session_turns_baseline_idx");
+    expect(planText(
+      `SELECT 1 FROM session_turns WHERE session_key = ? AND derivation_version < ?`,
+      "deepseek:s1",
+      "2",
+    )).toContain("COVERING INDEX session_turns_derivation_idx");
+    expect(planText(
+      `SELECT 1 FROM runtime_session_bindings WHERE environment_id = ? AND runtime_session_id = ?`,
+      "local",
+      "raw-1",
+    )).toContain("COVERING INDEX runtime_session_bindings_lookup_idx");
+    expect(planText(
+      `SELECT session_key FROM local_sessions WHERE file_path = ?`,
+      "/tmp/session.jsonl",
+    )).toContain("sessions_file_path_idx");
+    expect(planText(
+      `SELECT session_key FROM local_sessions WHERE raw_id = ? ORDER BY file_mtime_ms DESC LIMIT 1`,
+      "raw-1",
+    )).toContain("sessions_raw_id_idx");
+    expect(planText(
+      `SELECT occurred_at FROM skill_usage_events WHERE lower(skill) = lower(?)`,
+      "review",
+    )).toContain("skill_usage_events_lower_skill_idx");
   });
 });

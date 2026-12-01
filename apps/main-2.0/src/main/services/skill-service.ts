@@ -426,7 +426,7 @@ export class SkillService {
   async listDiscoveredSkills(input: { page: number; query: string }): Promise<SkillsShPage> {
     const client = this.requireSkillsShClient();
     const result = await client.list(input);
-    for (const entry of result.skills) this.discoveredSkills.set(entry.id, entry);
+    this.rememberDiscoveredSkills(result.skills);
     return result;
   }
 
@@ -439,8 +439,20 @@ export class SkillService {
       (skill) => client.getDetail(skill),
       (prompt) => this.dependencies.executeAiSearch!(prompt),
     );
-    for (const entry of result.skills) this.discoveredSkills.set(entry.id, entry);
+    this.rememberDiscoveredSkills(result.skills);
     return result;
+  }
+
+  private rememberDiscoveredSkills(entries: readonly SkillsShEntry[]): void {
+    const maxDiscoveredSkills = 500;
+    for (const entry of entries) {
+      this.discoveredSkills.delete(entry.id);
+      this.discoveredSkills.set(entry.id, entry);
+      if (this.discoveredSkills.size > maxDiscoveredSkills) {
+        const oldest = this.discoveredSkills.keys().next().value;
+        if (oldest !== undefined) this.discoveredSkills.delete(oldest);
+      }
+    }
   }
 
   getDiscoveredSkill(id: string): Promise<SkillsShDetail> {

@@ -1631,7 +1631,7 @@ export class SqliteSessionRepository {
           max(case when sessions.is_subagent = 0 then sessions.original_title end) as root_original_title,
           max(case when sessions.is_subagent = 0 then sessions.first_question end) as root_first_question,
           max(
-            case when sessions.is_subagent = 0 then (
+            case when sessions.is_subagent = 0 and sessions.source = 'codex-app' then (
               select min(events.occurred_at)
               from session_message_events events
               where events.session_key = sessions.session_key

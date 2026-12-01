@@ -370,6 +370,9 @@ export interface LocalSessionActivityMonitorOptions {
  * ReadDirectoryChangesW on Windows) to tail only newly appended bytes of changed files
  * with ~60ms latency, plus a slow safety-net rescan for newly created root directories.
  */
+const MAX_TRACKED_FILES = 2_000;
+const BASELINE_JSONL_HEAD_BYTES = 64 * 1024;
+
 export class LocalSessionActivityMonitor {
   private readonly files = new Map<string, TrackedFileState>();
   private readonly watchers = new Map<string, fs.FSWatcher>();
@@ -420,6 +423,7 @@ export class LocalSessionActivityMonitor {
     }
     this.pendingFileTimers.clear();
     this.dirtyFiles.clear();
+    this.files.clear();
     for (const watcher of this.watchers.values()) {
       try {
         watcher.close();
@@ -779,7 +783,7 @@ export class LocalSessionActivityMonitor {
 
     current.offset = startOffset + advanced;
     current.mtimeMs = mtimeMs;
-    this.files.set(filePath, current);
+    this.trackFile(filePath, current);
     if (emit && !current.isSubagent) {
       for (const item of coalesceEvents(emitted)) {
         this.options.onEvent(item);
@@ -802,7 +806,7 @@ export class LocalSessionActivityMonitor {
   }
 
   private async processClaudeFile(filePath: string, size: number, mtimeMs: number, emit: boolean): Promise<void> {
-    const delta = await this.readJsonlDelta(filePath, size, mtimeMs, path.basename(filePath, ".jsonl"));
+    const delta = await this.readJsonlDelta(filePath, size, mtimeMs, path.basename(filePath, ".jsonl"), emit);
     if (!delta) return;
     const { state, lines } = delta;
     const emitted: IslandSignalEvent[] = [];
@@ -890,7 +894,7 @@ export class LocalSessionActivityMonitor {
   }
 
   private async processCodexFile(filePath: string, size: number, mtimeMs: number, emit: boolean): Promise<void> {
-    const delta = await this.readJsonlDelta(filePath, size, mtimeMs, path.basename(filePath, ".jsonl"));
+    const delta = await this.readJsonlDelta(filePath, size, mtimeMs, path.basename(filePath, ".jsonl"), emit);
     if (!delta) return;
     const { state, lines } = delta;
     const emitted: IslandSignalEvent[] = [];
@@ -1006,7 +1010,7 @@ export class LocalSessionActivityMonitor {
     emit: boolean,
     variant: PiFamilyIslandVariant,
   ): Promise<void> {
-    const delta = await this.readJsonlDelta(filePath, size, mtimeMs, variant.sessionIdFromFileName(path.basename(filePath, ".jsonl")));
+    const delta = await this.readJsonlDelta(filePath, size, mtimeMs, variant.sessionIdFromFileName(path.basename(filePath, ".jsonl")), emit);
     if (!delta) return;
     const { state, lines } = delta;
     const emitted: IslandSignalEvent[] = [];
@@ -1093,24 +1097,36 @@ export class LocalSessionActivityMonitor {
     }
   }
 
+  private trackFile(filePath: string, state: TrackedFileState): void {
+    this.files.delete(filePath);
+    this.files.set(filePath, state);
+    if (this.files.size > MAX_TRACKED_FILES) {
+      const oldest = this.files.keys().next().value;
+      if (oldest !== undefined) this.files.delete(oldest);
+    }
+  }
+
   private async readJsonlDelta(
     filePath: string,
     size: number,
     mtimeMs: number,
     fallbackSessionId: string,
+    emit: boolean,
   ): Promise<{ state: TrackedFileState; lines: Record<string, unknown>[] } | null> {
     let state = this.files.get(filePath);
     if (state && state.offset === size && state.mtimeMs === mtimeMs) return null;
     if (state && size < state.offset) state = undefined;
 
+    const baselineLargeFile = !state && !emit && size > BASELINE_JSONL_HEAD_BYTES;
     const startOffset = state?.offset ?? 0;
-    const slice = await readFileRange(filePath, startOffset, size);
+    const readEnd = baselineLargeFile ? BASELINE_JSONL_HEAD_BYTES : size;
+    const slice = await readFileRange(filePath, startOffset, readEnd);
     if (!slice || slice.length === 0) return null;
     const text = slice.toString("utf8");
     const lastNewline = text.lastIndexOf("\n");
-    if (lastNewline < 0) return null;
+    if (lastNewline < 0 && !baselineLargeFile) return null;
 
-    const completeText = text.slice(0, lastNewline + 1);
+    const completeText = lastNewline >= 0 ? text.slice(0, lastNewline + 1) : text;
     const byteAdvance = Buffer.byteLength(completeText, "utf8");
     const current: TrackedFileState = state ?? {
       offset: 0,
@@ -1133,9 +1149,9 @@ export class LocalSessionActivityMonitor {
       }
     }
 
-    current.offset = startOffset + byteAdvance;
+    current.offset = baselineLargeFile ? size : startOffset + byteAdvance;
     current.mtimeMs = mtimeMs;
-    this.files.set(filePath, current);
+    this.trackFile(filePath, current);
     return { state: current, lines };
   }
 }

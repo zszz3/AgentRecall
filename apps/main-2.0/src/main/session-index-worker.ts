@@ -25,7 +25,7 @@ port.on("message", (request: SessionIndexWorkerRequest) => {
   void (async () => {
     // Main finishes schema initialization before starting this worker. Each run
     // owns its connections; the thread retains only failure backoff between runs.
-    const database = connectSqliteDatabase(data.connectionUrl);
+    const database = connectSqliteDatabase(data.connectionUrl, { cacheSizeKiB: 8_000 });
     const store = new SessionStore(database, Promise.resolve(), path.join(data.userDataPath, "session-attachments"));
     try {
       return await syncDefaultSessionsInBatches(store, {
