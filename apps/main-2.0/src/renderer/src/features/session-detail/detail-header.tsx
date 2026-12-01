@@ -114,6 +114,7 @@ export function PanelSearchBar({
   query,
   matchCount,
   currentMatchIndex,
+  searching = false,
   language,
   onQueryChange,
   onPrevious,
@@ -124,6 +125,7 @@ export function PanelSearchBar({
   query: string;
   matchCount: number;
   currentMatchIndex: number;
+  searching?: boolean;
   language: LanguageMode;
   onQueryChange: (query: string) => void;
   onPrevious: () => void;
@@ -154,9 +156,11 @@ export function PanelSearchBar({
       />
       {query ? (
         <span className="panel-search-count">
-          {matchCount > 0
-            ? `${currentMatchIndex + 1}/${matchCount}`
-            : l("No matches", "无匹配")}
+          {searching
+            ? "…"
+            : matchCount > 0
+              ? `${currentMatchIndex + 1}/${matchCount}`
+              : l("No matches", "无匹配")}
         </span>
       ) : null}
       <button

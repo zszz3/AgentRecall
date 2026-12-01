@@ -730,6 +730,35 @@ describe("SQLite core session/search/stats/family contract", () => {
     await h.sessions.deleteSessionRecords(["codex:session-a", "codex:midday"]);
     const clearedStats = await h.stats.getStats({ period: "today", dailyHistoryDays: 30 }, afternoonEvent.getTime());
     expect(clearedStats.dailyTokenUsage.reduce((sum, d) => sum + d.totalTokens, 0)).toBe(0);
+
+    // Cross-midnight duplicate dedupe_key must never double-count in daily rollups or getStatsTrend.
+    const crossDay = new Date(middayDay);
+    crossDay.setDate(crossDay.getDate() + 2);
+    const prevNight = new Date(crossDay);
+    prevNight.setDate(prevNight.getDate() - 1);
+    prevNight.setHours(23, 59, 0, 0);
+    const nextMorning = new Date(crossDay);
+    nextMorning.setHours(0, 1, 0, 0);
+    const crossNow = new Date(crossDay);
+    crossNow.setHours(12, 0, 0, 0);
+
+    await h.sessions.upsertIndexedSession(
+      makeSession({ sessionKey: "claude:prev-night", rawId: "prev-night", source: "claude-app", filePath: "/tmp/prev.jsonl" }),
+      [],
+      [{ ...baseTokens[0], dedupeKey: "cross-midnight-key", timestamp: prevNight.getTime(), inputTokens: 1000, outputTokens: 0, cachedInputTokens: 0, cacheCreationInputTokens: 0, reasoningOutputTokens: 0, totalTokens: 1000 }],
+    );
+    // Warm rollup with prev-night first, then arrive higher-priority claude-cli on next-morning.
+    await h.stats.getStatsTrend({ period: "today" }, crossNow.getTime());
+    await h.sessions.upsertIndexedSession(
+      makeSession({ sessionKey: "claude:next-morning", rawId: "next-morning", source: "claude-cli", filePath: "/tmp/next.jsonl" }),
+      [],
+      [{ ...baseTokens[0], dedupeKey: "cross-midnight-key", timestamp: nextMorning.getTime(), inputTokens: 1000, outputTokens: 0, cachedInputTokens: 0, cacheCreationInputTokens: 0, reasoningOutputTokens: 0, totalTokens: 1000 }],
+    );
+    const crossTrend = await h.stats.getStatsTrend({ period: "today" }, crossNow.getTime());
+    expect(crossTrend.buckets.reduce((sum, b) => sum + b.totalTokens, 0)).toBe(1000);
+    const crossStats = await h.stats.getStats({ period: "allTime", dailyHistoryDays: 7 }, crossNow.getTime());
+    expect(crossStats.dailyTokenUsage.reduce((sum, d) => sum + d.totalTokens, 0)).toBe(1000);
+    await h.sessions.deleteSessionRecords(["claude:prev-night", "claude:next-morning"]);
   });
 
   it("resolves session families, spawn turns, unmatched-turn fallbacks, and nested descendants identically", async () => {

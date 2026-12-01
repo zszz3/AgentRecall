@@ -210,9 +210,56 @@ describe("IslandService", () => {
     const closed = await service.close();
     expect(closed.enabled).toBe(false);
     expect(window.visible).toBe(false);
-    expect(window.destroy).toHaveBeenCalledTimes(1);
+    expect(window.destroy).not.toHaveBeenCalled();
     expect(onDisable).toHaveBeenCalledTimes(1);
     expect(broadcastSnapshot).toHaveBeenLastCalledWith(expect.objectContaining({ enabled: false }));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(window.destroy).toHaveBeenCalledTimes(1);
     service.stop();
+  });
+
+  it("resets hover state when disabled so auto-collapse still works after re-enabling", async () => {
+    vi.useFakeTimers();
+    try {
+      const window = createFakeWindow();
+      let enabled = true;
+      const service = new IslandService({
+        homeDir: os.tmpdir(),
+        getConfig: () => ({
+          enabled,
+          soundEnabled: false,
+          suppressWhenFocused: false,
+          autoCollapseSeconds: 3,
+        }),
+        window,
+        broadcastSnapshot: vi.fn(),
+        findSessionByRawId: vi.fn(async () => null),
+        loadLiveSessions: vi.fn(async () => ({ generatedAt: new Date().toISOString(), sessions: [] })),
+        openSessionInMain: vi.fn(),
+        shareSessionToTeamInMain: vi.fn(),
+        openSessionsPageInMain: vi.fn(),
+      });
+
+      service.start();
+      service.setInteractive(true);
+      enabled = false;
+      service.applyConfig({ enabled: false, soundEnabled: false, suppressWhenFocused: false, autoCollapseSeconds: 3 });
+      enabled = true;
+      service.applyConfig({ enabled: true, soundEnabled: false, suppressWhenFocused: false, autoCollapseSeconds: 3 });
+
+      await service.ingestEvent({
+        source: "deepseek-cli",
+        sessionId: "after-reenable",
+        status: "completed",
+        signalSource: "log",
+        summary: "重新开启后应自动收起",
+      });
+      expect(service.getSnapshot().highlightedTaskId).toBe("deepseek-cli:after-reenable");
+      vi.advanceTimersByTime(3500);
+      expect(service.getSnapshot().highlightedTaskId).toBeNull();
+      service.stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

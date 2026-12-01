@@ -18,6 +18,18 @@ import {
   timeValue,
 } from "./session-records";
 
+const TOKEN_DEDUPE_ORDER_SQL = `
+  events.total_tokens desc,
+  case sessions.source
+    when 'codex-cli' then 1
+    when 'claude-cli' then 1
+    when 'codex-app' then 2
+    when 'claude-app' then 2
+    else 9
+  end,
+  events.occurred_at
+`;
+
 interface StatsRange {
   period: SessionStatsPeriod;
   since: number | null;
@@ -282,7 +294,7 @@ export class SqliteSessionStatsRepository {
       // historical `now` cutoffs and in-flight writes stay exact.
       const todayBucket = days[days.length - 1];
       if (untilMs >= todayBucket.dayStart) {
-        rows.push(...this.aggregateDailyUsageRange(todayBucket.dayStart, untilMs, ""));
+        rows.push(...this.aggregateDailyUsageRange(todayBucket.dayStart, untilMs, "", { dedupeAcrossHistory: true }));
       }
       return rows;
     }
@@ -293,7 +305,58 @@ export class SqliteSessionStatsRepository {
     sinceMs: number,
     untilMs: number,
     tokenAnd: string,
+    options: { dedupeAcrossHistory?: boolean } = {},
   ): DailyUsageAggregateRow[] {
+    if (options.dedupeAcrossHistory) {
+      return this.database.all<DailyUsageAggregateRow>(
+        `
+          with target_keys as (
+            select distinct events.dedupe_key
+            from token_events events
+            join local_sessions sessions on sessions.session_key = events.session_key
+            where events.occurred_at >= ? and events.occurred_at <= ?
+              ${tokenAnd}
+          ),
+          ranked as (
+            select
+              events.occurred_at,
+              date(events.occurred_at / 1000, 'unixepoch', 'localtime') as day_key,
+              events.input_tokens,
+              events.output_tokens,
+              events.cached_input_tokens,
+              events.cache_creation_input_tokens,
+              events.reasoning_output_tokens,
+              events.total_tokens,
+              row_number() over (
+                partition by events.dedupe_key
+                order by ${TOKEN_DEDUPE_ORDER_SQL}
+              ) as row_rank
+            from target_keys keys
+            join token_events events on events.dedupe_key = keys.dedupe_key
+            join local_sessions sessions on sessions.session_key = events.session_key
+            where events.occurred_at <= ?
+              ${tokenAnd}
+          )
+          select
+            day_key,
+            sum(input_tokens) as input_tokens,
+            sum(output_tokens) as output_tokens,
+            sum(cached_input_tokens) as cached_input_tokens,
+            sum(max(cache_creation_input_tokens, 0)) as cache_creation_input_tokens,
+            sum(reasoning_output_tokens) as reasoning_output_tokens,
+            sum(total_tokens) as total_tokens
+          from ranked
+          where row_rank = 1
+            and occurred_at >= ? and occurred_at <= ?
+          group by day_key
+        `,
+        sinceMs,
+        untilMs,
+        untilMs,
+        sinceMs,
+        untilMs,
+      );
+    }
     return this.database.all<DailyUsageAggregateRow>(
       `
         with ranked as (
@@ -307,7 +370,7 @@ export class SqliteSessionStatsRepository {
             events.total_tokens,
             row_number() over (
               partition by events.dedupe_key
-              order by events.total_tokens desc, events.occurred_at
+              order by ${TOKEN_DEDUPE_ORDER_SQL}
             ) as row_rank
           from token_events events
           join local_sessions sessions on sessions.session_key = events.session_key
@@ -372,7 +435,7 @@ export class SqliteSessionStatsRepository {
                 events.total_tokens,
                 row_number() over (
                   partition by events.dedupe_key
-                  order by events.total_tokens desc, events.occurred_at
+                  order by ${TOKEN_DEDUPE_ORDER_SQL}
                 ) as row_rank
               from token_events events
               join local_sessions sessions on sessions.session_key = events.session_key
@@ -402,13 +465,47 @@ export class SqliteSessionStatsRepository {
           return;
         }
 
+        // Expand dirty days to include any sibling day sharing a dedupe_key so
+        // cross-midnight duplicates never double-count or drift from full rebuilds.
+        const affectedDayKeys = new Set(dirtyRows.map((row) => row.day_key));
         for (const { day_key: dayKey } of dirtyRows) {
+          const dayRange = localDayRange(dayKey);
+          if (!dayRange) continue;
+          const siblingDays = tx.all<{ day_key: string }>(
+            `
+              with day_keys as (
+                select distinct events.dedupe_key
+                from token_events events
+                join local_sessions sessions on sessions.session_key = events.session_key
+                where events.occurred_at >= ? and events.occurred_at < ?
+              )
+              select distinct date(events.occurred_at / 1000, 'unixepoch', 'localtime') as day_key
+              from day_keys keys
+              join token_events events on events.dedupe_key = keys.dedupe_key
+              join local_sessions sessions on sessions.session_key = events.session_key
+            `,
+            dayRange.start,
+            dayRange.endExclusive,
+          );
+          for (const sibling of siblingDays) {
+            affectedDayKeys.add(sibling.day_key);
+          }
+        }
+
+        for (const dayKey of affectedDayKeys) {
           const dayRange = localDayRange(dayKey);
           if (dayRange) {
             const aggregate = tx.get<DailyUsageAggregateRow & { event_count: number | string }>(
               `
-                with ranked as (
+                with day_keys as (
+                  select distinct events.dedupe_key
+                  from token_events events
+                  join local_sessions sessions on sessions.session_key = events.session_key
+                  where events.occurred_at >= ? and events.occurred_at < ?
+                ),
+                ranked as (
                   select
+                    events.occurred_at,
                     events.input_tokens,
                     events.output_tokens,
                     events.cached_input_tokens,
@@ -417,11 +514,11 @@ export class SqliteSessionStatsRepository {
                     events.total_tokens,
                     row_number() over (
                       partition by events.dedupe_key
-                      order by events.total_tokens desc, events.occurred_at
+                      order by ${TOKEN_DEDUPE_ORDER_SQL}
                     ) as row_rank
-                  from token_events events
+                  from day_keys keys
+                  join token_events events on events.dedupe_key = keys.dedupe_key
                   join local_sessions sessions on sessions.session_key = events.session_key
-                  where events.occurred_at >= ? and events.occurred_at < ?
                 )
                 select
                   count(*) as event_count,
@@ -433,7 +530,10 @@ export class SqliteSessionStatsRepository {
                   coalesce(sum(total_tokens), 0) as total_tokens
                 from ranked
                 where row_rank = 1
+                  and occurred_at >= ? and occurred_at < ?
               `,
+              dayRange.start,
+              dayRange.endExclusive,
               dayRange.start,
               dayRange.endExclusive,
             );
@@ -470,8 +570,9 @@ export class SqliteSessionStatsRepository {
       });
       return true;
     } catch (error) {
-      // Read-only database connections cannot materialize rollups; fall back to live grouping.
-      if (error instanceof Error && /readonly/iu.test(error.message)) return false;
+      // Read-only handles and transient writer contention (SQLITE_BUSY/locked) cannot
+      // materialize rollups synchronously; fall back to non-blocking WAL reads.
+      if (error instanceof Error && /readonly|busy|locked/iu.test(error.message)) return false;
       throw error;
     }
   }
@@ -705,7 +806,7 @@ export class SqliteSessionStatsRepository {
       const liveStartMs = Math.max(Math.trunc(window.since), todayStart.getTime());
       const liveEndMs = Math.trunc(window.until);
       if (liveEndMs >= liveStartMs) {
-        for (const row of this.aggregateDailyUsageRange(liveStartMs, liveEndMs, "")) {
+        for (const row of this.aggregateDailyUsageRange(liveStartMs, liveEndMs, "", { dedupeAcrossHistory: true })) {
           const range = localDayRange(row.day_key);
           if (!range) continue;
           const bucketStart = startOfTrendBucket(range.start, window.granularity);

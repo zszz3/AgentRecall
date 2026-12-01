@@ -372,6 +372,7 @@ export interface LocalSessionActivityMonitorOptions {
  */
 const MAX_TRACKED_FILES = 2_000;
 const BASELINE_JSONL_HEAD_BYTES = 64 * 1024;
+const BASELINE_JSONL_MAX_HEAD_BYTES = 1024 * 1024;
 
 export class LocalSessionActivityMonitor {
   private readonly files = new Map<string, TrackedFileState>();
@@ -384,6 +385,7 @@ export class LocalSessionActivityMonitor {
   private overflowScanTimer: NodeJS.Timeout | null = null;
   private scanning = false;
   private initialized = false;
+  private evictedAny = false;
   private running = false;
   private stopped = false;
 
@@ -424,6 +426,8 @@ export class LocalSessionActivityMonitor {
     this.pendingFileTimers.clear();
     this.dirtyFiles.clear();
     this.files.clear();
+    this.initialized = false;
+    this.evictedAny = false;
     for (const watcher of this.watchers.values()) {
       try {
         watcher.close();
@@ -601,7 +605,10 @@ export class LocalSessionActivityMonitor {
 
   private async processDeepSeekFile(filePath: string, size: number, mtimeMs: number, emit: boolean): Promise<void> {
     let state = this.files.get(filePath);
-    if (state && state.offset === size && state.mtimeMs === mtimeMs) return;
+    if (state && state.offset === size && state.mtimeMs === mtimeMs) {
+      this.touchFile(filePath, state);
+      return;
+    }
     if (state && size < state.offset) {
       // File was truncated or rewritten; reset cleanly.
       state = undefined;
@@ -609,6 +616,7 @@ export class LocalSessionActivityMonitor {
 
     const startOffset = state?.offset ?? 0;
     const slice = await readFileRange(filePath, startOffset, size);
+    if (this.stopped) return;
     if (!slice || slice.length === 0) return;
 
     let frames: ReturnType<typeof scanDeepSeekZstdFrames>;
@@ -808,14 +816,14 @@ export class LocalSessionActivityMonitor {
   private async processClaudeFile(filePath: string, size: number, mtimeMs: number, emit: boolean): Promise<void> {
     const delta = await this.readJsonlDelta(filePath, size, mtimeMs, path.basename(filePath, ".jsonl"), emit);
     if (!delta) return;
-    const { state, lines } = delta;
+    const { state, lines, allowEmit } = delta;
     const emitted: IslandSignalEvent[] = [];
 
     for (const record of lines) {
       if (record.isSidechain === true) state.isSubagent = true;
       if (typeof record.sessionId === "string" && record.sessionId) state.sessionId = record.sessionId;
       if (typeof record.cwd === "string" && record.cwd) state.projectPath = record.cwd;
-      if (state.isSubagent || !emit) continue;
+      if (state.isSubagent || !allowEmit) continue;
 
       const type = typeof record.type === "string" ? record.type : "";
       const time = parseIsoTime(record.timestamp, mtimeMs);
@@ -896,7 +904,7 @@ export class LocalSessionActivityMonitor {
   private async processCodexFile(filePath: string, size: number, mtimeMs: number, emit: boolean): Promise<void> {
     const delta = await this.readJsonlDelta(filePath, size, mtimeMs, path.basename(filePath, ".jsonl"), emit);
     if (!delta) return;
-    const { state, lines } = delta;
+    const { state, lines, allowEmit } = delta;
     const emitted: IslandSignalEvent[] = [];
 
     for (const record of lines) {
@@ -910,7 +918,7 @@ export class LocalSessionActivityMonitor {
         if (asRecord(payload.source)?.subagent) state.isSubagent = true;
         continue;
       }
-      if (state.isSubagent || !emit) continue;
+      if (state.isSubagent || !allowEmit) continue;
 
       if (type === "event_msg" && payload) {
         const msgType = typeof payload.type === "string" ? payload.type : "";
@@ -1012,7 +1020,7 @@ export class LocalSessionActivityMonitor {
   ): Promise<void> {
     const delta = await this.readJsonlDelta(filePath, size, mtimeMs, variant.sessionIdFromFileName(path.basename(filePath, ".jsonl")), emit);
     if (!delta) return;
-    const { state, lines } = delta;
+    const { state, lines, allowEmit } = delta;
     const emitted: IslandSignalEvent[] = [];
 
     for (const record of lines) {
@@ -1028,7 +1036,7 @@ export class LocalSessionActivityMonitor {
         if (typeof record.title === "string" && record.title.trim()) state.title = compactText(record.title, 64);
         continue;
       }
-      if (state.isSubagent || !emit || type !== "message") continue;
+      if (state.isSubagent || !allowEmit || type !== "message") continue;
       const message = asRecord(record.message);
       if (!message) continue;
       const time = parseIsoTime(record.timestamp, mtimeMs);
@@ -1097,12 +1105,26 @@ export class LocalSessionActivityMonitor {
     }
   }
 
-  private trackFile(filePath: string, state: TrackedFileState): void {
+  private touchFile(filePath: string, state: TrackedFileState): void {
     this.files.delete(filePath);
     this.files.set(filePath, state);
-    if (this.files.size > MAX_TRACKED_FILES) {
-      const oldest = this.files.keys().next().value;
-      if (oldest !== undefined) this.files.delete(oldest);
+  }
+
+  private trackFile(filePath: string, state: TrackedFileState): void {
+    this.touchFile(filePath, state);
+    if (this.files.size <= MAX_TRACKED_FILES) return;
+    const cutoffMs = (this.options.now ?? Date.now)() - RECENT_FILE_WINDOW_MS;
+    for (const [key, tracked] of this.files) {
+      if (key !== filePath && tracked.mtimeMs < cutoffMs) {
+        this.files.delete(key);
+        this.evictedAny = true;
+        if (this.files.size <= MAX_TRACKED_FILES) return;
+      }
+    }
+    const oldest = this.files.keys().next().value;
+    if (oldest !== undefined && oldest !== filePath) {
+      this.files.delete(oldest);
+      this.evictedAny = true;
     }
   }
 
@@ -1112,19 +1134,34 @@ export class LocalSessionActivityMonitor {
     mtimeMs: number,
     fallbackSessionId: string,
     emit: boolean,
-  ): Promise<{ state: TrackedFileState; lines: Record<string, unknown>[] } | null> {
+  ): Promise<{ state: TrackedFileState; lines: Record<string, unknown>[]; allowEmit: boolean } | null> {
     let state = this.files.get(filePath);
-    if (state && state.offset === size && state.mtimeMs === mtimeMs) return null;
+    if (state && state.offset === size && state.mtimeMs === mtimeMs) {
+      this.touchFile(filePath, state);
+      return null;
+    }
     if (state && size < state.offset) state = undefined;
 
-    const baselineLargeFile = !state && !emit && size > BASELINE_JSONL_HEAD_BYTES;
+    const headOnlyBaseline = !state && (!emit || this.evictedAny) && size > BASELINE_JSONL_HEAD_BYTES;
     const startOffset = state?.offset ?? 0;
-    const readEnd = baselineLargeFile ? BASELINE_JSONL_HEAD_BYTES : size;
-    const slice = await readFileRange(filePath, startOffset, readEnd);
+    let readEnd = headOnlyBaseline ? Math.min(size, BASELINE_JSONL_HEAD_BYTES) : size;
+    let slice = await readFileRange(filePath, startOffset, readEnd);
+    if (this.stopped) return null;
     if (!slice || slice.length === 0) return null;
-    const text = slice.toString("utf8");
-    const lastNewline = text.lastIndexOf("\n");
-    if (lastNewline < 0 && !baselineLargeFile) return null;
+    let text = slice.toString("utf8");
+    let lastNewline = text.lastIndexOf("\n");
+
+    // Grow baseline head reads up to 1 MiB when line 1 (e.g., Codex session_meta) exceeds 64 KiB.
+    while (headOnlyBaseline && lastNewline < 0 && readEnd < Math.min(size, BASELINE_JSONL_MAX_HEAD_BYTES)) {
+      readEnd = Math.min(size, readEnd * 4, BASELINE_JSONL_MAX_HEAD_BYTES);
+      const wider = await readFileRange(filePath, startOffset, readEnd);
+      if (this.stopped) return null;
+      if (!wider || wider.length === 0) break;
+      slice = wider;
+      text = slice.toString("utf8");
+      lastNewline = text.lastIndexOf("\n");
+    }
+    if (lastNewline < 0 && !headOnlyBaseline) return null;
 
     const completeText = lastNewline >= 0 ? text.slice(0, lastNewline + 1) : text;
     const byteAdvance = Buffer.byteLength(completeText, "utf8");
@@ -1149,10 +1186,21 @@ export class LocalSessionActivityMonitor {
       }
     }
 
-    current.offset = baselineLargeFile ? size : startOffset + byteAdvance;
+    let nextOffset = startOffset + byteAdvance;
+    if (headOnlyBaseline && readEnd < size) {
+      // Align EOF offset to the last newline so an in-flight mid-line write is not split on the next read.
+      const tailStart = Math.max(0, size - BASELINE_JSONL_HEAD_BYTES);
+      const tail = await readFileRange(filePath, tailStart, size);
+      if (this.stopped) return null;
+      const tailNewline = tail ? tail.lastIndexOf(0x0a) : -1;
+      nextOffset = tailNewline >= 0 ? tailStart + tailNewline + 1 : tailStart;
+    }
+
+    current.offset = nextOffset;
     current.mtimeMs = mtimeMs;
     this.trackFile(filePath, current);
-    return { state: current, lines };
+    // Keep head lines so callers seed metadata/isSubagent, but suppress alerts on baseline/re-discovered large files.
+    return { state: current, lines, allowEmit: emit && !headOnlyBaseline };
   }
 }
 

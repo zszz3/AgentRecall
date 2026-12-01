@@ -348,4 +348,69 @@ describe("LocalSessionActivityMonitor", () => {
       }
     },
   );
+
+  it("resets baseline initialization on stop() and aligns large baseline files to newline/header boundaries", async () => {
+    const homeDir = await fsp.mkdtemp(path.join(os.tmpdir(), "island-baseline-"));
+    tempDirs.push(homeDir);
+    const claudeDir = path.join(homeDir, ".claude", "projects", "demo");
+    const codexDir = path.join(homeDir, ".codex", "sessions", "2026", "12", "02");
+    await fsp.mkdir(claudeDir, { recursive: true });
+    await fsp.mkdir(codexDir, { recursive: true });
+
+    // >64 KiB Claude log ending mid-line (no trailing newline yet) during baseline.
+    const claudeLog = path.join(claudeDir, "large.jsonl");
+    const filler = "x".repeat(70 * 1024);
+    const firstCompleteLine = `${JSON.stringify({ type: "user", sessionId: "claude-large", cwd: "/work/large", message: { content: filler }, timestamp: new Date().toISOString() })}\n`;
+    const partialNextLine = JSON.stringify({
+      type: "assistant",
+      sessionId: "claude-large",
+      cwd: "/work/large",
+      timestamp: new Date().toISOString(),
+      message: { stop_reason: "end_turn", content: [{ type: "text", text: "mid-line finished" }] },
+    });
+    const splitAt = Math.floor(partialNextLine.length / 2);
+    await fsp.writeFile(claudeLog, `${firstCompleteLine}${partialNextLine.slice(0, splitAt)}`);
+
+    // >64 KiB single-line Codex subagent header (session_meta > 64 KiB) must still parse isSubagent=true.
+    const codexSubagentLog = path.join(codexDir, "rollout-subagent.jsonl");
+    const bigHeader = `${JSON.stringify({
+      type: "session_meta",
+      timestamp: new Date().toISOString(),
+      payload: { id: "codex-sub", cwd: "/work/sub", source: { subagent: true }, base_instructions: "b".repeat(70 * 1024) },
+    })}\n`;
+    await fsp.writeFile(codexSubagentLog, bigHeader);
+
+    const events: IslandSignalEvent[] = [];
+    const monitor = new LocalSessionActivityMonitor({
+      homeDir,
+      onEvent: (event) => events.push(event),
+    });
+
+    await monitor.scanOnce();
+    expect(events).toHaveLength(0);
+
+    // Finish the mid-line JSONL write on Claude and append a completion on the Codex subagent.
+    await fsp.appendFile(claudeLog, `${partialNextLine.slice(splitAt)}\n`);
+    await fsp.appendFile(codexSubagentLog, `${JSON.stringify({
+      type: "event_msg",
+      timestamp: new Date().toISOString(),
+      payload: { type: "task_complete", last_agent_message: "subagent done" },
+    })}\n`);
+
+    await monitor.scanOnce();
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      source: "claude-cli",
+      sessionId: "claude-large",
+      status: "completed",
+      summary: "mid-line finished",
+    });
+
+    // Stopping and restarting must re-baseline without replaying historical completion events.
+    monitor.stop();
+    monitor.start();
+    await monitor.scanOnce();
+    monitor.stop();
+    expect(events).toHaveLength(1);
+  });
 });
