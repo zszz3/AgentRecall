@@ -127,9 +127,10 @@ it("unifies local Skills under My Skills, Team, and Discover tabs without Cloud 
   await render();
   const tabs = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].filter((node) => node.closest('[aria-label="Skills view"]'));
   expect(tabs.map((node) => node.textContent)).toEqual(["My Skills3", "Team2", "Discover"]);
-  expect(groups()).toEqual(["Active in agents"]);
+  expect(groups()).toEqual(["Active in agents", "System & plugins"]);
   expect(items()).toEqual(["alpha", "beta", "system-tool"]);
   expect(meta("beta")).toBe("Codex");
+  expect(meta("system-tool")).toBe("Codex System · Read-only");
   expect(container.querySelector(".managed-skill-sync")).toBeNull();
   // Detected targets render inline; undetected targets collapse into "+1 more"
   const pills = [...container.querySelectorAll(".skill-agent-pill")].map((node) => node.textContent);
@@ -211,7 +212,7 @@ it("reads agent folders from the cache on open and rescans them only when asked 
   expect(listSkillImportCandidates).toHaveBeenLastCalledWith(true);
 });
 
-it("deduplicates same-named Skills across library, agent roots, and multiple project folders into one row", async () => {
+it("separates Global and Project scopes, groups project Skills by repository, and preserves multi-location deduplication", async () => {
   library = [managed("one-bite-teaching")];
   listSkillImportCandidates.mockResolvedValue(snapshot(
     {
@@ -238,15 +239,79 @@ it("deduplicates same-named Skills across library, agent roots, and multiple pro
       directoryPath: "/repos/app-b/.claude/skills/repo-only-skill",
       rootPath: "/repos/app-b/.claude/skills",
     },
+    {
+      ...skill("win-only-skill", "codex-project"),
+      path: "C:\\repos\\win-app\\.codex\\skills\\win-only-skill\\SKILL.md",
+      directoryPath: "C:\\repos\\win-app\\.codex\\skills\\win-only-skill",
+      rootPath: "C:\\repos\\win-app\\.codex\\skills",
+    },
   ));
   await render();
-  expect(items()).toEqual(["one-bite-teaching", "repo-only-skill"]);
-  expect(meta("one-bite-teaching")).toBe("Projects · app-a +1");
-  expect(meta("repo-only-skill")).toBe("Projects · app-a +1");
+
+  // Global scope shows the library entry with all project copies linked in detail.
+  const scopeTabs = [...container.querySelectorAll<HTMLButtonElement>('[aria-label="Skill scope"] [role="tab"]')];
+  expect(scopeTabs.map((node) => node.textContent)).toEqual(["Global1", "Projects3"]);
+  expect(groups()).toEqual(["In library (not enabled)"]);
+  expect(items()).toEqual(["one-bite-teaching"]);
   expect([...container.querySelectorAll(".catalog-locations code")].map((node) => node.textContent)).toEqual([
     "/repos/app-a/.agents/skills/one-bite-teaching",
     "/repos/app-b/.claude/skills/one-bite-teaching",
   ]);
+
+  // Switching to Projects groups Skills by project folder (including Windows paths) and filters cleanly.
+  await act(async () => scopeTabs[1]!.click());
+  expect(groups()).toEqual(["app-a", "app-b", "win-app"]);
+  const appAItems = [...container.querySelectorAll('section[aria-label="app-a"] .catalog-item-title')].map((node) => node.textContent);
+  expect(appAItems).toEqual(["one-bite-teaching", "repo-only-skill"]);
+  expect(container.querySelector('section[aria-label="app-a"] .catalog-item-meta')?.textContent).toBe(".agents");
+  expect(container.querySelector('section[aria-label="app-a"] .catalog-item-trailing')?.textContent).toBe("Global");
+  expect(container.querySelector('section[aria-label="win-app"] .catalog-item-meta')?.textContent).toBe(".codex");
+
+  // Filter by a single project via select dropdown.
+  const projectSelect = container.querySelector<HTMLSelectElement>('select[aria-label="Filter by project"]')!;
+  await act(async () => {
+    projectSelect.value = "/repos/app-b";
+    projectSelect.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(groups()).toEqual(["app-b"]);
+  expect(items()).toEqual(["one-bite-teaching", "repo-only-skill"]);
+
+  // Searching searches across both Global and Projects regardless of active scope.
+  const searchInput = container.querySelector<HTMLInputElement>('input[aria-label="Search Skills"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(searchInput, "one-bite");
+    searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(groups()).toEqual(["Global", "Project · app-a", "Project · app-b"]);
+});
+
+it("filters global Skills by Agent and supports collapsing groups", async () => {
+  library = [managed("alpha", ["codex"])];
+  listSkillImportCandidates.mockResolvedValue(snapshot(
+    skill("shared-skill", "codex-shared"),
+    skill("system-tool", "codex-system"),
+  ));
+  await render();
+
+  const filterButtons = [...container.querySelectorAll<HTMLButtonElement>('[aria-label="Filter global Skills"] button')];
+  expect(filterButtons.map((node) => node.textContent?.trim())).toEqual([
+    "All 3",
+    "Codex 1",
+    "Shared (.agents) 1",
+    "System 1",
+  ]);
+
+  // Filter down to Shared (.agents) only.
+  await act(async () => filterButtons[2]!.click());
+  expect(groups()).toEqual(["Active in agents"]);
+  expect(items()).toEqual(["shared-skill"]);
+
+  // Collapse the active group and verify its items hide.
+  const toggleBtn = container.querySelector<HTMLButtonElement>(".catalog-group-toggle")!;
+  expect(toggleBtn.getAttribute("aria-expanded")).toBe("true");
+  await act(async () => toggleBtn.click());
+  expect(toggleBtn.getAttribute("aria-expanded")).toBe("false");
+  expect(items()).toEqual([]);
 });
 
 it("collapses large Skill file lists by default and supports expanding and filtering", async () => {
@@ -288,7 +353,7 @@ async function render(onOpenTeamSpace?: () => void) {
   await act(async () => root.render(<Harness onOpenTeamSpace={onOpenTeamSpace} />));
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 }
-const groups = () => [...container.querySelectorAll(".catalog-group h3 > span")].map((node) => node.textContent);
+const groups = () => [...container.querySelectorAll(".catalog-group-title")].map((node) => node.textContent);
 const items = () => [...container.querySelectorAll(".catalog-item-title")].map((node) => node.textContent);
 function item(name: string) {
   const found = [...container.querySelectorAll<HTMLButtonElement>(".catalog-item")].find((node) => node.querySelector(".catalog-item-title")?.textContent === name);

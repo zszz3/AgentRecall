@@ -16,11 +16,12 @@ import {
   RefreshCw,
   Save,
   Share2,
+  Shield,
   Trash2,
   Users,
   X,
 } from "lucide-react";
-import type { InstalledSkill, InstalledSkillsSnapshot } from "../../../../core/skill-manager";
+import type { InstalledSkill, InstalledSkillsSnapshot, SkillSource } from "../../../../core/skill-manager";
 import type {
   ManagedSkill,
   ManagedSkillInstallation,
@@ -54,11 +55,20 @@ import { ipcErrorText } from "../status/status-messages";
 
 type Team = TeamCatalogEntry["team"];
 type SkillsView = "mine" | "team" | "discover";
-type MineFilter = "all" | "active" | "inactive" | "project";
+type MineScope = "global" | "project";
+type GlobalFilter = "all" | "inactive" | "system" | "cloud" | `agent:${string}`;
 type Place =
   | { kind: "library"; skill: ManagedSkill }
   | { kind: "agent"; skill: InstalledSkill }
   | { kind: "cloud"; group: RemoteSkillGroup };
+interface ProjectSkillRef {
+  projectKey: string;
+  projectName: string;
+  projectPath: string;
+  agentFolder: string;
+  sourceLabel: string;
+  skill: InstalledSkill;
+}
 interface LocalEntry {
   key: string;
   name: string;
@@ -66,6 +76,13 @@ interface LocalEntry {
   home: Place;
   places: Place[];
   projectLabels: string[];
+  projectRefs: ProjectSkillRef[];
+}
+interface ProjectGroup {
+  projectKey: string;
+  displayName: string;
+  projectPath: string;
+  items: Array<{ entry: LocalEntry; agentFolders: string[] }>;
 }
 interface TeamSkillItem {
   key: string;
@@ -87,9 +104,14 @@ const TARGET_NAMES: Record<SkillInstallTarget, string> = {
   trae: "Trae",
   pi: "Pi",
 };
+const CANONICAL_AGENT_ORDER = Object.values(TARGET_NAMES);
 
 function isMarkdownPath(filePath: string): boolean {
   return /\.(md|markdown|mdx)$/i.test(filePath);
+}
+
+function isReadonlySystemSource(source: SkillSource): boolean {
+  return source === "codex-system" || source === "claude-plugin";
 }
 
 function normalizeSkillKey(value: string): string {
@@ -100,17 +122,51 @@ function folderBasename(directoryPath: string): string {
   return directoryPath.split(/[\\/]/).filter(Boolean).at(-1) ?? "";
 }
 
-function projectNameFromSkill(skill: InstalledSkill): string | null {
+function projectRefFromSkill(skill: InstalledSkill): ProjectSkillRef | null {
   if (!skill.source.endsWith("-project")) return null;
-  const parts = skill.rootPath.split(/[\\/]/).filter(Boolean);
-  // rootPath looks like .../<project>/.claude/skills or .../<project>/.agents/skills
-  if (parts.length >= 3 && parts[parts.length - 1] === "skills" && parts[parts.length - 2]?.startsWith(".")) {
-    return parts[parts.length - 3] ?? null;
+  const trimmed = skill.rootPath.replace(/[\\/]+$/, "");
+  const match = trimmed.match(/^(.*)[\\/](\.[^\\/]+)[\\/]skills$/i);
+  if (match && match[1] && match[2]) {
+    const projectPath = match[1];
+    const agentFolder = match[2];
+    const projectName = projectPath.split(/[\\/]/).filter(Boolean).at(-1) ?? projectPath;
+    return {
+      projectKey: projectPath.replace(/\\/g, "/").toLowerCase(),
+      projectName,
+      projectPath,
+      agentFolder,
+      sourceLabel: skillSourceLabel(skill.source),
+      skill,
+    };
   }
-  return parts.at(-2) ?? null;
+  const parts = trimmed.split(/[\\/]/).filter(Boolean);
+  const projectName = parts.at(-2) ?? parts.at(-1) ?? trimmed;
+  return {
+    projectKey: trimmed.replace(/\\/g, "/").toLowerCase(),
+    projectName,
+    projectPath: trimmed,
+    agentFolder: skillSourceLabel(skill.source),
+    sourceLabel: skillSourceLabel(skill.source),
+    skill,
+  };
 }
 
-function installedGlobalAgentNames(entry: LocalEntry): string[] {
+function projectNameFromSkill(skill: InstalledSkill): string | null {
+  return projectRefFromSkill(skill)?.projectName ?? null;
+}
+
+function sortAgentNames(names: Iterable<string>): string[] {
+  return [...new Set(names)].sort((left, right) => {
+    const leftIndex = CANONICAL_AGENT_ORDER.indexOf(left);
+    const rightIndex = CANONICAL_AGENT_ORDER.indexOf(right);
+    if (leftIndex !== -1 && rightIndex !== -1) return leftIndex - rightIndex;
+    if (leftIndex !== -1) return -1;
+    if (rightIndex !== -1) return 1;
+    return left.localeCompare(right);
+  });
+}
+
+function userGlobalAgentNames(entry: LocalEntry): string[] {
   const names: string[] = [];
   if (entry.home.kind === "library") {
     for (const installation of entry.home.skill.installations) {
@@ -118,26 +174,111 @@ function installedGlobalAgentNames(entry: LocalEntry): string[] {
     }
   }
   for (const place of entry.places) {
-    if (place.kind === "agent" && !place.skill.source.endsWith("-project")) {
+    if (
+      place.kind === "agent"
+      && !place.skill.source.endsWith("-project")
+      && !isReadonlySystemSource(place.skill.source)
+    ) {
       names.push(skillSourceLabel(place.skill.source));
     }
   }
-  return [...new Set(names)];
+  return sortAgentNames(names);
 }
 
-function isGloballyActive(entry: LocalEntry): boolean {
-  if (entry.home.kind === "agent" && !entry.home.skill.source.endsWith("-project")) return true;
-  if (entry.home.kind === "library") {
-    if (entry.home.skill.installations.some((installation) => installation.state === "installed")) return true;
+function systemGlobalAgentNames(entry: LocalEntry): string[] {
+  const names: string[] = [];
+  for (const place of entry.places) {
+    if (place.kind === "agent" && isReadonlySystemSource(place.skill.source)) {
+      names.push(skillSourceLabel(place.skill.source));
+    }
   }
-  return entry.places.some((place) => place.kind === "agent" && !place.skill.source.endsWith("-project"));
+  return [...new Set(names)].sort((left, right) => left.localeCompare(right));
+}
+
+function isUserGloballyActive(entry: LocalEntry): boolean {
+  return userGlobalAgentNames(entry).length > 0;
+}
+
+function isSystemGlobalOnly(entry: LocalEntry): boolean {
+  return !isUserGloballyActive(entry) && entry.home.kind !== "library" && systemGlobalAgentNames(entry).length > 0;
+}
+
+function isLibraryInactive(entry: LocalEntry): boolean {
+  return entry.home.kind === "library" && !isUserGloballyActive(entry);
+}
+
+function hasGlobalPresence(entry: LocalEntry): boolean {
+  return entry.home.kind === "library"
+    || entry.home.kind === "cloud"
+    || isUserGloballyActive(entry)
+    || isSystemGlobalOnly(entry);
+}
+
+function buildProjectGroups(entries: LocalEntry[]): ProjectGroup[] {
+  const groupsByKey = new Map<string, {
+    projectKey: string;
+    projectName: string;
+    projectPath: string;
+    itemsByKey: Map<string, { entry: LocalEntry; agentFolders: Set<string> }>;
+  }>();
+
+  for (const entry of entries) {
+    for (const ref of entry.projectRefs) {
+      let group = groupsByKey.get(ref.projectKey);
+      if (!group) {
+        group = {
+          projectKey: ref.projectKey,
+          projectName: ref.projectName,
+          projectPath: ref.projectPath,
+          itemsByKey: new Map(),
+        };
+        groupsByKey.set(ref.projectKey, group);
+      }
+      let item = group.itemsByKey.get(entry.key);
+      if (!item) {
+        item = { entry, agentFolders: new Set() };
+        group.itemsByKey.set(entry.key, item);
+      }
+      item.agentFolders.add(ref.agentFolder);
+    }
+  }
+
+  // Disambiguate projects sharing the same folder basename with their parent directory.
+  const nameCounts = new Map<string, number>();
+  for (const group of groupsByKey.values()) {
+    nameCounts.set(group.projectName, (nameCounts.get(group.projectName) ?? 0) + 1);
+  }
+
+  return [...groupsByKey.values()]
+    .map((group): ProjectGroup => {
+      let displayName = group.projectName;
+      if ((nameCounts.get(group.projectName) ?? 0) > 1) {
+        const segments = group.projectPath.split(/[\\/]/).filter(Boolean);
+        const parent = segments.at(-2);
+        if (parent) displayName = `${parent}/${group.projectName}`;
+      }
+      const items = [...group.itemsByKey.values()]
+        .map((item) => ({
+          entry: item.entry,
+          agentFolders: [...item.agentFolders].sort((left, right) => left.localeCompare(right)),
+        }))
+        .sort((left, right) => left.entry.name.localeCompare(right.entry.name));
+      return {
+        projectKey: group.projectKey,
+        displayName,
+        projectPath: group.projectPath,
+        items,
+      };
+    })
+    .sort((left, right) => left.displayName.localeCompare(right.displayName));
 }
 
 function placePriority(place: Place): number {
   if (place.kind === "library") return 0;
-  if (place.kind === "agent" && !place.skill.source.endsWith("-project")) return 1;
-  if (place.kind === "agent") return 2;
-  return 3;
+  if (place.kind === "agent" && !place.skill.source.endsWith("-project") && !isReadonlySystemSource(place.skill.source)) return 1;
+  if (place.kind === "agent" && isReadonlySystemSource(place.skill.source)) return 2;
+  if (place.kind === "agent") return 3;
+  return 4;
 }
 
 function buildLocalEntries(library: ManagedSkill[], agents: InstalledSkill[], cloud: RemoteSkillGroup[]): LocalEntry[] {
@@ -156,7 +297,7 @@ function buildLocalEntries(library: ManagedSkill[], agents: InstalledSkill[], cl
     description: string,
     place: Place,
     aliases: string[],
-    projectLabel: string | null = null,
+    projectRef: ProjectSkillRef | null = null,
   ) => {
     const normalizedAliases = aliases.map(normalizeSkillKey).filter(Boolean);
     const primaryKey = normalizedAliases[0] ?? normalizeSkillKey(name);
@@ -173,7 +314,8 @@ function buildLocalEntries(library: ManagedSkill[], agents: InstalledSkill[], cl
         description,
         home: place,
         places: [place],
-        projectLabels: projectLabel ? [projectLabel] : [],
+        projectLabels: projectRef ? [projectRef.projectName] : [],
+        projectRefs: projectRef ? [projectRef] : [],
       };
       entries.push(created);
       registerAliases(created, normalizedAliases);
@@ -188,8 +330,14 @@ function buildLocalEntries(library: ManagedSkill[], agents: InstalledSkill[], cl
       && candidate.skill.path.toLowerCase() === place.skill.path.toLowerCase(),
     );
     if (!samePlace) existing.places.push(place);
-    if (projectLabel && !existing.projectLabels.includes(projectLabel)) {
-      existing.projectLabels.push(projectLabel);
+    if (projectRef) {
+      const sameProjectRef = existing.projectRefs.some((candidate) =>
+        candidate.skill.path.toLowerCase() === projectRef.skill.path.toLowerCase(),
+      );
+      if (!sameProjectRef) existing.projectRefs.push(projectRef);
+      if (!existing.projectLabels.includes(projectRef.projectName)) {
+        existing.projectLabels.push(projectRef.projectName);
+      }
     }
     if (placePriority(place) < placePriority(existing.home)) {
       existing.home = place;
@@ -210,13 +358,13 @@ function buildLocalEntries(library: ManagedSkill[], agents: InstalledSkill[], cl
     );
   }
   for (const skill of agents) {
-    const projectLabel = projectNameFromSkill(skill);
+    const projectRef = projectRefFromSkill(skill);
     add(
       skill.name,
       skill.description,
       { kind: "agent", skill },
       [skill.name, folderBasename(skill.directoryPath)],
-      projectLabel,
+      projectRef,
     );
   }
   for (const group of cloud) {
@@ -284,8 +432,12 @@ export function SkillsPage({
   const l = (en: string, zh: string) => localize(language, en, zh);
   const [query, setQuery] = useState("");
   const [view, setView] = useState<SkillsView>(initialDiscoveryOpen ? "discover" : "mine");
-  const [mineFilter, setMineFilter] = useState<MineFilter>("all");
+  const [mineScope, setMineScope] = useState<MineScope>("global");
+  const [globalFilter, setGlobalFilter] = useState<GlobalFilter>("all");
+  const [projectFilter, setProjectFilter] = useState<string>("all");
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [selectedProjectKey, setSelectedProjectKey] = useState<string | null>(null);
   const [selectedTeamKey, setSelectedTeamKey] = useState<string | null>(null);
   const [pendingManagedId, setPendingManagedId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
@@ -363,8 +515,10 @@ export function SkillsPage({
     const entry = localEntries.find((item) => item.home.kind === "library" && item.home.skill.managedId === pendingManagedId);
     if (entry) {
       setView("mine");
-      setMineFilter("all");
+      setMineScope("global");
+      setGlobalFilter("all");
       setSelectedKey(entry.key);
+      setSelectedProjectKey(null);
       setPendingManagedId(null);
     }
   }, [localEntries, pendingManagedId]);
@@ -372,29 +526,157 @@ export function SkillsPage({
   const hasTeamTab = connectedTeams.length > 0;
   const activeView: SkillsView = view === "team" && !hasTeamTab ? "mine" : view;
 
-  const projectCount = useMemo(() => localEntries.filter((entry) => entry.projectLabels.length > 0).length, [localEntries]);
-  const activeLocalCount = useMemo(() => localEntries.filter((entry) => isGloballyActive(entry)).length, [localEntries]);
-  const inactiveLocalCount = useMemo(
-    () => localEntries.filter((entry) => !isGloballyActive(entry) && entry.projectLabels.length === 0 && entry.home.kind === "library").length,
-    [localEntries],
-  );
+  const globalEntries = useMemo(() => localEntries.filter(hasGlobalPresence), [localEntries]);
+  const projectEntries = useMemo(() => localEntries.filter((entry) => entry.projectRefs.length > 0), [localEntries]);
+  const allProjectGroups = useMemo(() => buildProjectGroups(projectEntries), [projectEntries]);
+
+  const hasProjectScope = projectEntries.length > 0;
+  const effectiveScope: MineScope =
+    mineScope === "project" && !hasProjectScope
+      ? "global"
+      : mineScope === "global" && globalEntries.length === 0 && hasProjectScope
+        ? "project"
+        : mineScope;
+
+  const globalFilterChips = useMemo(() => {
+    const chips: Array<{ key: GlobalFilter; label: string; count: number }> = [
+      { key: "all", label: l("All", "全部"), count: globalEntries.length },
+    ];
+    const agentCounts = new Map<string, number>();
+    let inactiveCount = 0;
+    let systemCount = 0;
+    let cloudCount = 0;
+    for (const entry of globalEntries) {
+      if (entry.home.kind === "cloud") {
+        cloudCount += 1;
+        continue;
+      }
+      const agents = userGlobalAgentNames(entry);
+      if (agents.length > 0) {
+        for (const agent of agents) {
+          agentCounts.set(agent, (agentCounts.get(agent) ?? 0) + 1);
+        }
+      } else if (isLibraryInactive(entry)) {
+        inactiveCount += 1;
+      } else if (isSystemGlobalOnly(entry)) {
+        systemCount += 1;
+      }
+    }
+    for (const agent of sortAgentNames(agentCounts.keys())) {
+      const count = agentCounts.get(agent) ?? 0;
+      if (count > 0) chips.push({ key: `agent:${agent}`, label: agent, count });
+    }
+    if (inactiveCount > 0) chips.push({ key: "inactive", label: l("Not enabled", "未启用"), count: inactiveCount });
+    if (systemCount > 0) chips.push({ key: "system", label: l("System", "系统/插件"), count: systemCount });
+    if (cloudCount > 0) chips.push({ key: "cloud", label: l("Cloud", "云端"), count: cloudCount });
+    return chips;
+  }, [globalEntries, language]);
+
+  const activeGlobalFilter: GlobalFilter =
+    globalFilter === "all" || globalFilterChips.some((chip) => chip.key === globalFilter)
+      ? globalFilter
+      : "all";
+  const activeProjectFilter =
+    projectFilter === "all" || allProjectGroups.some((group) => group.projectKey === projectFilter)
+      ? projectFilter
+      : "all";
 
   const needle = query.trim().toLowerCase();
-  const shownLocal = useMemo(() => {
-    const bySearch = needle
-      ? localEntries.filter((entry) => [
-        entry.name,
-        entry.description,
-        ...entry.projectLabels,
-        ...installedGlobalAgentNames(entry),
-      ].some((text) => text.toLowerCase().includes(needle)))
-      : localEntries;
+  const matchesLocalSearch = (entry: LocalEntry): boolean => [
+    entry.name,
+    entry.description,
+    ...userGlobalAgentNames(entry),
+    ...systemGlobalAgentNames(entry),
+    ...entry.projectRefs.flatMap((ref) => [ref.projectName, ref.projectPath, ref.agentFolder]),
+  ].some((text) => text.toLowerCase().includes(needle));
 
-    if (needle || mineFilter === "all") return bySearch;
-    if (mineFilter === "active") return bySearch.filter((entry) => isGloballyActive(entry));
-    if (mineFilter === "inactive") return bySearch.filter((entry) => !isGloballyActive(entry) && entry.projectLabels.length === 0 && entry.home.kind === "library");
-    return bySearch.filter((entry) => entry.projectLabels.length > 0);
-  }, [localEntries, needle, mineFilter]);
+  const searchGlobalEntries = useMemo(
+    () => (needle ? globalEntries.filter(matchesLocalSearch) : []),
+    [globalEntries, needle],
+  );
+  const searchProjectGroups = useMemo(
+    () => (needle ? buildProjectGroups(projectEntries.filter(matchesLocalSearch)) : []),
+    [projectEntries, needle],
+  );
+
+  const shownGlobalEntries = useMemo(() => {
+    if (activeGlobalFilter === "all") return globalEntries;
+    if (activeGlobalFilter === "inactive") return globalEntries.filter(isLibraryInactive);
+    if (activeGlobalFilter === "system") return globalEntries.filter(isSystemGlobalOnly);
+    if (activeGlobalFilter === "cloud") return globalEntries.filter((entry) => entry.home.kind === "cloud");
+    const agentName = activeGlobalFilter.slice("agent:".length);
+    return globalEntries.filter((entry) => userGlobalAgentNames(entry).includes(agentName));
+  }, [globalEntries, activeGlobalFilter]);
+
+  const globalActiveEntries = useMemo(
+    () => shownGlobalEntries.filter((entry) => entry.home.kind !== "cloud" && isUserGloballyActive(entry)),
+    [shownGlobalEntries],
+  );
+  const globalInactiveEntries = useMemo(
+    () => shownGlobalEntries.filter(isLibraryInactive),
+    [shownGlobalEntries],
+  );
+  const globalSystemEntries = useMemo(
+    () => shownGlobalEntries.filter(isSystemGlobalOnly),
+    [shownGlobalEntries],
+  );
+  const globalCloudEntries = useMemo(
+    () => shownGlobalEntries.filter((entry) => entry.home.kind === "cloud"),
+    [shownGlobalEntries],
+  );
+
+  const shownProjectGroups = useMemo(
+    () => (activeProjectFilter === "all"
+      ? allProjectGroups
+      : allProjectGroups.filter((group) => group.projectKey === activeProjectFilter)),
+    [allProjectGroups, activeProjectFilter],
+  );
+
+  const visibleLocalEntries = useMemo(() => {
+    if (needle) {
+      const seen = new Set<string>();
+      const ordered: LocalEntry[] = [];
+      for (const entry of searchGlobalEntries) {
+        if (!seen.has(entry.key)) {
+          seen.add(entry.key);
+          ordered.push(entry);
+        }
+      }
+      for (const group of searchProjectGroups) {
+        for (const item of group.items) {
+          if (!seen.has(item.entry.key)) {
+            seen.add(item.entry.key);
+            ordered.push(item.entry);
+          }
+        }
+      }
+      return ordered;
+    }
+    if (effectiveScope === "global") {
+      return [...globalActiveEntries, ...globalInactiveEntries, ...globalSystemEntries, ...globalCloudEntries];
+    }
+    const seen = new Set<string>();
+    const ordered: LocalEntry[] = [];
+    for (const group of shownProjectGroups) {
+      for (const item of group.items) {
+        if (!seen.has(item.entry.key)) {
+          seen.add(item.entry.key);
+          ordered.push(item.entry);
+        }
+      }
+    }
+    return ordered;
+  }, [
+    needle,
+    searchGlobalEntries,
+    searchProjectGroups,
+    effectiveScope,
+    globalActiveEntries,
+    globalInactiveEntries,
+    globalSystemEntries,
+    globalCloudEntries,
+    shownProjectGroups,
+  ]);
 
   const shownTeamSkills = useMemo(() => {
     if (!needle) return teamSkills;
@@ -405,7 +687,7 @@ export function SkillsPage({
     );
   }, [teamSkills, needle]);
 
-  const currentLocal = shownLocal.find((entry) => entry.key === selectedKey) ?? shownLocal[0] ?? null;
+  const currentLocal = visibleLocalEntries.find((entry) => entry.key === selectedKey) ?? visibleLocalEntries[0] ?? null;
   const currentTeamSkill = shownTeamSkills.find((item) => item.key === selectedTeamKey) ?? shownTeamSkills[0] ?? null;
 
   // Load file list for the selected local/managed Skill.
@@ -588,7 +870,8 @@ export function SkillsPage({
         run: () => {
           setPendingManagedId(item.id);
           setView("mine");
-          setMineFilter("all");
+          setMineScope("global");
+          setGlobalFilter("all");
         },
       },
     };
@@ -641,14 +924,24 @@ export function SkillsPage({
     return l(`Projects · ${labels[0]} +${labels.length - 1}`, `项目 · ${labels[0]} 等 ${labels.length} 个`);
   }
 
-  function localMeta(entry: LocalEntry): string {
-    const globalAgents = installedGlobalAgentNames(entry);
-    if (globalAgents.length > 0) {
-      return entry.projectLabels.length > 0
-        ? `${globalAgents.join(" · ")} · ${l(`${entry.projectLabels.length} projects`, `${entry.projectLabels.length} 个项目`)}`
-        : globalAgents.join(" · ");
+  function isGroupCollapsed(groupKey: string, defaultCollapsed = false): boolean {
+    return collapsedGroups[groupKey] ?? defaultCollapsed;
+  }
+
+  function toggleGroup(groupKey: string, defaultCollapsed = false): void {
+    setCollapsedGroups((current) => ({
+      ...current,
+      [groupKey]: !(current[groupKey] ?? defaultCollapsed),
+    }));
+  }
+
+  function globalMeta(entry: LocalEntry): string {
+    const userAgents = userGlobalAgentNames(entry);
+    if (userAgents.length > 0) return userAgents.join(" · ");
+    const systemAgents = systemGlobalAgentNames(entry);
+    if (systemAgents.length > 0) {
+      return `${systemAgents.join(" · ")} · ${l("Read-only", "只读")}`;
     }
-    if (entry.projectLabels.length > 0) return formatProjectSummary(entry.projectLabels);
     if (entry.home.kind === "library") {
       return entry.home.skill.origin.kind === "builtin"
         ? l("Built-in · Not enabled", "内置 · 未启用")
@@ -657,25 +950,54 @@ export function SkillsPage({
     return l("Cloud backup", "云端备份");
   }
 
-  const globalActiveEntries = shownLocal.filter((entry) => entry.home.kind !== "cloud" && isGloballyActive(entry));
-  const projectEntries = shownLocal.filter((entry) => entry.home.kind !== "cloud" && !isGloballyActive(entry) && entry.projectLabels.length > 0);
-  const inactiveEntries = shownLocal.filter((entry) => entry.home.kind === "library" && !isGloballyActive(entry) && entry.projectLabels.length === 0);
-  const cloudOnlyEntries = shownLocal.filter((entry) => entry.home.kind === "cloud");
+  const activeProjectSelectionKey = selectedProjectKey
+    ?? (needle
+      ? (searchGlobalEntries.some((entry) => entry.key === currentLocal?.key)
+          ? null
+          : searchProjectGroups.find((group) => group.items.some((item) => item.entry.key === currentLocal?.key))?.projectKey ?? null)
+      : effectiveScope === "project"
+        ? (shownProjectGroups.find((group) => group.items.some((item) => item.entry.key === currentLocal?.key))?.projectKey ?? null)
+        : null);
 
-  const renderLocalItem = (entry: LocalEntry) => {
+  const renderGlobalItem = (entry: LocalEntry) => {
     const count = findings.get(entry.key) ?? 0;
-    const icon = !isGloballyActive(entry) && entry.projectLabels.length > 0 ? <FolderCode size={13} />
-      : entry.home.kind === "cloud" ? <Cloud size={13} />
+    const icon = entry.home.kind === "cloud" ? <Cloud size={13} />
+      : isSystemGlobalOnly(entry) ? <Shield size={13} />
       : <Package size={13} />;
     return (
       <CatalogItem
         key={entry.key}
         title={entry.name}
-        meta={localMeta(entry)}
+        meta={globalMeta(entry)}
         icon={icon}
-        selected={currentLocal?.key === entry.key}
-        onSelect={() => { setSelectedKey(entry.key); setNotice(null); setConfirmingDelete(null); }}
+        selected={currentLocal?.key === entry.key && activeProjectSelectionKey === null}
+        onSelect={() => {
+          setSelectedKey(entry.key);
+          setSelectedProjectKey(null);
+          setNotice(null);
+          setConfirmingDelete(null);
+        }}
         trailing={count > 0 ? <Badge tone="warning">{l(`${count} findings`, `${count} 个发现`)}</Badge> : undefined}
+      />
+    );
+  };
+
+  const renderProjectItem = (projectKey: string, entry: LocalEntry, agentFolders: string[]) => {
+    const alsoGlobal = hasGlobalPresence(entry);
+    return (
+      <CatalogItem
+        key={`${projectKey}:${entry.key}`}
+        title={entry.name}
+        meta={agentFolders.join(" · ")}
+        icon={<FolderCode size={13} />}
+        selected={currentLocal?.key === entry.key && activeProjectSelectionKey === projectKey}
+        onSelect={() => {
+          setSelectedKey(entry.key);
+          setSelectedProjectKey(projectKey);
+          setNotice(null);
+          setConfirmingDelete(null);
+        }}
+        trailing={alsoGlobal ? <Badge tone="accent">{l("Global", "全局已有")}</Badge> : undefined}
       />
     );
   };
@@ -876,6 +1198,10 @@ export function SkillsPage({
         subtitle={skill.description}
         facts={[
           {
+            label: l("Scope", "作用域"),
+            value: installedNames.length ? l("Global · Active", "全局 · 已启用") : l("Global · Not enabled", "全局 · 未启用"),
+          },
+          {
             label: l("Source", "来源"),
             value: skill.origin.kind === "builtin" ? l("Built-in", "内置")
               : skill.origin.kind === "skills-sh" ? "skills.sh"
@@ -986,6 +1312,14 @@ export function SkillsPage({
         title={skill.name}
         subtitle={skill.description}
         facts={[
+          {
+            label: l("Scope", "作用域"),
+            value: isProjectOnly
+              ? l("Project", "项目级")
+              : isReadonlySystemSource(skill.source)
+                ? l("Global · Read-only", "全局 · 系统/插件只读")
+                : l("Global · Active", "全局 · 已启用"),
+          },
           {
             label: l("Location", "所在位置"),
             value: isProjectOnly
@@ -1156,10 +1490,29 @@ export function SkillsPage({
   ];
 
   const metaSummary = [
-    l(`${activeLocalCount} active`, `已启用 ${activeLocalCount} 个`),
-    projectCount ? l(`${projectCount} project`, `项目级 ${projectCount} 个`) : null,
-    hasTeamTab ? l(`${teamSkills.length} team`, `团队 ${teamSkills.length} 个`) : null,
+    l(`${globalEntries.length} global`, `全局 ${globalEntries.length}`),
+    hasProjectScope
+      ? l(
+          `${projectEntries.length} project (${allProjectGroups.length})`,
+          `${allProjectGroups.length} 个项目 · ${projectEntries.length} 个`,
+        )
+      : null,
+    hasTeamTab ? l(`${teamSkills.length} team`, `团队 ${teamSkills.length}`) : null,
   ].filter(Boolean).join(" · ");
+
+  const allProjectsCollapsed = allProjectGroups.length > 0
+    && allProjectGroups.every((group, index) => isGroupCollapsed(`project:${group.projectKey}`, allProjectGroups.length > 3 && index > 0));
+
+  function toggleAllProjectGroups(): void {
+    const nextCollapsed = !allProjectsCollapsed;
+    setCollapsedGroups((current) => {
+      const next = { ...current };
+      for (const group of allProjectGroups) {
+        next[`project:${group.projectKey}`] = nextCollapsed;
+      }
+      return next;
+    });
+  }
 
   return (
     <CatalogPage
@@ -1170,7 +1523,7 @@ export function SkillsPage({
           value={query}
           onChange={setQuery}
           label={l("Search Skills", "搜索 Skill")}
-          placeholder={l("Search names, descriptions or agents", "搜索名称、简介或 Agent")}
+          placeholder={l("Search names, agents or projects", "搜索名称、Agent 或项目")}
         />
       ) : undefined}
       actions={
@@ -1248,46 +1601,177 @@ export function SkillsPage({
           <div className="catalog-detail-pane">{teamDetail}</div>
         </ResizableSplit>
       ) : (
-        <ResizableSplit className="catalog-split" label={l("Resize the list", "调整列表宽度")} storageKey="agent-recall-skills-pane.v2" initialWidth={272} minWidth={210} maxWidth={380}>
+        <ResizableSplit className="catalog-split" label={l("Resize the list", "调整列表宽度")} storageKey="agent-recall-skills-pane.v2" initialWidth={288} minWidth={220} maxWidth={400}>
           <div className="catalog-list" aria-label={l("Skills", "Skill 列表")}>
-            <div className="skill-filter-bar" role="group" aria-label={l("Filter Skills", "筛选 Skill")}>
-              <button type="button" aria-pressed={mineFilter === "all"} onClick={() => setMineFilter("all")}>
-                {l("All", "全部")} <span>{localEntries.length}</span>
-              </button>
-              <button type="button" aria-pressed={mineFilter === "active"} onClick={() => setMineFilter("active")}>
-                {l("Active", "已启用")} <span>{activeLocalCount}</span>
-              </button>
-              <button type="button" aria-pressed={mineFilter === "inactive"} onClick={() => setMineFilter("inactive")}>
-                {l("Library", "未启用")} <span>{inactiveLocalCount}</span>
-              </button>
-              {projectCount > 0 ? (
-                <button type="button" aria-pressed={mineFilter === "project"} onClick={() => setMineFilter("project")}>
-                  {l("Project", "项目级")} <span>{projectCount}</span>
-                </button>
-              ) : null}
-            </div>
+            {(hasProjectScope || needle || (effectiveScope === "global" && globalFilterChips.length > 2) || effectiveScope === "project") ? (
+              <div className="skill-sidebar-controls">
+                {hasProjectScope ? (
+                  <div className="skill-scope-switch" role="tablist" aria-label={l("Skill scope", "Skill 作用域")}>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={!needle && effectiveScope === "global"}
+                      onClick={() => { setMineScope("global"); setSelectedProjectKey(null); setQuery(""); }}
+                    >
+                      <span>{l("Global", "全局")}</span>
+                      <small>{globalEntries.length}</small>
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={!needle && effectiveScope === "project"}
+                      onClick={() => { setMineScope("project"); setSelectedProjectKey(null); setQuery(""); }}
+                    >
+                      <span>{l("Projects", "项目级")}</span>
+                      <small>{projectEntries.length}</small>
+                    </button>
+                  </div>
+                ) : null}
 
-            {globalActiveEntries.length ? (
-              <CatalogGroup title={l("Active in agents", "已启用")} count={globalActiveEntries.length}>
-                {globalActiveEntries.map(renderLocalItem)}
-              </CatalogGroup>
+                {needle ? (
+                  <p className="skill-search-scope-hint">
+                    {l(
+                      `Searching Global & Projects · ${visibleLocalEntries.length} matches`,
+                      `跨全局与项目搜索 · 找到 ${visibleLocalEntries.length} 个`,
+                    )}
+                  </p>
+                ) : effectiveScope === "global" ? (
+                  globalFilterChips.length > 2 ? (
+                    <div className="skill-filter-bar" role="group" aria-label={l("Filter global Skills", "筛选全局 Skill")}>
+                      {globalFilterChips.map((chip) => (
+                        <button
+                          key={chip.key}
+                          type="button"
+                          aria-pressed={activeGlobalFilter === chip.key}
+                          onClick={() => { setGlobalFilter(chip.key); setSelectedProjectKey(null); }}
+                        >
+                          {chip.label} <span>{chip.count}</span>
+                        </button>
+                      ))}
+                    </div>
+                  ) : null
+                ) : (
+                  <div className="skill-project-toolbar">
+                    <select
+                      className="skill-project-select"
+                      aria-label={l("Filter by project", "按项目筛选")}
+                      value={activeProjectFilter}
+                      onChange={(event) => {
+                        const next = event.currentTarget.value;
+                        setProjectFilter(next);
+                        setSelectedProjectKey(next === "all" ? null : next);
+                      }}
+                    >
+                      <option value="all">
+                        {l(
+                          `All projects (${allProjectGroups.length})`,
+                          `全部项目（${allProjectGroups.length} 个）`,
+                        )}
+                      </option>
+                      {allProjectGroups.map((group) => (
+                        <option key={group.projectKey} value={group.projectKey}>
+                          {`${group.displayName} (${group.items.length})`}
+                        </option>
+                      ))}
+                    </select>
+                    {allProjectGroups.length > 1 && activeProjectFilter === "all" ? (
+                      <button
+                        type="button"
+                        className="skill-collapse-btn"
+                        onClick={toggleAllProjectGroups}
+                      >
+                        {allProjectsCollapsed ? l("Expand all", "展开全部") : l("Collapse all", "收起全部")}
+                      </button>
+                    ) : null}
+                  </div>
+                )}
+              </div>
             ) : null}
-            {projectEntries.length ? (
-              <CatalogGroup title={l("Project Skills", "项目级")} count={projectEntries.length}>
-                {projectEntries.map(renderLocalItem)}
-              </CatalogGroup>
-            ) : null}
-            {inactiveEntries.length ? (
-              <CatalogGroup title={l("In library (not enabled)", "库中未启用")} count={inactiveEntries.length}>
-                {inactiveEntries.map(renderLocalItem)}
-              </CatalogGroup>
-            ) : null}
-            {cloudOnlyEntries.length ? (
-              <CatalogGroup title={l("Cloud backup", "云端备份")} count={cloudOnlyEntries.length}>
-                {cloudOnlyEntries.map(renderLocalItem)}
-              </CatalogGroup>
-            ) : null}
-            {shownLocal.length === 0 && !loading && !localLoading ? (
+
+            {needle ? (
+              <>
+                {searchGlobalEntries.length ? (
+                  <CatalogGroup title={l("Global", "全局")} count={searchGlobalEntries.length}>
+                    {searchGlobalEntries.map(renderGlobalItem)}
+                  </CatalogGroup>
+                ) : null}
+                {searchProjectGroups.map((group) => (
+                  <CatalogGroup
+                    key={`search-project:${group.projectKey}`}
+                    title={l(`Project · ${group.displayName}`, `项目 · ${group.displayName}`)}
+                    hint={group.projectPath}
+                    count={group.items.length}
+                    icon={<FolderCode size={13} />}
+                  >
+                    {group.items.map(({ entry, agentFolders }) => renderProjectItem(group.projectKey, entry, agentFolders))}
+                  </CatalogGroup>
+                ))}
+              </>
+            ) : effectiveScope === "global" ? (
+              <>
+                {globalActiveEntries.length ? (
+                  <CatalogGroup
+                    title={l("Active in agents", "已启用")}
+                    count={globalActiveEntries.length}
+                    collapsed={isGroupCollapsed("global:active")}
+                    onToggle={() => toggleGroup("global:active")}
+                  >
+                    {globalActiveEntries.map(renderGlobalItem)}
+                  </CatalogGroup>
+                ) : null}
+                {globalInactiveEntries.length ? (
+                  <CatalogGroup
+                    title={l("In library (not enabled)", "库中未启用")}
+                    count={globalInactiveEntries.length}
+                    collapsed={isGroupCollapsed("global:inactive")}
+                    onToggle={() => toggleGroup("global:inactive")}
+                  >
+                    {globalInactiveEntries.map(renderGlobalItem)}
+                  </CatalogGroup>
+                ) : null}
+                {globalSystemEntries.length ? (
+                  <CatalogGroup
+                    title={l("System & plugins", "系统与插件自带")}
+                    hint={l("Bundled read-only Skills from coding agents and plugins", "来自编码工具或插件的内置只读 Skill")}
+                    count={globalSystemEntries.length}
+                    collapsed={isGroupCollapsed("global:system")}
+                    onToggle={() => toggleGroup("global:system")}
+                  >
+                    {globalSystemEntries.map(renderGlobalItem)}
+                  </CatalogGroup>
+                ) : null}
+                {globalCloudEntries.length ? (
+                  <CatalogGroup
+                    title={l("Cloud backup", "云端备份")}
+                    count={globalCloudEntries.length}
+                    collapsed={isGroupCollapsed("global:cloud")}
+                    onToggle={() => toggleGroup("global:cloud")}
+                  >
+                    {globalCloudEntries.map(renderGlobalItem)}
+                  </CatalogGroup>
+                ) : null}
+              </>
+            ) : (
+              shownProjectGroups.map((group, index) => {
+                const defaultCollapsed = activeProjectFilter === "all" && allProjectGroups.length > 3 && index > 0;
+                const groupKey = `project:${group.projectKey}`;
+                return (
+                  <CatalogGroup
+                    key={groupKey}
+                    title={group.displayName}
+                    hint={group.projectPath}
+                    count={group.items.length}
+                    icon={<FolderCode size={13} />}
+                    collapsed={activeProjectFilter === "all" ? isGroupCollapsed(groupKey, defaultCollapsed) : false}
+                    onToggle={activeProjectFilter === "all" ? () => toggleGroup(groupKey, defaultCollapsed) : undefined}
+                  >
+                    {group.items.map(({ entry, agentFolders }) => renderProjectItem(group.projectKey, entry, agentFolders))}
+                  </CatalogGroup>
+                );
+              })
+            )}
+
+            {visibleLocalEntries.length === 0 && !loading && !localLoading ? (
               <p className="catalog-list-empty">
                 {needle ? l("Nothing matches.", "没有匹配的 Skill。") : l("No Skills in this filter.", "此筛选下没有 Skill。")}
               </p>
