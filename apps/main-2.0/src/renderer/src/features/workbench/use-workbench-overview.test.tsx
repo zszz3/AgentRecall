@@ -2,13 +2,13 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { SessionStats } from "../../../../core/types";
+import type { LiveSessionSnapshot, SessionStats } from "../../../../core/types";
 import { useWorkbenchOverview } from "./use-workbench-overview";
 
 const stats: SessionStats = { total: { sessionCount: 7, messageCount: 0, inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, reasoningOutputTokens: 0, totalTokens: 0 }, bySource: [], dailyTokenUsage: [], previousTotal: null, range: { period: "today", since: null, until: 0 } };
 let root: Root, host: HTMLDivElement;
 let current: ReturnType<typeof useWorkbenchOverview>;
-const api = { getStats: vi.fn(async () => stats), getQuotas: vi.fn(async () => ({ generatedAt: "", providers: [] })), getLiveSessions: vi.fn(async () => ({ generatedAt: "", sessions: [] })), searchSessionPage: vi.fn(async () => ({ sessions: [], totalCount: 0, hasMore: false })), onQuotaUpdated: vi.fn(() => vi.fn()) };
+const api = { getStats: vi.fn(async () => stats), getQuotas: vi.fn(async () => ({ generatedAt: "", providers: [] })), getLiveSessions: vi.fn(async (): Promise<LiveSessionSnapshot> => ({ generatedAt: "", sessions: [] })), searchSessionPage: vi.fn(async () => ({ sessions: [], totalCount: 0, hasMore: false })), onQuotaUpdated: vi.fn(() => vi.fn()) };
 function Harness({ active }: { active: boolean }) { current = useWorkbenchOverview("zh", active); return null; }
 async function render(active: boolean) { await act(async () => root.render(<Harness active={active} />)); }
 async function advance(ms: number) { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); }
@@ -79,4 +79,23 @@ it("includes all session origins in workbench usage and recent sessions", async 
   expect(api.searchSessionPage).toHaveBeenCalledWith(expect.objectContaining({ origin: "all" }));
   await act(async () => current.setStatsPeriod("sevenDay")); await advance(301);
   expect(api.getStats).toHaveBeenLastCalledWith({ period: "sevenDay", origin: "all", dailyHistoryDays: 365 });
+});
+
+it("avoids double-fetching quotas on generatedAt updates and skips session reloads on unchanged live polls", async () => {
+  api.getQuotas.mockImplementation(async () => ({ generatedAt: new Date(Date.now()).toISOString(), providers: [] }));
+  api.getLiveSessions.mockImplementation(async () => ({
+    generatedAt: new Date(Date.now()).toISOString(),
+    sessions: [{ family: "codex", rawId: "s-1", pid: 42 }],
+  }));
+  await render(true);
+  await advance(500);
+  expect(api.getQuotas).toHaveBeenCalledTimes(1);
+  const initialSearches = api.searchSessionPage.mock.calls.length;
+  const initialLiveCalls = api.getLiveSessions.mock.calls.length;
+
+  // Next 30s poll returns identical sessions with a new generatedAt -> no extra searchSessionPage.
+  await advance(30_000);
+  expect(api.getLiveSessions.mock.calls.length).toBeGreaterThan(initialLiveCalls);
+  expect(api.searchSessionPage).toHaveBeenCalledTimes(initialSearches);
+  expect(api.getQuotas).toHaveBeenCalledTimes(1);
 });

@@ -3,7 +3,6 @@ import ReactDOM from "react-dom/client";
 import { App } from "./App";
 import { AutomationProvider } from "./features/automation/automation-provider";
 import "@fontsource-variable/inter";
-import "@xyflow/react/dist/style.css";
 import "./app-styles.css";
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(

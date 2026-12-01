@@ -32,6 +32,7 @@ export default defineConfig({
     // bundling the workspace root's second copy of Zod.
     resolve: { dedupe: ["zod"] },
     build: {
+      minify: "esbuild",
       rollupOptions: {
         input: {
           index: resolve("src/renderer/index.html"),

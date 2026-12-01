@@ -97,6 +97,7 @@ export class IslandService {
         this.clearCollapseTimer();
         this.monitor.stop();
         this.deps.window.hide();
+        this.deps.window.destroy();
       }
     }
     this.publish(snapshot);
