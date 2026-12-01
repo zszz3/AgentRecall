@@ -74,6 +74,7 @@ export class ModelGatewayService {
   private gateway: LocalModelGateway | null = null;
   private lastError: string | null = null;
   private requests: GatewayRequestRecord[] = [];
+  private cachedAgents: GatewaySnapshot["agents"] | null = null;
   private lifecycleQueue: Promise<unknown> = Promise.resolve();
   private closing = false;
   private cachedToken: string | null = null;
@@ -99,10 +100,22 @@ export class ModelGatewayService {
     const config = this.readConfig();
     const status = this.currentStatus(config);
     const agents = await inspectGatewayAgents(this.wiringContext(config, status));
+    this.cachedAgents = agents;
     return {
       config,
       status,
       agents,
+      requests: [...this.requests],
+    };
+  }
+
+  private async getRequestLogSnapshot(): Promise<GatewaySnapshot> {
+    if (!this.cachedAgents) return this.getSnapshot();
+    const config = this.readConfig();
+    return {
+      config,
+      status: this.currentStatus(config),
+      agents: this.cachedAgents,
       requests: [...this.requests],
     };
   }
@@ -393,7 +406,7 @@ export class ModelGatewayService {
       listModels: async () => this.listExposedModels(),
       onRequestRecord: (record) => {
         this.requests = [record, ...this.requests].slice(0, MAX_REQUEST_LOG);
-        void this.getSnapshot().then((snap) => this.deps.onSnapshotChanged?.(snap));
+        void this.getRequestLogSnapshot().then((snap) => this.deps.onSnapshotChanged?.(snap));
       },
       onLiveEvent: (event) => this.forwardLiveEventToIsland(event),
       onIslandHookEvent: async (payload) => this.forwardExternalHookEvent(payload),

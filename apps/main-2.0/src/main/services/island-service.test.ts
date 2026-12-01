@@ -210,6 +210,7 @@ describe("IslandService", () => {
     const closed = await service.close();
     expect(closed.enabled).toBe(false);
     expect(window.visible).toBe(false);
+    expect(window.destroy).toHaveBeenCalledTimes(1);
     expect(onDisable).toHaveBeenCalledTimes(1);
     expect(broadcastSnapshot).toHaveBeenLastCalledWith(expect.objectContaining({ enabled: false }));
     service.stop();
