@@ -208,19 +208,30 @@ export function DetailPanel({
   const contextMode = turns !== null && view === "context";
   const [panelSearchOpen, setPanelSearchOpen] = useState(false);
   const [panelSearchQuery, setPanelSearchQuery] = useState("");
+  const [debouncedPanelSearchQuery, setDebouncedPanelSearchQuery] = useState("");
   const [currentMatchIndex, setCurrentMatchIndex] = useState(0);
   const [turnSearchMatchCount, setTurnSearchMatchCount] = useState(0);
   const panelSearchInputRef = useRef<HTMLInputElement>(null);
 
+  useEffect(() => {
+    if (!panelSearchOpen || !panelSearchQuery) {
+      setDebouncedPanelSearchQuery("");
+      return;
+    }
+    const timer = window.setTimeout(() => setDebouncedPanelSearchQuery(panelSearchQuery), 180);
+    return () => window.clearTimeout(timer);
+  }, [panelSearchOpen, panelSearchQuery]);
+
   const panelSearchTerms = useMemo(
-    () => (panelSearchQuery ? searchHighlightTerms(panelSearchQuery) : []),
-    [panelSearchQuery],
+    () => (debouncedPanelSearchQuery ? searchHighlightTerms(debouncedPanelSearchQuery) : []),
+    [debouncedPanelSearchQuery],
   );
 
   const panelSearchMatchKeys = useMemo(
     () => timelineFindMatchKeys(visibleTimelineItems, panelSearchTerms),
     [visibleTimelineItems, panelSearchTerms],
   );
+  const panelSearchMatchKeySet = useMemo(() => new Set(panelSearchMatchKeys), [panelSearchMatchKeys]);
   const panelSearchMatchCount = turns === null
     ? panelSearchMatchKeys.length
     : turnSearchMatchCount;
@@ -547,8 +558,8 @@ export function DetailPanel({
               showTools={showTools}
               roleFilter={roleFilter}
               query={query}
-              findQuery={panelSearchOpen ? panelSearchQuery : ""}
-              activeFindMatchIndex={panelSearchOpen && panelSearchQuery ? currentMatchIndex : null}
+              findQuery={panelSearchOpen ? debouncedPanelSearchQuery : ""}
+              activeFindMatchIndex={panelSearchOpen && debouncedPanelSearchQuery ? currentMatchIndex : null}
               language={language}
               live={liveState === "open"}
               isSubagent={session.isSubagent === true}
@@ -595,9 +606,9 @@ export function DetailPanel({
                     timelineKey={item.key}
                     sessionKey={session.sessionKey}
                     message={item.message}
-                    query={panelSearchQuery || query}
+                    query={debouncedPanelSearchQuery || query}
                     language={language}
-                    highlight={panelSearchQuery ? panelSearchMatchKeys.includes(item.key) : false}
+                    highlight={debouncedPanelSearchQuery ? panelSearchMatchKeySet.has(item.key) : false}
                   />
                 ) : (
                   <TraceEventBlock key={item.key} timelineKey={item.key} event={item.event} language={language} />

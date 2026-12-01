@@ -201,17 +201,22 @@ export function SessionsPage({
     void window.sessionSearch.deleteSavedSearch(id).then(loadSavedSearches).catch(() => undefined);
   }
 
+  const liveStateFor = useCallback(
+    (session: SessionSearchResult) => getLiveSessionState(
+      session,
+      model.liveSessionKeys,
+      model.liveDetectionFailed,
+    ),
+    [model.liveSessionKeys, model.liveDetectionFailed],
+  );
+
   function renderSessionResults(sessions: SessionSearchResult[]): ReactElement {
     return <GroupedResults
       sessions={sessions}
       groupMode={groupMode}
       sortBy={model.sortBy}
       selectedKey={model.selected?.sessionKey ?? null}
-      liveStateFor={(session) => getLiveSessionState(
-        session,
-        model.liveSessionKeys,
-        model.liveDetectionFailed,
-      )}
+      liveStateFor={liveStateFor}
       language={model.language}
       onOpenMatch={actions.openMatch}
       onSelect={actions.selectSession}

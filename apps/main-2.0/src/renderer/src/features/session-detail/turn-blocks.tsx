@@ -90,7 +90,7 @@ function TurnSpanPayload({
 }): ReactElement {
   const [expanded, setExpanded] = useTurnExpansion(`${stateKey}:full`);
   const [open, setOpen] = useTurnExpansion(`${stateKey}:open`);
-  const text = payloadText(payload);
+  const text = useMemo(() => payloadText(payload), [payload]);
   const truncated = previewLimit !== undefined && text.length > previewLimit;
   const visibleText = truncated && !expanded
     ? `${text.slice(0, previewLimit)}${localize(language, "...(truncated)", "...（已截断）")}`
@@ -296,7 +296,7 @@ function TurnSpanBlock({
             stateKey={`${span.id}:input`}
             label={localize(language, "Input", "输入")}
             payload={span.input}
-            previewLimit={eventType === "codex.context.compaction" ? SPAN_PAYLOAD_PREVIEW_LIMIT : undefined}
+            previewLimit={SPAN_PAYLOAD_PREVIEW_LIMIT}
             language={language}
           />
         ) : null}
@@ -305,7 +305,7 @@ function TurnSpanBlock({
             stateKey={`${span.id}:output`}
             label={localize(language, "Output", "输出")}
             payload={span.output}
-            previewLimit={eventType === "codex.context.compaction" ? SPAN_PAYLOAD_PREVIEW_LIMIT : undefined}
+            previewLimit={SPAN_PAYLOAD_PREVIEW_LIMIT}
             language={language}
           />
         ) : null}

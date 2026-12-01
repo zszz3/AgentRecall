@@ -1056,7 +1056,7 @@ export class AgentHub {
     this.streamingEmitTimer = setTimeout(() => {
       this.streamingEmitTimer = undefined;
       this.publishSnapshot();
-    }, 32);
+    }, 64);
   }
 
   private cancelStreamingEmit(): void {
