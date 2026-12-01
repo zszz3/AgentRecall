@@ -122,8 +122,11 @@ export function ContextView({
   widthRef.current = width;
   const step = niceStep(chart.summary.peak);
   const top = Math.max(step * Math.ceil(chart.summary.peak / step), 1);
-  const scale = (value: number) => TOP_GAP + (CHART_HEIGHT - TOP_GAP) * (1 - value / top);
-  const gridLines = Array.from({ length: Math.round(top / step) + 1 }, (_, index) => index * step);
+  const scale = useCallback((value: number) => TOP_GAP + (CHART_HEIGHT - TOP_GAP) * (1 - value / top), [top]);
+  const gridLines = useMemo(
+    () => Array.from({ length: Math.round(top / step) + 1 }, (_, index) => index * step),
+    [step, top],
+  );
 
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
@@ -199,6 +202,14 @@ export function ContextView({
     });
   }, [callWidth, chart]);
 
+  const svgGeometry = useMemo(() => ({
+    cachedArea: areaPath(layers.cached, scale, layers.zero, callWidth),
+    createdArea: areaPath(layers.created, scale, layers.cached, callWidth),
+    inputArea: areaPath(layers.total, scale, layers.created, callWidth),
+    totalLine: layers.total.map((value, index) => `${index * callWidth + callWidth / 2},${scale(value)}`).join(" "),
+    compactionIndices: chart.points.flatMap((item, index) => (item.compacted ? [index] : [])),
+  }), [callWidth, chart.points, layers, scale]);
+
   const point: ContextPoint | null = hovered === null ? null : chart.points[hovered] ?? null;
   const { summary } = chart;
 
@@ -272,16 +283,13 @@ export function ContextView({
             {chart.turns.map((turn) => (
               <line key={`turn-${turn.index}`} className="context-turn" x1={turn.index * callWidth} x2={turn.index * callWidth} y1={TOP_GAP} y2={CHART_HEIGHT} />
             ))}
-            <path className="context-area" data-layer="cached" d={areaPath(layers.cached, scale, layers.zero, callWidth)} />
-            <path className="context-area" data-layer="created" d={areaPath(layers.created, scale, layers.cached, callWidth)} />
-            <path className="context-area" data-layer="input" d={areaPath(layers.total, scale, layers.created, callWidth)} />
-            <polyline
-              className="context-line"
-              points={layers.total.map((value, index) => `${index * callWidth + callWidth / 2},${scale(value)}`).join(" ")}
-            />
-            {chart.points.map((item, index) => (item.compacted ? (
+            <path className="context-area" data-layer="cached" d={svgGeometry.cachedArea} />
+            <path className="context-area" data-layer="created" d={svgGeometry.createdArea} />
+            <path className="context-area" data-layer="input" d={svgGeometry.inputArea} />
+            <polyline className="context-line" points={svgGeometry.totalLine} />
+            {svgGeometry.compactionIndices.map((index) => (
               <line key={`compaction-${index}`} className="context-compaction" x1={index * callWidth} x2={index * callWidth} y1={TOP_GAP} y2={CHART_HEIGHT} />
-            ) : null))}
+            ))}
             {labelledTurns.map((turn) => (
               <text key={`label-${turn.index}`} className="context-turn-label" x={turn.index * callWidth + 2} y={CHART_HEIGHT + 15}>
                 {turn.turnIndex === null ? "" : l(`Turn ${turn.turnIndex + 1}`, `第 ${turn.turnIndex + 1} 轮`)}

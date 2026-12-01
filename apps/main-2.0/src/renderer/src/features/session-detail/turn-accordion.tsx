@@ -132,16 +132,33 @@ export function TurnAccordion({
     return request;
   }, [language, onLoadTurn, sessionKey]);
 
+  const turnSearchCacheRef = useRef(
+    new WeakMap<SessionTurnDetail, Map<string, Array<{ key: string; lowerText: string }>>>(),
+  );
+
   const findMatches = useMemo(() => {
     if (findTerms.length === 0) return [] as TurnFindMatch[];
+    const filterKey = `${showTools ? 1 : 0}:${roleFilter}`;
     const matches: TurnFindMatch[] = [];
     for (const turn of turns) {
       const detail = currentDetailsById[turn.id];
       if (!detail) continue;
-      for (const item of buildTurnTimeline(detail, showTools, roleFilter)) {
-        const text = turnTimelineSearchText(item).toLocaleLowerCase();
-        if (findTerms.some((term) => text.includes(term))) {
-          matches.push({ key: `${turn.id}:${item.key}`, turnId: turn.id });
+      let byFilter = turnSearchCacheRef.current.get(detail);
+      if (!byFilter) {
+        byFilter = new Map();
+        turnSearchCacheRef.current.set(detail, byFilter);
+      }
+      let entries = byFilter.get(filterKey);
+      if (!entries) {
+        entries = buildTurnTimeline(detail, showTools, roleFilter).map((item) => ({
+          key: item.key,
+          lowerText: turnTimelineSearchText(item).toLocaleLowerCase(),
+        }));
+        byFilter.set(filterKey, entries);
+      }
+      for (const entry of entries) {
+        if (findTerms.some((term) => entry.lowerText.includes(term))) {
+          matches.push({ key: `${turn.id}:${entry.key}`, turnId: turn.id });
         }
       }
     }

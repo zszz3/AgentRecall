@@ -64,12 +64,23 @@ export function MemoryPage({ language, settings, gatewayModelLabel, onSettingsCh
   }, [refreshStatus]);
 
   useEffect(() => {
-    void refreshCards(query, includeSuperseded).catch((cause) => setError(errorText(cause)));
+    if (!query) {
+      void refreshCards("", includeSuperseded).catch((cause) => setError(errorText(cause)));
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void refreshCards(query, includeSuperseded).catch((cause) => setError(errorText(cause)));
+    }, 180);
+    return () => window.clearTimeout(timer);
   }, [query, includeSuperseded, refreshCards]);
 
   const groups = useMemo(() => {
     const byProject = new Map<string, MemoryCard[]>();
-    for (const card of cards ?? []) byProject.set(card.projectPath, [...(byProject.get(card.projectPath) ?? []), card]);
+    for (const card of cards ?? []) {
+      const existing = byProject.get(card.projectPath);
+      if (existing) existing.push(card);
+      else byProject.set(card.projectPath, [card]);
+    }
     return [...byProject.entries()];
   }, [cards]);
   const ordered = groups.flatMap(([, projectCards]) => projectCards);
