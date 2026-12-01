@@ -27,7 +27,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   padding: 0 10px;
   color: var(--ink-muted);
   font-size: var(--type-xs);
@@ -35,8 +35,62 @@
   line-height: var(--leading-xs);
 }
 
+.catalog-group-head.is-collapsible {
+  padding: 0;
+}
+
+.catalog-group-toggle {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--corner-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+  transition: background-color var(--duration-fast), color var(--duration-fast);
+}
+
+.catalog-group-toggle:hover {
+  background: color-mix(in oklab, var(--foreground) 4%, transparent);
+  color: var(--ink-2);
+}
+
+.catalog-group-toggle:focus-visible {
+  box-shadow: var(--focus-ring);
+}
+
+.catalog-group-title {
+  min-width: 0;
+  flex: 1;
+}
+
+.catalog-group-chevron {
+  flex: none;
+  color: var(--ink-faint);
+  transition: transform var(--duration-fast);
+}
+
+.catalog-group-chevron.is-collapsed {
+  transform: rotate(-90deg);
+}
+
+.catalog-group-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--ink-faint);
+}
+
 .catalog-group-count {
   display: inline-flex;
+  flex: none;
   align-items: center;
   justify-content: center;
   min-width: 18px;
