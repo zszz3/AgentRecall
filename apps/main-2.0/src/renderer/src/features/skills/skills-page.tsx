@@ -273,6 +273,34 @@ function buildProjectGroups(entries: LocalEntry[]): ProjectGroup[] {
     .sort((left, right) => left.displayName.localeCompare(right.displayName));
 }
 
+function matchesGlobalSearch(entry: LocalEntry, needle: string): boolean {
+  return [
+    entry.name,
+    entry.description,
+    ...userGlobalAgentNames(entry),
+    ...systemGlobalAgentNames(entry),
+  ].some((text) => text.toLowerCase().includes(needle));
+}
+
+function buildFilteredProjectGroups(entries: LocalEntry[], needle: string): ProjectGroup[] {
+  if (!needle) return buildProjectGroups(entries);
+  const filteredEntries: LocalEntry[] = [];
+  for (const entry of entries) {
+    const entryMatches = entry.name.toLowerCase().includes(needle)
+      || entry.description.toLowerCase().includes(needle);
+    const matchingRefs = entryMatches
+      ? entry.projectRefs
+      : entry.projectRefs.filter((ref) =>
+        [ref.projectName, ref.projectPath, ref.agentFolder, ref.sourceLabel]
+          .some((text) => text.toLowerCase().includes(needle)),
+      );
+    if (matchingRefs.length > 0) {
+      filteredEntries.push({ ...entry, projectRefs: matchingRefs });
+    }
+  }
+  return buildProjectGroups(filteredEntries);
+}
+
 function placePriority(place: Place): number {
   if (place.kind === "library") return 0;
   if (place.kind === "agent" && !place.skill.source.endsWith("-project") && !isReadonlySystemSource(place.skill.source)) return 1;
@@ -582,20 +610,13 @@ export function SkillsPage({
       : "all";
 
   const needle = query.trim().toLowerCase();
-  const matchesLocalSearch = (entry: LocalEntry): boolean => [
-    entry.name,
-    entry.description,
-    ...userGlobalAgentNames(entry),
-    ...systemGlobalAgentNames(entry),
-    ...entry.projectRefs.flatMap((ref) => [ref.projectName, ref.projectPath, ref.agentFolder]),
-  ].some((text) => text.toLowerCase().includes(needle));
 
   const searchGlobalEntries = useMemo(
-    () => (needle ? globalEntries.filter(matchesLocalSearch) : []),
+    () => (needle ? globalEntries.filter((entry) => matchesGlobalSearch(entry, needle)) : []),
     [globalEntries, needle],
   );
   const searchProjectGroups = useMemo(
-    () => (needle ? buildProjectGroups(projectEntries.filter(matchesLocalSearch)) : []),
+    () => (needle ? buildFilteredProjectGroups(projectEntries, needle) : []),
     [projectEntries, needle],
   );
 
@@ -690,9 +711,44 @@ export function SkillsPage({
   const currentLocal = visibleLocalEntries.find((entry) => entry.key === selectedKey) ?? visibleLocalEntries[0] ?? null;
   const currentTeamSkill = shownTeamSkills.find((item) => item.key === selectedTeamKey) ?? shownTeamSkills[0] ?? null;
 
-  // Load file list for the selected local/managed Skill.
-  const currentSkillPath = activeView === "mine" && currentLocal && (currentLocal.home.kind === "library" || currentLocal.home.kind === "agent")
-    ? currentLocal.home.skill.path
+  const activeProjectSelectionKey = useMemo(() => {
+    if (!currentLocal) return null;
+    if (!needle && effectiveScope === "global") return null;
+    const activeGroups = needle ? searchProjectGroups : shownProjectGroups;
+    if (
+      selectedProjectKey !== null
+      && activeGroups.some((group) =>
+        group.projectKey === selectedProjectKey
+        && group.items.some((item) => item.entry.key === currentLocal.key),
+      )
+    ) {
+      return selectedProjectKey;
+    }
+    if (needle && searchGlobalEntries.some((entry) => entry.key === currentLocal.key)) {
+      return null;
+    }
+    return activeGroups.find((group) => group.items.some((item) => item.entry.key === currentLocal.key))?.projectKey ?? null;
+  }, [currentLocal, needle, effectiveScope, selectedProjectKey, searchGlobalEntries, searchProjectGroups, shownProjectGroups]);
+
+  const selectedProjectGroup = useMemo(
+    () => (activeProjectSelectionKey
+      ? allProjectGroups.find((group) => group.projectKey === activeProjectSelectionKey) ?? null
+      : null),
+    [activeProjectSelectionKey, allProjectGroups],
+  );
+
+  const selectedPlace: Place | null = useMemo(() => {
+    if (!currentLocal) return null;
+    if (activeProjectSelectionKey !== null) {
+      const ref = currentLocal.projectRefs.find((candidate) => candidate.projectKey === activeProjectSelectionKey);
+      if (ref) return { kind: "agent", skill: ref.skill };
+    }
+    return currentLocal.home;
+  }, [currentLocal, activeProjectSelectionKey]);
+
+  // Load file list for the currently displayed Skill copy (global or selected project copy).
+  const currentSkillPath = activeView === "mine" && selectedPlace && (selectedPlace.kind === "library" || selectedPlace.kind === "agent")
+    ? selectedPlace.skill.path
     : null;
 
   useEffect(() => {
@@ -950,15 +1006,6 @@ export function SkillsPage({
     return l("Cloud backup", "云端备份");
   }
 
-  const activeProjectSelectionKey = selectedProjectKey
-    ?? (needle
-      ? (searchGlobalEntries.some((entry) => entry.key === currentLocal?.key)
-          ? null
-          : searchProjectGroups.find((group) => group.items.some((item) => item.entry.key === currentLocal?.key))?.projectKey ?? null)
-      : effectiveScope === "project"
-        ? (shownProjectGroups.find((group) => group.items.some((item) => item.entry.key === currentLocal?.key))?.projectKey ?? null)
-        : null);
-
   const renderGlobalItem = (entry: LocalEntry) => {
     const count = findings.get(entry.key) ?? 0;
     const icon = entry.home.kind === "cloud" ? <Cloud size={13} />
@@ -1002,8 +1049,12 @@ export function SkillsPage({
     );
   };
 
-  const renderOtherLocations = (entry: LocalEntry) => {
-    const extras = entry.places.filter((place) => place !== entry.home && (place.kind === "agent" || place.kind === "library"));
+  const renderOtherLocations = (entry: LocalEntry, displayedPath: string | null) => {
+    const normalizedDisplayed = displayedPath?.toLowerCase() ?? null;
+    const extras = entry.places.filter((place) =>
+      (place.kind === "agent" || place.kind === "library")
+      && place.skill.path.toLowerCase() !== normalizedDisplayed,
+    );
     if (extras.length === 0) return null;
     return (
       <section className="catalog-section">
@@ -1070,17 +1121,29 @@ export function SkillsPage({
     </Notice>
   ) : null;
 
-  const deleteConfirm = (skill: InstalledSkill) => confirmingDelete?.path === skill.path ? (
-    <div className="catalog-confirm" role="group" aria-label={l("Confirm deletion", "确认删除")}>
-      <span>
-        {isManagedSkill(skill)
-          ? l(`Delete ${skill.name} from the Skill library? It is also removed from every enabled agent.`, `从 Skill 库删除 ${skill.name}？它也会从已启用的 Agent 中移除。`)
-          : l(`Delete ${skill.name} from ${skillSourceLabel(skill.source)}? This permanently deletes its folder.`, `从 ${skillSourceLabel(skill.source)} 删除 ${skill.name}？这会永久删除它的目录。`)}
-      </span>
-      <Button size="sm" onClick={() => setConfirmingDelete(null)}>{l("Cancel", "取消")}</Button>
-      <Button size="sm" variant="danger" disabled={busy} onClick={() => void confirmDelete(skill)}>{l("Delete", "删除")}</Button>
-    </div>
-  ) : null;
+  const deleteConfirm = (skill: InstalledSkill) => {
+    if (confirmingDelete?.path !== skill.path) return null;
+    const projectName = projectNameFromSkill(skill);
+    return (
+      <div className="catalog-confirm" role="group" aria-label={l("Confirm deletion", "确认删除")}>
+        <span>
+          {isManagedSkill(skill)
+            ? l(`Delete ${skill.name} from the Skill library? It is also removed from every enabled agent.`, `从 Skill 库删除 ${skill.name}？它也会从已启用的 Agent 中移除。`)
+            : projectName
+              ? l(
+                  `Delete ${skill.name} from Project · ${projectName} (${skill.directoryPath})? This permanently deletes its folder.`,
+                  `从项目「${projectName}」删除 ${skill.name}（${skill.directoryPath}）？这会永久删除该目录。`,
+                )
+              : l(
+                  `Delete ${skill.name} from ${skillSourceLabel(skill.source)} (${skill.directoryPath})? This permanently deletes its folder.`,
+                  `从 ${skillSourceLabel(skill.source)} 删除 ${skill.name}（${skill.directoryPath}）？这会永久删除它的目录。`,
+                )}
+        </span>
+        <Button size="sm" onClick={() => setConfirmingDelete(null)}>{l("Cancel", "取消")}</Button>
+        <Button size="sm" variant="danger" disabled={busy} onClick={() => void confirmDelete(skill)}>{l("Delete", "删除")}</Button>
+      </div>
+    );
+  };
 
   const renderSkillContent = (skill: InstalledSkill, managed: ManagedSkill | null) => {
     const files = packageFiles?.path === skill.path ? packageFiles.files : [];
@@ -1161,7 +1224,7 @@ export function SkillsPage({
   };
 
   let mineDetail: ReactNode;
-  if (!currentLocal) {
+  if (!currentLocal || !selectedPlace) {
     mineDetail = (
       <EmptyState
         title={loading || localLoading ? l("Looking for Skills…", "正在扫描本机 Skills…") : l("No Skills yet", "还没有 Skill")}
@@ -1174,8 +1237,8 @@ export function SkillsPage({
         }
       />
     );
-  } else if (currentLocal.home.kind === "library") {
-    const skill = currentLocal.home.skill;
+  } else if (selectedPlace.kind === "library") {
+    const skill = selectedPlace.skill;
     const { primary: primaryInstallations, overflow: overflowInstallations } = partitionInstallations(skill.installations);
     const installedNames = skill.installations
       .filter((installation) => installation.state === "installed")
@@ -1214,7 +1277,7 @@ export function SkillsPage({
         ]}
         actions={
           <>
-            {renderShareButton(currentLocal.home)}
+            {renderShareButton(selectedPlace)}
             <Button size="sm" icon={<ExternalLink size={14} />} onClick={() => void openExternalEditor(skill.path)}>
               {l("Open", "打开")}
             </Button>
@@ -1288,23 +1351,26 @@ export function SkillsPage({
             onOpenSqlEditor={onOpenSqlEditor}
           />
         ) : null}
-        {renderOtherLocations(currentLocal)}
+        {renderOtherLocations(currentLocal, skill.path)}
         {renderSkillContent(skill, skill)}
       </CatalogDetail>
     );
-  } else if (currentLocal.home.kind === "agent") {
-    const skill = currentLocal.home.skill;
+  } else if (selectedPlace.kind === "agent") {
+    const skill = selectedPlace.skill;
     const ownTarget = installTargetForSkillSource(skill.source);
-    const isProjectOnly = skill.source.endsWith("-project");
-    const canAutoAdopt = ownTarget !== null && !isProjectOnly;
+    const isProjectCopy = skill.source.endsWith("-project");
+    const isReadonlySystem = isReadonlySystemSource(skill.source);
+    const hasGlobalCopy = hasGlobalPresence(currentLocal);
+    const canAutoAdopt = ownTarget !== null && !isProjectCopy;
     const primaryAgentTargets = detectedTargets.includes(ownTarget as SkillInstallTarget)
       ? detectedTargets
       : (ownTarget ? [ownTarget, ...detectedTargets] : detectedTargets);
     const overflowAgentTargets = allKnownTargets.filter((target) => !primaryAgentTargets.includes(target));
+    const projectDisplayLabel = selectedProjectGroup?.displayName ?? projectNameFromSkill(skill);
     const more: MenuItem[] = [
       { key: "reveal", label: revealLabel, icon: <FolderOpen size={14} />, onSelect: () => onReveal(skill.path) },
       { key: "copy", label: l("Copy path", "复制路径"), icon: <Copy size={14} />, onSelect: () => onCopyPath(skill.path) },
-      ...(skill.source === "codex-system" ? [] : [{ key: "delete", label: l("Delete from the agent", "从 Agent 中删除"), icon: <Trash2 size={14} />, danger: true, onSelect: () => setConfirmingDelete(skill) }]),
+      ...(isReadonlySystem ? [] : [{ key: "delete", label: isProjectCopy ? l("Delete from project", "从项目中删除") : l("Delete from the agent", "从 Agent 中删除"), icon: <Trash2 size={14} />, danger: true, onSelect: () => setConfirmingDelete(skill) }]),
     ];
 
     mineDetail = (
@@ -1314,28 +1380,41 @@ export function SkillsPage({
         facts={[
           {
             label: l("Scope", "作用域"),
-            value: isProjectOnly
+            value: isProjectCopy
               ? l("Project", "项目级")
-              : isReadonlySystemSource(skill.source)
+              : isReadonlySystem
                 ? l("Global · Read-only", "全局 · 系统/插件只读")
                 : l("Global · Active", "全局 · 已启用"),
           },
           {
             label: l("Location", "所在位置"),
-            value: isProjectOnly
-              ? formatProjectSummary(currentLocal.projectLabels)
+            value: isProjectCopy
+              ? (projectDisplayLabel ? l(`Project · ${projectDisplayLabel}`, `项目 · ${projectDisplayLabel}`) : formatProjectSummary(currentLocal.projectLabels))
               : skillSourceLabel(skill.source),
           },
           { label: l("Folder", "目录"), value: skill.directoryPath },
         ]}
         actions={
           <>
-            {isProjectOnly ? (
+            {isProjectCopy && hasGlobalCopy ? (
+              <Button
+                size="sm"
+                onClick={() => {
+                  setMineScope("global");
+                  setSelectedProjectKey(null);
+                  setQuery("");
+                  setNotice(null);
+                  setConfirmingDelete(null);
+                }}
+              >
+                {l("View global copy", "查看全局版本")}
+              </Button>
+            ) : isProjectCopy ? (
               <Button size="sm" variant="primary" icon={<Download size={14} />} disabled={busy} onClick={() => void run(() => adoptLocal(skill))}>
                 {l("Copy to global library", "复制到全局库")}
               </Button>
             ) : null}
-            {canAutoAdopt ? renderShareButton(currentLocal.home) : null}
+            {canAutoAdopt ? renderShareButton(selectedPlace) : null}
             <Button size="sm" icon={<ExternalLink size={14} />} onClick={() => void openExternalEditor(skill.path)}>
               {l("Open", "打开")}
             </Button>
@@ -1382,7 +1461,7 @@ export function SkillsPage({
             </div>
           </section>
         ) : null}
-        {renderOtherLocations(currentLocal)}
+        {renderOtherLocations(currentLocal, skill.path)}
         {renderSkillContent(skill, null)}
       </CatalogDetail>
     );
@@ -1390,7 +1469,7 @@ export function SkillsPage({
     mineDetail = (
       <div className="catalog-detail skills-cloud-detail">
         <CloudSkillDetail
-          group={currentLocal.home.group}
+          group={selectedPlace.group}
           busy={busy || loading}
           language={language}
           onInstall={onInstallRemote}
@@ -1611,7 +1690,13 @@ export function SkillsPage({
                       type="button"
                       role="tab"
                       aria-selected={!needle && effectiveScope === "global"}
-                      onClick={() => { setMineScope("global"); setSelectedProjectKey(null); setQuery(""); }}
+                      onClick={() => {
+                        setMineScope("global");
+                        setSelectedProjectKey(null);
+                        setQuery("");
+                        setNotice(null);
+                        setConfirmingDelete(null);
+                      }}
                     >
                       <span>{l("Global", "全局")}</span>
                       <small>{globalEntries.length}</small>
@@ -1620,7 +1705,13 @@ export function SkillsPage({
                       type="button"
                       role="tab"
                       aria-selected={!needle && effectiveScope === "project"}
-                      onClick={() => { setMineScope("project"); setSelectedProjectKey(null); setQuery(""); }}
+                      onClick={() => {
+                        setMineScope("project");
+                        setSelectedProjectKey(null);
+                        setQuery("");
+                        setNotice(null);
+                        setConfirmingDelete(null);
+                      }}
                     >
                       <span>{l("Projects", "项目级")}</span>
                       <small>{projectEntries.length}</small>
@@ -1643,7 +1734,12 @@ export function SkillsPage({
                           key={chip.key}
                           type="button"
                           aria-pressed={activeGlobalFilter === chip.key}
-                          onClick={() => { setGlobalFilter(chip.key); setSelectedProjectKey(null); }}
+                          onClick={() => {
+                            setGlobalFilter(chip.key);
+                            setSelectedProjectKey(null);
+                            setNotice(null);
+                            setConfirmingDelete(null);
+                          }}
                         >
                           {chip.label} <span>{chip.count}</span>
                         </button>
@@ -1660,6 +1756,8 @@ export function SkillsPage({
                         const next = event.currentTarget.value;
                         setProjectFilter(next);
                         setSelectedProjectKey(next === "all" ? null : next);
+                        setNotice(null);
+                        setConfirmingDelete(null);
                       }}
                     >
                       <option value="all">

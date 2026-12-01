@@ -1177,20 +1177,11 @@
 }
 
 .skill-project-select {
+  --field-height: 28px;
+  --control-font-size: var(--type-xs);
+  --control-radius: var(--corner-sm);
   min-width: 0;
   flex: 1;
-  height: 28px;
-  padding: 0 8px;
-  border: 1px solid var(--line);
-  border-radius: var(--corner-sm);
-  background: var(--control);
-  color: var(--ink);
-  font-size: var(--type-xs);
-  outline: none;
-}
-
-.skill-project-select:focus-visible {
-  box-shadow: var(--focus-ring);
 }
 
 .skill-collapse-btn {

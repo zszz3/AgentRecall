@@ -225,6 +225,7 @@ export function deleteInstalledSkill(skillPath: string, options: SkillManagerOpt
   const skill = listInstalledSkills(options).skills.find((item) => normalizePathKey(item.path) === normalizedSkillPath);
   if (!skill) throw new Error("Skill is no longer installed or is outside managed roots.");
   if (skill.source === "codex-system") throw new Error("Codex system skills cannot be deleted from this app.");
+  if (skill.source === "claude-plugin") throw new Error("Claude plugin skills cannot be deleted from this app.");
 
   const directoryPath = normalizePathKey(skill.directoryPath);
   const rootPath = normalizePathKey(skill.rootPath);
