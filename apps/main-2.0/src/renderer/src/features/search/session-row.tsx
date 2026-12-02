@@ -31,7 +31,7 @@ import {
   localizedLiveStateLabel,
   sessionSortTimestamp,
 } from "../../session-ui";
-import { formatTokenCount } from "../../format-count";
+import { formatApproxCost, formatTokenCount } from "../../format-count";
 import { AgentIcon } from "../sessions/agent-icon";
 
 export const SessionRow = memo(function SessionRow({
@@ -78,6 +78,8 @@ export const SessionRow = memo(function SessionRow({
   const project = projectName(session.projectPath);
   const remote = isRemoteSession(session);
   const timestamp = sessionSortTimestamp(session, sortBy);
+  const compactCost = formatApproxCost(session.tokenUsage.estimatedCostUsd, language, { compact: true });
+  const detailedCost = formatApproxCost(session.tokenUsage.estimatedCostUsd, language, { precise: true });
   return (
     <article
       className={`session-row ${selected ? "selected" : ""} ${bulkSelectionActive ? "bulk-selecting" : ""}`}
@@ -168,6 +170,15 @@ export const SessionRow = memo(function SessionRow({
           title={hasTokenUsage(session.tokenUsage) ? `${session.tokenUsage.totalTokens.toLocaleString()} tokens` : undefined}
         >
           {hasTokenUsage(session.tokenUsage) ? formatTokenCount(session.tokenUsage.totalTokens) : ""}
+        </span>
+        <span
+          className="session-cost"
+          title={detailedCost ? l(
+            `Estimated API cost: ${detailedCost} (standard list pricing)`,
+            `估算 API 费用：${detailedCost}（按官方标准费率估算）`,
+          ) : undefined}
+        >
+          {compactCost ?? ""}
         </span>
         <time className="session-time" dateTime={Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : undefined}>
           {formatRelativeTime(timestamp, language)}

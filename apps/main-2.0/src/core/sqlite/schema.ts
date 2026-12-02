@@ -1025,4 +1025,19 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
         ON skill_usage_events (lower(skill), occurred_at DESC)`,
     ],
   },
+  {
+    version: 10,
+    name: "Persist token model identifiers and estimated session and turn costs",
+    statements: [
+      "ALTER TABLE token_events ADD COLUMN model TEXT",
+      "ALTER TABLE token_events ADD COLUMN estimated_cost_usd REAL",
+      "ALTER TABLE sessions ADD COLUMN estimated_cost_usd REAL",
+      "ALTER TABLE session_turns ADD COLUMN estimated_cost_usd REAL",
+      // Re-read existing local token-bearing sessions once so token model names
+      // and estimated session/turn costs backfill without touching user state.
+      `UPDATE sessions SET content_indexed_mtime_ms = 0
+        WHERE storage_environment_id = 'local' AND team_snapshot_key IS NULL
+          AND total_tokens > 0`,
+    ],
+  },
 ];

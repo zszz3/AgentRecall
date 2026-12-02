@@ -72,6 +72,7 @@ export interface SqliteSessionRow extends Record<string, unknown> {
   cache_creation_input_tokens: number | string;
   reasoning_output_tokens: number | string;
   total_tokens: number | string;
+  estimated_cost_usd?: number | string | null;
   indexed_at: number | string;
   is_subagent: number | boolean;
   parent_session_id: string | null;
@@ -114,6 +115,7 @@ export interface SqliteSessionTurnSummaryRow extends Record<string, unknown> {
   cache_creation_input_tokens: number | string;
   reasoning_output_tokens: number | string;
   total_tokens: number | string;
+  estimated_cost_usd?: number | string | null;
   error_count: number | string;
   tool_names: string | string[] | null;
   message_count: number | string;
@@ -161,6 +163,7 @@ export const SQLITE_SESSION_TURN_SUMMARY_SQL = `
     turns.cache_creation_input_tokens,
     turns.reasoning_output_tokens,
     turns.total_tokens,
+    turns.estimated_cost_usd,
     turns.error_count,
     turns.tool_names,
     (
@@ -454,6 +457,9 @@ export function sessionTurnSummaryFromRow(row: SqliteSessionTurnSummaryRow): Ses
       : {}),
     reasoningOutputTokens: numberValue(row.reasoning_output_tokens),
     totalTokens: numberValue(row.total_tokens),
+    ...(row.estimated_cost_usd !== null && row.estimated_cost_usd !== undefined
+      ? { estimatedCostUsd: numberValue(row.estimated_cost_usd) }
+      : {}),
     errorCount: numberValue(row.error_count),
     toolNames: stringArrayValue(row.tool_names),
     messageCount: numberValue(row.message_count),
@@ -609,6 +615,9 @@ export function hydrateSqliteSession(
         : {}),
       reasoningOutputTokens: numberValue(row.reasoning_output_tokens),
       totalTokens: numberValue(row.total_tokens),
+      ...(row.estimated_cost_usd !== null && row.estimated_cost_usd !== undefined
+        ? { estimatedCostUsd: numberValue(row.estimated_cost_usd) }
+        : {}),
     },
     customTitle: row.custom_title,
     displayTitle,

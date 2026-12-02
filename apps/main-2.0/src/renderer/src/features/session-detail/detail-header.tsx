@@ -1,7 +1,7 @@
 import type { ReactElement, ReactNode, RefObject } from "react";
 import { ChevronDown, ChevronUp, Container, Edit3, Laptop, Search, Server, Star, X } from "lucide-react";
 import type { SessionSearchResult } from "../../../../core/types";
-import { formatTokenCount } from "../../format-count";
+import { formatApproxCost, formatTokenCount } from "../../format-count";
 import { localize, type LanguageMode } from "../../language";
 import type { LiveSessionState } from "../../live-filter";
 import {
@@ -42,6 +42,7 @@ export function DetailHeader({
   children: ReactNode;
 }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
+  const estimatedCost = formatApproxCost(session.tokenUsage.estimatedCostUsd, language);
   const detailMeta = [
     session.projectPath || l("No project", "无项目"),
     new Date(session.timestamp).toLocaleString(
@@ -50,6 +51,7 @@ export function DetailHeader({
     ),
     l(`${session.messageCount} messages`, `${session.messageCount} 条消息`),
     ...(hasTokenUsage(session.tokenUsage) ? [l(`${formatTokenCount(session.tokenUsage.totalTokens)} tokens`, `${formatTokenCount(session.tokenUsage.totalTokens)} token`)] : []),
+    ...(estimatedCost ? [estimatedCost] : []),
     ...(traceCount > 0 ? [l(`${traceCount} trace events`, `${traceCount} 条轨迹`)] : []),
   ];
   return (

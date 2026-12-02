@@ -9,7 +9,7 @@ import type {
   SessionTurnDetail,
   SessionTurnSummary,
 } from "../../../../core/types";
-import { formatTokenCount } from "../../format-count";
+import { formatApproxCost, formatTokenCount } from "../../format-count";
 import type { ContextMenuPoint } from "../../context-menu-position";
 import { HighlightedSearchText, searchHighlightTerms } from "../../search-highlight";
 import { localize, type LanguageMode } from "../../language";
@@ -387,6 +387,7 @@ export function TurnAccordion({
         const error = stateMatchesSession ? state.errorsById[turn.id] : undefined;
         const elapsed = durationLabel(turn.durationMs ?? durationMs(turn.startedAt, turn.endedAt));
         const firstToken = durationLabel(turn.timeToFirstTokenMs ?? null);
+        const turnCost = formatApproxCost(turn.estimatedCostUsd, language);
         const presentation = turnPresentation.get(turn.id) ?? {
           agentTriggered: false,
           displayTurnNumber: turn.turnIndex + 1,
@@ -512,6 +513,7 @@ export function TurnAccordion({
                 ) : null}
                 {firstToken ? <span>TTFT {firstToken}</span> : null}
                 {turn.totalTokens > 0 ? <span>{formatTokenCount(turn.totalTokens)} token</span> : null}
+                {turnCost ? <span>{turnCost}</span> : null}
               </span>
             </button>
             </div>

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { SQLInputValue } from "node:sqlite";
+import { estimateTokenUsageCostUsd, sumEstimatedCostUsd } from "../model-pricing";
 import { isCodexSqliteSession } from "../session-environment";
 import type {
   CodexIncrementalState,
@@ -511,6 +512,32 @@ function insertRawEvents(
   }
 }
 
+function normalizePersistedTokenEvent(
+  event: TokenUsageEvent,
+): TokenUsageEvent & { model: string | null; estimatedCostUsd: number | null } {
+  const model = event.model ? sanitizeSessionText(event.model).trim() || null : null;
+  const sanitized = sanitizeSessionJsonValue({
+    ...event,
+    dedupeKey: sanitizeSessionText(event.dedupeKey),
+    sourceTurnId: event.sourceTurnId ? sanitizeSessionText(event.sourceTurnId).trim() || null : null,
+    model,
+  });
+  return {
+    ...sanitized,
+    model,
+    estimatedCostUsd: estimateTokenUsageCostUsd(sanitized),
+  };
+}
+
+function sessionEstimatedCostUsd(
+  events: readonly TokenUsageEvent[],
+  fallback?: IndexedSession["tokenUsage"],
+): number | null {
+  if (events.length > 0) return sumEstimatedCostUsd(events);
+  const candidate = fallback?.estimatedCostUsd;
+  return typeof candidate === "number" && Number.isFinite(candidate) && candidate >= 0 ? candidate : null;
+}
+
 function insertTurns(
   tx: SqliteQueryable,
   sessionKey: string,
@@ -522,9 +549,9 @@ function insertTurns(
       started_at, ended_at, duration_ms, time_to_first_token_ms, abort_reason,
       user_text, assistant_text, tool_text, search_text,
       input_tokens, output_tokens, cached_input_tokens, cache_creation_input_tokens, reasoning_output_tokens,
-      total_tokens, error_count, tool_names, derivation_version, index_fingerprint
+      total_tokens, estimated_cost_usd, error_count, tool_names, derivation_version, index_fingerprint
     )
-    values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `;
   const messageSql = `
     insert into turn_messages (
@@ -567,6 +594,7 @@ function insertTurns(
       turn.cacheCreationInputTokens ?? 0,
       turn.reasoningOutputTokens,
       turn.totalTokens,
+      turn.estimatedCostUsd ?? null,
       turn.errorCount,
       JSON.stringify(turn.toolNames),
       turn.derivationVersion,
@@ -737,11 +765,7 @@ export class SqliteSessionRepository {
         ...(attachments?.length ? { attachments } : {}),
       });
     });
-    const persistedTokenEvents = tokenEvents.map((event) => sanitizeSessionJsonValue({
-      ...event,
-      dedupeKey: sanitizeSessionText(event.dedupeKey),
-      sourceTurnId: event.sourceTurnId ? sanitizeSessionText(event.sourceTurnId).trim() || null : null,
-    }));
+    const persistedTokenEvents = tokenEvents.map(normalizePersistedTokenEvent);
     const persistedTraceEvents = traceEvents.map((event) => sanitizeSessionJsonValue({
       ...event,
       title: sanitizeSessionText(event.title),
@@ -757,6 +781,7 @@ export class SqliteSessionRepository {
       codexIncrementalState,
     });
     const tokenUsage = tokenUsageFromEvents(persistedTokenEvents, session.tokenUsage);
+    const estimatedCostUsd = sessionEstimatedCostUsd(persistedTokenEvents, session.tokenUsage);
     const environmentId = session.environmentId || "local";
     const startedAt = Math.max(0, Math.trunc(numberValue(session.timestamp)));
     const now = Date.now();
@@ -781,7 +806,7 @@ export class SqliteSessionRepository {
             session_key, raw_id, source, environment_id, storage_environment_id, project_path, file_path,
             original_title, first_question, started_at, file_mtime_ms, file_size,
             pr_url, pr_number, message_count, turn_count, input_tokens, output_tokens,
-            cached_input_tokens, cache_creation_input_tokens, reasoning_output_tokens, total_tokens, indexed_at,
+            cached_input_tokens, cache_creation_input_tokens, reasoning_output_tokens, total_tokens, estimated_cost_usd, indexed_at,
             content_indexed_mtime_ms, content_indexed_size, is_subagent, parent_session_id,
             forked_from_id, forked_from_ordinal_exclusive,
             codex_history_mode, codex_tool_call_state
@@ -790,7 +815,7 @@ export class SqliteSessionRepository {
             ?, ?, ?, ?, ?, ?, ?,
             ?, ?, ?, ?, ?,
             ?, ?, ?, ?, ?, ?,
-            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
           )
           on conflict (session_key) do update set
             raw_id = excluded.raw_id,
@@ -814,6 +839,7 @@ export class SqliteSessionRepository {
             cache_creation_input_tokens = excluded.cache_creation_input_tokens,
             reasoning_output_tokens = excluded.reasoning_output_tokens,
             total_tokens = excluded.total_tokens,
+            estimated_cost_usd = excluded.estimated_cost_usd,
             indexed_at = excluded.indexed_at,
             content_indexed_mtime_ms = excluded.content_indexed_mtime_ms,
             content_indexed_size = excluded.content_indexed_size,
@@ -847,6 +873,7 @@ export class SqliteSessionRepository {
         tokenUsage.cacheCreationInputTokens ?? 0,
         tokenUsage.reasoningOutputTokens,
         tokenUsage.totalTokens,
+        estimatedCostUsd,
         now,
         session.fileMtimeMs,
         session.fileSize,
@@ -974,9 +1001,10 @@ export class SqliteSessionRepository {
       const tokenEventSql = `
         insert into token_events (
           session_key, dedupe_key, occurred_at, input_tokens, output_tokens,
-          cached_input_tokens, cache_creation_input_tokens, reasoning_output_tokens, total_tokens, source_turn_id
+          cached_input_tokens, cache_creation_input_tokens, reasoning_output_tokens, total_tokens,
+          source_turn_id, model, estimated_cost_usd
         )
-        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         on conflict (session_key, dedupe_key) do update set
           occurred_at = excluded.occurred_at,
           input_tokens = excluded.input_tokens,
@@ -985,7 +1013,9 @@ export class SqliteSessionRepository {
           cache_creation_input_tokens = excluded.cache_creation_input_tokens,
           reasoning_output_tokens = excluded.reasoning_output_tokens,
           total_tokens = excluded.total_tokens,
-          source_turn_id = excluded.source_turn_id
+          source_turn_id = excluded.source_turn_id,
+          model = excluded.model,
+          estimated_cost_usd = excluded.estimated_cost_usd
         where token_events.occurred_at is not excluded.occurred_at
           or token_events.input_tokens is not excluded.input_tokens
           or token_events.output_tokens is not excluded.output_tokens
@@ -994,6 +1024,8 @@ export class SqliteSessionRepository {
           or token_events.reasoning_output_tokens is not excluded.reasoning_output_tokens
           or token_events.total_tokens is not excluded.total_tokens
           or token_events.source_turn_id is not excluded.source_turn_id
+          or token_events.model is not excluded.model
+          or token_events.estimated_cost_usd is not excluded.estimated_cost_usd
       `;
       for (const event of persistedTokenEvents) {
         tx.run(
@@ -1008,6 +1040,8 @@ export class SqliteSessionRepository {
           event.reasoningOutputTokens,
           event.totalTokens,
           event.sourceTurnId ?? null,
+          event.model,
+          event.estimatedCostUsd,
         );
       }
 
@@ -1057,7 +1091,9 @@ export class SqliteSessionRepository {
     tokenEvents?: readonly TokenUsageEvent[],
     messageEvents?: readonly SessionMessageEvent[],
   ): Promise<void> {
-    const tokenUsage = tokenUsageFromEvents(tokenEvents ?? [], session.tokenUsage);
+    const persistedTokenEvents = tokenEvents?.map(normalizePersistedTokenEvent);
+    const tokenUsage = tokenUsageFromEvents(persistedTokenEvents ?? [], session.tokenUsage);
+    const estimatedCostUsd = sessionEstimatedCostUsd(persistedTokenEvents ?? [], session.tokenUsage);
     const environmentId = session.environmentId || "local";
     const now = Date.now();
     await this.database.transaction(async (tx) => {
@@ -1080,7 +1116,7 @@ export class SqliteSessionRepository {
             session_key, raw_id, source, environment_id, storage_environment_id, project_path, file_path,
             original_title, first_question, started_at, file_mtime_ms, file_size,
             pr_url, pr_number, message_count, turn_count, input_tokens, output_tokens,
-            cached_input_tokens, cache_creation_input_tokens, reasoning_output_tokens, total_tokens, indexed_at,
+            cached_input_tokens, cache_creation_input_tokens, reasoning_output_tokens, total_tokens, estimated_cost_usd, indexed_at,
             content_indexed_mtime_ms, content_indexed_size, is_subagent, parent_session_id,
             forked_from_id, forked_from_ordinal_exclusive
           )
@@ -1088,7 +1124,7 @@ export class SqliteSessionRepository {
             ?, ?, ?, ?, ?, ?, ?,
             ?, ?, ?, ?, ?,
             ?, ?, ?, 0, ?, ?,
-            ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?
+            ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?
           )
           on conflict (session_key) do update set
             raw_id = excluded.raw_id,
@@ -1111,6 +1147,7 @@ export class SqliteSessionRepository {
             cache_creation_input_tokens = excluded.cache_creation_input_tokens,
             reasoning_output_tokens = excluded.reasoning_output_tokens,
             total_tokens = excluded.total_tokens,
+            estimated_cost_usd = excluded.estimated_cost_usd,
             indexed_at = excluded.indexed_at,
             is_subagent = excluded.is_subagent,
             parent_session_id = excluded.parent_session_id,
@@ -1139,6 +1176,7 @@ export class SqliteSessionRepository {
         tokenUsage.cacheCreationInputTokens ?? 0,
         tokenUsage.reasoningOutputTokens,
         tokenUsage.totalTokens,
+        estimatedCostUsd,
         now,
         session.isSubagent ? 1 : 0,
         session.parentSessionId ?? null,
@@ -1146,16 +1184,17 @@ export class SqliteSessionRepository {
         session.forkedFromOrdinalExclusive ?? null,
       );
 
-      if (tokenEvents !== undefined) {
+      if (persistedTokenEvents !== undefined) {
         tx.run("delete from token_events where session_key = ?", session.sessionKey);
-        for (const event of tokenEvents) {
+        for (const event of persistedTokenEvents) {
           tx.run(
             `
               insert into token_events (
                 session_key, dedupe_key, occurred_at, input_tokens, output_tokens,
-                cached_input_tokens, cache_creation_input_tokens, reasoning_output_tokens, total_tokens, source_turn_id
+                cached_input_tokens, cache_creation_input_tokens, reasoning_output_tokens, total_tokens,
+                source_turn_id, model, estimated_cost_usd
               )
-              values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             `,
             session.sessionKey,
             event.dedupeKey,
@@ -1166,7 +1205,9 @@ export class SqliteSessionRepository {
             event.cacheCreationInputTokens ?? 0,
             event.reasoningOutputTokens,
             event.totalTokens,
-            event.sourceTurnId ? sanitizeSessionText(event.sourceTurnId).trim() || null : null,
+            event.sourceTurnId ?? null,
+            event.model,
+            event.estimatedCostUsd,
           );
         }
       }
@@ -1415,10 +1456,13 @@ export class SqliteSessionRepository {
       reasoning_output_tokens: number | string;
       total_tokens: number | string;
       source_turn_id: string | null;
+      model: string | null;
+      estimated_cost_usd: number | string | null;
     }>(
       `
         select occurred_at, dedupe_key, input_tokens, output_tokens, cached_input_tokens,
-               cache_creation_input_tokens, reasoning_output_tokens, total_tokens, source_turn_id
+               cache_creation_input_tokens, reasoning_output_tokens, total_tokens, source_turn_id,
+               model, estimated_cost_usd
         from token_events
         where session_key = ?
         order by occurred_at, dedupe_key
@@ -1437,6 +1481,10 @@ export class SqliteSessionRepository {
       reasoningOutputTokens: numberValue(row.reasoning_output_tokens),
       totalTokens: numberValue(row.total_tokens),
       sourceTurnId: row.source_turn_id,
+      ...(row.model ? { model: row.model } : {}),
+      ...(row.estimated_cost_usd !== null && row.estimated_cost_usd !== undefined
+        ? { estimatedCostUsd: numberValue(row.estimated_cost_usd) }
+        : {}),
     }));
   }
 
@@ -1872,7 +1920,7 @@ export class SqliteSessionRepository {
               pr_url, pr_number, custom_title, favorited, hidden,
               last_opened_at, last_resumed_at, message_count, turn_count,
               input_tokens, output_tokens, cached_input_tokens, cache_creation_input_tokens, reasoning_output_tokens,
-              total_tokens, indexed_at, is_subagent, parent_session_id,
+              total_tokens, estimated_cost_usd, indexed_at, is_subagent, parent_session_id,
               ai_summary, ai_summary_model, ai_summary_at, ai_summary_basis,
               codex_history_mode, codex_tool_call_state
             )
@@ -1882,7 +1930,7 @@ export class SqliteSessionRepository {
               pr_url, pr_number, custom_title, favorited, hidden,
               last_opened_at, last_resumed_at, message_count, turn_count,
               input_tokens, output_tokens, cached_input_tokens, cache_creation_input_tokens, reasoning_output_tokens,
-              total_tokens, indexed_at, is_subagent, parent_session_id,
+              total_tokens, estimated_cost_usd, indexed_at, is_subagent, parent_session_id,
               ai_summary, ai_summary_model, ai_summary_at, ai_summary_basis,
               codex_history_mode, codex_tool_call_state
             from local_sessions sessions
@@ -2336,6 +2384,7 @@ export class SqliteSessionRepository {
           cache_creation_input_tokens = 0,
           reasoning_output_tokens = 0,
           total_tokens = 0,
+          estimated_cost_usd = null,
           original_title = '',
           first_question = ''
         where team_snapshot_key is null

@@ -365,6 +365,7 @@ export class SqliteTeamSessionRepository {
               cacheCreationInputTokens: turn.cacheCreationInputTokens ?? 0,
               reasoningOutputTokens: turn.reasoningOutputTokens,
               totalTokens: turn.totalTokens,
+              estimatedCostUsd: turn.estimatedCostUsd ?? null,
               errorCount: turn.errorCount,
               toolNames: turn.toolNames,
               derivationVersion: TURN_DERIVATION_VERSION,

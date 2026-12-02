@@ -241,4 +241,60 @@ describe("DetailPanel", () => {
       vi.useRealTimers();
     }
   });
+
+  it("shows estimated cost in the detail header, Turns view, and Context view while omitting it when unpriced", async () => {
+    const pricedSession: SessionSearchResult = {
+      ...session,
+      sessionKey: "claude:priced-detail",
+      source: "claude-cli",
+      tokenUsage: {
+        inputTokens: 100_000,
+        outputTokens: 20_000,
+        cachedInputTokens: 0,
+        reasoningOutputTokens: 0,
+        totalTokens: 120_000,
+        estimatedCostUsd: 1.86,
+      },
+    };
+    const pricedTurn: SessionTurnSummary = {
+      ...turn,
+      totalTokens: 60_000,
+      estimatedCostUsd: 0.64,
+    };
+    await renderPanel({
+      session: pricedSession,
+      turns: [pricedTurn],
+      onLoadTrajectory: async () => [{ ...pricedTurn, messages: [], spans: [] }],
+      onLoadContext: async () => [
+        {
+          turnId: pricedTurn.id,
+          turnIndex: 0,
+          occurredAt: "2026-08-10T10:00:01.000Z",
+          inputTokens: 10_000,
+          cachedInputTokens: 40_000,
+          cacheCreationInputTokens: 0,
+          outputTokens: 1_000,
+          model: "claude-sonnet-4-6",
+          estimatedCostUsd: 0.057,
+        },
+      ],
+    });
+    expect(container.querySelector(".detail-header p")?.textContent).toContain("120K tokens · ~$1.86");
+
+    await act(async () => viewTab("Turns").click());
+    expect(container.querySelector(".turn-card-meta")?.textContent).toContain("~$0.64");
+
+    await act(async () => viewTab("Context").click());
+    expect(container.querySelector(".context-stats")?.textContent).toContain("Est. cost~$0.06");
+    const svg = container.querySelector<SVGSVGElement>(".context-chart svg")!;
+    svg.getBoundingClientRect = () => ({ left: 0, top: 0, right: 200, bottom: 300, width: 200, height: 300, x: 0, y: 0, toJSON: () => ({}) });
+    await act(async () => {
+      svg.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 1 }));
+    });
+    expect(container.querySelector(".context-tip")?.textContent).toContain("claude-sonnet-4-6 · ~$0.06");
+
+    // Unpriced sessions render no cost marker anywhere in header.
+    await renderPanel({ session, turns: [turn] });
+    expect(container.querySelector(".detail-header p")?.textContent).not.toContain("$");
+  });
 });
