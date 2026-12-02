@@ -379,7 +379,7 @@ describe("SqliteDatabase & schema", () => {
     openDbs.push(db);
     await db.initialize();
 
-    const planText = (sql: string, ...params: string[]) =>
+    const planText = (sql: string, ...params: (string | number)[]) =>
       db.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, ...params).map((row) => row.detail).join("\n");
 
     expect(planText(
@@ -433,6 +433,31 @@ describe("SqliteDatabase & schema", () => {
     expect(planText(
       `SELECT occurred_at FROM skill_usage_events WHERE lower(skill) = lower(?)`,
       "review",
+    )).toContain("skill_usage_events_lower_skill_idx");
+    expect(planText(
+      `SELECT sessions.session_key
+       FROM local_sessions sessions
+       JOIN environments ON environments.id = sessions.environment_id
+       WHERE likely(sessions.hidden = 0)
+         AND sessions.file_mtime_ms >= ?
+         AND sessions.source <> 'codewiz-cli'
+         AND (sessions.ai_summary IS NULL OR sessions.file_mtime_ms > coalesce(sessions.ai_summary_basis, 0))
+       ORDER BY sessions.file_mtime_ms DESC
+       LIMIT ?`,
+      1_000,
+      25,
+    )).toContain("sessions_mtime_idx");
+    expect(planText(
+      `WITH top_events AS MATERIALIZED (
+         SELECT agent, skill, occurred_at, source_path, event_index, session_id
+         FROM skill_usage_events events
+         WHERE lower(events.skill) = lower(?)
+         ORDER BY events.occurred_at DESC, events.source_path, events.event_index DESC
+         LIMIT ?
+       )
+       SELECT * FROM top_events`,
+      "review",
+      50,
     )).toContain("skill_usage_events_lower_skill_idx");
   });
 });

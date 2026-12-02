@@ -183,6 +183,8 @@ export interface SessionRepository {
   ): Promise<string[]>;
   getSession(sessionKey: string): Promise<SessionSearchResult | null>;
   findByRawId(rawId: string): Promise<SessionSearchResult | null>;
+  findSessionsByRawId(rawId: string, environmentId?: string): Promise<SessionSearchResult[]>;
+  listDescendantSessions(sessionKey: string): Promise<SessionSearchResult[]>;
   resolveRuntimeInvocationSession(
     lookup: RuntimeInvocationLookup,
   ): Promise<RuntimeInvocationSessionResolution>;

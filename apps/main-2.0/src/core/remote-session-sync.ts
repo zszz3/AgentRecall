@@ -493,7 +493,7 @@ export function buildRemoteSessionPayload(options: {
 
 export async function buildRemoteSessionUploadFromStore(
   store: Pick<SessionStore, "getSession" | "getAllMessages" | "getTraceEvents">
-    & Partial<Pick<SessionStore, "searchSessions">>
+    & Partial<Pick<SessionStore, "listDescendantSessions" | "searchSessions">>
     & Partial<Pick<SessionStore, "listSessionTurns">>
     & Partial<Pick<SessionStore, "getAttachmentFile" | "getSessionSourceArtifacts">>,
   sessionKey: string,
@@ -524,7 +524,9 @@ export async function buildRemoteSessionUploadFromStore(
     ...remoteTurnSummaryTraceEvents(session, turns, traceEvents),
   ];
   const portable = remotePortableSessionFrom(session, messages);
-  const relatedSessions = await store.searchSessions?.({ limit: 100_000, excludeSubagents: false }) ?? [];
+  const relatedSessions = store.listDescendantSessions
+    ? await store.listDescendantSessions(sessionKey)
+    : await store.searchSessions?.({ limit: 100_000, excludeSubagents: false }) ?? [];
   const childrenByParentId = new Map<string, SessionSearchResult[]>();
   for (const candidate of relatedSessions) {
     if (
@@ -689,7 +691,7 @@ export async function buildRemoteSessionUploadFromStore(
 
 export function buildRemoteSessionRevisionFromStore(
   store: Pick<SessionStore, "getSession" | "getAllMessages" | "getTraceEvents">
-    & Partial<Pick<SessionStore, "searchSessions">>
+    & Partial<Pick<SessionStore, "listDescendantSessions" | "searchSessions">>
     & Partial<Pick<SessionStore, "getAttachmentFile" | "getSessionSourceArtifacts">>,
   sessionKey: string,
   remoteId?: string,

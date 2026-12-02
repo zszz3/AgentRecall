@@ -485,6 +485,16 @@ export class SessionStore {
     return this.sessions.findByRawId(rawId);
   }
 
+  async findSessionsByRawId(rawId: string, environmentId?: string): Promise<SessionSearchResult[]> {
+    await this.ready;
+    return this.sessions.findSessionsByRawId(rawId, environmentId);
+  }
+
+  async listDescendantSessions(sessionKey: string): Promise<SessionSearchResult[]> {
+    await this.ready;
+    return this.sessions.listDescendantSessions(sessionKey);
+  }
+
   /** Resolves a Runtime invocation owner and preserves binding diagnostics. */
   async resolveRuntimeInvocationSession(
     lookup: RuntimeInvocationLookup,
