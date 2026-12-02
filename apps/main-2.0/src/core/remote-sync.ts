@@ -398,16 +398,30 @@ def _tok_timestamp(value):
   parsed = _iso_timestamp_ms(value)
   return parsed if parsed is not None else 0
 
-def _tok_event(timestamp, key, usage):
+def _tok_event(timestamp, key, usage, model=None, cost=None):
   event = dict(usage)
   event["timestamp"] = timestamp
   event["dedupeKey"] = key
+  if isinstance(model, str) and model.strip():
+    event["model"] = model.strip()
+  if isinstance(cost, (int, float)) and not isinstance(cost, bool) and cost > 0:
+    event["estimatedCostUsd"] = float(cost)
   return event
 
 def _tok_put(entries, key, event):
   existing = entries.get(key)
   if existing is None or event["totalTokens"] > existing["totalTokens"]:
+    if existing is not None:
+      if "model" not in event and "model" in existing:
+        event["model"] = existing["model"]
+      if "estimatedCostUsd" not in event and "estimatedCostUsd" in existing:
+        event["estimatedCostUsd"] = existing["estimatedCostUsd"]
     entries[key] = event
+  elif event["totalTokens"] == existing["totalTokens"]:
+    if "model" not in existing and "model" in event:
+      existing["model"] = event["model"]
+    if "estimatedCostUsd" not in existing and "estimatedCostUsd" in event:
+      existing["estimatedCostUsd"] = event["estimatedCostUsd"]
 
 def _tok_total(events):
   total = _tok_empty()
@@ -473,14 +487,14 @@ def accumulate_codex_tokens(state, row):
     delta = _tok_cumulative_delta(current, state["previous"])
     if delta["totalTokens"] > 0:
       key = "codex-total:%s:%s:%s:%s:%s:%s" % (model, timestamp, current["inputTokens"], current["outputTokens"], current["cachedInputTokens"], current["reasoningOutputTokens"])
-      _tok_put(state["cumulative_entries"], key, _tok_event(timestamp, key, delta))
+      _tok_put(state["cumulative_entries"], key, _tok_event(timestamp, key, delta, model))
   last_usage = info.get("last_token_usage")
   if isinstance(last_usage, dict):
     last = _tok_normalize_codex(last_usage)
     total_input = _tok_num(total_usage.get("input_tokens")) if isinstance(total_usage, dict) else 0
     total_output = _tok_num(total_usage.get("output_tokens")) if isinstance(total_usage, dict) else 0
     key = "codex:%s:%s:%s:%s:%s:%s:%s" % (model, last["inputTokens"], last["outputTokens"], last["cachedInputTokens"], last["reasoningOutputTokens"], total_input, total_output)
-    _tok_put(state["entries"], key, _tok_event(timestamp, key, last))
+    _tok_put(state["entries"], key, _tok_event(timestamp, key, last, model))
 
 def finalize_codex_events(state):
   entries = state["cumulative_entries"] if state["cumulative_entries"] else state["entries"]
@@ -515,7 +529,8 @@ def accumulate_claude_tokens(state, row):
     key = "%d:%s" % (index, json.dumps(usage, ensure_ascii=False, separators=(",", ":")))
   if not key.startswith("claude-code:"):
     key = "claude-code:" + key
-  _tok_put(state["entries"], key, _tok_event(_tok_timestamp(row.get("timestamp")), key, entry))
+  model = message.get("model") if isinstance(message.get("model"), str) else None
+  _tok_put(state["entries"], key, _tok_event(_tok_timestamp(row.get("timestamp")), key, entry, model))
 
 def finalize_claude_events(state):
   return list(state["entries"].values())
@@ -1244,6 +1259,19 @@ function parseTokenEvent(value: unknown, lineNumber: number, index: number): Tok
   if (sourceTurnId !== undefined && sourceTurnId !== null && typeof sourceTurnId !== "string") {
     throw new Error(`${prefix}.sourceTurnId`);
   }
+  const rawModel = value.model;
+  if (rawModel !== undefined && rawModel !== null && typeof rawModel !== "string") {
+    throw new Error(`${prefix}.model`);
+  }
+  const model = typeof rawModel === "string" ? rawModel.trim() : "";
+  const rawEstimatedCostUsd = value.estimatedCostUsd;
+  if (
+    rawEstimatedCostUsd !== undefined
+    && rawEstimatedCostUsd !== null
+    && (typeof rawEstimatedCostUsd !== "number" || !Number.isFinite(rawEstimatedCostUsd) || rawEstimatedCostUsd < 0)
+  ) {
+    throw new Error(`${prefix}.estimatedCostUsd`);
+  }
   if (totalTokens !== inputTokens + outputTokens + cachedInputTokens + cacheCreationInputTokens + reasoningOutputTokens) {
     throw new Error(`${prefix}.totalTokens`);
   }
@@ -1256,6 +1284,8 @@ function parseTokenEvent(value: unknown, lineNumber: number, index: number): Tok
     ...(value.cacheCreationInputTokens !== undefined ? { cacheCreationInputTokens } : {}),
     reasoningOutputTokens,
     totalTokens,
+    ...(model ? { model } : {}),
+    ...(typeof rawEstimatedCostUsd === "number" ? { estimatedCostUsd: rawEstimatedCostUsd } : {}),
     ...(sourceTurnId !== undefined ? { sourceTurnId } : {}),
   };
 }
@@ -1653,7 +1683,30 @@ def codewiz_token_events(rows, source):
     raw_key = row[0] if isinstance(row[0], str) and row[0] else row[3] if isinstance(row[3], str) and row[3] else str(index)
     key = "%s:%s" % (source, raw_key)
     timestamp = row[4] if isinstance(row[4], (int, float)) else row[1]
-    _tok_put(entries, key, _tok_event(_tok_timestamp(timestamp), key, usage))
+    model = None
+    for candidate in (part_data, message_data):
+      if isinstance(candidate, dict):
+        for field in ("modelID", "modelId", "model"):
+          val = candidate.get(field)
+          if isinstance(val, str) and val.strip():
+            model = val.strip()
+            break
+          if field == "model" and isinstance(val, dict):
+            for nested in ("modelID", "modelId", "id"):
+              nval = val.get(nested)
+              if isinstance(nval, str) and nval.strip():
+                model = nval.strip()
+                break
+        if model:
+          break
+    cost = None
+    for candidate in (part_data, message_data):
+      if isinstance(candidate, dict):
+        val = candidate.get("cost")
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
+          cost = val
+          break
+    _tok_put(entries, key, _tok_event(_tok_timestamp(timestamp), key, usage, model, cost))
   return list(entries.values())
 
 def codewiz_token_usage(session):
@@ -1772,7 +1825,8 @@ def emit_codebuddy_summary(path, stat):
             key = str(key_value)
             if not key.startswith("codebuddy:"):
               key = "codebuddy:" + key
-            _tok_put(token_entries, key, _tok_event(row_timestamp, key, usage))
+            model = provider_data.get("model") or provider_data.get("modelId") or provider_data.get("modelName") or row.get("model")
+            _tok_put(token_entries, key, _tok_event(row_timestamp, key, usage, model))
         elif row.get("type") == "function_call":
           provider_data = row.get("providerData")
           usage = _codebuddy_usage(provider_data) if isinstance(provider_data, dict) else None
@@ -1781,7 +1835,8 @@ def emit_codebuddy_summary(path, stat):
             key = str(key_value)
             if not key.startswith("codebuddy:"):
               key = "codebuddy:" + key
-            _tok_put(token_entries, key, _tok_event(row_timestamp, key, usage))
+            model = provider_data.get("model") or provider_data.get("modelId") or provider_data.get("modelName") or row.get("model")
+            _tok_put(token_entries, key, _tok_event(row_timestamp, key, usage, model))
         parsed = parse_message(row, "codebuddy")
         if parsed:
           message_events.append({"index": message_count, "timestamp": _tok_timestamp(parsed["timestamp"])})
@@ -1939,14 +1994,22 @@ def emit_omp_summary(path, stat):
   for index, row in enumerate(body):
     key = "omp:%s" % (row.get("id") if isinstance(row.get("id"), str) and row.get("id") else index)
     if row.get("type") == "model_usage" and isinstance(row.get("usage"), dict):
-      token_events.append(_tok_event(_omp_timestamp(row.get("timestamp")) or 0, key, _omp_usage(row.get("usage"))))
+      usage_obj = row.get("usage")
+      model = row.get("model") or row.get("modelId") or usage_obj.get("model")
+      cost_obj = usage_obj.get("cost")
+      cost = cost_obj.get("total") if isinstance(cost_obj, dict) else row.get("cost")
+      token_events.append(_tok_event(_omp_timestamp(row.get("timestamp")) or 0, key, _omp_usage(usage_obj), model, cost))
     elif row.get("type") == "message" and isinstance(row.get("message"), dict):
       message = row.get("message")
       if message.get("role") == "assistant" and isinstance(message.get("usage"), dict):
+        usage_obj = message.get("usage")
         event_timestamp = _omp_timestamp(message.get("timestamp"))
         if event_timestamp is None:
           event_timestamp = _omp_timestamp(row.get("timestamp")) or 0
-        token_events.append(_tok_event(event_timestamp, key, _omp_usage(message.get("usage"))))
+        model = message.get("model") or message.get("modelId") or row.get("model")
+        cost_obj = usage_obj.get("cost")
+        cost = cost_obj.get("total") if isinstance(cost_obj, dict) else message.get("cost")
+        token_events.append(_tok_event(event_timestamp, key, _omp_usage(usage_obj), model, cost))
   # Subagent transcripts live at <parent-stem>/<AgentId>.jsonl next to <parent-stem>.jsonl.
   parent_file = Path(str(path.parent) + ".jsonl")
   parent_id = None

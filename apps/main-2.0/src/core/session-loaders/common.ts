@@ -290,7 +290,32 @@ export function putTokenEvent(
   entry: TokenUsageEvent,
 ): void {
   const existing = entries.get(entry.dedupeKey);
-  if (!existing || entry.totalTokens > existing.totalTokens) entries.set(entry.dedupeKey, entry);
+  if (!existing) {
+    entries.set(entry.dedupeKey, entry);
+    return;
+  }
+  if (entry.totalTokens > existing.totalTokens) {
+    entries.set(entry.dedupeKey, {
+      ...entry,
+      ...(!entry.model && existing.model ? { model: existing.model } : {}),
+      ...(entry.estimatedCostUsd === undefined && existing.estimatedCostUsd !== undefined
+        ? { estimatedCostUsd: existing.estimatedCostUsd }
+        : {}),
+    });
+    return;
+  }
+  if (
+    entry.totalTokens === existing.totalTokens
+    && ((!existing.model && entry.model) || (existing.estimatedCostUsd === undefined && entry.estimatedCostUsd !== undefined))
+  ) {
+    entries.set(entry.dedupeKey, {
+      ...existing,
+      ...(!existing.model && entry.model ? { model: entry.model } : {}),
+      ...(existing.estimatedCostUsd === undefined && entry.estimatedCostUsd !== undefined
+        ? { estimatedCostUsd: entry.estimatedCostUsd }
+        : {}),
+    });
+  }
 }
 
 export function tokenUsageFromEvents(events: TokenUsageEvent[]): TokenUsage {

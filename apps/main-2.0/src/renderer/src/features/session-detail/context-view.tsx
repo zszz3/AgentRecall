@@ -3,7 +3,7 @@ import { ZoomIn, ZoomOut } from "lucide-react";
 import type { ReactElement } from "react";
 import { formatMessageTime } from "../../../../core/format-session";
 import type { SessionContextSample } from "../../../../core/types";
-import { formatTokenCount } from "../../format-count";
+import { formatApproxCost, formatTokenCount } from "../../format-count";
 import { localize, type LanguageMode } from "../../language";
 import { ipcErrorText } from "../status/status-messages";
 import { sessionReadCache } from "../sessions/session-read-cache";
@@ -212,6 +212,19 @@ export function ContextView({
 
   const point: ContextPoint | null = hovered === null ? null : chart.points[hovered] ?? null;
   const { summary } = chart;
+  const totalEstimatedCostUsd = useMemo(() => {
+    let total = 0;
+    let priced = false;
+    for (const sample of samples ?? []) {
+      const cost = sample.estimatedCostUsd;
+      if (typeof cost !== "number" || !Number.isFinite(cost) || cost < 0) continue;
+      total += cost;
+      priced = true;
+    }
+    return priced ? total : null;
+  }, [samples]);
+  const totalCostText = formatApproxCost(totalEstimatedCostUsd, language);
+  const pointCostText = formatApproxCost(point?.sample.estimatedCostUsd, language, { precise: true });
 
   if (loadError) return <Notice kind="error">{l(`Could not load the context: ${loadError}`, `没能读取上下文记录：${loadError}`)}</Notice>;
   if (samples === null) return <div className="context-empty">{showLoading ? l("Loading the context…", "正在读取上下文记录…") : null}</div>;
@@ -235,6 +248,7 @@ export function ContextView({
         <div><dt>{l("Read from cache", "缓存读取占比")}</dt><dd>{`${Math.round(summary.cacheShare * 100)}%`}</dd></div>
         <div><dt>{l("Compactions", "压缩")}</dt><dd>{summary.compactions.toLocaleString()}</dd></div>
         <div><dt>{l("Output", "输出")}</dt><dd>{formatTokenCount(summary.output)}</dd></div>
+        {totalCostText ? <div><dt>{l("Est. cost", "估算费用")}</dt><dd>{totalCostText}</dd></div> : null}
       </dl>
       <div className="context-toolbar">
         <div className="context-legend" aria-hidden="true">
@@ -319,6 +333,9 @@ export function ContextView({
                 )}
               </span>
               <span>{l(`Output ${formatTokenCount(point.sample.outputTokens)}`, `输出 ${formatTokenCount(point.sample.outputTokens)}`)}</span>
+              {point.sample.model || pointCostText ? (
+                <span>{[point.sample.model, pointCostText].filter(Boolean).join(" · ")}</span>
+              ) : null}
             </div>
           ) : null}
         </div>

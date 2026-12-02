@@ -460,4 +460,36 @@ describe("SqliteDatabase & schema", () => {
       50,
     )).toContain("skill_usage_events_lower_skill_idx");
   });
+
+  it("backfills only local token-bearing sessions once when adding model and estimated cost columns", async () => {
+    const dbPath = makeTempDbPath();
+    const legacy = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS.slice(0, 9) });
+    openDbs.push(legacy);
+    await legacy.initialize();
+    legacy.run(
+      `INSERT INTO environments (id, kind, label, auth_mode, created_at, updated_at)
+       VALUES ('ssh:box', 'ssh', 'Box', 'none', 1, 1)`,
+    );
+    const insertSession = `INSERT INTO sessions (
+      session_key, raw_id, source, environment_id, storage_environment_id, project_path, file_path,
+      original_title, first_question, started_at, file_mtime_ms, file_size, total_tokens,
+      indexed_at, content_indexed_mtime_ms
+    ) VALUES (?, ?, 'claude-cli', ?, ?, '', '/example.jsonl', 'Kept', '', 100, 100, 42, ?, 100, 100)`;
+    legacy.run(insertSession, "claude:priced", "priced", "local", "local", 12_000);
+    legacy.run(insertSession, "claude:empty", "empty", "local", "local", 0);
+    legacy.run(insertSession, "ssh:claude:remote", "remote", "ssh:box", "ssh:box", 8_000);
+    await legacy.close();
+
+    const upgraded = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS });
+    openDbs.push(upgraded);
+    await upgraded.initialize();
+    expect(upgraded.all(
+      `SELECT session_key, content_indexed_mtime_ms, estimated_cost_usd
+       FROM local_sessions ORDER BY session_key`,
+    )).toEqual([
+      { session_key: "claude:empty", content_indexed_mtime_ms: 100, estimated_cost_usd: null },
+      { session_key: "claude:priced", content_indexed_mtime_ms: 0, estimated_cost_usd: null },
+      { session_key: "ssh:claude:remote", content_indexed_mtime_ms: 100, estimated_cost_usd: null },
+    ]);
+  });
 });

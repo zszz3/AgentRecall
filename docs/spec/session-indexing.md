@@ -141,3 +141,9 @@ V2 在当前窗口内保留最近打开的普通会话摘要、Turn 目录和读
 摘要/目录最多保留 20 项、估算 8 MiB，Turn 正文最多 128 项、估算 32 MiB，均在 60 秒后不再命中。内存估算包含字符串、字段和容器开销，超过预算的完整值仍返回给当前读者，但不进入缓存；不截断原始内容。窗口关闭即释放，不写入新的持久化副本。索引实际写入、会话管理操作和执行环境更新使阅读缓存失效。列表查询、团队空间以及 V1 保持原有行为。
 
 验证见 [阅读缓存测试](../../apps/main-2.0/src/renderer/src/features/sessions/session-read-cache.test.ts)和 [详情交互测试](../../apps/main-2.0/src/renderer/src/features/sessions/use-session-detail.test.tsx)。
+
+## 会话与轮次估算费用
+
+会话索引会提取用量事件中的模型标识以及源日志自带的费用字段，并在持久化时按离线内置的标准公开 API 费率（[模型费率表](../../apps/main-2.0/src/core/model-pricing.ts)）按互斥 token 桶（未缓存输入、输出与思考输出、缓存读取、缓存写入）计算单次调用估算费用，进而汇总保存到会话与 Turn 记录。对于源日志已经记录明确费用的事件优先保留源费用；未知模型或 `:free` 模型不伪造 `$0`，保持未估算状态（`null`），界面自动隐藏。
+
+数据库升级时仅对已有本地且 `total_tokens > 0` 的会话触发一次重新索引回填模型与估算费用，保留全部用户标题、标签、收藏和 AI 摘要，不改写原始日志文件。验证见 [模型费率测试](../../apps/main-2.0/src/core/model-pricing.test.ts)、[数据库升级测试](../../apps/main-2.0/src/core/sqlite/database.test.ts)与 [会话契约测试](../../apps/main-2.0/src/core/sqlite/session-contract.test.ts)。

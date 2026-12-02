@@ -4,7 +4,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { Clock3, CornerDownRight, Rows3, Search, Wrench, X } from "lucide-react";
 import { formatMessageTime } from "../../../../core/format-session";
 import type { SessionContextSample, SessionTraceSpan, SessionTurnDetail, SessionTurnMessage } from "../../../../core/types";
-import { formatTokenCount } from "../../format-count";
+import { formatApproxCost, formatTokenCount } from "../../format-count";
 import { localize, type LanguageMode } from "../../language";
 import { Markdown } from "../../markdown";
 import { markdownPreview } from "../../markdown-preview";
@@ -304,12 +304,14 @@ function LedgerRow({ row, language, selected, onSelect }: {
   if (row.kind === "turn") {
     const { turn } = row;
     const duration = durationLabel(durationMs(turn.startedAt, turn.endedAt));
+    const turnCost = formatApproxCost(turn.estimatedCostUsd, language);
     return (
       <div className="trajectory-turn" role="listitem" data-row-kind="turn" data-status={turn.status}>
         <strong>{l(`Turn ${turn.turnIndex + 1}`, `第 ${turn.turnIndex + 1} 轮`)}</strong>
         {turn.startedAt ? <span>{formatMessageTime(turn.startedAt, language)}</span> : null}
         {duration ? <span>{duration}</span> : null}
         {turn.totalTokens > 0 ? <span>{l(`${formatTokenCount(turn.totalTokens)} tokens`, `${formatTokenCount(turn.totalTokens)} token`)}</span> : null}
+        {turnCost ? <span>{turnCost}</span> : null}
         {turn.status === "failed" || turn.status === "running" || turn.status === "aborted" ? (
           <span className="trajectory-status" data-status={turn.status}>{turnStatusLabel(turn.status, language)}</span>
         ) : null}

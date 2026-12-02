@@ -284,6 +284,8 @@ export interface SessionTurnSummary {
   cacheCreationInputTokens?: number;
   reasoningOutputTokens: number;
   totalTokens: number;
+  /** Estimated USD cost for this Turn based on model API rates, or null when unpriced. */
+  estimatedCostUsd?: number | null;
   errorCount: number;
   toolNames: string[];
   messageCount: number;
@@ -315,6 +317,8 @@ export interface SessionContextSample {
   cachedInputTokens: number;
   cacheCreationInputTokens: number;
   outputTokens: number;
+  model?: string | null;
+  estimatedCostUsd?: number | null;
 }
 
 export interface SessionTraceSpan {
@@ -346,12 +350,16 @@ export interface TokenUsage {
   cacheCreationInputTokens?: number;
   reasoningOutputTokens: number;
   totalTokens: number;
+  /** Estimated USD cost across priced calls in this scope, omitted/null when unpriced. */
+  estimatedCostUsd?: number | null;
 }
 
 export interface TokenUsageEvent extends TokenUsage {
   timestamp: number;
   dedupeKey: string;
   sourceTurnId?: string | null;
+  /** Raw model identifier recorded by the source for this call, when available. */
+  model?: string | null;
 }
 
 export interface IndexedSession {

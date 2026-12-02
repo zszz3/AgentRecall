@@ -864,6 +864,7 @@
 
 .session-count,
 .session-tokens,
+.session-cost,
 .session-time {
   flex: 0 0 auto;
   color: var(--ink-muted);
@@ -879,6 +880,10 @@
 
 .session-tokens {
   min-width: 44px;
+}
+
+.session-cost {
+  min-width: 54px;
 }
 
 .session-time {

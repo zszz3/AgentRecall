@@ -372,9 +372,12 @@ export class SqliteSessionTurnRepository {
       cached_input_tokens: unknown;
       cache_creation_input_tokens: unknown;
       output_tokens: unknown;
+      model: string | null;
+      estimated_cost_usd: number | string | null;
     }>(
       `
-        select occurred_at, input_tokens, cached_input_tokens, cache_creation_input_tokens, output_tokens
+        select occurred_at, input_tokens, cached_input_tokens, cache_creation_input_tokens, output_tokens,
+               model, estimated_cost_usd
         from token_events
         where session_key = ?
         order by occurred_at, dedupe_key
@@ -409,6 +412,10 @@ export class SqliteSessionTurnRepository {
         cachedInputTokens: numberValue(row.cached_input_tokens),
         cacheCreationInputTokens: numberValue(row.cache_creation_input_tokens),
         outputTokens: numberValue(row.output_tokens),
+        ...(row.model ? { model: row.model } : {}),
+        ...(row.estimated_cost_usd !== null && row.estimated_cost_usd !== undefined
+          ? { estimatedCostUsd: numberValue(row.estimated_cost_usd) }
+          : {}),
       };
     });
   }

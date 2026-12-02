@@ -1000,4 +1000,87 @@ describe("SQLite incremental indexing write avoidance", () => {
       await db.close();
     }
   });
+
+  it("persists and hydrates estimated costs across sessions, turns, and context samples while omitting unknown models", async () => {
+    const db = SqliteDatabase.open(":memory:", { migrations: SQLITE_MIGRATIONS });
+    await db.initialize();
+    try {
+      const repo = new SqliteSessionRepository(db);
+      const turnsRepo = new SqliteSessionTurnRepository(db);
+      const pricedSession = makeSession({
+        sessionKey: "claude:cost-1",
+        rawId: "cost-1",
+        source: "claude-cli",
+        timestamp: Date.parse("2026-07-21T08:00:00.000Z"),
+      });
+      await repo.upsertIndexedSession(
+        pricedSession,
+        [
+          { role: "user", content: "Turn 1", timestamp: "2026-07-21T08:00:00.000Z", index: 0 },
+          { role: "assistant", content: "Done 1", timestamp: "2026-07-21T08:00:05.000Z", index: 1 },
+          { role: "user", content: "Turn 2", timestamp: "2026-07-21T08:01:00.000Z", index: 2 },
+          { role: "assistant", content: "Done 2", timestamp: "2026-07-21T08:01:05.000Z", index: 3 },
+        ],
+        [
+          {
+            timestamp: Date.parse("2026-07-21T08:00:04.000Z"),
+            dedupeKey: "claude-code:m1",
+            model: "claude-sonnet-4-6",
+            inputTokens: 1_000_000,
+            outputTokens: 100_000,
+            cachedInputTokens: 500_000,
+            cacheCreationInputTokens: 200_000,
+            reasoningOutputTokens: 0,
+            totalTokens: 1_800_000,
+          },
+          {
+            timestamp: Date.parse("2026-07-21T08:01:04.000Z"),
+            dedupeKey: "claude-code:m2",
+            model: "unknown-private-model",
+            inputTokens: 500,
+            outputTokens: 100,
+            cachedInputTokens: 0,
+            reasoningOutputTokens: 0,
+            totalTokens: 600,
+          },
+        ],
+      );
+
+      // Sonnet 4.6: 1M * $3 + 0.1M * $15 + 0.5M * $0.30 + 0.2M * $3.75 = $3 + $1.50 + $0.15 + $0.75 = $5.40
+      const hydrated = await repo.getSession("claude:cost-1");
+      expect(hydrated?.tokenUsage.estimatedCostUsd).toBeCloseTo(5.4, 6);
+
+      const turns = await turnsRepo.listSessionTurns("claude:cost-1");
+      expect(turns).toHaveLength(2);
+      expect(turns[0]?.estimatedCostUsd).toBeCloseTo(5.4, 6);
+      expect(turns[1]?.estimatedCostUsd).toBeUndefined();
+
+      const context = await turnsRepo.listSessionContext("claude:cost-1");
+      expect(context).toHaveLength(2);
+      expect(context[0]).toMatchObject({ model: "claude-sonnet-4-6" });
+      expect(context[0]?.estimatedCostUsd).toBeCloseTo(5.4, 6);
+      expect(context[1]).toMatchObject({ model: "unknown-private-model" });
+      expect(context[1]?.estimatedCostUsd).toBeUndefined();
+
+      // A session with only unknown-model events stays unpriced (undefined, not $0).
+      await repo.upsertIndexedSession(
+        makeSession({ sessionKey: "claude:cost-unknown", rawId: "cost-unknown", source: "claude-cli" }),
+        [{ role: "user", content: "Hi", timestamp: "2026-07-21T09:00:00.000Z", index: 0 }],
+        [{
+          timestamp: Date.parse("2026-07-21T09:00:01.000Z"),
+          dedupeKey: "claude-code:u1",
+          model: "custom-unlisted-model",
+          inputTokens: 1_000,
+          outputTokens: 500,
+          cachedInputTokens: 0,
+          reasoningOutputTokens: 0,
+          totalTokens: 1_500,
+        }],
+      );
+      const unpriced = await repo.getSession("claude:cost-unknown");
+      expect(unpriced?.tokenUsage.estimatedCostUsd).toBeUndefined();
+    } finally {
+      await db.close();
+    }
+  });
 });

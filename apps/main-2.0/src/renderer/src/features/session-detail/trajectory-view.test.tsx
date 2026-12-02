@@ -316,4 +316,11 @@ describe("TrajectoryView", () => {
       Reflect.deleteProperty(window, "sessionSearch");
     }
   });
+
+  it("shows estimated cost on Turn dividers when priced", async () => {
+    const pricedTurns = preview.map((turn, index) => (index === 0 ? { ...turn, estimatedCostUsd: 0.64 } : turn));
+    const { host: element } = await render({ loadTrajectory: async () => pricedTurns });
+    expect(rowTexts(element)[0]).toMatch(/^Turn 1 .*12K tokens ~\$0\.64$/);
+    expect(rowTexts(element)[5]).not.toContain("$");
+  });
 });
