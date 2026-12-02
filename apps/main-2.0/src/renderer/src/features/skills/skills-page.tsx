@@ -134,6 +134,13 @@ function normalizeProjectKey(projectPath: string): string {
   return /^[a-zA-Z]:(?:\/|$)|^\/\//.test(normalized) ? normalized.toLowerCase() : normalized;
 }
 
+function normalizeExtractedProjectPath(rawProjectPath: string, sourcePath: string): string {
+  if (/^[a-zA-Z]:$/.test(rawProjectPath)) {
+    return `${rawProjectPath}${sourcePath.includes("\\") ? "\\" : "/"}`;
+  }
+  return rawProjectPath || "/";
+}
+
 function projectRefFromSkill(skill: InstalledSkill): ProjectSkillRef | null {
   if (!skill.source.endsWith("-project")) return null;
   const trimmed = skill.rootPath.replace(/[\\/]+$/, "");
@@ -144,7 +151,7 @@ function projectRefFromSkill(skill: InstalledSkill): ProjectSkillRef | null {
     const normalizedSuffix = `/${suffix.toLowerCase()}`;
     if (lowerSlashPath.endsWith(normalizedSuffix)) {
       const rawProjectPath = trimmed.slice(0, trimmed.length - normalizedSuffix.length);
-      const projectPath = rawProjectPath || "/";
+      const projectPath = normalizeExtractedProjectPath(rawProjectPath, trimmed);
       const agentFolder = suffix.slice(0, -"/skills".length);
       const projectName = projectPath === "/" ? "/" : (projectPath.split(/[\\/]/).filter(Boolean).at(-1) ?? projectPath);
       return {
@@ -160,7 +167,7 @@ function projectRefFromSkill(skill: InstalledSkill): ProjectSkillRef | null {
 
   const match = trimmed.match(/^(.*)[\\/](\.[^\\/]+)[\\/]skills$/i);
   if (match && match[2]) {
-    const projectPath = match[1] || "/";
+    const projectPath = normalizeExtractedProjectPath(match[1] ?? "", trimmed);
     const agentFolder = match[2];
     const projectName = projectPath === "/" ? "/" : (projectPath.split(/[\\/]/).filter(Boolean).at(-1) ?? projectPath);
     return {
@@ -440,12 +447,12 @@ function buildLocalEntries(library: ManagedSkill[], agents: InstalledSkill[], cl
       candidate.kind === place.kind
       && (candidate.kind === "library" || candidate.kind === "agent")
       && (place.kind === "library" || place.kind === "agent")
-      && candidate.skill.path.toLowerCase() === place.skill.path.toLowerCase(),
+      && normalizeProjectKey(candidate.skill.path) === normalizeProjectKey(place.skill.path),
     );
     if (!samePlace) existing.places.push(place);
     if (projectRef) {
       const sameProjectRef = existing.projectRefs.some((candidate) =>
-        candidate.skill.path.toLowerCase() === projectRef.skill.path.toLowerCase(),
+        normalizeProjectKey(candidate.skill.path) === normalizeProjectKey(projectRef.skill.path),
       );
       if (!sameProjectRef) existing.projectRefs.push(projectRef);
       if (!existing.projectLabels.includes(projectRef.projectName)) {

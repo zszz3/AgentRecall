@@ -85,7 +85,7 @@ jobs:
 
       - name: Test Windows process and filesystem integrations
         if: runner.os == 'Windows'
-        run: npm --prefix "${{ matrix.directory }}" exec -- vitest run src/automation/engine/main/agents/dsh/dsh-windows-launcher.test.ts src/automation/engine/main/agents/dsh/dsh-runner.test.ts src/core/managed-skill-library.test.ts
+        run: npm --prefix "${{ matrix.directory }}" exec -- vitest run src/automation/engine/main/agents/dsh/dsh-windows-launcher.test.ts src/automation/engine/main/agents/dsh/dsh-runner.test.ts src/core/managed-skill-library.test.ts src/core/skill-manager.test.ts src/core/island-monitor.test.ts src/main/services/island-service.test.ts src/core/sqlite/database.test.ts src/core/sqlite/session-contract.test.ts src/core/sqlite/domain-contract.test.ts src/main/services/remote-session-service.test.ts src/renderer/src/features/skills/skills-page.test.tsx src/renderer/src/features/session-detail/turn-accordion.test.tsx src/renderer/src/features/session-detail/detail-panel.test.tsx
 
       - name: Typecheck and smoke-test packaged application
         run: |
