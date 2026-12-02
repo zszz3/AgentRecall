@@ -72,9 +72,10 @@ export function createQuickSearchWindowController(options: {
       if (quickSearchWindow === window) quickSearchWindow = null;
     });
     if (options.rendererUrl) {
-      void window.loadURL(new URL("quick-search.html", options.rendererUrl).toString());
+      // Destroying the idle window while navigation is still in flight aborts the load (ERR_ABORTED).
+      void window.loadURL(new URL("quick-search.html", options.rendererUrl).toString()).catch(() => undefined);
     } else {
-      void window.loadFile(options.rendererHtmlPath);
+      void window.loadFile(options.rendererHtmlPath).catch(() => undefined);
     }
     return window;
   };

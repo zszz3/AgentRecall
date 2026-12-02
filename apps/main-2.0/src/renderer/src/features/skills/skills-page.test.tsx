@@ -454,6 +454,63 @@ it("disambiguates multi-level project paths, shows Eval findings on project rows
   expect(container.querySelector('section[aria-label="org-a/packages/web"] .catalog-item-trailing')?.textContent).toContain("3 findings");
 });
 
+it("handles Windows drive-root, UNC, cross-drive, and mixed-separator project Skill paths cleanly", async () => {
+  library = [];
+  listSkillImportCandidates.mockResolvedValue(snapshot(
+    {
+      ...skill("root-skill", "claude-project"),
+      path: "C:\\.claude\\skills\\root-skill\\SKILL.md",
+      directoryPath: "C:\\.claude\\skills\\root-skill",
+      rootPath: "C:\\.claude\\skills",
+    },
+    {
+      ...skill("mixed-dup", "claude-project"),
+      path: "C:\\Repos\\App\\.claude\\skills\\mixed-dup\\SKILL.md",
+      directoryPath: "C:\\Repos\\App\\.claude\\skills\\mixed-dup",
+      rootPath: "C:\\Repos\\App\\.claude\\skills",
+    },
+    {
+      ...skill("mixed-dup", "claude-project"),
+      path: "c:/repos/app/.claude/skills/mixed-dup/SKILL.md",
+      directoryPath: "c:/repos/app/.claude/skills/mixed-dup",
+      rootPath: "c:/repos/app/.claude/skills",
+    },
+    {
+      ...skill("app-codex", "codex-project"),
+      path: "c:/repos/app/.codex/skills/app-codex/SKILL.md",
+      directoryPath: "c:/repos/app/.codex/skills/app-codex",
+      rootPath: "c:/repos/app/.codex/skills",
+    },
+    {
+      ...skill("win-c-web", "pi-project"),
+      path: "C:\\work\\web\\.pi\\agent\\skills\\win-c-web\\SKILL.md",
+      directoryPath: "C:\\work\\web\\.pi\\agent\\skills\\win-c-web",
+      rootPath: "C:\\work\\web\\.pi\\agent\\skills",
+    },
+    {
+      ...skill("win-d-web", "claude-project"),
+      path: "D:\\work\\web\\.claude\\skills\\win-d-web\\SKILL.md",
+      directoryPath: "D:\\work\\web\\.claude\\skills\\win-d-web",
+      rootPath: "D:\\work\\web\\.claude\\skills",
+    },
+    {
+      ...skill("unc-skill", "claude-project"),
+      path: "\\\\server\\share\\team\\portal\\.claude\\skills\\unc-skill\\SKILL.md",
+      directoryPath: "\\\\server\\share\\team\\portal\\.claude\\skills\\unc-skill",
+      rootPath: "\\\\server\\share\\team\\portal\\.claude\\skills",
+    },
+  ));
+  await render();
+
+  expect(groups()).toEqual(["app", "C:", "C:/work/web", "D:/work/web", "portal"]);
+  expect(container.querySelector('section[aria-label="C:"] h3')?.getAttribute("title")).toBe("C:\\");
+  expect(container.querySelector('section[aria-label="portal"] h3')?.getAttribute("title")).toBe("\\\\server\\share\\team\\portal");
+  expect(container.querySelector('section[aria-label="app"] .catalog-group-count')?.textContent).toBe("2");
+  const winCWebToggle = container.querySelector<HTMLButtonElement>('section[aria-label="C:/work/web"] .catalog-group-toggle')!;
+  await act(async () => winCWebToggle.click());
+  expect(container.querySelector('section[aria-label="C:/work/web"] .catalog-item-meta')?.textContent).toBe(".pi/agent");
+});
+
 function Harness({
   onOpenTeamSpace,
   evalBadgeCounts,
