@@ -200,6 +200,52 @@ describe("TurnAccordion", () => {
     expect(container.textContent).toContain("new needle");
     expect(container.textContent).not.toContain("old needle");
   });
+
+  it("auto-expands truncated tool output beyond 2400 chars when targeted by in-session search", async () => {
+    const turn = createTurn("turn-tool", 0);
+    const tailNeedle = "TAIL_MARKER_BEYOND_PREVIEW";
+    const detail: SessionTurnDetail = {
+      ...createTurnDetail(turn, "run tool", "done"),
+      spans: [{
+        id: "span-1",
+        parentSpanId: null,
+        callId: "call-1",
+        spanIndex: 0,
+        kind: "tool",
+        name: "read_file",
+        status: "completed",
+        startedAt: "2026-07-02T09:00:00.000Z",
+        endedAt: "2026-07-02T09:00:01.000Z",
+        input: null,
+        output: { text: `${"a".repeat(3000)} ${tailNeedle}` },
+        error: null,
+        attributes: {},
+      }],
+    };
+    const onLoadTurn = vi.fn(async () => detail);
+    await act(async () => {
+      root.render(
+        <TurnAccordion
+          sessionKey="s-tool"
+          turns={[turn]}
+          loading={false}
+          matchedTurnId={null}
+          matchedMessageIndex={null}
+          showTools
+          query=""
+          findQuery={tailNeedle}
+          activeFindMatchIndex={0}
+          language="en"
+          onLoadTurn={onLoadTurn}
+        />,
+      );
+    });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+
+    const payloadPre = container.querySelector(".msg-tool-payload pre");
+    expect(payloadPre?.textContent).toContain(tailNeedle);
+    expect(payloadPre?.querySelector("mark")?.textContent).toBe(tailNeedle);
+  });
 });
 
 describe("large Turn list virtualization", () => {
