@@ -803,6 +803,29 @@ describe("SQLite core session/search/stats/family contract", () => {
     expect(fallbackNode.originTurnIndex).toBe(1);
     expect(childNode.children[0]).toMatchObject({ sessionKey: "codex:grandchild", originTurnIndex: 1 });
     expect((await h.findSessionFamily("codex:grandchild")).parentOriginTurnIndex).toBe(1);
+
+    await h.sessions.upsertIndexedSession(makeSession({
+      sessionKey: "codex:fork-child", rawId: "fork-child", filePath: "/tmp/fork.jsonl", isSubagent: false, parentSessionId: "root",
+    }), [], [], []);
+    await h.sessions.upsertIndexedSession(makeSession({
+      sessionKey: "codex:hidden-child", rawId: "hidden-child", filePath: "/tmp/hidden.jsonl", isSubagent: true, parentSessionId: "root",
+    }), [], [], []);
+    await h.sessions.setHidden("codex:hidden-child", true);
+    expect((await h.sessions.listDescendantSessions("codex:root")).map((s) => s.sessionKey).sort()).toEqual([
+      "codex:child",
+      "codex:fallback-child",
+      "codex:grandchild",
+    ]);
+
+    await h.environments.upsertEnvironment({ id: "ssh-work", kind: "ssh", label: "Work SSH", host: "work" });
+    await h.sessions.upsertIndexedSession(makeSession({
+      sessionKey: "ssh:work:codex:root", rawId: "root", filePath: "/remote/root.jsonl", environmentId: "ssh-work",
+    }), [], [], []);
+    expect((await h.sessions.findSessionsByRawId("root", "local")).map((s) => s.sessionKey)).toEqual(["codex:root"]);
+    expect((await h.sessions.findSessionsByRawId("root")).map((s) => s.sessionKey).sort()).toEqual([
+      "codex:root",
+      "ssh:work:codex:root",
+    ]);
   });
 
   it("matches projects, tags, freshness, metadata refresh, live status, channel collision, and DST boundaries", async () => {
@@ -859,8 +882,13 @@ describe("SQLite core session/search/stats/family contract", () => {
     await h.sessions.upsertIndexedSession(makeSession({
       sessionKey: "codewiz:skip", rawId: "skip", source: "codewiz-cli", fileMtimeMs: 950,
     }), baseMessages);
+    await h.sessions.upsertIndexedSession(makeSession({
+      sessionKey: "codex:hidden-summary", rawId: "hidden-summary", filePath: "/repo/hidden.jsonl", fileMtimeMs: 960,
+    }), baseMessages);
+    await h.sessions.setHidden("codex:hidden-summary", true);
     const needingSummary = await h.sessions.listSessionsNeedingSummary(1_000, 1_000, 25);
     expect(needingSummary.some((s) => s.source === "codewiz-cli")).toBe(false);
+    expect(needingSummary.some((s) => s.sessionKey === "codex:hidden-summary")).toBe(false);
 
     // 22 runtime invocations capped at 20 on list, full 22 on detail + channel collision refusal
     for (let i = 0; i < 22; i += 1) {

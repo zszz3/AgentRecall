@@ -1,3 +1,4 @@
+import type { SQLInputValue } from "node:sqlite";
 import type {
   SkillUsageAgent,
   SkillUsageEvent,
@@ -153,6 +154,8 @@ export class SqliteSkillRepository {
   ): Promise<SkillTriggerLink[]> {
     const skill = options.skill?.trim() || null;
     const limit = Math.max(1, Math.min(500, Math.floor(options.limit ?? 50)));
+    const whereClause = skill ? "where lower(events.skill) = lower(?)" : "";
+    const params: SQLInputValue[] = skill ? [skill, limit] : [limit];
     const rows = this.database.all<{
       agent: SkillUsageAgent;
       skill: string;
@@ -163,7 +166,20 @@ export class SqliteSkillRepository {
       turn_id: string | null;
     }>(
       `
-        with resolved_events as (
+        with top_events as materialized (
+          select
+            events.agent,
+            events.skill,
+            events.occurred_at,
+            events.source_path,
+            events.event_index,
+            events.session_id
+          from skill_usage_events events
+          ${whereClause}
+          order by events.occurred_at desc, events.source_path, events.event_index desc
+          limit ?
+        ),
+        resolved_events as (
           select
             events.agent,
             events.skill,
@@ -187,10 +203,7 @@ export class SqliteSkillRepository {
               order by matched.file_mtime_ms desc
               limit 1
             ) as linked_session_key
-          from skill_usage_events events
-          where ? is null or lower(events.skill) = lower(?)
-          order by events.occurred_at desc, events.source_path, events.event_index desc
-          limit ?
+          from top_events events
         )
         select
           resolved_events.agent,
@@ -218,9 +231,7 @@ export class SqliteSkillRepository {
         left join local_sessions sessions on sessions.session_key = resolved_events.linked_session_key
         order by resolved_events.occurred_at desc, resolved_events.source_path, resolved_events.event_index desc
       `,
-      skill,
-      skill,
-      limit,
+      ...params,
     );
     return rows.map((row) => ({
       agent: row.agent,
@@ -583,13 +594,31 @@ export class SqliteSkillRepository {
       last_used_at: number | string;
     }>(
       `
+        with ranked as (
+          select
+            agent,
+            skill,
+            source_path as first_source_path,
+            event_index as first_event_index,
+            lower(skill) as skill_key,
+            row_number() over w as rn,
+            count(*) over w as event_count,
+            max(occurred_at) over w as last_used_at
+          from skill_usage_events
+          window w as (
+            partition by agent, lower(skill)
+            order by source_path, event_index
+            rows between unbounded preceding and unbounded following
+          )
+        )
         select
           agent,
-          min(skill) as skill,
-          count(*) as event_count,
-          max(occurred_at) as last_used_at
-        from skill_usage_events
-        group by agent, lower(skill)
+          skill,
+          event_count,
+          last_used_at
+        from ranked
+        where rn = 1
+        order by first_source_path, first_event_index, agent, skill_key
       `,
     );
     const byKey = new Map<string, SkillUsageStat>();

@@ -2077,6 +2077,91 @@ export class SqliteSessionRepository {
     return row ? hydrateSqliteSession(row) : null;
   }
 
+  async findSessionsByRawId(rawId: string, environmentId?: string): Promise<SessionSearchResult[]> {
+    const rows = environmentId
+      ? this.database.all<SqliteSessionRow>(
+          `
+            select ${SQLITE_SESSION_SELECT_SQL}
+            from local_sessions sessions
+            join environments on environments.id = sessions.environment_id
+            where sessions.environment_id = ?
+              and sessions.raw_id = ?
+            order by sessions.file_mtime_ms desc, sessions.session_key
+          `,
+          environmentId,
+          rawId,
+        )
+      : this.database.all<SqliteSessionRow>(
+          `
+            select ${SQLITE_SESSION_SELECT_SQL}
+            from local_sessions sessions
+            join environments on environments.id = sessions.environment_id
+            where sessions.raw_id = ?
+            order by sessions.file_mtime_ms desc, sessions.session_key
+          `,
+          rawId,
+        );
+    return rows.map((row) => hydrateSqliteSession(row));
+  }
+
+  async listDescendantSessions(sessionKey: string): Promise<SessionSearchResult[]> {
+    const target = this.database.get<{
+      session_key: string;
+      raw_id: string;
+      source: SessionSource;
+      environment_id: string;
+    }>(
+      `
+        select session_key, raw_id, source, environment_id
+        from local_sessions
+        where session_key = ?
+      `,
+      sessionKey,
+    );
+    if (!target) return [];
+    const rows = this.database.all<SqliteSessionRow>(
+      `
+        with recursive descendants(session_key, raw_id) as (
+          select child.session_key, child.raw_id
+          from local_sessions child
+          where child.environment_id = ?
+            and child.source = ?
+            and child.parent_session_id = ?
+            and child.is_subagent = 1
+            and child.hidden = 0
+            and child.session_key <> ?
+          union
+          select child.session_key, child.raw_id
+          from descendants ancestor
+          cross join local_sessions child
+          where child.environment_id = ?
+            and child.source = ?
+            and child.parent_session_id = ancestor.raw_id
+            and child.is_subagent = 1
+            and child.hidden = 0
+            and child.session_key <> ?
+        ),
+        descendant_keys as materialized (
+          select session_key from descendants
+        )
+        select ${SQLITE_SESSION_SELECT_SQL}
+        from descendant_keys
+        cross join local_sessions sessions
+        join environments on environments.id = sessions.environment_id
+        where sessions.session_key = descendant_keys.session_key
+        order by sessions.started_at asc, sessions.session_key asc
+      `,
+      target.environment_id,
+      target.source,
+      target.raw_id,
+      target.session_key,
+      target.environment_id,
+      target.source,
+      target.session_key,
+    );
+    return rows.map((row) => hydrateSqliteSession(row));
+  }
+
   async resolveRuntimeInvocationSession(
     lookup: RuntimeInvocationLookup,
   ): Promise<RuntimeInvocationSessionResolution> {
@@ -2209,12 +2294,14 @@ export class SqliteSessionRepository {
     maxAgeMs: number,
     limit: number,
   ): Promise<SessionSearchResult[]> {
+    // Hint that most sessions are visible so SQLite scans sessions_mtime_idx instead of sessions_visibility_idx + temp sort.
     const rows = this.database.all<SqliteSessionRow>(
       `
         select ${SQLITE_SESSION_SELECT_SQL}
         from local_sessions sessions
         join environments on environments.id = sessions.environment_id
-        where sessions.file_mtime_ms >= ?
+        where likely(sessions.hidden = 0)
+          and sessions.file_mtime_ms >= ?
           and sessions.source <> 'codewiz-cli'
           and (
             sessions.ai_summary is null
