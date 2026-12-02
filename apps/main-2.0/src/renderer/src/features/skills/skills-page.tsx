@@ -29,7 +29,7 @@ import type {
   SkillPackageFileContent,
   SkillPackageFileEntry,
 } from "../../../../core/managed-skill-library";
-import { installTargetForSkillSource } from "../../../../core/agent-skill-registry";
+import { AGENT_SKILL_REGISTRY, installTargetForSkillSource } from "../../../../core/agent-skill-registry";
 import type { RemoteSkill, RemoteSkillGroup, SkillSyncSnapshot, SkillSyncUploadOutcome } from "../../../../core/skill-sync";
 import type { TeamPayload } from "../../../../shared/ipc/team-workspace";
 import type { TeamWorkspaceApi } from "../../../../preload/team-workspace";
@@ -105,6 +105,12 @@ const TARGET_NAMES: Record<SkillInstallTarget, string> = {
   pi: "Pi",
 };
 const CANONICAL_AGENT_ORDER = Object.values(TARGET_NAMES);
+const PROJECT_SKILL_DIR_SUFFIXES = [
+  ...new Set([
+    ".agents/skills",
+    ...AGENT_SKILL_REGISTRY.flatMap((entry) => (entry.skillDir ? [entry.skillDir] : [])),
+  ]),
+].sort((left, right) => right.length - left.length);
 
 function isMarkdownPath(filePath: string): boolean {
   return /\.(md|markdown|mdx)$/i.test(filePath);
@@ -122,16 +128,43 @@ function folderBasename(directoryPath: string): string {
   return directoryPath.split(/[\\/]/).filter(Boolean).at(-1) ?? "";
 }
 
+function normalizeProjectKey(projectPath: string): string {
+  const normalized = projectPath.replace(/\\/g, "/").replace(/\/+$/, "") || "/";
+  // Preserve case on case-sensitive POSIX filesystems; fold case only on Windows drive/UNC paths.
+  return /^[a-zA-Z]:(?:\/|$)|^\/\//.test(normalized) ? normalized.toLowerCase() : normalized;
+}
+
 function projectRefFromSkill(skill: InstalledSkill): ProjectSkillRef | null {
   if (!skill.source.endsWith("-project")) return null;
   const trimmed = skill.rootPath.replace(/[\\/]+$/, "");
+  const slashPath = trimmed.replace(/\\/g, "/");
+  const lowerSlashPath = slashPath.toLowerCase();
+
+  for (const suffix of PROJECT_SKILL_DIR_SUFFIXES) {
+    const normalizedSuffix = `/${suffix.toLowerCase()}`;
+    if (lowerSlashPath.endsWith(normalizedSuffix)) {
+      const rawProjectPath = trimmed.slice(0, trimmed.length - normalizedSuffix.length);
+      const projectPath = rawProjectPath || "/";
+      const agentFolder = suffix.slice(0, -"/skills".length);
+      const projectName = projectPath === "/" ? "/" : (projectPath.split(/[\\/]/).filter(Boolean).at(-1) ?? projectPath);
+      return {
+        projectKey: normalizeProjectKey(projectPath),
+        projectName,
+        projectPath,
+        agentFolder,
+        sourceLabel: skillSourceLabel(skill.source),
+        skill,
+      };
+    }
+  }
+
   const match = trimmed.match(/^(.*)[\\/](\.[^\\/]+)[\\/]skills$/i);
-  if (match && match[1] && match[2]) {
-    const projectPath = match[1];
+  if (match && match[2]) {
+    const projectPath = match[1] || "/";
     const agentFolder = match[2];
-    const projectName = projectPath.split(/[\\/]/).filter(Boolean).at(-1) ?? projectPath;
+    const projectName = projectPath === "/" ? "/" : (projectPath.split(/[\\/]/).filter(Boolean).at(-1) ?? projectPath);
     return {
-      projectKey: projectPath.replace(/\\/g, "/").toLowerCase(),
+      projectKey: normalizeProjectKey(projectPath),
       projectName,
       projectPath,
       agentFolder,
@@ -142,7 +175,7 @@ function projectRefFromSkill(skill: InstalledSkill): ProjectSkillRef | null {
   const parts = trimmed.split(/[\\/]/).filter(Boolean);
   const projectName = parts.at(-2) ?? parts.at(-1) ?? trimmed;
   return {
-    projectKey: trimmed.replace(/\\/g, "/").toLowerCase(),
+    projectKey: normalizeProjectKey(trimmed),
     projectName,
     projectPath: trimmed,
     agentFolder: skillSourceLabel(skill.source),
@@ -195,6 +228,13 @@ function systemGlobalAgentNames(entry: LocalEntry): string[] {
   return [...new Set(names)].sort((left, right) => left.localeCompare(right));
 }
 
+function findCloudPlace(entry: LocalEntry): Extract<Place, { kind: "cloud" }> | null {
+  for (const place of entry.places) {
+    if (place.kind === "cloud") return place;
+  }
+  return null;
+}
+
 function isUserGloballyActive(entry: LocalEntry): boolean {
   return userGlobalAgentNames(entry).length > 0;
 }
@@ -207,11 +247,65 @@ function isLibraryInactive(entry: LocalEntry): boolean {
   return entry.home.kind === "library" && !isUserGloballyActive(entry);
 }
 
+function isCloudGlobalOnly(entry: LocalEntry): boolean {
+  return entry.home.kind !== "library"
+    && !isUserGloballyActive(entry)
+    && !isSystemGlobalOnly(entry)
+    && findCloudPlace(entry) !== null;
+}
+
 function hasGlobalPresence(entry: LocalEntry): boolean {
   return entry.home.kind === "library"
-    || entry.home.kind === "cloud"
     || isUserGloballyActive(entry)
-    || isSystemGlobalOnly(entry);
+    || isSystemGlobalOnly(entry)
+    || isCloudGlobalOnly(entry);
+}
+
+function disambiguateProjectDisplayNames(
+  groups: ReadonlyArray<{ projectKey: string; projectName: string; projectPath: string }>,
+): Map<string, string> {
+  const depthByKey = new Map<string, number>();
+  const segmentsByKey = new Map<string, string[]>();
+  for (const group of groups) {
+    depthByKey.set(group.projectKey, 1);
+    segmentsByKey.set(group.projectKey, group.projectPath.split(/[\\/]/).filter(Boolean));
+  }
+
+  const labelFor = (group: { projectKey: string; projectName: string }): string => {
+    const segments = segmentsByKey.get(group.projectKey) ?? [];
+    if (segments.length === 0) return group.projectName;
+    const depth = depthByKey.get(group.projectKey) ?? 1;
+    return segments.slice(-depth).join("/");
+  };
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const collisions = new Map<string, Array<{ projectKey: string; projectName: string }>>();
+    for (const group of groups) {
+      const label = labelFor(group);
+      const list = collisions.get(label) ?? [];
+      list.push(group);
+      collisions.set(label, list);
+    }
+    for (const collided of collisions.values()) {
+      if (collided.length <= 1) continue;
+      for (const group of collided) {
+        const segments = segmentsByKey.get(group.projectKey) ?? [];
+        const currentDepth = depthByKey.get(group.projectKey) ?? 1;
+        if (currentDepth < segments.length) {
+          depthByKey.set(group.projectKey, currentDepth + 1);
+          changed = true;
+        }
+      }
+    }
+  }
+
+  const result = new Map<string, string>();
+  for (const group of groups) {
+    result.set(group.projectKey, labelFor(group));
+  }
+  return result;
 }
 
 function buildProjectGroups(entries: LocalEntry[]): ProjectGroup[] {
@@ -243,20 +337,11 @@ function buildProjectGroups(entries: LocalEntry[]): ProjectGroup[] {
     }
   }
 
-  // Disambiguate projects sharing the same folder basename with their parent directory.
-  const nameCounts = new Map<string, number>();
-  for (const group of groupsByKey.values()) {
-    nameCounts.set(group.projectName, (nameCounts.get(group.projectName) ?? 0) + 1);
-  }
+  const rawGroups = [...groupsByKey.values()];
+  const displayNames = disambiguateProjectDisplayNames(rawGroups);
 
-  return [...groupsByKey.values()]
+  return rawGroups
     .map((group): ProjectGroup => {
-      let displayName = group.projectName;
-      if ((nameCounts.get(group.projectName) ?? 0) > 1) {
-        const segments = group.projectPath.split(/[\\/]/).filter(Boolean);
-        const parent = segments.at(-2);
-        if (parent) displayName = `${parent}/${group.projectName}`;
-      }
       const items = [...group.itemsByKey.values()]
         .map((item) => ({
           entry: item.entry,
@@ -265,7 +350,7 @@ function buildProjectGroups(entries: LocalEntry[]): ProjectGroup[] {
         .sort((left, right) => left.entry.name.localeCompare(right.entry.name));
       return {
         projectKey: group.projectKey,
-        displayName,
+        displayName: displayNames.get(group.projectKey) ?? group.projectName,
         projectPath: group.projectPath,
         items,
       };
@@ -483,6 +568,7 @@ export function SkillsPage({
   const [editDraft, setEditDraft] = useState("");
   const team = useTeamCatalogs(teamApi, teamRefresh);
   const refreshedOnMount = useRef(false);
+  const autoScopedToProjectRef = useRef(false);
 
   useEffect(() => {
     onEnsureLocalLoaded();
@@ -545,6 +631,7 @@ export function SkillsPage({
       setView("mine");
       setMineScope("global");
       setGlobalFilter("all");
+      setQuery("");
       setSelectedKey(entry.key);
       setSelectedProjectKey(null);
       setPendingManagedId(null);
@@ -557,14 +644,30 @@ export function SkillsPage({
   const globalEntries = useMemo(() => localEntries.filter(hasGlobalPresence), [localEntries]);
   const projectEntries = useMemo(() => localEntries.filter((entry) => entry.projectRefs.length > 0), [localEntries]);
   const allProjectGroups = useMemo(() => buildProjectGroups(projectEntries), [projectEntries]);
+  const projectDisplayByKey = useMemo(
+    () => new Map(allProjectGroups.map((group) => [group.projectKey, group.displayName])),
+    [allProjectGroups],
+  );
 
   const hasProjectScope = projectEntries.length > 0;
-  const effectiveScope: MineScope =
-    mineScope === "project" && !hasProjectScope
-      ? "global"
-      : mineScope === "global" && globalEntries.length === 0 && hasProjectScope
-        ? "project"
-        : mineScope;
+  // Auto-select Projects once on initial load when only project-level Skills exist,
+  // while still letting the user click Global (0) explicitly afterwards.
+  useEffect(() => {
+    if (!autoScopedToProjectRef.current && globalEntries.length === 0 && hasProjectScope) {
+      autoScopedToProjectRef.current = true;
+      setMineScope("project");
+    } else if (globalEntries.length > 0) {
+      autoScopedToProjectRef.current = true;
+    }
+  }, [globalEntries.length, hasProjectScope]);
+
+  useEffect(() => {
+    if (!hasProjectScope && mineScope === "project") {
+      setMineScope("global");
+    }
+  }, [hasProjectScope, mineScope]);
+
+  const effectiveScope: MineScope = mineScope === "project" && !hasProjectScope ? "global" : mineScope;
 
   const globalFilterChips = useMemo(() => {
     const chips: Array<{ key: GlobalFilter; label: string; count: number }> = [
@@ -575,7 +678,7 @@ export function SkillsPage({
     let systemCount = 0;
     let cloudCount = 0;
     for (const entry of globalEntries) {
-      if (entry.home.kind === "cloud") {
+      if (isCloudGlobalOnly(entry)) {
         cloudCount += 1;
         continue;
       }
@@ -609,6 +712,19 @@ export function SkillsPage({
       ? projectFilter
       : "all";
 
+  // Clear stale filter selections once their bucket disappears so they cannot snap back later.
+  useEffect(() => {
+    if (globalFilter !== "all" && activeGlobalFilter === "all") {
+      setGlobalFilter("all");
+    }
+  }, [globalFilter, activeGlobalFilter]);
+
+  useEffect(() => {
+    if (projectFilter !== "all" && activeProjectFilter === "all") {
+      setProjectFilter("all");
+    }
+  }, [projectFilter, activeProjectFilter]);
+
   const needle = query.trim().toLowerCase();
 
   const searchGlobalEntries = useMemo(
@@ -624,13 +740,13 @@ export function SkillsPage({
     if (activeGlobalFilter === "all") return globalEntries;
     if (activeGlobalFilter === "inactive") return globalEntries.filter(isLibraryInactive);
     if (activeGlobalFilter === "system") return globalEntries.filter(isSystemGlobalOnly);
-    if (activeGlobalFilter === "cloud") return globalEntries.filter((entry) => entry.home.kind === "cloud");
+    if (activeGlobalFilter === "cloud") return globalEntries.filter(isCloudGlobalOnly);
     const agentName = activeGlobalFilter.slice("agent:".length);
     return globalEntries.filter((entry) => userGlobalAgentNames(entry).includes(agentName));
   }, [globalEntries, activeGlobalFilter]);
 
   const globalActiveEntries = useMemo(
-    () => shownGlobalEntries.filter((entry) => entry.home.kind !== "cloud" && isUserGloballyActive(entry)),
+    () => shownGlobalEntries.filter((entry) => !isCloudGlobalOnly(entry) && isUserGloballyActive(entry)),
     [shownGlobalEntries],
   );
   const globalInactiveEntries = useMemo(
@@ -642,7 +758,7 @@ export function SkillsPage({
     [shownGlobalEntries],
   );
   const globalCloudEntries = useMemo(
-    () => shownGlobalEntries.filter((entry) => entry.home.kind === "cloud"),
+    () => shownGlobalEntries.filter(isCloudGlobalOnly),
     [shownGlobalEntries],
   );
 
@@ -742,6 +858,10 @@ export function SkillsPage({
     if (activeProjectSelectionKey !== null) {
       const ref = currentLocal.projectRefs.find((candidate) => candidate.projectKey === activeProjectSelectionKey);
       if (ref) return { kind: "agent", skill: ref.skill };
+    }
+    if (isCloudGlobalOnly(currentLocal)) {
+      const cloudPlace = findCloudPlace(currentLocal);
+      if (cloudPlace) return cloudPlace;
     }
     return currentLocal.home;
   }, [currentLocal, activeProjectSelectionKey]);
@@ -928,6 +1048,8 @@ export function SkillsPage({
           setView("mine");
           setMineScope("global");
           setGlobalFilter("all");
+          setQuery("");
+          setSelectedProjectKey(null);
         },
       },
     };
@@ -994,21 +1116,20 @@ export function SkillsPage({
   function globalMeta(entry: LocalEntry): string {
     const userAgents = userGlobalAgentNames(entry);
     if (userAgents.length > 0) return userAgents.join(" · ");
-    const systemAgents = systemGlobalAgentNames(entry);
-    if (systemAgents.length > 0) {
-      return `${systemAgents.join(" · ")} · ${l("Read-only", "只读")}`;
-    }
     if (entry.home.kind === "library") {
       return entry.home.skill.origin.kind === "builtin"
         ? l("Built-in · Not enabled", "内置 · 未启用")
         : l("In library · Not enabled", "库中未启用");
+    }
+    if (isSystemGlobalOnly(entry)) {
+      return `${systemGlobalAgentNames(entry).join(" · ")} · ${l("Read-only", "只读")}`;
     }
     return l("Cloud backup", "云端备份");
   }
 
   const renderGlobalItem = (entry: LocalEntry) => {
     const count = findings.get(entry.key) ?? 0;
-    const icon = entry.home.kind === "cloud" ? <Cloud size={13} />
+    const icon = isCloudGlobalOnly(entry) ? <Cloud size={13} />
       : isSystemGlobalOnly(entry) ? <Shield size={13} />
       : <Package size={13} />;
     return (
@@ -1030,7 +1151,14 @@ export function SkillsPage({
   };
 
   const renderProjectItem = (projectKey: string, entry: LocalEntry, agentFolders: string[]) => {
+    const count = findings.get(entry.key) ?? 0;
     const alsoGlobal = hasGlobalPresence(entry);
+    const trailing = count > 0 || alsoGlobal ? (
+      <>
+        {count > 0 ? <Badge tone="warning">{l(`${count} findings`, `${count} 个发现`)}</Badge> : null}
+        {alsoGlobal ? <Badge tone="accent">{l("Global", "全局已有")}</Badge> : null}
+      </>
+    ) : undefined;
     return (
       <CatalogItem
         key={`${projectKey}:${entry.key}`}
@@ -1044,7 +1172,7 @@ export function SkillsPage({
           setNotice(null);
           setConfirmingDelete(null);
         }}
-        trailing={alsoGlobal ? <Badge tone="accent">{l("Global", "全局已有")}</Badge> : undefined}
+        trailing={trailing}
       />
     );
   };
@@ -1243,6 +1371,11 @@ export function SkillsPage({
     const installedNames = skill.installations
       .filter((installation) => installation.state === "installed")
       .map((installation) => TARGET_NAMES[installation.target]);
+    const activeGlobalAgents = userGlobalAgentNames(currentLocal);
+    const hasUnmanagedGlobalCopy = installedNames.length === 0 && activeGlobalAgents.length > 0;
+    const distinctProjectNames = [
+      ...new Set(currentLocal.projectRefs.map((ref) => projectDisplayByKey.get(ref.projectKey) ?? ref.projectName)),
+    ];
     const hasConflict = skill.installations.some((installation) => installation.state === "conflict");
     const count = findings.get(currentLocal.key) ?? 0;
     const cloudSyncVisible = cloudConfigured || showSyncSetup;
@@ -1262,7 +1395,11 @@ export function SkillsPage({
         facts={[
           {
             label: l("Scope", "作用域"),
-            value: installedNames.length ? l("Global · Active", "全局 · 已启用") : l("Global · Not enabled", "全局 · 未启用"),
+            value: installedNames.length
+              ? l("Global · Active", "全局 · 已启用")
+              : hasUnmanagedGlobalCopy
+                ? l("Global · Unmanaged copy", "全局 · 未托管副本")
+                : l("Global · Not enabled", "全局 · 未启用"),
           },
           {
             label: l("Source", "来源"),
@@ -1271,8 +1408,15 @@ export function SkillsPage({
               : skill.origin.kind === "remote" ? l("Cloud", "云端")
               : skill.origin.label || l("Local", "本机"),
           },
-          { label: l("Active in", "生效于"), value: installedNames.length ? installedNames.join("、") : l("Not enabled", "未启用") },
-          ...(currentLocal.projectLabels.length > 0 ? [{ label: l("Projects", "所在项目"), value: currentLocal.projectLabels.join("、") }] : []),
+          {
+            label: l("Active in", "生效于"),
+            value: installedNames.length
+              ? installedNames.join("、")
+              : hasUnmanagedGlobalCopy
+                ? l(`${activeGlobalAgents.join(", ")} (unmanaged)`, `${activeGlobalAgents.join("、")}（未托管）`)
+                : l("Not enabled", "未启用"),
+          },
+          ...(distinctProjectNames.length > 0 ? [{ label: l("Projects", "所在项目"), value: distinctProjectNames.join("、") }] : []),
           ...(skill.usageCount ? [{ label: l("Used", "调用次数"), value: l(`${skill.usageCount} times`, `${skill.usageCount} 次`) }] : []),
         ]}
         actions={
@@ -1689,7 +1833,7 @@ export function SkillsPage({
                     <button
                       type="button"
                       role="tab"
-                      aria-selected={!needle && effectiveScope === "global"}
+                      aria-selected={effectiveScope === "global"}
                       onClick={() => {
                         setMineScope("global");
                         setSelectedProjectKey(null);
@@ -1704,7 +1848,7 @@ export function SkillsPage({
                     <button
                       type="button"
                       role="tab"
-                      aria-selected={!needle && effectiveScope === "project"}
+                      aria-selected={effectiveScope === "project"}
                       onClick={() => {
                         setMineScope("project");
                         setSelectedProjectKey(null);

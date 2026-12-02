@@ -425,7 +425,42 @@ it("collapses large Skill file lists by default and supports expanding and filte
   expect([...container.querySelectorAll('.skill-files-scroll [role="tab"]')].map((node) => node.textContent)).toEqual(["assets/sample-12.svg"]);
 });
 
-function Harness({ onOpenTeamSpace }: { onOpenTeamSpace?(): void }) {
+it("disambiguates multi-level project paths, shows Eval findings on project rows, and keeps library metadata distinct from system copies", async () => {
+  library = [managed("dual-name")];
+  listSkillImportCandidates.mockResolvedValue(snapshot(
+    skill("dual-name", "codex-system"),
+    {
+      ...skill("pi-repo-skill", "pi-project"),
+      path: "/org-a/packages/web/.pi/agent/skills/pi-repo-skill/SKILL.md",
+      directoryPath: "/org-a/packages/web/.pi/agent/skills/pi-repo-skill",
+      rootPath: "/org-a/packages/web/.pi/agent/skills",
+    },
+    {
+      ...skill("other-web-skill", "claude-project"),
+      path: "/org-b/packages/web/.claude/skills/other-web-skill/SKILL.md",
+      directoryPath: "/org-b/packages/web/.claude/skills/other-web-skill",
+      rootPath: "/org-b/packages/web/.claude/skills",
+    },
+  ));
+  await render(undefined, [{ skill: "pi-repo-skill", low: 1, medium: 2 }]);
+
+  // Inactive library skill sharing a name with codex-system must stay labeled as library, not Read-only.
+  expect(meta("dual-name")).toBe("In library · Not enabled");
+
+  const scopeTabs = [...container.querySelectorAll<HTMLButtonElement>('[aria-label="Skill scope"] [role="tab"]')];
+  await act(async () => scopeTabs[1]!.click());
+  expect(groups()).toEqual(["org-a/packages/web", "org-b/packages/web"]);
+  expect(container.querySelector('section[aria-label="org-a/packages/web"] .catalog-item-meta')?.textContent).toBe(".pi/agent");
+  expect(container.querySelector('section[aria-label="org-a/packages/web"] .catalog-item-trailing')?.textContent).toContain("3 findings");
+});
+
+function Harness({
+  onOpenTeamSpace,
+  evalBadgeCounts,
+}: {
+  onOpenTeamSpace?(): void;
+  evalBadgeCounts?: { skill: string; low: number; medium: number }[];
+}) {
   const skills = useSkillsController("en");
   const { ensureLoaded } = skills;
   useEffect(() => { ensureLoaded(); }, [ensureLoaded]);
@@ -433,6 +468,7 @@ function Harness({ onOpenTeamSpace }: { onOpenTeamSpace?(): void }) {
     snapshot={skills.snapshot} syncSnapshot={skills.syncSnapshot} loading={skills.loading} feedback={skills.feedback}
     localSnapshot={skills.localSnapshot} localLoading={skills.localLoading} localError={skills.localError}
     language="en" revealLabel="Finder" teamApi={teamApi as never} onOpenTeamSpace={onOpenTeamSpace}
+    evalBadgeCounts={evalBadgeCounts}
     onRefresh={() => void skills.load({ refreshUsage: true })} onEnsureLocalLoaded={skills.ensureLocalLoaded}
     onRefreshLoadedLocal={skills.refreshLoadedLocal} onRefreshLocal={skills.refreshLocal}
     onUpload={async () => null} onInstallRemote={async () => undefined} onFetchVersion={async () => { throw new Error("Not used by this test."); }}
@@ -441,8 +477,11 @@ function Harness({ onOpenTeamSpace }: { onOpenTeamSpace?(): void }) {
   />;
 }
 
-async function render(onOpenTeamSpace?: () => void) {
-  await act(async () => root.render(<Harness onOpenTeamSpace={onOpenTeamSpace} />));
+async function render(
+  onOpenTeamSpace?: () => void,
+  evalBadgeCounts?: { skill: string; low: number; medium: number }[],
+) {
+  await act(async () => root.render(<Harness onOpenTeamSpace={onOpenTeamSpace} evalBadgeCounts={evalBadgeCounts} />));
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 }
 const groups = () => [...container.querySelectorAll(".catalog-group-title")].map((node) => node.textContent);

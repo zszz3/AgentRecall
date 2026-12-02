@@ -349,8 +349,8 @@ export function SessionOverlaysHost(props: SessionOverlaysHostProps): ReactEleme
             )
           : null}
 
-      <Suspense fallback={null}>
-        {dialog ? (
+      {dialog ? (
+        <Suspense fallback={null}>
           <CommandDialog
             dialog={dialog}
             tags={tags}
@@ -369,18 +369,22 @@ export function SessionOverlaysHost(props: SessionOverlaysHostProps): ReactEleme
             onSubmit={(value) => void submitDialog(value)}
             onCancel={() => setDialog(null)}
           />
-        ) : null}
+        </Suspense>
+      ) : null}
 
-        {deleteTagName ? (
+      {deleteTagName ? (
+        <Suspense fallback={null}>
           <DeleteTagDialog
             tagName={deleteTagName}
             language={language}
             onConfirm={() => void deleteTagGlobally(deleteTagName)}
             onCancel={() => setDeleteTagName(null)}
           />
-        ) : null}
+        </Suspense>
+      ) : null}
 
-        {sessionDelete.request ? (
+      {sessionDelete.request ? (
+        <Suspense fallback={null}>
           <DeleteSessionDialog
             session={sessionDelete.request.session}
             cascadeCount={sessionDelete.request.cascadeCount}
@@ -398,9 +402,11 @@ export function SessionOverlaysHost(props: SessionOverlaysHostProps): ReactEleme
               sessionDetail.closeLocal();
             }}
           />
-        ) : null}
+        </Suspense>
+      ) : null}
 
-        {bulkDeleteDialog ? (
+      {bulkDeleteDialog ? (
+        <Suspense fallback={null}>
           <BulkDeleteDialog
             mode={bulkDeleteDialog.mode}
             preview={bulkDeleteDialog.preview}
@@ -413,9 +419,11 @@ export function SessionOverlaysHost(props: SessionOverlaysHostProps): ReactEleme
             onConfirm={(confirmed) => void bulkDelete.confirm(confirmed)}
             onCancel={bulkDelete.closeDialog}
           />
-        ) : null}
+        </Suspense>
+      ) : null}
 
-        {settingsOpen ? (
+      {settingsOpen ? (
+        <Suspense fallback={null}>
           <SettingsDialog
             platform={platform}
             initialSection={settingsInitialSection}
@@ -463,9 +471,11 @@ export function SessionOverlaysHost(props: SessionOverlaysHostProps): ReactEleme
             }}
             onClose={() => setSettingsOpen(false)}
           />
-        ) : null}
+        </Suspense>
+      ) : null}
 
-        {sshDialogOpen ? (
+      {sshDialogOpen ? (
+        <Suspense fallback={null}>
           <SshEnvironmentDialog
             environments={environments}
             language={language}
@@ -473,9 +483,11 @@ export function SessionOverlaysHost(props: SessionOverlaysHostProps): ReactEleme
             onSaveEnvironment={environmentActions.save}
             onClose={() => setSshDialogOpen(false)}
           />
-        ) : null}
+        </Suspense>
+      ) : null}
 
-        {wslDialogOpen ? (
+      {wslDialogOpen ? (
+        <Suspense fallback={null}>
           <WslEnvironmentDialog
             environments={environments}
             language={language}
@@ -483,9 +495,11 @@ export function SessionOverlaysHost(props: SessionOverlaysHostProps): ReactEleme
             onSaveEnvironment={environmentActions.save}
             onClose={() => setWslDialogOpen(false)}
           />
-        ) : null}
+        </Suspense>
+      ) : null}
 
-        {remoteSessionsOpen ? (
+      {remoteSessionsOpen ? (
+        <Suspense fallback={null}>
           <RemoteSessionsDialog
             cache={remoteSessions.cache}
             language={language}
@@ -514,9 +528,11 @@ export function SessionOverlaysHost(props: SessionOverlaysHostProps): ReactEleme
             onOpenDetail={sessionDetail.openRemote}
             onClose={() => setRemoteSessionsOpen(false)}
           />
-        ) : null}
+        </Suspense>
+      ) : null}
 
-        {aiAssistantOpen ? (
+      {aiAssistantOpen ? (
+        <Suspense fallback={null}>
           <AiAssistantDialog
             language={language}
             onOpenSession={(session) => {
@@ -525,8 +541,8 @@ export function SessionOverlaysHost(props: SessionOverlaysHostProps): ReactEleme
             }}
             onClose={() => setAiAssistantOpen(false)}
           />
-        ) : null}
-      </Suspense>
+        </Suspense>
+      ) : null}
     </>
   );
 }
