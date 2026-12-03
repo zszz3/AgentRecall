@@ -330,17 +330,22 @@ export function SessionsPage({
     if (model.customDateRange) actions.clearCustomDateRange();
   }
 
+  const liveStateFor = useCallback(
+    (session: SessionSearchResult) => getLiveSessionState(
+      session,
+      model.liveSessionKeys,
+      model.liveDetectionFailed,
+    ),
+    [model.liveSessionKeys, model.liveDetectionFailed],
+  );
+
   function renderSessionResults(sessions: SessionSearchResult[]): ReactElement {
     return <GroupedResults
       sessions={sessions}
       groupMode={groupMode}
       sortBy={model.sortBy}
       selectedKey={model.selected?.sessionKey ?? null}
-      liveStateFor={(session) => getLiveSessionState(
-        session,
-        model.liveSessionKeys,
-        model.liveDetectionFailed,
-      )}
+      liveStateFor={liveStateFor}
       language={model.language}
       onOpenMatch={actions.openMatch}
       onSelect={actions.selectSession}

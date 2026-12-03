@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Search } from "lucide-react";
+import { ChevronDown, Search } from "lucide-react";
 
 /**
  * A resource page that finds things rather than edits them: a one-line header (title, count,
@@ -40,13 +40,46 @@ export function CatalogSearch({ value, onChange, label, placeholder }: { value: 
   </label>;
 }
 
-export function CatalogGroup({ title, hint, count, children }: { title: string; hint?: string; count?: number; children: ReactNode }) {
+export function CatalogGroup({
+  title,
+  hint,
+  count,
+  icon,
+  collapsed = false,
+  onToggle,
+  children,
+}: {
+  title: string;
+  hint?: string;
+  count?: number;
+  icon?: ReactNode;
+  collapsed?: boolean;
+  onToggle?: () => void;
+  children: ReactNode;
+}) {
   return <section className="catalog-group" aria-label={title}>
-    <h3 title={hint} className="catalog-group-head">
-      <span className="truncate">{title}</span>
-      {count === undefined ? null : <small className="catalog-group-count">{count}</small>}
-    </h3>
-    <ul className="m-0 flex list-none flex-col gap-0.5 p-0">{children}</ul>
+    {onToggle ? (
+      <h3 title={hint} className="catalog-group-head is-collapsible">
+        <button
+          type="button"
+          className="catalog-group-toggle"
+          aria-expanded={!collapsed}
+          onClick={onToggle}
+        >
+          <ChevronDown className={`catalog-group-chevron${collapsed ? " is-collapsed" : ""}`} size={13} aria-hidden="true" />
+          {icon ? <span className="catalog-group-icon" aria-hidden="true">{icon}</span> : null}
+          <span className="catalog-group-title truncate">{title}</span>
+          {count === undefined ? null : <small className="catalog-group-count">{count}</small>}
+        </button>
+      </h3>
+    ) : (
+      <h3 title={hint} className="catalog-group-head">
+        {icon ? <span className="catalog-group-icon" aria-hidden="true">{icon}</span> : null}
+        <span className="catalog-group-title truncate">{title}</span>
+        {count === undefined ? null : <small className="catalog-group-count">{count}</small>}
+      </h3>
+    )}
+    {collapsed ? null : <ul className="m-0 flex list-none flex-col gap-0.5 p-0">{children}</ul>}
   </section>;
 }
 

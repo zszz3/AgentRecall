@@ -50,9 +50,13 @@ export interface SqliteDatabaseOptions {
   readOnly?: boolean;
   allowExtension?: boolean;
   busyTimeoutMs?: number;
+  /** SQLite page cache budget in KiB (default 16 MiB). Smaller workers can pass 8 MiB. */
+  cacheSizeKiB?: number;
 }
 
 const DEFAULT_BUSY_TIMEOUT_MS = 10_000;
+const DEFAULT_CACHE_SIZE_KIB = 16_000;
+const DEFAULT_WAL_JOURNAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024;
 
 export const SQLITE_URL_PREFIX = "sqlite:";
 
@@ -141,14 +145,16 @@ export class SqliteDatabase implements SqliteQueryable {
       ...(options.allowExtension ? { allowExtension: true } : {}),
       timeout: busyTimeoutMs,
     });
+    const cacheSizeKiB = Math.max(2_000, Math.floor(options.cacheSizeKiB ?? DEFAULT_CACHE_SIZE_KIB));
     try {
       db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
       db.exec("PRAGMA foreign_keys = ON");
       db.exec("PRAGMA temp_store = MEMORY");
-      db.exec("PRAGMA cache_size = -32000");
+      db.exec(`PRAGMA cache_size = -${cacheSizeKiB}`);
       if (!isMemory && !readOnly) {
         db.exec("PRAGMA journal_mode = WAL");
         db.exec("PRAGMA synchronous = NORMAL");
+        db.exec(`PRAGMA journal_size_limit = ${DEFAULT_WAL_JOURNAL_SIZE_LIMIT_BYTES}`);
       }
     } catch (error) {
       try {
@@ -276,6 +282,13 @@ export class SqliteDatabase implements SqliteQueryable {
     this.closePromise = (async () => {
       await this.txTail.catch(() => undefined);
       this.statementCache.clear();
+      if (!this.readOnly && this.filePath !== ":memory:") {
+        try {
+          this.db.exec("PRAGMA wal_checkpoint(PASSIVE)");
+        } catch {
+          // Best-effort WAL flush on shutdown; busy concurrent readers keep WAL intact safely.
+        }
+      }
       this.db.close();
     })();
     return this.closePromise;

@@ -937,8 +937,10 @@ app.whenReady().then(async () => {
       void islandService?.ingestEvent(event);
     },
     onSnapshotChanged: (snapshot) => {
-      lastGatewayRunning = snapshot.status.running;
-      trayController.refreshMenu();
+      if (snapshot.status.running !== lastGatewayRunning) {
+        lastGatewayRunning = snapshot.status.running;
+        trayController.refreshMenu();
+      }
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send(GATEWAY_SNAPSHOT_CHANNEL, snapshot);
       }

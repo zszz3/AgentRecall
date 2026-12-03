@@ -96,4 +96,34 @@ describe("useMcpRegistry.toggleServerEnabled", () => {
     expect(saveMcpServer.mock.calls[0][0]).toMatchObject({ command: "uvx", enabled: false });
     expect(ref.current.dirty).toBe(false);
   });
+
+  test("renders seeded servers immediately without busy load flash while syncing in background", async () => {
+    const cached = server({ id: "team-docs", name: "Team docs" });
+    const fresh = server({ id: "team-docs", name: "Team docs", command: "uvx" });
+    let resolveFresh!: (items: McpServerDefinition[]) => void;
+    listMcpServers.mockReturnValue(new Promise<McpServerDefinition[]>((resolve) => {
+      resolveFresh = resolve;
+    }));
+
+    const ref = { current: undefined as unknown as Registry };
+    function Harness(): ReactElement | null {
+      ref.current = useMcpRegistry([cached]);
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    roots.push(root);
+    await act(async () => root.render(<Harness />));
+
+    // Frame 0 renders cached servers with no loading spinner while background IPC is still pending.
+    expect(ref.current.busy).toBeUndefined();
+    expect(ref.current.servers).toEqual([cached]);
+    expect(ref.current.draft?.id).toBe("team-docs");
+
+    await act(async () => {
+      resolveFresh([fresh]);
+      await Promise.resolve();
+    });
+    expect(ref.current.servers).toEqual([fresh]);
+    expect(ref.current.draft?.command).toBe("uvx");
+  });
 });

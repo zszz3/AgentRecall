@@ -733,6 +733,55 @@ describe("SQLite core session/search/stats/family contract", () => {
     const bulkStats = await h.stats.getStats({ period: "allTime", dailyHistoryDays: 30 }, bulkNow);
     expect(bulkStats.dailyTokenUsage.reduce((sum, d) => sum + d.totalTokens, 0)).toBe(1500);
     expect(bulkStats.dailyTokenUsage.reduce((sum, d) => sum + (d.cacheCreationInputTokens ?? 0), 0)).toBe(300);
+
+    // Mid-day `now` cutoff on today's bucket and incremental cleanup on session deletion
+    const middayDay = new Date(bulkNow);
+    middayDay.setDate(middayDay.getDate() + 2);
+    const morningCutoff = new Date(middayDay);
+    morningCutoff.setHours(6, 0, 0, 0);
+    const afternoonEvent = new Date(middayDay);
+    afternoonEvent.setHours(18, 0, 0, 0);
+    await h.sessions.upsertIndexedSession(
+      makeSession({ sessionKey: "codex:midday", rawId: "midday" }),
+      [],
+      [{ ...baseTokens[0], dedupeKey: "midday-late", timestamp: afternoonEvent.getTime(), inputTokens: 400, outputTokens: 0, cachedInputTokens: 0, cacheCreationInputTokens: 0, reasoningOutputTokens: 0, totalTokens: 400 }],
+    );
+    const beforeAfternoon = await h.stats.getStats({ period: "today", dailyHistoryDays: 7 }, morningCutoff.getTime());
+    expect(beforeAfternoon.dailyTokenUsage.at(-1)?.totalTokens).toBe(0);
+    const afterAfternoon = await h.stats.getStats({ period: "today", dailyHistoryDays: 7 }, afternoonEvent.getTime());
+    expect(afterAfternoon.dailyTokenUsage.at(-1)?.totalTokens).toBe(400);
+    await h.sessions.deleteSessionRecords(["codex:session-a", "codex:midday"]);
+    const clearedStats = await h.stats.getStats({ period: "today", dailyHistoryDays: 30 }, afternoonEvent.getTime());
+    expect(clearedStats.dailyTokenUsage.reduce((sum, d) => sum + d.totalTokens, 0)).toBe(0);
+
+    // Cross-midnight duplicate dedupe_key must never double-count in daily rollups or getStatsTrend.
+    const crossDay = new Date(middayDay);
+    crossDay.setDate(crossDay.getDate() + 2);
+    const prevNight = new Date(crossDay);
+    prevNight.setDate(prevNight.getDate() - 1);
+    prevNight.setHours(23, 59, 0, 0);
+    const nextMorning = new Date(crossDay);
+    nextMorning.setHours(0, 1, 0, 0);
+    const crossNow = new Date(crossDay);
+    crossNow.setHours(12, 0, 0, 0);
+
+    await h.sessions.upsertIndexedSession(
+      makeSession({ sessionKey: "claude:prev-night", rawId: "prev-night", source: "claude-app", filePath: "/tmp/prev.jsonl" }),
+      [],
+      [{ ...baseTokens[0], dedupeKey: "cross-midnight-key", timestamp: prevNight.getTime(), inputTokens: 1000, outputTokens: 0, cachedInputTokens: 0, cacheCreationInputTokens: 0, reasoningOutputTokens: 0, totalTokens: 1000 }],
+    );
+    // Warm rollup with prev-night first, then arrive higher-priority claude-cli on next-morning.
+    await h.stats.getStatsTrend({ period: "today" }, crossNow.getTime());
+    await h.sessions.upsertIndexedSession(
+      makeSession({ sessionKey: "claude:next-morning", rawId: "next-morning", source: "claude-cli", filePath: "/tmp/next.jsonl" }),
+      [],
+      [{ ...baseTokens[0], dedupeKey: "cross-midnight-key", timestamp: nextMorning.getTime(), inputTokens: 1000, outputTokens: 0, cachedInputTokens: 0, cacheCreationInputTokens: 0, reasoningOutputTokens: 0, totalTokens: 1000 }],
+    );
+    const crossTrend = await h.stats.getStatsTrend({ period: "today" }, crossNow.getTime());
+    expect(crossTrend.buckets.reduce((sum, b) => sum + b.totalTokens, 0)).toBe(1000);
+    const crossStats = await h.stats.getStats({ period: "allTime", dailyHistoryDays: 7 }, crossNow.getTime());
+    expect(crossStats.dailyTokenUsage.reduce((sum, d) => sum + d.totalTokens, 0)).toBe(1000);
+    await h.sessions.deleteSessionRecords(["claude:prev-night", "claude:next-morning"]);
   });
 
   it("resolves session families, spawn turns, unmatched-turn fallbacks, and nested descendants identically", async () => {
@@ -777,6 +826,29 @@ describe("SQLite core session/search/stats/family contract", () => {
     expect(fallbackNode.originTurnIndex).toBe(1);
     expect(childNode.children[0]).toMatchObject({ sessionKey: "codex:grandchild", originTurnIndex: 1 });
     expect((await h.findSessionFamily("codex:grandchild")).parentOriginTurnIndex).toBe(1);
+
+    await h.sessions.upsertIndexedSession(makeSession({
+      sessionKey: "codex:fork-child", rawId: "fork-child", filePath: "/tmp/fork.jsonl", isSubagent: false, parentSessionId: "root",
+    }), [], [], []);
+    await h.sessions.upsertIndexedSession(makeSession({
+      sessionKey: "codex:hidden-child", rawId: "hidden-child", filePath: "/tmp/hidden.jsonl", isSubagent: true, parentSessionId: "root",
+    }), [], [], []);
+    await h.sessions.setHidden("codex:hidden-child", true);
+    expect((await h.sessions.listDescendantSessions("codex:root")).map((s) => s.sessionKey).sort()).toEqual([
+      "codex:child",
+      "codex:fallback-child",
+      "codex:grandchild",
+    ]);
+
+    await h.environments.upsertEnvironment({ id: "ssh-work", kind: "ssh", label: "Work SSH", host: "work" });
+    await h.sessions.upsertIndexedSession(makeSession({
+      sessionKey: "ssh:work:codex:root", rawId: "root", filePath: "/remote/root.jsonl", environmentId: "ssh-work",
+    }), [], [], []);
+    expect((await h.sessions.findSessionsByRawId("root", "local")).map((s) => s.sessionKey)).toEqual(["codex:root"]);
+    expect((await h.sessions.findSessionsByRawId("root")).map((s) => s.sessionKey).sort()).toEqual([
+      "codex:root",
+      "ssh:work:codex:root",
+    ]);
   });
 
   it("matches projects, tags, freshness, metadata refresh, live status, channel collision, and DST boundaries", async () => {
@@ -833,8 +905,13 @@ describe("SQLite core session/search/stats/family contract", () => {
     await h.sessions.upsertIndexedSession(makeSession({
       sessionKey: "codewiz:skip", rawId: "skip", source: "codewiz-cli", fileMtimeMs: 950,
     }), baseMessages);
+    await h.sessions.upsertIndexedSession(makeSession({
+      sessionKey: "codex:hidden-summary", rawId: "hidden-summary", filePath: "/repo/hidden.jsonl", fileMtimeMs: 960,
+    }), baseMessages);
+    await h.sessions.setHidden("codex:hidden-summary", true);
     const needingSummary = await h.sessions.listSessionsNeedingSummary(1_000, 1_000, 25);
     expect(needingSummary.some((s) => s.source === "codewiz-cli")).toBe(false);
+    expect(needingSummary.some((s) => s.sessionKey === "codex:hidden-summary")).toBe(false);
 
     // 22 runtime invocations capped at 20 on list, full 22 on detail + channel collision refusal
     for (let i = 0; i < 22; i += 1) {
@@ -942,6 +1019,89 @@ describe("SQLite incremental indexing write avoidance", () => {
       expect(db.all("select * from index_writes")).toEqual([]);
       db.exec("INSERT INTO sessions_fts(sessions_fts) VALUES('integrity-check')");
       db.exec("INSERT INTO session_turns_fts(session_turns_fts) VALUES('integrity-check')");
+    } finally {
+      await db.close();
+    }
+  });
+
+  it("persists and hydrates estimated costs across sessions, turns, and context samples while omitting unknown models", async () => {
+    const db = SqliteDatabase.open(":memory:", { migrations: SQLITE_MIGRATIONS });
+    await db.initialize();
+    try {
+      const repo = new SqliteSessionRepository(db);
+      const turnsRepo = new SqliteSessionTurnRepository(db);
+      const pricedSession = makeSession({
+        sessionKey: "claude:cost-1",
+        rawId: "cost-1",
+        source: "claude-cli",
+        timestamp: Date.parse("2026-07-21T08:00:00.000Z"),
+      });
+      await repo.upsertIndexedSession(
+        pricedSession,
+        [
+          { role: "user", content: "Turn 1", timestamp: "2026-07-21T08:00:00.000Z", index: 0 },
+          { role: "assistant", content: "Done 1", timestamp: "2026-07-21T08:00:05.000Z", index: 1 },
+          { role: "user", content: "Turn 2", timestamp: "2026-07-21T08:01:00.000Z", index: 2 },
+          { role: "assistant", content: "Done 2", timestamp: "2026-07-21T08:01:05.000Z", index: 3 },
+        ],
+        [
+          {
+            timestamp: Date.parse("2026-07-21T08:00:04.000Z"),
+            dedupeKey: "claude-code:m1",
+            model: "claude-sonnet-4-6",
+            inputTokens: 1_000_000,
+            outputTokens: 100_000,
+            cachedInputTokens: 500_000,
+            cacheCreationInputTokens: 200_000,
+            reasoningOutputTokens: 0,
+            totalTokens: 1_800_000,
+          },
+          {
+            timestamp: Date.parse("2026-07-21T08:01:04.000Z"),
+            dedupeKey: "claude-code:m2",
+            model: "unknown-private-model",
+            inputTokens: 500,
+            outputTokens: 100,
+            cachedInputTokens: 0,
+            reasoningOutputTokens: 0,
+            totalTokens: 600,
+          },
+        ],
+      );
+
+      // Sonnet 4.6: 1M * $3 + 0.1M * $15 + 0.5M * $0.30 + 0.2M * $3.75 = $3 + $1.50 + $0.15 + $0.75 = $5.40
+      const hydrated = await repo.getSession("claude:cost-1");
+      expect(hydrated?.tokenUsage.estimatedCostUsd).toBeCloseTo(5.4, 6);
+
+      const turns = await turnsRepo.listSessionTurns("claude:cost-1");
+      expect(turns).toHaveLength(2);
+      expect(turns[0]?.estimatedCostUsd).toBeCloseTo(5.4, 6);
+      expect(turns[1]?.estimatedCostUsd).toBeUndefined();
+
+      const context = await turnsRepo.listSessionContext("claude:cost-1");
+      expect(context).toHaveLength(2);
+      expect(context[0]).toMatchObject({ model: "claude-sonnet-4-6" });
+      expect(context[0]?.estimatedCostUsd).toBeCloseTo(5.4, 6);
+      expect(context[1]).toMatchObject({ model: "unknown-private-model" });
+      expect(context[1]?.estimatedCostUsd).toBeUndefined();
+
+      // A session with only unknown-model events stays unpriced (undefined, not $0).
+      await repo.upsertIndexedSession(
+        makeSession({ sessionKey: "claude:cost-unknown", rawId: "cost-unknown", source: "claude-cli" }),
+        [{ role: "user", content: "Hi", timestamp: "2026-07-21T09:00:00.000Z", index: 0 }],
+        [{
+          timestamp: Date.parse("2026-07-21T09:00:01.000Z"),
+          dedupeKey: "claude-code:u1",
+          model: "custom-unlisted-model",
+          inputTokens: 1_000,
+          outputTokens: 500,
+          cachedInputTokens: 0,
+          reasoningOutputTokens: 0,
+          totalTokens: 1_500,
+        }],
+      );
+      const unpriced = await repo.getSession("claude:cost-unknown");
+      expect(unpriced?.tokenUsage.estimatedCostUsd).toBeUndefined();
     } finally {
       await db.close();
     }

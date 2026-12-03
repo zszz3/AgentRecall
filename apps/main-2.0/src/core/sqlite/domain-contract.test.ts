@@ -270,6 +270,15 @@ describe("SQLite domain repositories contract", () => {
     expect(signals.baselineTurnCount).toBe(3);
     expect(signals.baselineMedianTotalTokens).toBe(1_000);
 
+    const baseline = await h.skills.getSkillPerformanceBaseline?.();
+    expect(baseline).toEqual({
+      baselineTurnCount: signals.baselineTurnCount,
+      baselineMedianTotalTokens: signals.baselineMedianTotalTokens,
+      baselineMedianDurationMs: signals.baselineMedianDurationMs,
+      baselineErrorTurnRatio: signals.baselineErrorTurnRatio,
+    });
+    await expect(h.skills.getSkillPerformanceSignals("Review", baseline)).resolves.toEqual(signals);
+
     const groups = await h.skills.listSkillVersionGroups("review");
     expect(groups.map((g) => g.skillHash)).toEqual(["hash-b", "hash-a", null]);
 
@@ -297,6 +306,30 @@ describe("SQLite domain repositories contract", () => {
 
     await h.skills.pruneSkillUsageSources([]);
     await expect(h.skills.getSkillUsageSnapshot()).resolves.toMatchObject({ exists: false, totalEvents: 0 });
+
+    // Snapshot preserves deterministic first-seen casing by (source_path, event_index) across agents & Unicode
+    await h.skills.upsertSkillUsageSource(
+      { agent: "claude", kind: "claude-session", path: "/fixtures/z-later.jsonl", mtimeMs: 2, fileSize: 1 },
+      [
+        { agent: "claude", skill: "review", timestamp: 2_000 },
+        { agent: "claude", skill: "éclair", timestamp: 2_500 },
+      ],
+    );
+    await h.skills.upsertSkillUsageSource(
+      { agent: "codex", kind: "codex-session", path: "/fixtures/a-earlier.jsonl", mtimeMs: 1, fileSize: 1 },
+      [
+        { agent: "codex", skill: "Review", timestamp: 1_000 },
+        { agent: "codex", skill: "review", timestamp: 3_000 },
+        { agent: "claude", skill: "Éclair", timestamp: 1_500 },
+      ],
+    );
+    const snapshot = await h.skills.getSkillUsageSnapshot();
+    expect(snapshot.totalEvents).toBe(5);
+    expect(snapshot.byName["review"]).toEqual({ skill: "Review", count: 3, lastUsedAt: 3_000 });
+    expect(snapshot.byAgentName["codex:review"]).toEqual({ skill: "Review", count: 2, lastUsedAt: 3_000 });
+    expect(snapshot.byAgentName["claude:review"]).toEqual({ skill: "review", count: 1, lastUsedAt: 2_000 });
+    expect(snapshot.byName["éclair"]).toEqual({ skill: "Éclair", count: 2, lastUsedAt: 2_500 });
+    expect(snapshot.byAgentName["claude:éclair"]).toEqual({ skill: "Éclair", count: 2, lastUsedAt: 2_500 });
   });
 
   it("MemoryCardRepository: CRUD, supersede, rollback, orphan trigger, FTS5/CJK search, scheduling & backoff", async () => {

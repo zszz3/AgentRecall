@@ -168,7 +168,9 @@ describe("MemoryPage", () => {
     const search = container.querySelector<HTMLInputElement>(".catalog-search input")!;
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
     await act(async () => { setter?.call(search, "pglite"); search.dispatchEvent(new Event("input", { bubbles: true })); });
-    expect(api.listExperienceCards).toHaveBeenLastCalledWith({ query: "pglite", includeSuperseded: true });
+    await vi.waitFor(() => {
+      expect(api.listExperienceCards).toHaveBeenLastCalledWith({ query: "pglite", includeSuperseded: true });
+    });
   });
 
   it("keeps only the latest list response", async () => {

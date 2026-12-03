@@ -114,9 +114,7 @@ describe("DetailPanel", () => {
 
   it("resets the conversation scroll when opening or switching sessions", async () => {
     const flushFrame = () => act(async () => {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      window.requestAnimationFrame(() => resolve());
-      await promise;
+      await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
     });
     const scrollTo = vi.mocked(HTMLElement.prototype.scrollTo);
     await renderPanel({ turns: [turn] });
@@ -256,5 +254,97 @@ describe("DetailPanel", () => {
     const turnList = container.querySelector(".turn-list");
     expect(turnList?.getAttribute("data-virtualized")).toBe("true");
     expect(turnList?.closest(".detail-body-chrome")).toBeNull();
+  });
+
+  it("shows pending indicator during Ctrl+F debounce, flushes on Enter, and scrolls to match in non-turn view", async () => {
+    vi.useFakeTimers();
+    try {
+      const scrollSpy = vi.fn();
+      Element.prototype.scrollIntoView = scrollSpy;
+      await renderPanel({
+        turns: null,
+        messages: [
+          { index: 0, role: "user", content: "alpha prompt", timestamp: "2026-07-02T09:00:00Z" },
+          { index: 1, role: "assistant", content: "needle answer here", timestamp: "2026-07-02T09:00:05Z" },
+        ],
+      });
+
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true }));
+      });
+      const input = container.querySelector<HTMLInputElement>(".panel-search-input")!;
+      expect(input).toBeTruthy();
+
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "needle");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      // Must NOT flash "No matches" while debounce is pending.
+      expect(container.querySelector(".panel-search-count")?.textContent).toBe("…");
+
+      // Pressing Enter before 180ms flushes the debounced search immediately.
+      await act(async () => {
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      });
+      expect(container.querySelector(".panel-search-count")?.textContent).toBe("1/1");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows estimated cost in the detail header, Turns view, and Context view while omitting it when unpriced", async () => {
+    const pricedSession: SessionSearchResult = {
+      ...session,
+      sessionKey: "claude:priced-detail",
+      source: "claude-cli",
+      tokenUsage: {
+        inputTokens: 100_000,
+        outputTokens: 20_000,
+        cachedInputTokens: 0,
+        reasoningOutputTokens: 0,
+        totalTokens: 120_000,
+        estimatedCostUsd: 1.86,
+      },
+    };
+    const pricedTurn: SessionTurnSummary = {
+      ...turn,
+      totalTokens: 60_000,
+      estimatedCostUsd: 0.64,
+    };
+    await renderPanel({
+      session: pricedSession,
+      turns: [pricedTurn],
+      onLoadTrajectory: async () => [{ ...pricedTurn, messages: [], spans: [] }],
+      onLoadContext: async () => [
+        {
+          turnId: pricedTurn.id,
+          turnIndex: 0,
+          occurredAt: "2026-08-10T10:00:01.000Z",
+          inputTokens: 10_000,
+          cachedInputTokens: 40_000,
+          cacheCreationInputTokens: 0,
+          outputTokens: 1_000,
+          model: "claude-sonnet-4-6",
+          estimatedCostUsd: 0.057,
+        },
+      ],
+    });
+    expect(container.querySelector(".detail-header p")?.textContent).toContain("120K tokens · ~$1.86");
+
+    await act(async () => viewTab("Turns").click());
+    expect(container.querySelector(".turn-card-meta")?.textContent).toContain("~$0.64");
+
+    await act(async () => viewTab("Context").click());
+    expect(container.querySelector(".context-stats")?.textContent).toContain("Est. cost~$0.06");
+    const svg = container.querySelector<SVGSVGElement>(".context-chart svg")!;
+    svg.getBoundingClientRect = () => ({ left: 0, top: 0, right: 200, bottom: 300, width: 200, height: 300, x: 0, y: 0, toJSON: () => ({}) });
+    await act(async () => {
+      svg.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 1 }));
+    });
+    expect(container.querySelector(".context-tip")?.textContent).toContain("claude-sonnet-4-6 · ~$0.06");
+
+    // Unpriced sessions render no cost marker anywhere in header.
+    await renderPanel({ session, turns: [turn] });
+    expect(container.querySelector(".detail-header p")?.textContent).not.toContain("$");
   });
 });

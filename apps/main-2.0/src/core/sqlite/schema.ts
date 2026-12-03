@@ -918,22 +918,159 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
   },
   {
     version: 5,
+    name: "Retry experience card extractions that failed on model setup",
+    statements: [
+      // A rejected key, rate limit or network outage now stops the run without
+      // failing Sessions; give back the Sessions those errors had used up.
+      `UPDATE memory_extraction_state
+        SET status = 'pending', attempts = 0, next_retry_at = NULL
+        WHERE status = 'failed'
+          AND (last_error LIKE 'The model call failed: 401%'
+            OR last_error LIKE 'The model call failed: 403%'
+            OR last_error LIKE 'The model call failed: 429%'
+            OR last_error LIKE 'The model call failed: Connection error%'
+            OR last_error LIKE 'The model call failed: Request timed out%')`,
+    ],
+  },
+  {
+    version: 6,
+    name: "Add session family, collaboration span, and context query indexes",
+    statements: [
+      `CREATE INDEX IF NOT EXISTS sessions_family_parent_idx
+        ON sessions (environment_id, source, parent_session_id)
+        WHERE team_snapshot_key IS NULL AND parent_session_id IS NOT NULL`,
+      `CREATE INDEX IF NOT EXISTS sessions_family_raw_idx
+        ON sessions (environment_id, raw_id, source)
+        WHERE team_snapshot_key IS NULL`,
+      `CREATE INDEX IF NOT EXISTS trace_spans_turn_kind_idx
+        ON trace_spans (turn_id, kind)`,
+      `CREATE INDEX IF NOT EXISTS trace_spans_collab_idx
+        ON trace_spans (turn_id, kind, span_index)
+        WHERE kind = 'event' AND json_extract(attributes, '$.collaboration') IS NOT NULL`,
+      `CREATE INDEX IF NOT EXISTS token_events_session_time_idx
+        ON token_events (session_key, occurred_at, dedupe_key)`,
+    ],
+  },
+  {
+    version: 7,
+    name: "Add daily token usage rollup and turn activity covering index",
+    statements: [
+      `CREATE INDEX IF NOT EXISTS session_turns_activity_idx
+        ON session_turns (session_key, ended_at, started_at)`,
+      `CREATE TABLE IF NOT EXISTS daily_token_usage (
+        day_key TEXT PRIMARY KEY,
+        input_tokens INTEGER NOT NULL DEFAULT 0,
+        output_tokens INTEGER NOT NULL DEFAULT 0,
+        cached_input_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_creation_input_tokens INTEGER NOT NULL DEFAULT 0,
+        reasoning_output_tokens INTEGER NOT NULL DEFAULT 0,
+        total_tokens INTEGER NOT NULL DEFAULT 0
+      )`,
+      `CREATE TABLE IF NOT EXISTS daily_token_usage_dirty (
+        day_key TEXT PRIMARY KEY
+      )`,
+      `CREATE TABLE IF NOT EXISTS daily_token_usage_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      )`,
+      `CREATE TRIGGER IF NOT EXISTS token_events_daily_ai
+        AFTER INSERT ON token_events
+        BEGIN
+          INSERT OR IGNORE INTO daily_token_usage_dirty (day_key)
+          VALUES (date(NEW.occurred_at / 1000, 'unixepoch', 'localtime'));
+        END`,
+      `CREATE TRIGGER IF NOT EXISTS token_events_daily_au
+        AFTER UPDATE ON token_events
+        BEGIN
+          INSERT OR IGNORE INTO daily_token_usage_dirty (day_key)
+          VALUES (date(OLD.occurred_at / 1000, 'unixepoch', 'localtime'));
+          INSERT OR IGNORE INTO daily_token_usage_dirty (day_key)
+          VALUES (date(NEW.occurred_at / 1000, 'unixepoch', 'localtime'));
+        END`,
+      `CREATE TRIGGER IF NOT EXISTS token_events_daily_ad
+        AFTER DELETE ON token_events
+        BEGIN
+          INSERT OR IGNORE INTO daily_token_usage_dirty (day_key)
+          VALUES (date(OLD.occurred_at / 1000, 'unixepoch', 'localtime'));
+        END`,
+    ],
+  },
+  {
+    version: 8,
+    name: "Add covering index for skill evaluation turn baseline",
+    statements: [
+      `CREATE INDEX IF NOT EXISTS session_turns_baseline_idx
+        ON session_turns (synthetic, total_tokens, error_count, started_at, ended_at)
+        WHERE synthetic = 0`,
+    ],
+  },
+  {
+    version: 9,
+    name: "Add lookup indexes for turn derivation, runtime bindings, session paths, and skill queries",
+    statements: [
+      `CREATE INDEX IF NOT EXISTS session_turns_derivation_idx
+        ON session_turns (session_key, derivation_version)`,
+      `CREATE INDEX IF NOT EXISTS runtime_session_bindings_lookup_idx
+        ON runtime_session_bindings (environment_id, runtime_session_id, runtime_id, relation)`,
+      `CREATE INDEX IF NOT EXISTS sessions_file_path_idx
+        ON sessions (file_path)
+        WHERE team_snapshot_key IS NULL`,
+      `CREATE INDEX IF NOT EXISTS sessions_raw_id_idx
+        ON sessions (raw_id, file_mtime_ms DESC)
+        WHERE team_snapshot_key IS NULL`,
+      `CREATE INDEX IF NOT EXISTS sessions_mtime_idx
+        ON sessions (file_mtime_ms DESC)
+        WHERE team_snapshot_key IS NULL AND hidden = 0`,
+      `CREATE INDEX IF NOT EXISTS skill_usage_events_lower_skill_idx
+        ON skill_usage_events (lower(skill), occurred_at DESC)`,
+    ],
+  },
+  {
+    version: 10,
+    name: "Persist token model identifiers and estimated session and turn costs",
+    statements: [
+      "ALTER TABLE token_events ADD COLUMN model TEXT",
+      "ALTER TABLE token_events ADD COLUMN estimated_cost_usd REAL",
+      "ALTER TABLE sessions ADD COLUMN estimated_cost_usd REAL",
+      "ALTER TABLE session_turns ADD COLUMN estimated_cost_usd REAL",
+      // Re-read existing local token-bearing sessions once so token model names
+      // and estimated session/turn costs backfill without touching user state.
+      `UPDATE sessions SET content_indexed_mtime_ms = 0
+        WHERE storage_environment_id = 'local' AND team_snapshot_key IS NULL
+          AND total_tokens > 0`,
+    ],
+  },
+  {
+    version: 11,
     name: "Refresh OMP images and reconcile preview migration history",
     statements: [
-      // PR previews used version 4 for OMP images. Refresh only the indexes
-      // not already invalidated by the recorded version 4 migration.
+      // Preview v4 refreshed OMP images instead of usage. Preview v5 covered
+      // the missed usage refresh but occupied the released Memory retry version.
       `UPDATE sessions SET content_indexed_mtime_ms = 0
         WHERE storage_environment_id = 'local' AND team_snapshot_key IS NULL
           AND source IN ('deepseek-cli', 'antigravity', 'antigravity-cli')
           AND EXISTS (SELECT 1 FROM schema_migrations
-            WHERE version = 4 AND name = 'Refresh locally indexed OMP image attachments')`,
+            WHERE version = 4 AND name = 'Refresh locally indexed OMP image attachments')
+          AND NOT EXISTS (SELECT 1 FROM schema_migrations
+            WHERE version = 5 AND name = 'Refresh OMP images and reconcile preview migration history')`,
       `UPDATE sessions SET content_indexed_mtime_ms = 0
         WHERE environment_id = 'local' AND storage_environment_id = 'local'
           AND team_snapshot_key IS NULL AND source = 'omp-cli'
           AND EXISTS (SELECT 1 FROM session_attachments
             WHERE session_attachments.session_key = sessions.session_key AND preview_kind = 'image')
           AND NOT EXISTS (SELECT 1 FROM schema_migrations
-            WHERE version = 4 AND name = 'Refresh locally indexed OMP image attachments')`,
+            WHERE (version = 4 AND name = 'Refresh locally indexed OMP image attachments')
+               OR (version = 5 AND name = 'Refresh OMP images and reconcile preview migration history'))`,
+      `UPDATE memory_extraction_state
+        SET status = 'pending', attempts = 0, next_retry_at = NULL
+        WHERE status = 'failed'
+          AND (last_error LIKE 'The model call failed: 401%'
+            OR last_error LIKE 'The model call failed: 403%'
+            OR last_error LIKE 'The model call failed: 429%'
+            OR last_error LIKE 'The model call failed: Connection error%'
+            OR last_error LIKE 'The model call failed: Request timed out%')
+          AND EXISTS (SELECT 1 FROM schema_migrations
+            WHERE version = 5 AND name = 'Refresh OMP images and reconcile preview migration history')`,
     ],
   },
 ];

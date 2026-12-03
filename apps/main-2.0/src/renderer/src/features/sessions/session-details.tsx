@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactElement } from "react";
+import { useEffect, useRef, useState, type ReactElement } from "react";
 import type { RemoteSessionDetailSnapshot } from "../../../../core/remote-session-sync";
 import type { SessionFamily } from "../../../../core/storage/types";
 import type {
@@ -17,6 +17,7 @@ import {
   unsupportedMigrationTitle,
 } from "../../session-ui";
 import { DetailPanel } from "../session-detail/detail-panel";
+import { sessionReadCache } from "./session-read-cache";
 
 const EMPTY_SESSION_FAMILY: SessionFamily = {
   parent: null,
@@ -89,24 +90,40 @@ export function SessionDetails({
   actions: SessionDetailsActions;
 }): ReactElement | null {
   const l = (en: string, zh: string): string => language === "zh" ? zh : en;
+  const familyCache = window.sessionSearch ? sessionReadCache(window.sessionSearch).families : null;
+  const familyCacheKey = detail ? JSON.stringify([detail.sessionKey, familyRefreshVersion]) : null;
+  const cachedFamily = familyCacheKey ? familyCache?.peek(familyCacheKey) : undefined;
   const [familyState, setFamilyState] = useState<SessionFamilyLoadState>({
     sessionKey: null,
     family: EMPTY_SESSION_FAMILY,
     status: "idle",
   });
   const [familyRetryVersion, setFamilyRetryVersion] = useState(0);
+  const lastRetryVersionRef = useRef(0);
 
   useEffect(() => {
-    if (!detail) {
+    const forceRefresh = familyRetryVersion !== lastRetryVersionRef.current;
+    lastRetryVersionRef.current = familyRetryVersion;
+    if (!detail || !familyCacheKey) {
       setFamilyState({ sessionKey: null, family: EMPTY_SESSION_FAMILY, status: "idle" });
       return;
     }
     const sessionKey = detail.sessionKey;
+    if (!forceRefresh && familyCache) {
+      const hit = familyCache.peek(familyCacheKey);
+      if (hit) {
+        setFamilyState({ sessionKey, family: hit, status: "ready" });
+        return;
+      }
+    }
     let cancelled = false;
     setFamilyState((current) => current.sessionKey === sessionKey
       ? { ...current, status: "loading" }
       : { sessionKey, family: EMPTY_SESSION_FAMILY, status: "loading" });
-    void window.sessionSearch.getSessionFamily(sessionKey)
+    const request = familyCache
+      ? familyCache.read(familyCacheKey, () => window.sessionSearch.getSessionFamily(sessionKey), forceRefresh)
+      : window.sessionSearch.getSessionFamily(sessionKey);
+    void request
       .then((family) => {
         if (!cancelled) setFamilyState({ sessionKey, family, status: "ready" });
       })
@@ -120,12 +137,12 @@ export function SessionDetails({
     return () => {
       cancelled = true;
     };
-  }, [detail?.sessionKey, familyRefreshVersion, familyRetryVersion]);
+  }, [detail?.sessionKey, familyCache, familyCacheKey, familyRefreshVersion, familyRetryVersion]);
 
   if (detail) {
     const sessionFamily = familyState.sessionKey === detail.sessionKey
       ? familyState.family
-      : EMPTY_SESSION_FAMILY;
+      : (cachedFamily ?? EMPTY_SESSION_FAMILY);
     const familyLoadFailed = familyState.sessionKey === detail.sessionKey
       && familyState.status === "error";
     const canMigrate = canMigrateSession(detail);

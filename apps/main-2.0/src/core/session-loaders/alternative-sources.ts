@@ -271,6 +271,10 @@ function piTokenUsage(usage: Record<string, unknown>): TokenUsage {
   );
 }
 
+function positiveReportedCostUsd(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
+}
+
 function piTokenEvents(rows: unknown[], keyPrefix: PiFamilyKeyPrefix): TokenUsageEvent[] {
   const events: TokenUsageEvent[] = [];
   rows.forEach((row, index) => {
@@ -281,7 +285,16 @@ function piTokenEvents(rows: unknown[], keyPrefix: PiFamilyKeyPrefix): TokenUsag
     if (row.type === "model_usage") {
       const usage = objectField(row, "usage");
       if (!usage) return;
-      events.push({ ...piTokenUsage(usage), timestamp: parseValidPiTimestampMs(row.timestamp) ?? 0, dedupeKey });
+      const model = (firstStringField(row, ["model", "modelId"]) || stringField(usage, "model")).trim();
+      const reportedCost = positiveReportedCostUsd(unknownField(objectField(usage, "cost"), "total"))
+        ?? positiveReportedCostUsd(unknownField(row, "cost"));
+      events.push({
+        ...piTokenUsage(usage),
+        timestamp: parseValidPiTimestampMs(row.timestamp) ?? 0,
+        dedupeKey,
+        ...(model ? { model } : {}),
+        ...(reportedCost !== null ? { estimatedCostUsd: reportedCost } : {}),
+      });
       return;
     }
     if (row.type !== "message") return;
@@ -290,10 +303,15 @@ function piTokenEvents(rows: unknown[], keyPrefix: PiFamilyKeyPrefix): TokenUsag
     const usage = objectField(message, "usage");
     if (!usage) return;
     const innerTimestamp = parseValidPiTimestampMs(unknownField(message, "timestamp"));
+    const model = (firstStringField(message, ["model", "modelId"]) || stringField(row, "model")).trim();
+    const reportedCost = positiveReportedCostUsd(unknownField(objectField(usage, "cost"), "total"))
+      ?? positiveReportedCostUsd(unknownField(message, "cost"));
     events.push({
       ...piTokenUsage(usage),
       timestamp: innerTimestamp ?? parseValidPiTimestampMs(row.timestamp) ?? 0,
       dedupeKey,
+      ...(model ? { model } : {}),
+      ...(reportedCost !== null ? { estimatedCostUsd: reportedCost } : {}),
     });
   });
   return events;
@@ -1013,7 +1031,11 @@ function loadGeminiCliSessionFile(
       const outputTokens = numberField(tokens, "output") + numberField(tokens, "tool");
       const reasoningOutputTokens = numberField(tokens, "thoughts");
       if (rawInput > 0 || outputTokens > 0 || cached > 0 || reasoningOutputTokens > 0) {
-        putTokenEvent(tokenEntries, tokenEvent(timestamp, `gemini:${messageId}`, inputTokens, outputTokens, cached, reasoningOutputTokens));
+        const model = stringField(row, "model").trim();
+        putTokenEvent(tokenEntries, {
+          ...tokenEvent(timestamp, `gemini:${messageId}`, inputTokens, outputTokens, cached, reasoningOutputTokens),
+          ...(model ? { model } : {}),
+        });
       }
     }
     const thoughts = unknownField(row, "thoughts");
@@ -1662,14 +1684,18 @@ function loadAntigravitySessionFile(
     // The CLI transcript reports its own usage; the desktop transcript omits it
     // and the database supplies it instead. Prefer whichever has the step.
     if (numberField(row, "input_tokens") || numberField(row, "output_tokens") || numberField(row, "cache_read_tokens")) {
-      putTokenEvent(tokenEntries, tokenEvent(
-        timestampMs(timestamp),
-        usageKey(stepIndex),
-        numberField(row, "input_tokens"),
-        numberField(row, "output_tokens"),
-        numberField(row, "cache_read_tokens"),
-        0,
-      ));
+      const model = (stringField(row, "model") || stringField(row, "model_name")).trim();
+      putTokenEvent(tokenEntries, {
+        ...tokenEvent(
+          timestampMs(timestamp),
+          usageKey(stepIndex),
+          numberField(row, "input_tokens"),
+          numberField(row, "output_tokens"),
+          numberField(row, "cache_read_tokens"),
+          0,
+        ),
+        ...(model ? { model } : {}),
+      });
     }
     if (thinking.trim()) {
       traceDrafts.push({
@@ -1993,7 +2019,18 @@ function loadQwenFile(filePath: string, projectPath: string, stat = safeStat(fil
   const activeRows = chainInvalid ? rows : chain.reverse(); const messages = sourceMessages(activeRows, "qwen");
   if (!messages.length) return null;
   const tokenEntries = new Map<string, TokenUsageEvent>();
-  for (const row of activeRows) { const usage = objectField(row, "usageMetadata"); if (!usage) continue; const { inputTokens, outputTokens, cachedInputTokens, reasoningOutputTokens } = qwenTokenBuckets(usage); const dedupeKey = stringField(row, "uuid"); if (!dedupeKey) continue; putTokenEvent(tokenEntries, tokenEvent(timestampMs(unknownField(row, "timestamp")), dedupeKey, inputTokens, outputTokens, cachedInputTokens, reasoningOutputTokens)); }
+  for (const row of activeRows) {
+    const usage = objectField(row, "usageMetadata");
+    if (!usage) continue;
+    const { inputTokens, outputTokens, cachedInputTokens, reasoningOutputTokens } = qwenTokenBuckets(usage);
+    const dedupeKey = stringField(row, "uuid");
+    if (!dedupeKey) continue;
+    const model = stringField(row, "model").trim();
+    putTokenEvent(tokenEntries, {
+      ...tokenEvent(timestampMs(unknownField(row, "timestamp")), dedupeKey, inputTokens, outputTokens, cachedInputTokens, reasoningOutputTokens),
+      ...(model ? { model } : {}),
+    });
+  }
   const tokenEvents = [...tokenEntries.values()];
   const rawId = path.basename(filePath, ".jsonl"); const question = cleanTitle(firstQuestion(messages));
   const titleRecord = [...rows].reverse().find((row) => row.subtype === "custom_title" && typeof objectField(row, "systemPayload")?.customTitle === "string");
@@ -2602,7 +2639,18 @@ function opencodeMessagesFromParts(
     if (tokenSource) {
       const rawKey = stringField(row, "id") || stringField(row, "part_id") || `${rawId}:${tokenEntries.size}`;
       const key = `${traceSource}:${rawKey}`;
-      putTokenEvent(tokenEntries, tokenEvent(timestampMs(unknownField(row, "part_time_created") || unknownField(row, "time_created")), key, tokenSource.input, tokenSource.output, tokenSource.cached, tokenSource.reasoning));
+      const model = (
+        firstStringField(partData, ["modelID", "modelId", "model"])
+        || firstStringField(messageData, ["modelID", "modelId", "model"])
+        || firstStringField(objectField(messageData, "model"), ["modelID", "modelId", "id"])
+      ).trim();
+      const reportedCost = positiveReportedCostUsd(unknownField(partData, "cost"))
+        ?? positiveReportedCostUsd(unknownField(messageData, "cost"));
+      putTokenEvent(tokenEntries, {
+        ...tokenEvent(timestampMs(unknownField(row, "part_time_created") || unknownField(row, "time_created")), key, tokenSource.input, tokenSource.output, tokenSource.cached, tokenSource.reasoning),
+        ...(model ? { model } : {}),
+        ...(reportedCost !== null ? { estimatedCostUsd: reportedCost } : {}),
+      });
     }
     const role = (isRecord(messageData) && roleFromValue(messageData)) || roleFromValue(row);
     const content = extractText(partData) || (isRecord(messageData) ? extractText(messageData) : "");
@@ -2806,11 +2854,22 @@ function zcodeTokenEventsFromModelUsage(
   }
 
   try {
+    const columns = sqliteColumns(db, "model_usage");
+    const modelSelect = columns.has("model")
+      ? ", model"
+      : columns.has("model_id")
+        ? ", model_id AS model"
+        : "";
+    const costSelect = columns.has("cost_usd")
+      ? ", cost_usd"
+      : columns.has("cost")
+        ? ", cost AS cost_usd"
+        : "";
     const rows = db
       .prepare(
         `
           SELECT id, assistant_message_id, started_at, completed_at, input_tokens, output_tokens,
-            reasoning_tokens, cache_creation_input_tokens, cache_read_input_tokens
+            reasoning_tokens, cache_creation_input_tokens, cache_read_input_tokens${modelSelect}${costSelect}
           FROM model_usage
           WHERE session_id = ? AND status = 'completed' AND query_source <> 'session_title'
           ORDER BY COALESCE(completed_at, started_at), started_at, id
@@ -2825,8 +2884,10 @@ function zcodeTokenEventsFromModelUsage(
       const cached = Math.max(0, numberField(row, "cache_read_input_tokens"));
       const cacheCreation = Math.max(0, numberField(row, "cache_creation_input_tokens"));
       const freshInput = Math.max(0, numberField(row, "input_tokens") - cached - cacheCreation);
-      events.push(
-        tokenEvent(
+      const model = stringField(row, "model").trim();
+      const reportedCost = positiveReportedCostUsd(unknownField(row, "cost_usd"));
+      events.push({
+        ...tokenEvent(
           timestampMs(unknownField(row, "completed_at")) || timestampMs(unknownField(row, "started_at")),
           id,
           freshInput,
@@ -2835,7 +2896,9 @@ function zcodeTokenEventsFromModelUsage(
           Math.max(0, numberField(row, "reasoning_tokens")),
           cacheCreation,
         ),
-      );
+        ...(model ? { model } : {}),
+        ...(reportedCost !== null ? { estimatedCostUsd: reportedCost } : {}),
+      });
     }
     return events;
   } catch {

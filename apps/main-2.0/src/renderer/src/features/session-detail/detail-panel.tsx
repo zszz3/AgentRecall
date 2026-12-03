@@ -188,19 +188,33 @@ export function DetailPanel({
   const contextMode = turns !== null && view === "context";
   const [panelSearchOpen, setPanelSearchOpen] = useState(false);
   const [panelSearchQuery, setPanelSearchQuery] = useState("");
+  const [debouncedPanelSearchQuery, setDebouncedPanelSearchQuery] = useState("");
   const [currentMatchIndex, setCurrentMatchIndex] = useState(0);
   const [turnSearchMatchCount, setTurnSearchMatchCount] = useState(0);
   const panelSearchInputRef = useRef<HTMLInputElement>(null);
 
+  useEffect(() => {
+    if (!panelSearchOpen || !panelSearchQuery) {
+      setDebouncedPanelSearchQuery("");
+      return;
+    }
+    const timer = window.setTimeout(() => setDebouncedPanelSearchQuery(panelSearchQuery), 180);
+    return () => window.clearTimeout(timer);
+  }, [panelSearchOpen, panelSearchQuery]);
+
+  const activePanelSearchQuery = panelSearchOpen ? debouncedPanelSearchQuery : "";
+  const panelSearchPending = panelSearchOpen && panelSearchQuery !== debouncedPanelSearchQuery;
+
   const panelSearchTerms = useMemo(
-    () => (panelSearchQuery ? searchHighlightTerms(panelSearchQuery) : []),
-    [panelSearchQuery],
+    () => (activePanelSearchQuery ? searchHighlightTerms(activePanelSearchQuery) : []),
+    [activePanelSearchQuery],
   );
 
   const panelSearchMatchKeys = useMemo(
     () => timelineFindMatchKeys(visibleTimelineItems, panelSearchTerms),
     [visibleTimelineItems, panelSearchTerms],
   );
+  const panelSearchMatchKeySet = useMemo(() => new Set(panelSearchMatchKeys), [panelSearchMatchKeys]);
   const panelSearchMatchCount = turns === null
     ? panelSearchMatchKeys.length
     : turnSearchMatchCount;
@@ -217,7 +231,7 @@ export function DetailPanel({
     if (turns === null && panelSearchMatchKeys.length > 0) {
       requestAnimationFrame(() => scrollToPanelMatch(0));
     }
-  }, [panelSearchQuery, roleFilter, showTools, turns]);
+  }, [activePanelSearchQuery, roleFilter, showTools, turns]);
 
   useEffect(() => {
     setCurrentMatchIndex((current) => panelSearchMatchCount === 0
@@ -238,6 +252,11 @@ export function DetailPanel({
   };
 
   const nextPanelMatch = () => {
+    if (panelSearchPending) {
+      setDebouncedPanelSearchQuery(panelSearchQuery);
+      setCurrentMatchIndex(0);
+      return;
+    }
     if (panelSearchMatchCount === 0) return;
     const next = (currentMatchIndex + 1) % panelSearchMatchCount;
     setCurrentMatchIndex(next);
@@ -245,6 +264,11 @@ export function DetailPanel({
   };
 
   const prevPanelMatch = () => {
+    if (panelSearchPending) {
+      setDebouncedPanelSearchQuery(panelSearchQuery);
+      setCurrentMatchIndex(0);
+      return;
+    }
     if (panelSearchMatchCount === 0) return;
     const prev = (currentMatchIndex - 1 + panelSearchMatchCount) % panelSearchMatchCount;
     setCurrentMatchIndex(prev);
@@ -254,6 +278,7 @@ export function DetailPanel({
   const closePanelSearch = () => {
     setPanelSearchOpen(false);
     setPanelSearchQuery("");
+    setDebouncedPanelSearchQuery("");
     setCurrentMatchIndex(0);
   };
 
@@ -265,6 +290,7 @@ export function DetailPanel({
     setTurnSearchMatchCount(0);
     setPanelSearchOpen(false);
     setPanelSearchQuery("");
+    setDebouncedPanelSearchQuery("");
     setCurrentMatchIndex(0);
   }, [session.sessionKey]);
 
@@ -395,6 +421,7 @@ export function DetailPanel({
               query={panelSearchQuery}
               matchCount={panelSearchMatchCount}
               currentMatchIndex={currentMatchIndex}
+              searching={panelSearchPending}
               language={language}
               onQueryChange={(value) => {
                 setPanelSearchQuery(value);
@@ -527,8 +554,8 @@ export function DetailPanel({
               showTools={showTools}
               roleFilter={roleFilter}
               query={query}
-              findQuery={panelSearchOpen ? panelSearchQuery : ""}
-              activeFindMatchIndex={panelSearchOpen && panelSearchQuery ? currentMatchIndex : null}
+              findQuery={panelSearchOpen ? debouncedPanelSearchQuery : ""}
+              activeFindMatchIndex={panelSearchOpen && debouncedPanelSearchQuery ? currentMatchIndex : null}
               language={language}
               live={liveState === "open"}
               isSubagent={session.isSubagent === true}
@@ -575,9 +602,9 @@ export function DetailPanel({
                     timelineKey={item.key}
                     sessionKey={session.sessionKey}
                     message={item.message}
-                    query={panelSearchQuery || query}
+                    query={activePanelSearchQuery || query}
                     language={language}
-                    highlight={panelSearchQuery ? panelSearchMatchKeys.includes(item.key) : false}
+                    highlight={activePanelSearchQuery ? panelSearchMatchKeySet.has(item.key) : false}
                   />
                 ) : (
                   <TraceEventBlock key={item.key} timelineKey={item.key} event={item.event} language={language} />

@@ -105,9 +105,10 @@ export function createIslandOverlayWindowPort(options: {
     });
     positionTopCenter(window);
     if (options.rendererUrl) {
-      void window.loadURL(new URL("island.html", options.rendererUrl).toString());
+      // Destroying the overlay during rapid enable/disable aborts in-flight navigation (ERR_ABORTED).
+      void window.loadURL(new URL("island.html", options.rendererUrl).toString()).catch(() => undefined);
     } else {
-      void window.loadFile(options.rendererHtmlPath);
+      void window.loadFile(options.rendererHtmlPath).catch(() => undefined);
     }
     islandWindow = window;
   };

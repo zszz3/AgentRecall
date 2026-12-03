@@ -130,12 +130,14 @@ export function extractClaudeTokenEvents(rows: unknown[]): TokenUsageEvent[] {
       cacheCreation,
     );
     const key = stringField(message, "id") || stringField(row, "uuid") || `${index}:${JSON.stringify(usage)}`;
+    const model = stringField(message, "model").trim();
     putTokenEvent(
       entries,
       {
         ...entry,
         timestamp: parseTimestampMs(row.timestamp),
         dedupeKey: key.startsWith("claude-code:") ? key : `claude-code:${key}`,
+        ...(model ? { model } : {}),
       },
     );
   });

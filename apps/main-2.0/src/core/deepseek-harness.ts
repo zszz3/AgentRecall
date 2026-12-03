@@ -369,23 +369,38 @@ function normalizeDeepSeekUsage(value: unknown): DeepSeekUsage | null {
   };
 }
 
-function deepSeekUsageOfEvent(event: DeepSeekSessionEvent): { turn: number; step: number; usage: DeepSeekUsage } | null {
+function deepSeekModelString(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  return trimmed && trimmed !== "session-migration" ? trimmed : "";
+}
+
+function deepSeekUsageOfEvent(
+  event: DeepSeekSessionEvent,
+): { turn: number; step: number; usage: DeepSeekUsage; model: string } | null {
   const data = deepSeekRecord(event.data);
   if (data === null) return null;
   if (event.type === "assistant/message") {
     const usage = normalizeDeepSeekUsage(data.usage);
     if (usage === null) return null;
-    return { turn: deepSeekNumber(data.turn), step: deepSeekNumber(data.step), usage };
+    const message = deepSeekRecord(data.message);
+    const source = deepSeekRecord(message?.source);
+    const model = deepSeekModelString(source?.model)
+      || deepSeekModelString(message?.model)
+      || deepSeekModelString(data.model);
+    return { turn: deepSeekNumber(data.turn), step: deepSeekNumber(data.step), usage, model };
   }
   if (event.type === "assistant/chunk") {
     const chunk = deepSeekRecord(data.chunk);
     if (chunk === null || chunk.type !== "usage") return null;
     const usage = normalizeDeepSeekUsage(chunk.usage);
     if (usage === null) return null;
+    const model = deepSeekModelString(chunk.model) || deepSeekModelString(data.model);
     return {
       turn: deepSeekNumber(data.turn),
       step: deepSeekNumber(data.step),
       usage,
+      model,
     };
   }
   return null;
@@ -408,7 +423,7 @@ interface DeepSeekUsageFold {
 function deepSeekTotalUsage(events: DeepSeekSessionEvent[]): DeepSeekUsageFold {
   const totals: DeepSeekUsage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, reasoningTokens: 0, cacheWriteTokens: 0 };
   const tokenEvents: TokenUsageEvent[] = [];
-  let last: { turn: number; step: number; usage: DeepSeekUsage } | null = null;
+  let last: { turn: number; step: number; usage: DeepSeekUsage; model: string } | null = null;
   for (const event of events) {
     const sample = deepSeekUsageOfEvent(event);
     if (sample === null || sample.turn < 0 || sample.step < 0) continue;
@@ -428,6 +443,7 @@ function deepSeekTotalUsage(events: DeepSeekSessionEvent[]): DeepSeekUsageFold {
       usage.cacheWriteTokens,
       usage.reasoningTokens,
     ].join(":");
+    let resolvedModel = sample.model;
     if (last !== null && last.turn === sample.turn && last.step === sample.step) {
       if (
         last.usage.inputTokens === usage.inputTokens
@@ -435,7 +451,17 @@ function deepSeekTotalUsage(events: DeepSeekSessionEvent[]): DeepSeekUsageFold {
         && last.usage.cacheReadTokens === usage.cacheReadTokens
         && last.usage.reasoningTokens === usage.reasoningTokens
         && last.usage.cacheWriteTokens === usage.cacheWriteTokens
-      ) continue;
+      ) {
+        if (resolvedModel && !last.model && tokenEvents.length > 0) {
+          tokenEvents[tokenEvents.length - 1] = {
+            ...tokenEvents[tokenEvents.length - 1],
+            model: resolvedModel,
+          };
+          last.model = resolvedModel;
+        }
+        continue;
+      }
+      if (!resolvedModel && last.model) resolvedModel = last.model;
       totals.inputTokens -= last.usage.inputTokens;
       totals.outputTokens -= last.usage.outputTokens;
       totals.cacheReadTokens -= last.usage.cacheReadTokens;
@@ -463,8 +489,9 @@ function deepSeekTotalUsage(events: DeepSeekSessionEvent[]): DeepSeekUsageFold {
         + usage.reasoningTokens,
       timestamp,
       dedupeKey,
+      ...(resolvedModel ? { model: resolvedModel } : {}),
     });
-    last = sample;
+    last = { ...sample, model: resolvedModel };
   }
   return { usage: totals, tokenEvents };
 }

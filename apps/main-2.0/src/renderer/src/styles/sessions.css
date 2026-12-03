@@ -1296,6 +1296,15 @@
   white-space: nowrap;
 }
 
+.session-meta > .session-cost {
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.session-meta > .session-cost:empty {
+  display: none;
+}
+
 .source-badge,
 .environment-badge {
   display: inline-flex;

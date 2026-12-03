@@ -17,11 +17,12 @@ export function resolveSqliteDatabasePath(userDataPath: string): string {
 /** Connects a SQLite database handle from a `sqlite:<path>` connection URL. */
 export function connectSqliteDatabase(
   connectionUrl: string,
-  options: { applyMigrations?: boolean } = {},
+  options: { applyMigrations?: boolean; cacheSizeKiB?: number } = {},
 ): SqliteDatabase {
   const filePath = parseSqliteConnectionUrl(connectionUrl);
   return SqliteDatabase.open(filePath, {
     migrations: options.applyMigrations ? SQLITE_MIGRATIONS : [],
+    ...(options.cacheSizeKiB !== undefined ? { cacheSizeKiB: options.cacheSizeKiB } : {}),
   });
 }
 

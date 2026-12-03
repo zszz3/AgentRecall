@@ -4,11 +4,12 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { Clock3, CornerDownRight, Rows3, Search, Wrench, X } from "lucide-react";
 import { formatMessageTime } from "../../../../core/format-session";
 import type { SessionContextSample, SessionTraceSpan, SessionTurnDetail, SessionTurnMessage } from "../../../../core/types";
-import { formatTokenCount } from "../../format-count";
+import { formatApproxCost, formatTokenCount } from "../../format-count";
 import { localize, type LanguageMode } from "../../language";
 import { Markdown } from "../../markdown";
 import { markdownPreview } from "../../markdown-preview";
 import { ipcErrorText } from "../status/status-messages";
+import { sessionReadCache } from "../sessions/session-read-cache";
 import { IconButton, Notice } from "../../ui/primitives";
 import { contextChart } from "./context-chart";
 import { ContextLine } from "./context-line";
@@ -22,6 +23,7 @@ type Selection =
 const TURN_ROW_HEIGHT = 32;
 const ROW_HEIGHT = 28;
 const INSPECTOR_TEXT_LIMIT = 60_000;
+const LOADING_INDICATOR_DELAY_MS = 120;
 
 function roleLabel(role: SessionTurnMessage["role"], language: LanguageMode): string {
   if (role === "user") return localize(language, "User", "用户");
@@ -71,47 +73,104 @@ export function TrajectoryView({
   loadContext?: (sessionKey: string) => Promise<SessionContextSample[]>;
 }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
-  const [trajectory, setTrajectory] = useState<SessionTurnDetail[] | null>(null);
-  const [context, setContext] = useState<SessionContextSample[]>([]);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const cacheKey = JSON.stringify([sessionKey, version]);
+  const trajectoryCache = !loadTrajectory && window.sessionSearch
+    ? sessionReadCache(window.sessionSearch).trajectories
+    : null;
+  const contextCache = !loadContext && window.sessionSearch
+    ? sessionReadCache(window.sessionSearch).contexts
+    : null;
+  const cachedTrajectory = trajectoryCache?.peek(cacheKey);
+  const cachedContext = contextCache?.peek(cacheKey);
+
+  const [trajectoryState, setTrajectoryState] = useState<{
+    sessionKey: string;
+    turns: SessionTurnDetail[] | null;
+  }>(() => ({ sessionKey, turns: cachedTrajectory ?? null }));
+  const [contextState, setContextState] = useState<{
+    sessionKey: string;
+    samples: SessionContextSample[];
+  }>(() => ({ sessionKey, samples: cachedContext ?? [] }));
+  const [loadErrorState, setLoadErrorState] = useState<{
+    sessionKey: string;
+    message: string;
+  } | null>(null);
+  const [showLoading, setShowLoading] = useState(false);
   const [options, setOptions] = useState<TrajectoryOptions>({ turns: true, calls: true, subcalls: true, query: "" });
   const [showDuration, setShowDuration] = useState(true);
-  const [selection, setSelection] = useState<Selection | null>(null);
+  const [selectionState, setSelectionState] = useState<{
+    sessionKey: string;
+    selection: Selection;
+  } | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const ledgerRef = useRef<HTMLDivElement>(null);
-  const positionedRef = useRef(false);
+  const positionedSessionRef = useRef<string | null>(null);
+
+  const trajectory = trajectoryState.sessionKey === sessionKey
+    ? trajectoryState.turns
+    : (cachedTrajectory ?? null);
+  const context = contextState.sessionKey === sessionKey
+    ? contextState.samples
+    : (cachedContext ?? []);
+  const loadError = loadErrorState?.sessionKey === sessionKey ? loadErrorState.message : null;
+  const selection = selectionState?.sessionKey === sessionKey ? selectionState.selection : null;
 
   useEffect(() => {
-    setTrajectory(null);
-    setContext([]);
-    setSelection(null);
-    positionedRef.current = false;
+    setSelectionState(null);
   }, [sessionKey]);
 
   useEffect(() => {
+    if (trajectory !== null || loadError !== null) {
+      setShowLoading(false);
+      return;
+    }
+    setShowLoading(false);
+    const timer = window.setTimeout(() => setShowLoading(true), LOADING_INDICATOR_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [loadError, sessionKey, trajectory]);
+
+  useEffect(() => {
     let active = true;
-    setLoadError(null);
-    const load = loadTrajectory ?? window.sessionSearch.getSessionTrajectory;
-    load(sessionKey).then(
-      (loaded) => { if (active) setTrajectory(loaded); },
-      (error: unknown) => { if (active) setLoadError(ipcErrorText(error)); },
+    setLoadErrorState((current) => (current?.sessionKey === sessionKey ? null : current));
+    if (trajectoryCache) {
+      const hit = trajectoryCache.peek(cacheKey);
+      if (hit !== undefined) {
+        setTrajectoryState({ sessionKey, turns: hit });
+        return;
+      }
+    }
+    const request = trajectoryCache
+      ? trajectoryCache.read(cacheKey, () => window.sessionSearch.getSessionTrajectory(sessionKey))
+      : (loadTrajectory ?? window.sessionSearch.getSessionTrajectory)(sessionKey);
+    request.then(
+      (loaded) => { if (active) setTrajectoryState({ sessionKey, turns: loaded }); },
+      (error: unknown) => { if (active) setLoadErrorState({ sessionKey, message: ipcErrorText(error) }); },
     );
     return () => { active = false; };
-  }, [loadTrajectory, sessionKey, version]);
+  }, [cacheKey, loadTrajectory, sessionKey, trajectoryCache]);
 
   // The line above the ledger is an extra; without it the trajectory still reads in full.
   useEffect(() => {
     let active = true;
-    const load = loadContext ?? window.sessionSearch.getSessionContext;
-    load(sessionKey).then(
-      (loaded) => { if (active) setContext(loaded); },
+    if (contextCache) {
+      const hit = contextCache.peek(cacheKey);
+      if (hit !== undefined) {
+        setContextState({ sessionKey, samples: hit });
+        return;
+      }
+    }
+    const request = contextCache
+      ? contextCache.read(cacheKey, () => window.sessionSearch.getSessionContext(sessionKey))
+      : (loadContext ?? window.sessionSearch.getSessionContext)(sessionKey);
+    request.then(
+      (loaded) => { if (active) setContextState({ sessionKey, samples: loaded }); },
       (error: unknown) => {
         console.warn("Could not load the context of the Session's model calls", error);
-        if (active) setContext([]);
+        if (active) setContextState({ sessionKey, samples: [] });
       },
     );
     return () => { active = false; };
-  }, [loadContext, sessionKey, version]);
+  }, [cacheKey, contextCache, loadContext, sessionKey]);
 
   useEffect(() => {
     if (findRequest === 0) return;
@@ -136,11 +195,11 @@ export function TrajectoryView({
 
   // Open at the Turn the reader came for, otherwise at the newest records, like a log.
   useLayoutEffect(() => {
-    if (positionedRef.current || rows.length === 0) return;
-    positionedRef.current = true;
+    if (positionedSessionRef.current === sessionKey || rows.length === 0) return;
+    positionedSessionRef.current = sessionKey;
     const target = matchedTurnId === null ? -1 : rows.findIndex((row) => row.kind === "turn" && row.turn.id === matchedTurnId);
     virtualizer.scrollToIndex(target >= 0 ? target : rows.length - 1, { align: target >= 0 ? "start" : "end" });
-  }, [matchedTurnId, rows, virtualizer]);
+  }, [matchedTurnId, rows, sessionKey, virtualizer]);
 
   const jumpToTurn = useCallback((turnId: string) => {
     const index = rows.findIndex((row) => rowTurnId(row) === turnId);
@@ -197,7 +256,7 @@ export function TrajectoryView({
       {loadError ? <Notice kind="error">{l(`Could not load the trajectory: ${loadError}`, `没能读取运行轨迹：${loadError}`)}</Notice> : null}
       <div className="trajectory-body" data-inspecting={selection ? "true" : "false"}>
         <div className="trajectory-ledger" ref={ledgerRef} role="list" aria-label={l("Trajectory records", "轨迹记录")}>
-          {trajectory === null && !loadError ? <div className="trajectory-empty">{l("Loading the trajectory…", "正在读取运行轨迹…")}</div> : null}
+          {trajectory === null && !loadError && showLoading ? <div className="trajectory-empty">{l("Loading the trajectory…", "正在读取运行轨迹…")}</div> : null}
           {trajectory !== null && rows.length === 0 ? (
             <div className="trajectory-empty">{options.query ? l("Nothing matches.", "没有匹配的记录。") : l("No records in this Session.", "这个会话没有记录。")}</div>
           ) : null}
@@ -211,7 +270,10 @@ export function TrajectoryView({
                     row={row}
                     language={language}
                     selected={selection?.key === row.key}
-                    onSelect={() => setSelection(selectionOf(row))}
+                    onSelect={() => {
+                      const next = selectionOf(row);
+                      setSelectionState(next ? { sessionKey, selection: next } : null);
+                    }}
                   />
                 </div>
               );
@@ -224,7 +286,7 @@ export function TrajectoryView({
             selection={selection}
             language={language}
             onLoadTurn={onLoadTurn}
-            onClose={() => setSelection(null)}
+            onClose={() => setSelectionState(null)}
           />
         ) : null}
       </div>
@@ -242,12 +304,14 @@ function LedgerRow({ row, language, selected, onSelect }: {
   if (row.kind === "turn") {
     const { turn } = row;
     const duration = durationLabel(durationMs(turn.startedAt, turn.endedAt));
+    const turnCost = formatApproxCost(turn.estimatedCostUsd, language);
     return (
       <div className="trajectory-turn" role="listitem" data-row-kind="turn" data-status={turn.status}>
         <strong>{l(`Turn ${turn.turnIndex + 1}`, `第 ${turn.turnIndex + 1} 轮`)}</strong>
         {turn.startedAt ? <span>{formatMessageTime(turn.startedAt, language)}</span> : null}
         {duration ? <span>{duration}</span> : null}
         {turn.totalTokens > 0 ? <span>{l(`${formatTokenCount(turn.totalTokens)} tokens`, `${formatTokenCount(turn.totalTokens)} token`)}</span> : null}
+        {turnCost ? <span>{turnCost}</span> : null}
         {turn.status === "failed" || turn.status === "running" || turn.status === "aborted" ? (
           <span className="trajectory-status" data-status={turn.status}>{turnStatusLabel(turn.status, language)}</span>
         ) : null}

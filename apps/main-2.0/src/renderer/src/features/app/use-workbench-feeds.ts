@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { McpServerDefinition } from "../../../../automation/contracts";
-import type { InstalledSkill } from "../../../../core/skill-manager";
+import type { InstalledSkill, InstalledSkillsSnapshot } from "../../../../core/skill-manager";
 import type { IslandSnapshot } from "../../../../shared/ipc/island";
 import type { GatewaySnapshot } from "../../../../shared/ipc/model-gateway";
 import type { AppPage } from "../../components/app-navigation";
@@ -17,21 +17,37 @@ export interface WorkbenchFeeds {
   islandSnapshot: IslandSnapshot | null;
   workbenchMcpServers: McpServerDefinition[] | null;
   workbenchSkills: InstalledSkill[] | null;
+  workbenchSkillsSnapshot: InstalledSkillsSnapshot | null;
   evalFindingCounts: EvalFindingCount[];
+}
+
+function skillsSignature(snapshot: InstalledSkillsSnapshot | null | undefined): string | null {
+  if (!snapshot || snapshot.scannedAt === 0) return null;
+  return snapshot.skills
+    .map((skill) => `${skill.name}\0${skill.path}\0${skill.usageCount ?? 0}`)
+    .sort()
+    .join("\n");
 }
 
 export function useWorkbenchFeeds(options: {
   activePage: AppPage;
   listMcpServers: () => Promise<McpServerDefinition[]>;
   evalEnabled: boolean;
-  skillsSnapshot: unknown;
+  skillsSnapshot: InstalledSkillsSnapshot;
 }): WorkbenchFeeds {
   const { activePage, listMcpServers, evalEnabled, skillsSnapshot } = options;
   const [workbenchMcpServers, setWorkbenchMcpServers] = useState<McpServerDefinition[] | null>(null);
-  const [workbenchSkills, setWorkbenchSkills] = useState<InstalledSkill[] | null>(null);
+  const [workbenchSkillsSnapshot, setWorkbenchSkillsSnapshot] = useState<InstalledSkillsSnapshot | null>(null);
   const [islandSnapshot, setIslandSnapshot] = useState<IslandSnapshot | null>(null);
   const [gatewaySnapshot, setGatewaySnapshot] = useState<GatewaySnapshot | null>(null);
   const [evalFindingCounts, setEvalFindingCounts] = useState<EvalFindingCount[]>([]);
+  const evalCountsFetchedRef = useRef(false);
+  const evalCountsLastSigRef = useRef<string | null>(null);
+
+  const workbenchSkills = useMemo(
+    () => workbenchSkillsSnapshot?.skills ?? null,
+    [workbenchSkillsSnapshot],
+  );
 
   const gatewayBuiltInModelLabel = useMemo(() => {
     if (!gatewaySnapshot) return null;
@@ -81,9 +97,9 @@ export function useWorkbenchFeeds(options: {
       async () => {
         try {
           const snapshot = await window.sessionSearch.listSkills();
-          if (active) setWorkbenchSkills(snapshot.skills);
+          if (active) setWorkbenchSkillsSnapshot(snapshot);
         } catch {
-          if (active) setWorkbenchSkills([]);
+          if (active) setWorkbenchSkillsSnapshot({ skills: [], roots: [], scannedAt: 0 });
         }
       },
     ];
@@ -102,16 +118,35 @@ export function useWorkbenchFeeds(options: {
     };
   }, [activePage, listMcpServers]);
 
+  const currentSkillsSig = useMemo(
+    () => skillsSignature(skillsSnapshot.scannedAt > 0 ? skillsSnapshot : workbenchSkillsSnapshot),
+    [skillsSnapshot, workbenchSkillsSnapshot],
+  );
+
   useEffect(() => {
     if (!evalEnabled) {
+      evalCountsFetchedRef.current = false;
+      evalCountsLastSigRef.current = null;
       setEvalFindingCounts([]);
       return;
+    }
+    if (evalCountsFetchedRef.current) {
+      if (currentSkillsSig === null) return;
+      if (evalCountsLastSigRef.current === null) {
+        evalCountsLastSigRef.current = currentSkillsSig;
+        return;
+      }
+      if (evalCountsLastSigRef.current === currentSkillsSig) return;
     }
     let cancelled = false;
     void (async () => {
       try {
         const counts = await window.sessionSearch.getSkillEvalFindingCounts();
-        if (!cancelled) setEvalFindingCounts(counts);
+        if (!cancelled) {
+          evalCountsFetchedRef.current = true;
+          evalCountsLastSigRef.current = currentSkillsSig;
+          setEvalFindingCounts(counts);
+        }
       } catch {
         // Eval is opt-in; failures here are non-fatal.
       }
@@ -119,7 +154,7 @@ export function useWorkbenchFeeds(options: {
     return () => {
       cancelled = true;
     };
-  }, [evalEnabled, skillsSnapshot]);
+  }, [evalEnabled, currentSkillsSig]);
 
   return {
     gatewaySnapshot,
@@ -127,6 +162,7 @@ export function useWorkbenchFeeds(options: {
     islandSnapshot,
     workbenchMcpServers,
     workbenchSkills,
+    workbenchSkillsSnapshot,
     evalFindingCounts,
   };
 }

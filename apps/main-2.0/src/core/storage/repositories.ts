@@ -21,6 +21,7 @@ import type {
   SearchHistoryEntry,
   SessionFamily,
   SessionSyncBinding,
+  SkillPerformanceBaseline,
   SkillPerformanceSignals,
   SkillSyncBinding,
   SkillToolOutcome,
@@ -182,6 +183,8 @@ export interface SessionRepository {
   ): Promise<string[]>;
   getSession(sessionKey: string): Promise<SessionSearchResult | null>;
   findByRawId(rawId: string): Promise<SessionSearchResult | null>;
+  findSessionsByRawId(rawId: string, environmentId?: string): Promise<SessionSearchResult[]>;
+  listDescendantSessions(sessionKey: string): Promise<SessionSearchResult[]>;
   resolveRuntimeInvocationSession(
     lookup: RuntimeInvocationLookup,
   ): Promise<RuntimeInvocationSessionResolution>;
@@ -231,7 +234,8 @@ export interface SkillRepository {
   listRecentSkillTriggers(options?: { skill?: string; limit?: number }): Promise<SkillTriggerLink[]>;
   listSkillTriggersForSession(sessionKey: string): Promise<string[]>;
   listSkillUsageOverview(): Promise<SkillUsageOverviewRow[]>;
-  getSkillPerformanceSignals(skill: string): Promise<SkillPerformanceSignals>;
+  getSkillPerformanceBaseline?(): Promise<SkillPerformanceBaseline>;
+  getSkillPerformanceSignals(skill: string, baseline?: SkillPerformanceBaseline): Promise<SkillPerformanceSignals>;
   listSkillVersionGroups(skill: string): Promise<SkillVersionGroup[]>;
   listSkillToolOutcomes(skill: string): Promise<SkillToolOutcome[]>;
   hasClaudeHookUsageEvents(): Promise<boolean>;

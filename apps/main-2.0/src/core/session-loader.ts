@@ -995,11 +995,11 @@ function collectCodexTokenRows(rows: unknown[]): CodexTokenRow[] {
   return tokenRows;
 }
 
-function extractCodexTokenEvents(rows: readonly CodexTokenRow[]): TokenUsageEvent[] {
+function extractCodexTokenEvents(rows: readonly CodexTokenRow[], initialModel = ""): TokenUsageEvent[] {
   const entries = new Map<string, TokenUsageEvent>();
   const cumulativeEntries = new Map<string, TokenUsageEvent>();
   const previousTotals: TokenUsage[] = [];
-  let currentModel = "";
+  let currentModel = initialModel.trim();
   // Codex carries a running cumulative `total_token_usage` on every token_count
   // event. Convert those cumulative totals into per-event deltas so period stats
   // only count the tokens added inside that period while the full-session sum
@@ -1013,12 +1013,12 @@ function extractCodexTokenEvents(rows: readonly CodexTokenRow[]): TokenUsageEven
     if (!isRecord(row)) continue;
     const payload = objectField(row, "payload");
     if (row.type === "turn_context") {
-      currentModel = stringField(payload, "model") || currentModel;
+      currentModel = stringField(payload, "model").trim() || currentModel;
       continue;
     }
     if (row.type !== "event_msg" || stringField(payload, "type") !== "token_count") continue;
     const info = objectField(payload, "info");
-    const model = stringField(info, "model") || currentModel;
+    const model = (stringField(info, "model").trim() || currentModel).trim();
     const timestamp = parseTimestampMs(row.timestamp);
 
     const totalUsage = objectField(info, "total_token_usage");
@@ -1042,6 +1042,7 @@ function extractCodexTokenEvents(rows: readonly CodexTokenRow[]): TokenUsageEven
             ...delta,
             timestamp,
             dedupeKey: key,
+            ...(model ? { model } : {}),
             ...(sourceTurnId ? { sourceTurnId } : {}),
           },
         );
@@ -1056,6 +1057,7 @@ function extractCodexTokenEvents(rows: readonly CodexTokenRow[]): TokenUsageEven
       const key = ["codex", model, l.input, l.output, l.cached, l.reasoning, totalInput, totalOutput].join(":");
       putTokenEvent(entries, {
         ...tokenEvent(timestamp, key, l.input, l.output, l.cached, l.reasoning),
+        ...(model ? { model } : {}),
         ...(sourceTurnId ? { sourceTurnId } : {}),
       });
     }
@@ -1090,10 +1092,15 @@ function extractCodeBuddyTokenEvents(rows: unknown[]): TokenUsageEvent[] {
     const key = isFunctionCall
       ? stringField(row, "callId") || stringField(row, "id") || `${index}:${usage.inputTokens}:${usage.outputTokens}`
       : stringField(providerData, "messageId") || stringField(row, "id") || `${index}:${usage.inputTokens}:${usage.outputTokens}`;
+    const model = (
+      firstStringField(providerData, ["model", "modelId", "modelName"])
+      || stringField(row, "model")
+    ).trim();
     putTokenEvent(entries, {
       ...entry,
       timestamp: parseTimestampMs(row.timestamp),
       dedupeKey: key.startsWith("codebuddy:") ? key : `codebuddy:${key}`,
+      ...(model ? { model } : {}),
     });
   });
 
@@ -1569,11 +1576,15 @@ function createCodexScanAccumulator(base?: { offset: number; loaded: LoadedSessi
       ));
       const pendingInterAgentCommunication = rollout.getPendingInterAgentCommunication();
       const tokenEvents = new Map<string, TokenUsageEvent>();
-      for (const event of base?.loaded.tokenEvents ?? []) putTokenEvent(tokenEvents, event);
+      let initialModel = "";
+      for (const event of base?.loaded.tokenEvents ?? []) {
+        putTokenEvent(tokenEvents, event);
+        if (event.model) initialModel = event.model;
+      }
       const newTokenRows = base
         ? tokenRows.map((tokenRow) => ({ ...tokenRow, row: stripCodexCumulativeUsage(tokenRow.row) }))
         : tokenRows;
-      for (const event of extractCodexTokenEvents(newTokenRows)) {
+      for (const event of extractCodexTokenEvents(newTokenRows, initialModel)) {
         putTokenEvent(tokenEvents, event);
       }
       return {

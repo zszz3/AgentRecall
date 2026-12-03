@@ -18,7 +18,7 @@ import type {
   SessionSearchResult,
   SessionSortBy,
 } from "../../../../core/types";
-import { formatTokenCount } from "../../format-count";
+import { formatApproxCost, formatTokenCount } from "../../format-count";
 import { HighlightedSearchText } from "../../search-highlight";
 import { localize, type LanguageMode } from "../../language";
 import type { LiveSessionState } from "../../live-filter";
@@ -78,6 +78,8 @@ export const SessionRow = memo(function SessionRow({
         : session.metadataMatch === "summary"
           ? l("Matched session summary", "命中会话摘要")
           : null;
+  const compactCost = formatApproxCost(session.tokenUsage.estimatedCostUsd, language, { compact: true });
+  const detailedCost = formatApproxCost(session.tokenUsage.estimatedCostUsd, language, { precise: true });
   return (
     <article
       className={`session-row ${selected ? "selected" : ""} ${bulkSelectionActive ? "bulk-selecting" : ""}`}
@@ -152,6 +154,15 @@ export const SessionRow = memo(function SessionRow({
           <span>{formatRelativeTime(sessionSortTimestamp(session, sortBy), language)}</span>
           <span>{l(`${session.messageCount} messages`, `${session.messageCount} 条消息`)}</span>
           {hasTokenUsage(session.tokenUsage) ? <span>{l(`${formatTokenCount(session.tokenUsage.totalTokens)} tokens`, `${formatTokenCount(session.tokenUsage.totalTokens)} token`)}</span> : null}
+          <span
+            className="session-cost"
+            title={detailedCost ? l(
+              `Estimated API cost: ${detailedCost} (standard list pricing)`,
+              `估算 API 费用：${detailedCost}（按官方标准费率估算）`,
+            ) : undefined}
+          >
+            {compactCost ?? ""}
+          </span>
         </div>
         {matchHits.length > 0 ? (
           <div className="search-match-list">

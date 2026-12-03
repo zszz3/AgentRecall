@@ -1,5 +1,11 @@
+import type { SessionFamily } from "../../../../core/storage/types";
 import type { SessionSearchApi } from "../../../../preload";
-import type { SessionSearchResult, SessionTurnDetail, SessionTurnSummary } from "../../../../core/types";
+import type {
+  SessionContextSample,
+  SessionSearchResult,
+  SessionTurnDetail,
+  SessionTurnSummary,
+} from "../../../../core/types";
 
 // Estimate retained memory without serializing large tool outputs. Stop walking
 // as soon as the budget is exceeded; oversized values are returned, never truncated.
@@ -80,8 +86,15 @@ function createCaches() {
   return {
     details: new SessionReadCache<SessionSnapshot | null>(20, 8 * 1024 * 1024, 60_000),
     turns: new SessionReadCache<SessionTurnDetail | null>(128, 32 * 1024 * 1024, 60_000),
+    trajectories: new SessionReadCache<SessionTurnDetail[]>(20, 16 * 1024 * 1024, 60_000),
+    contexts: new SessionReadCache<SessionContextSample[]>(20, 8 * 1024 * 1024, 60_000),
+    families: new SessionReadCache<SessionFamily>(40, 2 * 1024 * 1024, 60_000),
     clear() {
-      this.details.clear(); this.turns.clear();
+      this.details.clear();
+      this.turns.clear();
+      this.trajectories.clear();
+      this.contexts.clear();
+      this.families.clear();
     },
   };
 }

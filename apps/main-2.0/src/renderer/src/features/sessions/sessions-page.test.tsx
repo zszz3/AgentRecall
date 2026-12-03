@@ -357,6 +357,32 @@ describe("SessionsPage search tools", () => {
     expect(actions.setDateRange).toHaveBeenCalledWith("7d");
     expect(actions.clearCustomDateRange).toHaveBeenCalledExactlyOnceWith();
   });
+
+  it("renders estimated API cost on priced sessions and leaves unpriced rows blank", async () => {
+    const model = createModel();
+    model.sessions = [
+      {
+        ...session("priced", false),
+        tokenUsage: { inputTokens: 100_000, outputTokens: 20_000, cachedInputTokens: 0, reasoningOutputTokens: 0, totalTokens: 120_000, estimatedCostUsd: 1.86 },
+      },
+      {
+        ...session("tiny", false),
+        tokenUsage: { inputTokens: 200, outputTokens: 100, cachedInputTokens: 0, reasoningOutputTokens: 0, totalTokens: 300, estimatedCostUsd: 0.0024 },
+      },
+      session("unpriced", false),
+    ];
+    await act(async () => root.render(<SessionsPage model={model} actions={createActions()} />));
+
+    const costs = [...container.querySelectorAll<HTMLElement>(".session-cost")].map((node) => ({
+      text: node.textContent,
+      title: node.getAttribute("title"),
+    }));
+    expect(costs).toEqual([
+      { text: "~$1.86", title: "Estimated API cost: ~$1.86 (standard list pricing)" },
+      { text: "<$0.01", title: "Estimated API cost: ~$0.0024 (standard list pricing)" },
+      { text: "", title: null },
+    ]);
+  });
 });
 
 function createModel(): SessionsPageModel {

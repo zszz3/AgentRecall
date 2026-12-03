@@ -49,6 +49,7 @@ import type {
   SearchHistoryEntry,
   SessionFamily as SessionFamilyResult,
   SessionSyncBinding,
+  SkillPerformanceBaseline,
   SkillPerformanceSignals,
   SkillSyncBinding,
   SkillToolOutcome,
@@ -98,6 +99,7 @@ export type {
   SessionFamily,
   SessionSyncBinding,
   SessionSyncDirection,
+  SkillPerformanceBaseline,
   SkillPerformanceSignals,
   SkillSyncBinding,
   SkillSyncDirection,
@@ -483,6 +485,16 @@ export class SessionStore {
     return this.sessions.findByRawId(rawId);
   }
 
+  async findSessionsByRawId(rawId: string, environmentId?: string): Promise<SessionSearchResult[]> {
+    await this.ready;
+    return this.sessions.findSessionsByRawId(rawId, environmentId);
+  }
+
+  async listDescendantSessions(sessionKey: string): Promise<SessionSearchResult[]> {
+    await this.ready;
+    return this.sessions.listDescendantSessions(sessionKey);
+  }
+
   /** Resolves a Runtime invocation owner and preserves binding diagnostics. */
   async resolveRuntimeInvocationSession(
     lookup: RuntimeInvocationLookup,
@@ -603,9 +615,26 @@ export class SessionStore {
     return this.skills.listSkillUsageOverview();
   }
 
-  async getSkillPerformanceSignals(skill: string): Promise<SkillPerformanceSignals> {
+  async getSkillPerformanceBaseline(): Promise<SkillPerformanceBaseline> {
     await this.ready;
-    return this.skills.getSkillPerformanceSignals(skill);
+    if (this.skills.getSkillPerformanceBaseline) {
+      return this.skills.getSkillPerformanceBaseline();
+    }
+    const signals = await this.skills.getSkillPerformanceSignals("");
+    return {
+      baselineTurnCount: signals.baselineTurnCount,
+      baselineMedianTotalTokens: signals.baselineMedianTotalTokens,
+      baselineMedianDurationMs: signals.baselineMedianDurationMs,
+      baselineErrorTurnRatio: signals.baselineErrorTurnRatio,
+    };
+  }
+
+  async getSkillPerformanceSignals(
+    skill: string,
+    baseline?: SkillPerformanceBaseline,
+  ): Promise<SkillPerformanceSignals> {
+    await this.ready;
+    return this.skills.getSkillPerformanceSignals(skill, baseline);
   }
 
   async listSkillVersionGroups(skill: string): Promise<SkillVersionGroup[]> {

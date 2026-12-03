@@ -117,31 +117,74 @@ function traceSpanFromRow(row: TraceSpanRow): SessionTraceSpan {
 const INPUT_PREVIEW_KEYS = ["text", "cmd", "command", "query", "path", "file_path", "url"] as const;
 const OUTPUT_PREVIEW_KEYS = ["text", "stdout", "aggregatedOutput", "formattedOutput"] as const;
 
-function payloadPreview(raw: Record<string, unknown> | string | null, column: "input" | "output"): Record<string, unknown> | null {
-  if (raw === null || raw === undefined) return null;
-  const parsed = jsonValue(raw);
-  const keys = column === "input" ? INPUT_PREVIEW_KEYS : OUTPUT_PREVIEW_KEYS;
-  let picked: string | null = null;
-  for (const key of keys) {
-    const candidate = parsed[key];
-    if (candidate !== null && candidate !== undefined) {
-      picked = typeof candidate === "string" ? candidate : JSON.stringify(candidate);
-      break;
-    }
-  }
-  const text = picked ?? (typeof raw === "string" ? raw : JSON.stringify(parsed));
-  return { text: text.slice(0, SESSION_TRAJECTORY_PREVIEW_LENGTH) };
+type TrajectoryMessageRow = {
+  turn_id: string;
+  message_index: number | string;
+  source_message_index: number | string | null;
+  role: SessionTurnMessage["role"];
+  content: string;
+  occurred_at: number | string | null;
+  source_turn_id: unknown;
+  phase: unknown;
+};
+
+type TrajectorySpanRow = {
+  turn_id: string;
+  id: string;
+  parent_span_id: string | null;
+  span_index: number | string;
+  kind: SessionTraceSpan["kind"];
+  name: string;
+  status: SessionTraceSpan["status"];
+  started_at: number | string | null;
+  ended_at: number | string | null;
+  call_id: string | null;
+  input_preview: unknown;
+  output_preview: unknown;
+  error: string | null;
+  attr_trace_kind: unknown;
+  attr_event_type: unknown;
+  attr_title: unknown;
+  attr_nested_tools: unknown;
+  attr_tool: unknown;
+};
+
+function sqlitePayloadPreviewSql(column: string, keys: readonly string[]): string {
+  const extracts = keys.map((key) => `${column} ->> '$.${key}'`).join(", ");
+  return `case when ${column} is null then null else substr(coalesce(${extracts}, ${column}), 1, ${SESSION_TRAJECTORY_PREVIEW_LENGTH}) end`;
 }
 
-function trajectorySpanAttributes(raw: Record<string, unknown> | string): Record<string, unknown> {
-  const attributes = jsonValue(raw);
-  const result: Record<string, unknown> = {};
-  for (const key of ["traceKind", "eventType", "title", "nestedTools"] as const) {
-    if (attributes[key] !== undefined && attributes[key] !== null) {
-      result[key] = attributes[key];
-    }
+function previewPayloadFromText(value: unknown): Record<string, unknown> | null {
+  if (value === null || value === undefined) return null;
+  return { text: String(value) };
+}
+
+function parseOptionalJson(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    // Malformed attribute JSON falls back to empty metadata so trajectory previews remain readable.
+    return null;
   }
-  const toolRaw = attributes.tool;
+}
+
+function trajectorySpanAttributesFromRow(row: TrajectorySpanRow): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  if (row.attr_trace_kind !== null && row.attr_trace_kind !== undefined) {
+    result.traceKind = row.attr_trace_kind;
+  }
+  if (row.attr_event_type !== null && row.attr_event_type !== undefined) {
+    result.eventType = row.attr_event_type;
+  }
+  if (row.attr_title !== null && row.attr_title !== undefined) {
+    result.title = row.attr_title;
+  }
+  const nestedTools = parseOptionalJson(row.attr_nested_tools);
+  if (nestedTools !== null && nestedTools !== undefined) {
+    result.nestedTools = nestedTools;
+  }
+  const toolRaw = parseOptionalJson(row.attr_tool);
   const toolObj: Record<string, unknown> = {};
   if (toolRaw && typeof toolRaw === "object" && !Array.isArray(toolRaw)) {
     const toolRecord = toolRaw as Record<string, unknown>;
@@ -239,13 +282,14 @@ export class SqliteSessionTurnRepository {
       `,
       sessionKey,
     );
-    const messageRows = this.database.all<TurnMessageRow>(
+    const messageRows = this.database.all<TrajectoryMessageRow>(
       `
         select
           messages.turn_id, messages.message_index, messages.source_message_index, messages.role,
           substr(messages.content, 1, ${SESSION_TRAJECTORY_PREVIEW_LENGTH}) as content,
           messages.occurred_at,
-          messages.metadata
+          messages.metadata ->> '$.sourceTurnId' as source_turn_id,
+          messages.metadata ->> '$.phase' as phase
         from turn_messages messages
         join session_turns turns on turns.id = messages.turn_id
         where turns.session_key = ?
@@ -253,15 +297,19 @@ export class SqliteSessionTurnRepository {
       `,
       sessionKey,
     );
-    const spanRows = this.database.all<TraceSpanRow>(
+    const spanRows = this.database.all<TrajectorySpanRow>(
       `
         select
           spans.turn_id, spans.id, spans.parent_span_id, spans.span_index, spans.kind, spans.name,
           spans.status, spans.started_at, spans.ended_at, spans.call_id,
-          spans.input,
-          spans.output,
+          ${sqlitePayloadPreviewSql("spans.input", INPUT_PREVIEW_KEYS)} as input_preview,
+          ${sqlitePayloadPreviewSql("spans.output", OUTPUT_PREVIEW_KEYS)} as output_preview,
           substr(spans.error, 1, ${SESSION_TRAJECTORY_PREVIEW_LENGTH}) as error,
-          spans.attributes
+          spans.attributes ->> '$.traceKind' as attr_trace_kind,
+          spans.attributes ->> '$.eventType' as attr_event_type,
+          spans.attributes ->> '$.title' as attr_title,
+          spans.attributes -> '$.nestedTools' as attr_nested_tools,
+          spans.attributes -> '$.tool' as attr_tool
         from trace_spans spans
         join session_turns turns on turns.id = spans.turn_id
         where turns.session_key = ?
@@ -272,7 +320,9 @@ export class SqliteSessionTurnRepository {
 
     const messagesByTurn = new Map<string, SessionTurnMessage[]>();
     for (const row of messageRows) {
-      const list = messagesByTurn.get(row.turn_id!) ?? [];
+      const list = messagesByTurn.get(row.turn_id) ?? [];
+      const sourceTurnId = typeof row.source_turn_id === "string" && row.source_turn_id ? row.source_turn_id : null;
+      const phase = row.phase === "commentary" || row.phase === "final_answer" ? row.phase : null;
       list.push({
         messageIndex: numberValue(row.message_index),
         sourceMessageIndex:
@@ -280,13 +330,14 @@ export class SqliteSessionTurnRepository {
         role: row.role,
         content: row.content,
         timestamp: isoValue(row.occurred_at),
-        ...messageFieldsFromMetadata(row.metadata),
+        ...(sourceTurnId ? { sourceTurnId } : {}),
+        ...(phase ? { phase } : {}),
       });
-      messagesByTurn.set(row.turn_id!, list);
+      messagesByTurn.set(row.turn_id, list);
     }
     const spansByTurn = new Map<string, SessionTraceSpan[]>();
     for (const row of spanRows) {
-      const list = spansByTurn.get(row.turn_id!) ?? [];
+      const list = spansByTurn.get(row.turn_id) ?? [];
       list.push({
         id: row.id,
         parentSpanId: row.parent_span_id,
@@ -297,12 +348,12 @@ export class SqliteSessionTurnRepository {
         startedAt: nullableIsoValue(row.started_at),
         endedAt: nullableIsoValue(row.ended_at),
         callId: row.call_id,
-        input: payloadPreview(row.input, "input"),
-        output: payloadPreview(row.output, "output"),
+        input: previewPayloadFromText(row.input_preview),
+        output: previewPayloadFromText(row.output_preview),
         error: row.error,
-        attributes: trajectorySpanAttributes(row.attributes),
+        attributes: trajectorySpanAttributesFromRow(row),
       });
-      spansByTurn.set(row.turn_id!, list);
+      spansByTurn.set(row.turn_id, list);
     }
     return summaryRows.map((row) => {
       const summary = sessionTurnSummaryFromRow(row);
@@ -321,9 +372,12 @@ export class SqliteSessionTurnRepository {
       cached_input_tokens: unknown;
       cache_creation_input_tokens: unknown;
       output_tokens: unknown;
+      model: string | null;
+      estimated_cost_usd: number | string | null;
     }>(
       `
-        select occurred_at, input_tokens, cached_input_tokens, cache_creation_input_tokens, output_tokens
+        select occurred_at, input_tokens, cached_input_tokens, cache_creation_input_tokens, output_tokens,
+               model, estimated_cost_usd
         from token_events
         where session_key = ?
         order by occurred_at, dedupe_key
@@ -358,6 +412,10 @@ export class SqliteSessionTurnRepository {
         cachedInputTokens: numberValue(row.cached_input_tokens),
         cacheCreationInputTokens: numberValue(row.cache_creation_input_tokens),
         outputTokens: numberValue(row.output_tokens),
+        ...(row.model ? { model: row.model } : {}),
+        ...(row.estimated_cost_usd !== null && row.estimated_cost_usd !== undefined
+          ? { estimatedCostUsd: numberValue(row.estimated_cost_usd) }
+          : {}),
       };
     });
   }

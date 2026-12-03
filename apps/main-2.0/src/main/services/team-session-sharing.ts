@@ -12,7 +12,8 @@ import type { SessionStore } from "../../core/session-store";
 import { isCodexSqliteSession } from "../../core/session-environment";
 import { MIGRATION_TARGETS } from "../../core/migration-targets";
 import type { MigrationTarget, PortableSession, SessionSearchResult } from "../../core/types";
-import { MAX_SHARED_TURNS, teamTurnSelectionSchema } from "../../shared/team-sessions";
+import { MAX_SHARED_TURNS } from "../../shared/team-sessions";
+import { teamTurnSelectionSchema } from "../../shared/ipc/team-workspace";
 import type { TeamSessionContent, TeamSessionPreview, TeamSharedSession } from "../../shared/team-sessions";
 import { TeamSessionGitHub, MAX_TEAM_SESSION_BYTES } from "./team-session-github";
 

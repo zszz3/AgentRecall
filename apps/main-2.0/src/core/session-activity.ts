@@ -197,41 +197,39 @@ export async function loadLiveSessionSnapshot(options: LoadLiveSessionOptions = 
 
     const output = await runner("/bin/ps", ["-axo", "pid=,command="]);
     const lines = output.split(/\r?\n/);
-    const [codexSessionFilesByPid, codexAppSessionFilesByPid, claudeSessionFilesByPid] = await Promise.all([
+    const [
+      codexSessionFilesByPid,
+      codexAppSessionFilesByPid,
+      claudeSessionFilesByPid,
+      traeSessionIdsByPid,
+      qoderSessionIdsByPid,
+      openclawSessionFilesByPid,
+      cursorSessionFilesByPid,
+      codebuddySessionFilesByPid,
+      dbSessionIdsByPid,
+      ompSessionIdsByPid,
+    ] = await Promise.all([
       loadPlainCodexSessionFiles(lines, runner, homeDir, now.getTime()),
       loadCodexAppSessionFiles(lines, runner, now.getTime()),
       loadPlainClaudeSessionFiles(lines, runner, now.getTime(), homeDir),
-    ]);
-    const traeSessionIdsByPid =
-      options.includeTrae === false ? new Map<number, string>() : await loadTraeSessionIds(lines, runner);
-    const qoderSessionIdsByPid =
-      options.includeQoder === false ? new Map<number, string>() : await loadQoderSessionIds(lines, runner);
-    const openclawSessionFilesByPid =
-      options.includeOpenClaw === false ? new Map<number, string>() : await loadOpenClawSessionFiles(lines, runner);
-    const cursorSessionFilesByPid =
-      options.includeCursor === false
-        ? new Map<number, string>()
-        : await loadCursorSessionFiles(lines, runner, homeDir);
-    const codebuddySessionFilesByPid =
-      options.includeCodeBuddy === false
-        ? new Map<number, string>()
-        : await loadCodeBuddySessionFiles(lines, runner, homeDir);
-    const dbSessionIdsByPid =
+      options.includeTrae === false ? Promise.resolve(new Map<number, string>()) : loadTraeSessionIds(lines, runner),
+      options.includeQoder === false ? Promise.resolve(new Map<number, string>()) : loadQoderSessionIds(lines, runner),
+      options.includeOpenClaw === false ? Promise.resolve(new Map<number, string>()) : loadOpenClawSessionFiles(lines, runner),
+      options.includeCursor === false ? Promise.resolve(new Map<number, string>()) : loadCursorSessionFiles(lines, runner, homeDir),
+      options.includeCodeBuddy === false ? Promise.resolve(new Map<number, string>()) : loadCodeBuddySessionFiles(lines, runner, homeDir),
       options.includeHermes === false &&
       options.includeOpenCode === false &&
       options.includeZcode === false &&
       options.includeCodeWiz === false
-        ? new Map<number, string>()
-        : await loadDbSessionIds(lines, runner, {
+        ? Promise.resolve(new Map<number, string>())
+        : loadDbSessionIds(lines, runner, {
             includeHermes: options.includeHermes !== false,
             includeOpenCode: options.includeOpenCode !== false,
             includeZcode: options.includeZcode !== false,
             includeCodeWiz: options.includeCodeWiz !== false,
-          });
-    const ompSessionIdsByPid =
-      options.includeOmp === false
-        ? new Map<number, string>()
-        : await loadOmpSessionIds(lines, runner, homeDir, now.getTime());
+          }),
+      options.includeOmp === false ? Promise.resolve(new Map<number, string>()) : loadOmpSessionIds(lines, runner, homeDir, now.getTime()),
+    ]);
 
     const sessions = detectLiveSessionsFromProcessLines(
       lines,
@@ -517,43 +515,7 @@ function findMostRecentCodexSessionByCwd(
   excludeFiles: ReadonlySet<string> = new Set(),
 ): string | null {
   const sessionsRoot = path.join(homeDir, ".codex", "sessions");
-  const candidates: {
-    bestWorking: { filePath: string; mtimeMs: number } | null;
-    bestAny: { filePath: string; mtimeMs: number } | null;
-  } = {
-    bestWorking: null,
-    bestAny: null,
-  };
-  const consider = (filePath: string, mtimeMs: number): void => {
-    if (excludeFiles.has(filePath)) return;
-    if (
-      candidates.bestAny !== null &&
-      mtimeMs <= candidates.bestAny.mtimeMs &&
-      candidates.bestWorking !== null &&
-      mtimeMs <= candidates.bestWorking.mtimeMs
-    ) {
-      return;
-    }
-    try {
-      const fd = fs.openSync(filePath, "r");
-      try {
-        const buf = Buffer.alloc(16 * 1024);
-        const bytesRead = fs.readSync(fd, buf, 0, buf.length, 0);
-        const firstLine = buf.subarray(0, bytesRead).toString("utf8").split(/\r?\n/, 1)[0];
-        if (!firstLine) return;
-        const meta = JSON.parse(firstLine) as { payload?: { cwd?: string } };
-        if (!sameWorkingDirectory(meta?.payload?.cwd, cwd)) return;
-        if (!candidates.bestAny || mtimeMs > candidates.bestAny.mtimeMs) candidates.bestAny = { filePath, mtimeMs };
-        if (isCodexAgentWorking(filePath, nowMs) && (!candidates.bestWorking || mtimeMs > candidates.bestWorking.mtimeMs)) {
-          candidates.bestWorking = { filePath, mtimeMs };
-        }
-      } finally {
-        fs.closeSync(fd);
-      }
-    } catch {
-      // Not a parseable session file; skip.
-    }
-  };
+  const files: Array<{ filePath: string; mtimeMs: number }> = [];
   const walk = (dir: string, depth: number): void => {
     if (depth > 4) return;
     let entries: fs.Dirent[];
@@ -568,14 +530,42 @@ function findMostRecentCodexSessionByCwd(
         walk(full, depth + 1);
         continue;
       }
-      if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
+      if (!entry.isFile() || !entry.name.endsWith(".jsonl") || excludeFiles.has(full)) continue;
       const stat = fs.statSync(full, { throwIfNoEntry: false });
       if (!stat) continue;
-      consider(full, stat.mtimeMs);
+      files.push({ filePath: full, mtimeMs: stat.mtimeMs });
     }
   };
   walk(sessionsRoot, 0);
-  return candidates.bestWorking?.filePath ?? candidates.bestAny?.filePath ?? null;
+  // Inspect newest files first so we stop as soon as we find the latest working
+  // session (or exit once files are older than the live-working window after a fallback match).
+  files.sort((left, right) => right.mtimeMs - left.mtimeMs);
+
+  let bestAny: string | null = null;
+  const headerBuf = Buffer.alloc(16 * 1024);
+  for (const { filePath, mtimeMs } of files) {
+    const canBeWorking = nowMs - mtimeMs < LIVE_SESSION_INACTIVITY_TIMEOUT_MS;
+    if (bestAny !== null && !canBeWorking) break;
+    try {
+      const fd = fs.openSync(filePath, "r");
+      try {
+        const bytesRead = fs.readSync(fd, headerBuf, 0, headerBuf.length, 0);
+        const firstLine = headerBuf.subarray(0, bytesRead).toString("utf8").split(/\r?\n/, 1)[0];
+        if (!firstLine) continue;
+        const meta = JSON.parse(firstLine) as { payload?: { cwd?: string } };
+        if (!sameWorkingDirectory(meta?.payload?.cwd, cwd)) continue;
+        if (bestAny === null) bestAny = filePath;
+        if (canBeWorking && isCodexAgentWorking(filePath, nowMs)) {
+          return filePath;
+        }
+      } finally {
+        fs.closeSync(fd);
+      }
+    } catch {
+      // Not a parseable session file; skip.
+    }
+  }
+  return bestAny;
 }
 
 async function loadPlainClaudeSessionFiles(

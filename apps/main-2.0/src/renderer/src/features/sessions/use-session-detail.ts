@@ -38,7 +38,12 @@ export function useSessionDetail(onLoadError: (error: unknown) => void) {
   const readSnapshot = useCallback((sessionKey: string) => cache.details.read(sessionKey, async () => {
     const fresh = await window.sessionSearch.getSession(sessionKey);
     if (!fresh) return null;
-    return { session: fresh, turns: await window.sessionSearch.listSessionTurns(sessionKey) };
+    const trajectoryKey = JSON.stringify([fresh.sessionKey, JSON.stringify([fresh.fileMtimeMs, fresh.fileSize])]);
+    const cachedTrajectory = cache.trajectories.peek(trajectoryKey);
+    return {
+      session: fresh,
+      turns: cachedTrajectory ?? await window.sessionSearch.listSessionTurns(sessionKey),
+    };
   }, true), [cache]);
 
   const openLocal = useCallback(async (

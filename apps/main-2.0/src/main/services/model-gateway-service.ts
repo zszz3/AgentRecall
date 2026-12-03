@@ -18,6 +18,7 @@ import {
   wireAgentToGateway,
   type GatewayWiringContext,
 } from "../../core/gateway-agent-wiring";
+import { AgentModelNotReadyError } from "../../core/agent-model-config";
 import { LocalModelGateway, type GatewayLiveEvent, type ResolvedGatewayRoute } from "../../core/model-gateway";
 import type { ScannedAgentModelImports } from "../../core/agent-model-imports";
 import type { IslandSignalEvent } from "../../core/island-monitor";
@@ -73,11 +74,18 @@ export class ModelGatewayService {
   private gateway: LocalModelGateway | null = null;
   private lastError: string | null = null;
   private requests: GatewayRequestRecord[] = [];
+  private cachedAgents: GatewaySnapshot["agents"] | null = null;
+  private agentsRevision = 0;
   private lifecycleQueue: Promise<unknown> = Promise.resolve();
   private closing = false;
   private cachedToken: string | null = null;
 
   constructor(private readonly deps: ModelGatewayServiceDependencies) {}
+
+  private invalidateCachedAgents(): void {
+    this.agentsRevision += 1;
+    this.cachedAgents = null;
+  }
 
   async startIfEnabled(): Promise<GatewaySnapshot> {
     const config = this.readConfig();
@@ -95,9 +103,13 @@ export class ModelGatewayService {
   }
 
   async getSnapshot(): Promise<GatewaySnapshot> {
+    const revision = this.agentsRevision;
     const config = this.readConfig();
     const status = this.currentStatus(config);
     const agents = await inspectGatewayAgents(this.wiringContext(config, status));
+    if (revision === this.agentsRevision) {
+      this.cachedAgents = agents;
+    }
     return {
       config,
       status,
@@ -106,8 +118,20 @@ export class ModelGatewayService {
     };
   }
 
+  private async getRequestLogSnapshot(): Promise<GatewaySnapshot> {
+    if (!this.cachedAgents) return this.getSnapshot();
+    const config = this.readConfig();
+    return {
+      config,
+      status: this.currentStatus(config),
+      agents: this.cachedAgents,
+      requests: [...this.requests],
+    };
+  }
+
   async setEnabled(enabled: boolean, port?: number): Promise<GatewaySnapshot> {
     return this.runSerialized(async () => {
+      this.invalidateCachedAgents();
       const config = this.readConfig();
       const nextPort = port ?? config.port;
       const portChanged = nextPort !== config.port;
@@ -139,6 +163,7 @@ export class ModelGatewayService {
 
   async saveProvider(input: GatewaySaveProviderInput): Promise<GatewaySnapshot> {
     return this.runSerialized(async () => {
+      this.invalidateCachedAgents();
       const config = this.readConfig();
       const id = input.id?.trim() || `gwp-${randomUUID().slice(0, 8)}`;
       const existing = config.providers.find((item) => item.id === id);
@@ -182,6 +207,7 @@ export class ModelGatewayService {
 
   async removeProvider(providerId: string): Promise<GatewaySnapshot> {
     return this.runSerialized(async () => {
+      this.invalidateCachedAgents();
       const config = this.readConfig();
       const providers = config.providers.filter((item) => item.id !== providerId);
       const primary = config.primary?.providerId === providerId
@@ -209,6 +235,7 @@ export class ModelGatewayService {
 
   async setRouting(primary: GatewayRouteTarget | null, fallbacks: GatewayRouteTarget[]): Promise<GatewaySnapshot> {
     return this.runSerialized(async () => {
+      this.invalidateCachedAgents();
       const config = this.readConfig();
       this.writeConfig({ ...config, primary, fallbacks });
       const snapshot = await this.getSnapshot();
@@ -219,6 +246,7 @@ export class ModelGatewayService {
 
   async setAgentModel(agentId: GatewayAgentId, target: GatewayRouteTarget | null): Promise<GatewaySnapshot> {
     return this.runSerialized(async () => {
+      this.invalidateCachedAgents();
       const config = this.readConfig();
       const agentModels = { ...config.agentModels };
       if (target) agentModels[agentId] = target;
@@ -232,6 +260,7 @@ export class ModelGatewayService {
 
   async setAgentRecallModel(target: GatewayRouteTarget | null): Promise<GatewaySnapshot> {
     return this.runSerialized(async () => {
+      this.invalidateCachedAgents();
       const config = this.readConfig();
       this.writeConfig({ ...config, agentRecallModel: target });
       const snapshot = await this.getSnapshot();
@@ -243,7 +272,8 @@ export class ModelGatewayService {
   /**
    * Resolves the upstream route for AgentRecall's own built-in AI features (Memory,
    * AI Summaries, AI Search, Skill discovery) directly from the Gateway's saved providers,
-   * even when the local HTTP proxy server is turned off.
+   * even when the local HTTP proxy server is turned off. Rejects with
+   * `AgentModelNotReadyError` when the chosen remote provider has no saved key.
    */
   async resolveAgentRecallRoute(): Promise<ResolvedGatewayRoute | null> {
     const config = this.readConfig();
@@ -262,6 +292,10 @@ export class ModelGatewayService {
       const provider = enabledProviders.get(target.providerId);
       if (!provider) continue;
       const apiKey = await this.deps.keys.get(provider.id);
+      // Without a key a remote provider rejects every call; a server on this computer may need none.
+      if (!apiKey && !isLoopbackUrl(provider.baseUrl)) {
+        throw new AgentModelNotReadyError(`Save the API key of "${provider.name}" in Gateway, then try again.`);
+      }
       return {
         providerId: provider.id,
         providerName: provider.name,
@@ -348,6 +382,7 @@ export class ModelGatewayService {
 
   async wireAgent(agentId: GatewayAgentId): Promise<GatewayWiringActionResult> {
     return this.runSerialized(async () => {
+      this.invalidateCachedAgents();
       const config = this.readConfig();
       const status = this.currentStatus(config);
       let message = await wireAgentToGateway(agentId, this.wiringContext(config, status));
@@ -362,6 +397,7 @@ export class ModelGatewayService {
 
   async restoreAgent(agentId: GatewayAgentId): Promise<GatewayWiringActionResult> {
     return this.runSerialized(async () => {
+      this.invalidateCachedAgents();
       const config = this.readConfig();
       const status = this.currentStatus(config);
       const message = await restoreAgentFromGateway(agentId, this.wiringContext(config, status));
@@ -387,7 +423,16 @@ export class ModelGatewayService {
       listModels: async () => this.listExposedModels(),
       onRequestRecord: (record) => {
         this.requests = [record, ...this.requests].slice(0, MAX_REQUEST_LOG);
-        void this.getSnapshot().then((snap) => this.deps.onSnapshotChanged?.(snap));
+        if (this.closing) return;
+        void this.getRequestLogSnapshot()
+          .then((snap) => {
+            if (!this.closing) this.deps.onSnapshotChanged?.(snap);
+          })
+          .catch((error) => {
+            this.deps.logError?.(
+              `Failed to refresh gateway request log snapshot: ${error instanceof Error ? error.message : String(error)}`,
+            );
+          });
       },
       onLiveEvent: (event) => this.forwardLiveEventToIsland(event),
       onIslandHookEvent: async (payload) => this.forwardExternalHookEvent(payload),
@@ -608,4 +653,11 @@ export class ModelGatewayService {
     this.lifecycleQueue = pending.catch(() => undefined);
     return pending;
   }
+}
+
+function isLoopbackUrl(baseUrl: string): boolean {
+  const trimmed = baseUrl.trim();
+  if (!URL.canParse(trimmed)) return false;
+  const host = new URL(trimmed).hostname;
+  return host === "localhost" || host === "[::1]" || /^127(?:\.\d{1,3}){3}$/.test(host);
 }
