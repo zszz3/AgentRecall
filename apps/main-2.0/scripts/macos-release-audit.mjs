@@ -5,13 +5,10 @@ import os from "node:os";
 import path from "node:path";
 import { isReleaseContentPath } from "./macos-runtime-dependencies.mjs";
 
-// These prebuilt Claude binaries all contain paths from Anthropic's runner,
-// whose account name collides with GitHub's macOS runner. The CLI's postinstall
-// also copies its macOS binary to the npm bin entry, despite the .exe suffix.
+// Anthropic's prebuilt SDK executable contains upstream paths from a runner
+// whose account name collides with GitHub's macOS runner.
 const CLAUDE_MACOS_BINARIES = new Set([
   "Contents/Resources/app/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude",
-  "Contents/Resources/app/node_modules/@anthropic-ai/claude-code-darwin-arm64/claude",
-  "Contents/Resources/app/node_modules/@anthropic-ai/claude-code/bin/claude.exe",
 ]);
 const UPSTREAM_BUILD_PATHS = [
   "/Users/runner/work/apps/apps/packages/desktop/claude-swift/",
