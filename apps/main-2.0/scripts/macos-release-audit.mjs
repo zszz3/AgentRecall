@@ -5,6 +5,43 @@ import os from "node:os";
 import path from "node:path";
 import { isReleaseContentPath } from "./macos-runtime-dependencies.mjs";
 
+// These prebuilt Claude binaries all contain paths from Anthropic's runner,
+// whose account name collides with GitHub's macOS runner. The CLI's postinstall
+// also copies its macOS binary to the npm bin entry, despite the .exe suffix.
+const CLAUDE_MACOS_BINARIES = new Set([
+  "Contents/Resources/app/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude",
+  "Contents/Resources/app/node_modules/@anthropic-ai/claude-code-darwin-arm64/claude",
+  "Contents/Resources/app/node_modules/@anthropic-ai/claude-code/bin/claude.exe",
+]);
+const UPSTREAM_BUILD_PATHS = [
+  "/Users/runner/work/apps/apps/packages/desktop/claude-swift/",
+  "/Users/runner/work/apps/apps/packages/desktop/computer-use-input/target/",
+  "/Users/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/",
+].map(value => Buffer.from(value));
+const UPSTREAM_PATH_LOOKAHEAD = Math.max(...UPSTREAM_BUILD_PATHS.map(value => value.length));
+
+// A different account can share the build user's name as a prefix.
+function containsHomePath(content, home, eof, upstreamPaths) {
+  for (let start = 0; ; ) {
+    const match = content.indexOf(home, start);
+    if (match === -1) return false;
+    const end = match + home.length;
+    // Defer a possible upstream path at a chunk boundary until its prefix
+    // is fully available. The retained tail is larger than the lookahead.
+    if (upstreamPaths.length && !eof && content.length - match < UPSTREAM_PATH_LOOKAHEAD) return false;
+    if (upstreamPaths.some(prefix => content.subarray(match, match + prefix.length).equals(prefix))) {
+      start = end;
+      continue;
+    }
+    if (end === content.length) return eof;
+    const next = content[end];
+    const continuesName = next >= 0x80 || next === 0x2d || next === 0x2e || next === 0x5f
+      || (next >= 0x30 && next <= 0x39) || (next >= 0x41 && next <= 0x5a) || (next >= 0x61 && next <= 0x7a);
+    if (!continuesName) return true;
+    start = end;
+  }
+}
+
 export async function auditMacosRelease(appPath) {
   const root = await fs.realpath(appPath);
   const realHome = os.userInfo().homedir;
@@ -31,6 +68,7 @@ export async function auditMacosRelease(appPath) {
         : relative.startsWith("Contents/Resources/app/node_modules/") ? "dependencies"
         : relative.startsWith("Contents/Resources/app/") ? "appResources" : "other";
       sizes[category] += stat.size;
+      const upstreamPaths = CLAUDE_MACOS_BINARIES.has(relative) ? UPSTREAM_BUILD_PATHS : [];
       // Streaming scans also cover native binaries and large generated bundles.
       const handle = await fs.open(file, "r");
       try {
@@ -38,9 +76,11 @@ export async function auditMacosRelease(appPath) {
         const buffer = Buffer.alloc(1024 * 1024);
         for (;;) {
           const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
-          if (!bytesRead) break;
           const content = Buffer.concat([tail, buffer.subarray(0, bytesRead)]);
-          if (forbiddenHome.some(value => content.includes(value))) throw new Error(`Build-host home path in artifact: ${relative}`);
+          if (forbiddenHome.some(value => containsHomePath(content, value, bytesRead === 0, upstreamPaths))) {
+            throw new Error(`Build-host home path in artifact: ${relative}`);
+          }
+          if (!bytesRead) break;
           const text = content.toString("utf8");
           if (/-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----\r?\n[A-Za-z0-9+/]{32,}/.test(text)
             || /\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,}|sk-proj-[A-Za-z0-9_-]{40,})\b/.test(text)) {

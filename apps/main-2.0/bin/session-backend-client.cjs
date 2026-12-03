@@ -214,13 +214,18 @@ async function requestSessionBackend(action, body = {}, options = {}) {
       if (!discovery) {
         const entryPath = path.join(packagePath, "out", "main", "session-backend-entry.js");
         await fsp.access(entryPath);
-        // npm/electron-vite development also needs a real Node executable.
-        const nodePath = options.nodePath || process.env.AGENT_RECALL_NODE_PATH || process.env.npm_node_execpath || (!process.versions.electron ? process.execPath : "node");
+        const externalNode = options.nodePath || process.env.AGENT_RECALL_NODE_PATH || process.env.npm_node_execpath;
+        // Finder launches the standalone app without a system Node. npm and
+        // development launches retain their existing external Node runtime.
+        const useBundledNode = !externalNode && process.platform === "darwin"
+          && process.type === "browser" && !process.defaultApp;
+        const nodePath = externalNode || (useBundledNode || !process.versions.electron ? process.execPath : "node");
         const logPath = path.join(userDataPath, "session-backend.log");
         const logFd = fs.openSync(logPath, "a", 0o600);
         if (process.platform !== "win32") fs.fchmodSync(logFd, 0o600);
         const env = { ...process.env, AGENT_RECALL_USER_DATA_DIR: userDataPath, AGENT_RECALL_SESSION_HOME: homeDir };
-        delete env.ELECTRON_RUN_AS_NODE;
+        if (useBundledNode) env.ELECTRON_RUN_AS_NODE = "1";
+        else delete env.ELECTRON_RUN_AS_NODE;
         delete env.AGENT_RECALL_SESSION_DESKTOP_PID;
         if (Number.isSafeInteger(options.desktopPid) && options.desktopPid > 0) env.AGENT_RECALL_SESSION_DESKTOP_PID = String(options.desktopPid);
         let child;
@@ -236,7 +241,9 @@ async function requestSessionBackend(action, body = {}, options = {}) {
         child.unref();
         try {
           while (!discovery) {
-            if (childError || exited) throw new Error(`Session backend exited before becoming ready. See ${logPath}.`);
+            if (childError || exited) {
+              throw new Error(`Session backend exited before becoming ready. See ${logPath}.`, { cause: childError });
+            }
             if (Date.now() >= deadline) throw new Error(`Session backend did not become ready within 120 seconds. See ${logPath}.`);
             discovery = await available();
             if (!discovery) await new Promise((resolve) => setTimeout(resolve, 100));

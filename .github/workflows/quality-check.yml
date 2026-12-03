@@ -92,6 +92,31 @@ jobs:
           npm --prefix "${{ matrix.directory }}" run typecheck
           node "${{ matrix.directory }}/scripts/package-smoke.mjs"
 
+      - name: Verify standalone macOS DMG
+        if: runner.os == 'macOS' && runner.arch == 'ARM64'
+        working-directory: apps/main-2.0
+        run: |
+          # The isolated smoke denies access to the runner user's home tree.
+          export TMPDIR="$(mktemp -d /private/tmp/agentrecall-macos.XXXXXX)"
+          node scripts/package-release-macos.mjs > "$TMPDIR/package.json"
+          app_path="$(jq -er '.appPath' "$TMPDIR/package.json")"
+          node scripts/smoke-local-macos.mjs "$app_path"
+          dmg_path="$(jq -er '.dmg.dmgPath' "$TMPDIR/package.json")"
+          mkdir -p "$RUNNER_TEMP/agentrecall-dmg-preview"
+          cd "$RUNNER_TEMP/agentrecall-dmg-preview"
+          cp "$dmg_path" AgentRecall-preview-macos-arm64.dmg
+          shasum -a 256 AgentRecall-preview-macos-arm64.dmg > AgentRecall-preview-macos-arm64.dmg.sha256
+
+      - name: Upload macOS DMG preview
+        if: runner.os == 'macOS' && runner.arch == 'ARM64'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: agentrecall-dmg-preview
+          path: ${{ runner.temp }}/agentrecall-dmg-preview/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
   quality-gate:
     name: Quality gate
     needs: [preflight, verify]

@@ -10,6 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { cleanupSmokeProcessGroup, waitForSmokeProcessGroupExit } from "./macos-smoke-processes.mjs";
 import { waitForMacosAppReadiness } from "./macos-native-readiness.mjs";
 import { runMacosVerification } from "./macos-smoke-report.mjs";
+import { requestSessionBackend } from "../bin/session-backend-client.cjs";
 
 if (process.argv.slice(2).includes("--ui-quality")) {
   throw new Error("--ui-quality is no longer supported; run core smoke without this option.");
@@ -27,6 +28,9 @@ const report = await runMacosVerification(path.join(outputRoot, "smoke-result.js
   const userData = path.join(testRoot, "user-data");
   const appData = path.join(testRoot, "app-data");
   for (const directory of [home, userData, appData, path.join(testRoot, "tmp")]) await fs.mkdir(directory);
+  // The shared backend is detached and outlives desktop quit by design.
+  const backendOptions = { packagePath: path.join(appPath, "Contents/Resources/app"), userDataPath: userData, homeDir: home, start: false };
+  let backendStopped = false;
   await fs.writeFile(path.join(home, ".zprofile"), 'export PATH=/usr/bin:/bin\n');
   const environment = {
     PATH: "/usr/bin:/bin", HOME: home, USER: os.userInfo().username, LOGNAME: os.userInfo().username,
@@ -84,27 +88,29 @@ const report = await runMacosVerification(path.join(outputRoot, "smoke-result.js
     socket = new WebSocket(output.match(/ws:\/\/127\.0\.0\.1:\d+\/[^\s]+/)[0]);
     socket.addEventListener("message", ({ data }) => { const message = JSON.parse(data); replies.get(message.id)?.(message); replies.delete(message.id); });
     await new Promise((resolve, reject) => { socket.addEventListener("open", resolve, { once: true }); socket.addEventListener("error", reject, { once: true }); });
-    await delay(1000);
     let state;
     while (Date.now() < deadline) {
       state = await evaluate(`globalThis.__agentRecallSmoke = (async () => {
         const { app, BrowserWindow } = ${electron};
         const window = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('/renderer/index.html'));
+        // The inspector can answer before the application entry point has set
+        // the isolated paths. The renderer window is created after path setup.
+        if (!window || window.webContents.isLoading()) return null;
         return { name: app.getName(), executable: process.execPath, packaged: app.isPackaged,
           home: app.getPath('home'), userData: app.getPath('userData'), appData: app.getPath('appData'),
-          title: window?.getTitle(), text: window && !window.webContents.isLoading()
-            ? (await window.webContents.executeJavaScript('document.body.innerText')).slice(0, 2000) : '' };
+          title: window.getTitle(),
+          text: (await window.webContents.executeJavaScript('document.body.innerText')).slice(0, 2000) };
       })()`);
-      if (state.text.length > 50) break;
+      if (state?.text.length > 50) break;
       await delay(200);
     }
+    assert.ok(state?.text.length > 50, `Renderer did not load: ${output}`);
     assert.equal(state.home, home);
     assert.equal(state.userData, userData);
     assert.equal(state.appData, appData);
     assert.equal(state.packaged, true);
     assert.equal(await fs.realpath(state.executable), await fs.realpath(path.join(appPath, "Contents/MacOS/AgentRecall")));
-    assert.equal(state.name, "agent-recall");
-    assert.ok(state.text.length > 50, `Renderer did not load: ${output}`);
+    assert.equal(state.name, "agent-recall-v2");
     const plist = JSON.parse(execFileSync("/usr/bin/plutil", ["-convert", "json", "-o", "-", path.join(appPath, "Contents/Info.plist")], { encoding: "utf8" }));
     assert.equal(plist.CFBundleExecutable, "AgentRecall");
     assert.equal(plist.CFBundleName, "AgentRecall");
@@ -137,6 +143,8 @@ const report = await runMacosVerification(path.join(outputRoot, "smoke-result.js
     const exit = await Promise.race([exited, delay(20_000, undefined, { ref: false }).then(() => { throw new Error("Graceful shutdown timed out"); })]);
     assert.equal(exit.code, 0);
     assert.ok(await waitForSmokeProcessGroupExit(child.pid), "Owned renderer/GPU/utility helpers survived ordinary quit");
+    assert.deepEqual(await requestSessionBackend("stop", {}, backendOptions), { stopped: true });
+    backendStopped = true;
     const db = new DatabaseSync(sqlitePath, { readOnly: true });
     try {
       const row = db.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table'").get();
@@ -147,8 +155,13 @@ const report = await runMacosVerification(path.join(outputRoot, "smoke-result.js
     await fs.rm(path.join(outputRoot, "smoke-error.log"), { force: true });
     report = { ...report, exit, processGroupStopped: true };
   } catch (error) {
-    await fs.writeFile(path.join(outputRoot, "smoke-error.log"), output);
-    console.error(output);
+    const backendLog = await fs.readFile(path.join(userData, "session-backend.log"), "utf8").catch(error => {
+      if (error.code === "ENOENT") return "";
+      throw error;
+    });
+    const diagnostics = [output, backendLog].filter(Boolean).join("\n");
+    await fs.writeFile(path.join(outputRoot, "smoke-error.log"), diagnostics);
+    console.error(diagnostics);
     throw error;
   } finally {
     if (socket?.readyState === WebSocket.OPEN) {
@@ -160,6 +173,10 @@ const report = await runMacosVerification(path.join(outputRoot, "smoke-result.js
     // owned by this detached group. Never delete fixtures before confirming exit.
     try { if (child.pid) await cleanupSmokeProcessGroup(child.pid); }
     catch (error) { cleanupErrors.push(error); }
+    if (!backendStopped) {
+      try { await requestSessionBackend("stop", {}, backendOptions); }
+      catch (error) { cleanupErrors.push(error); }
+    }
     if (cleanupErrors.length) throw new AggregateError(cleanupErrors, `Smoke cleanup unconfirmed; fixtures retained at ${testRoot}`);
     await fs.rm(testRoot, { recursive: true, force: true });
   }
