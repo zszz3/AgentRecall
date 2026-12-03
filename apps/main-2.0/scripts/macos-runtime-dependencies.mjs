@@ -162,6 +162,34 @@ async function collectPackages(packageRoot, manifest, lock, summary) {
   return packages;
 }
 
+// These are separate runtime entry points, sometimes shipped as identical binaries.
+// Compare staged bytes before signing; keep independent files when versions diverge.
+async function shareClaudeExecutables(destination, summary) {
+  if (process.platform !== "darwin" || process.arch !== "arm64") return;
+  const originals = [];
+  for (const name of ["claude-code-darwin-arm64/claude", "claude-agent-sdk-darwin-arm64/claude", "claude-code/bin/claude.exe"]) {
+    const file = path.join(destination, "@anthropic-ai", name);
+    let stat;
+    try { stat = await fs.lstat(file); }
+    catch (error) { if (error.code === "ENOENT") continue; throw error; }
+    if (!stat.isFile() || !(stat.mode & 0o111) || await fs.realpath(file) !== file) continue;
+    let shared = false;
+    for (const original of originals) {
+      if (original.stat.size !== stat.size || original.stat.mode !== stat.mode) continue;
+      try { await execFileAsync("/usr/bin/cmp", ["-s", original.file, file]); }
+      catch (error) { if (error.code === 1) continue; throw error; }
+      await fs.unlink(file);
+      await fs.symlink(path.relative(path.dirname(file), original.file), file);
+      summary.bytes -= stat.size;
+      summary.fileCount--;
+      summary.symlinkCount++;
+      shared = true;
+      break;
+    }
+    if (!shared) originals.push({ file, stat });
+  }
+}
+
 async function copyPackage(source, destination, sourceRoot, summary, relative = "") {
   for (const entry of await fs.readdir(source, { withFileTypes: true })) {
     const name = relative ? `${relative}/${entry.name}` : entry.name;
@@ -240,6 +268,7 @@ export async function stageProductionDependencies(packageRoot, destination) {
     await fs.mkdir(target, { recursive: true });
     await copyPackage(source, target, packageRoot, summary);
   }
+  await shareClaudeExecutables(destination, summary);
   await verifyStagedLinks(destination, destination);
   const stripped = await stripStagedMacosDebugSymbols(destination);
   summary.strippedNativeFiles = stripped.files.map(file => `node_modules/${file}`);

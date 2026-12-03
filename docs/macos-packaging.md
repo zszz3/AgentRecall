@@ -22,6 +22,8 @@ The standalone preview uses `dev.zszz3.agent-recall-v2.local-review`. A producti
 
 The pipeline copies the Electron App, stages runtime resources and production dependencies, sets the plist/icon/executable, signs nested code inside-out, signs the outer App, verifies and audits its contents, then creates and verifies the DMG. Runtime staging excludes development dependencies, tests, local evidence, source maps, and native build intermediates while retaining runtime assets and license notices.
 
+On Apple Silicon, the Claude SDK and CLI retain their own entry paths. Before signing, staging compares the executable files: entries with identical contents and permissions share one file via relative links inside the App. Different builds stay separate. This does not change the npm package.
+
 The build-host path audit distinguishes known upstream build paths in the bundled Claude SDK and Claude Code macOS executables from paths on the current build host. The exception applies only to those prefixes in the identified binaries, including the CLI's npm bin entry. Credential scanning still covers the whole artifact.
 
 Current signatures are ad-hoc, with timestamps disabled. No signing identity, certificate credentials, notarization, or stapling options are accepted. Ad-hoc verification does not establish that a downloaded App will pass Gatekeeper.
