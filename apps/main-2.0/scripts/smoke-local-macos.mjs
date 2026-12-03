@@ -88,27 +88,29 @@ const report = await runMacosVerification(path.join(outputRoot, "smoke-result.js
     socket = new WebSocket(output.match(/ws:\/\/127\.0\.0\.1:\d+\/[^\s]+/)[0]);
     socket.addEventListener("message", ({ data }) => { const message = JSON.parse(data); replies.get(message.id)?.(message); replies.delete(message.id); });
     await new Promise((resolve, reject) => { socket.addEventListener("open", resolve, { once: true }); socket.addEventListener("error", reject, { once: true }); });
-    await delay(1000);
     let state;
     while (Date.now() < deadline) {
       state = await evaluate(`globalThis.__agentRecallSmoke = (async () => {
         const { app, BrowserWindow } = ${electron};
         const window = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('/renderer/index.html'));
+        // The inspector can answer before the application entry point has set
+        // the isolated paths. The renderer window is created after path setup.
+        if (!window || window.webContents.isLoading()) return null;
         return { name: app.getName(), executable: process.execPath, packaged: app.isPackaged,
           home: app.getPath('home'), userData: app.getPath('userData'), appData: app.getPath('appData'),
-          title: window?.getTitle(), text: window && !window.webContents.isLoading()
-            ? (await window.webContents.executeJavaScript('document.body.innerText')).slice(0, 2000) : '' };
+          title: window.getTitle(),
+          text: (await window.webContents.executeJavaScript('document.body.innerText')).slice(0, 2000) };
       })()`);
-      if (state.text.length > 50) break;
+      if (state?.text.length > 50) break;
       await delay(200);
     }
+    assert.ok(state?.text.length > 50, `Renderer did not load: ${output}`);
     assert.equal(state.home, home);
     assert.equal(state.userData, userData);
     assert.equal(state.appData, appData);
     assert.equal(state.packaged, true);
     assert.equal(await fs.realpath(state.executable), await fs.realpath(path.join(appPath, "Contents/MacOS/AgentRecall")));
     assert.equal(state.name, "agent-recall-v2");
-    assert.ok(state.text.length > 50, `Renderer did not load: ${output}`);
     const plist = JSON.parse(execFileSync("/usr/bin/plutil", ["-convert", "json", "-o", "-", path.join(appPath, "Contents/Info.plist")], { encoding: "utf8" }));
     assert.equal(plist.CFBundleExecutable, "AgentRecall");
     assert.equal(plist.CFBundleName, "AgentRecall");
