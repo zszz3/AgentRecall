@@ -30,7 +30,7 @@ The daily release workflow uses the same packager on Apple Silicon, runs the iso
 
 The DMG displays the App and an `Applications -> /Applications` shortcut with a generated bilingual arrow background. Hidden Finder metadata defines the fixed icon layout. Native `hdiutil` stores the root auto-open folder; packaging never scripts Finder windows or changes global Finder preferences.
 
-A private writable-image pass fills the existing layout with image-owned catalog identifiers, then removes only makehybrid-added FinderInfo attributes from the copied App without following symlinks or re-signing it. No files are added during that pass. The App signature is checked there and again from the final read-only image. Verification always ejects its owned mounts; if mount state or cleanup cannot be established, the backing image is retained for recovery.
+A private writable-image pass fills the existing layout with image-owned catalog identifiers, then removes only makehybrid-added FinderInfo attributes from the copied App without following symlinks or re-signing it. No files are added during that pass. The App signature is checked there and again from the final read-only image. Verification rejects images that were already attached and ejects only the device it attached. It verifies that both the image and mount are gone before cleanup. If it cannot confirm detachment, it retains the backing image for recovery.
 
 ## Isolated native verification
 
