@@ -1,7 +1,7 @@
 import { statSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { basename } from "node:path";
+import { basename, delimiter, resolve } from "node:path";
 import { normalizeTerminal } from "../terminal-options";
 import { normalizeTerminalTitle, withPosixTerminalTitle } from "../terminal-title";
 import type { MigrationTarget, SessionSearchResult } from "../types";
@@ -17,6 +17,7 @@ import {
   getResumeProcessSpec,
   type ResumeProcessSpec,
   resolveSshArgs,
+  resolveWslDistribution,
   type ResumeOpenOptions,
   type WindowsLaunch,
 } from "./resume-commands";
@@ -30,7 +31,7 @@ import {
   type ShellCommands,
 } from "./shell-quoting";
 
-const which = createRequire(import.meta.url)("which") as (name: string, options: { nothrow: true }) => Promise<string | null>;
+const which = createRequire(import.meta.url)("which") as (name: string, options: { nothrow: true; path?: string }) => Promise<string | null>;
 
 const ITERM_APPLICATION_NAMES = ["iTerm", "iTerm2"];
 
@@ -123,15 +124,31 @@ async function openLinuxTerminal(
   spec: Pick<ResumeProcessSpec, "command" | "args" | "cwd">,
   terminal: AppSettings["defaultTerminal"],
   launch: typeof spawnDetached,
-  title?: string,
+  { title, checkExecutable }: { title?: string; checkExecutable?: boolean } = {},
 ): Promise<void> {
   const { cwd } = spec;
   if (cwd && !statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
     throw new Error(`Project directory is unavailable: ${cwd}`);
   }
+  let executable = spec.command;
+  if (checkExecutable) {
+    const project = resolve(cwd || ".");
+    // Resolve against the project, including relative PATH entries. A running
+    // terminal server can have a different PATH, so pass the resolved file.
+    const found = executable.includes("/")
+      ? await which(resolve(project, executable), { nothrow: true })
+      : await which(executable, {
+        nothrow: true,
+        path: (process.env.PATH ?? "/usr/bin:/bin").split(delimiter).map(entry => resolve(project, entry)).join(delimiter),
+      });
+    if (!found) {
+      throw new Error(`Cannot run ${executable}. Check the CLI path in Settings or copy the resume command.`);
+    }
+    executable = found;
+  }
   // A terminal server may already be running in another directory. Set cwd
   // inside the terminal, and pass the command and all user data as argv.
-  const command = [spec.command, ...spec.args];
+  const command = [executable, ...spec.args];
   if (cwd || title) {
     const script = [
       'if [ -n "$1" ]; then cd -- "$1" || exit 1; fi',
@@ -178,7 +195,10 @@ export async function openResumeInTerminal(
 ): Promise<void> {
   if (process.platform === "linux") {
     const spec = getResumeProcessSpec(session, settings, opts);
-    await openLinuxTerminal(spec, settings.defaultTerminal, spawnDetached, session.displayTitle || session.originalTitle || session.rawId);
+    await openLinuxTerminal(spec, settings.defaultTerminal, spawnDetached, {
+      title: session.displayTitle || session.originalTitle || session.rawId,
+      checkExecutable: !resolveSshArgs(opts) && !resolveWslDistribution(opts),
+    });
     return;
   }
   const sshArgs = resolveSshArgs(opts);

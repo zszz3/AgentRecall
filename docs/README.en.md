@@ -25,18 +25,7 @@
 
 AgentRecall brings together sessions scattered across different AI coding agents. You can search past conversations, view their full context, organize important records, and resume, migrate, or restore sessions across devices.
 
-This repository maintains both v1 and v2. They use separate commands, app data, and databases, so they can run side by side but do not automatically share or import data.
-
-## Choose a Version
-
-| Version | Best for | Launch command |
-| --- | --- | --- |
-| AgentRecall v1 | Managing local and remote agent sessions immediately after installation | `agent-recall` |
-| AgentRecall v2 (preview) | Using Workbench, Agents, Eval, Runtime, and directory memory on top of session management | `agent-recall-v2` |
-
-## AgentRecall v1
-
-### Features
+## Features
 
 - **Search and organize sessions**: Index Claude Code, Codex, and enabled optional sources in one place. Filter by keyword, environment, project, source, tag, favorite, hidden state, or time range, and save frequently used searches.
 - **View full context**: Read messages, Markdown, code blocks, tool events, and attachments on the detail page. Search within a session and narrow matches to user or assistant messages.
@@ -47,9 +36,9 @@ This repository maintains both v1 and v2. They use separate commands, app data, 
 - **Skills and digital assets**: View and manage local Skills, then sync Skills, Rules, and Memories across devices. Cloud versions can be previewed, installed, or restored.
 - **MCP, usage, and quota**: Let Claude Code, Codex, CodeBuddy, and other agents search and organize session history through MCP. Workbench also tracks token usage and displays Claude Code and Codex quota status.
 
-### Install and Launch
+## Install and Launch
 
-Install Node.js 22.13 or later, then install the latest Release:
+Install Node.js 22.13 or later, then install the unified AgentRecall package from GitHub Latest:
 
 ```bash
 npm install -g https://github.com/zszz3/AgentRecall/releases/latest/download/agent-recall.tgz
@@ -68,15 +57,11 @@ You can also paste the following paragraph into an AI agent such as Claude Code 
 
 After launch, the app stays in the menu bar or system tray. Settings, theme, language, and shortcuts can all be changed in the app. On macOS, run `agent-recall install-app` to create a local `AgentRecall.app`, which you can then open from Launchpad, Spotlight, or the Dock. Run `agent-recall --update` to update. See [Install.md](../Install.md) for complete installation, update, rollback, uninstall, and mirror instructions.
 
-On Ubuntu, run `agent-recall` again to reopen the window. Tray and global shortcut availability depend on your desktop environment. See the [installation guide](../Install.md#ubuntu-x86_64-桌面).
+On Ubuntu, run `agent-recall` again to reopen the window. Tray and global shortcut availability depend on your desktop environment. See the [Ubuntu installation notes](../Install.md#ubuntu-x86_64-桌面) for the verified environments and startup troubleshooting.
 
-> For more detailed usage instructions, see the [AgentRecall v1 Guide](./v1/guide.en.md).
+AgentRecall stores its local session index in SQLite. Upgrading does not overwrite your V1 data: import it manually from **Settings → About → V1 data migration**. The unified app reuses data from an existing V2 preview installation.
 
-## AgentRecall v2 (Preview)
-
-In addition to session management, remote sync, and usage statistics, v2 adds reusable Agents, Eval, MCP, directory memory, and a Skill library.
-
-### Features
+## Workbench and Automation
 
 - **Workbench and Sessions**: View usage, model quotas, daily Token trends over the last 7, 30, or 90 days, and recent activity. Search, filter, and organize sessions from different sources. The detail page supports in-session search, Resume, migration, export, AI summaries, and remote restore.
 - **Runtime and Agents**: Prepare execution configurations for Codex, Claude Code, API, Hermes, OpenCode, OpenClaw, or DeepSeek Harness, then save reusable Agents for chat and Eval. Runtimes that support MCP injection can also bind custom MCP Servers.
@@ -85,25 +70,7 @@ In addition to session management, remote sync, and usage statistics, v2 adds re
 - **Directory Memory**: Create isolated long-term memory for each project directory you select. Import past sessions, maintain manual memories, and enable automatic recall for Codex, Claude Code, or OpenCode.
 - **Skills and Provider**: View local Skills or discover Skills from public repositories, add them to the Skill library, and install them for coding agents such as Codex and Claude Code. The Provider page separately manages the services used by local Codex, Claude Code, and session AI features.
 
-### Install and Launch
-
-Install Node.js 22.13 or later, then install the latest v2 Release:
-
-```bash
-npm install -g https://github.com/zszz3/AgentRecall/releases/download/v2-latest/agent-recall-v2.tgz
-agent-recall-v2
-```
-
-| System | Launch command | Default shortcut |
-| --- | --- | --- |
-| macOS | `agent-recall-v2` | `⌥ Option + Space` |
-| Windows | `agent-recall-v2` | `Ctrl + Alt + Space` |
-
-After launch, the app stays in the menu bar or system tray and prepares its local data service automatically, so you do not need to install PostgreSQL separately. On macOS, run `agent-recall-v2 install-app` to create a local `agent-recall-v2.app` that opens from Launchpad, Spotlight, or the Dock. Run `agent-recall-v2 --update` to update, or check for updates from **Settings → About** inside the app.
-
-v2 uses separate commands, app data, a database, MCP identifiers, and an update cache from v1. It does not read v1 data automatically; use **Settings → About → V1 data migration** when you want to import it manually. Both versions can be installed and run at the same time. See [Install.md](../Install.md) for complete installation, update, rollback, and uninstall instructions.
-
-> For more detailed usage instructions, see the [AgentRecall v2 Guide](./v2/guide.md).
+See the [AgentRecall user guide](./v2/guide.md) for more details.
 
 ## Privacy and Security
 
@@ -120,11 +87,11 @@ Issues and PRs are welcome. For local development:
 ```bash
 git clone https://github.com/zszz3/AgentRecall.git
 cd AgentRecall
-npm run setup:v1
-npm run dev:v1
+npm run setup
+npm run dev
 ```
 
-When developing `agent-recall-v2`, use `npm run setup:v2` and `npm run dev:v2` instead. On Windows, run both commands from a normal terminal, not as an administrator: the bundled PostgreSQL refuses to start with administrator rights, and `npm run dev` checks the terminal and checkout permissions first and prints a fix command when they would block startup. The two apps live under `apps/main-1.0` and `apps/main-2.0`, while root-level commands run shared tests, type checks, and builds.
+The desktop app lives in `apps/main-2.0`. Root-level commands run setup, tests, type checks, and builds. On Windows, run setup and development commands from a regular terminal, not as an administrator.
 
 Before submitting, read [CONTRIBUTING.md](../CONTRIBUTING.md) and make sure `npm test`, `npm run typecheck`, and `npm run release-note:check` pass.
 

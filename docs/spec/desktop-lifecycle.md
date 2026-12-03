@@ -75,7 +75,7 @@ Electron 验证仅读取路径和版本文件，并执行二进制版本探测�
 
 ## 验收场景
 
-Ubuntu 桌面验收使用临时 npm prefix 安装的 `agent-recall`，在普通用户图形会话中检查主窗口实际可见。隐藏窗口并再次执行命令，验证原实例重新显示。分别记录 AppArmor 策略、桌面与显示后端；无头检索、Electron 版本探测和第二进程退出码单独记录。
+Ubuntu 桌面验收使用临时 npm prefix 安装本次构建的 `agent-recall`，在未修改默认 AppArmor 策略的普通用户图形会话中执行 `agent-recall --no-update-check`，确认主窗口实际可见。隐藏窗口，再次执行同一命令，确认原实例重新显示。记录 `sysctl kernel.apparmor_restrict_unprivileged_userns` 的结果、桌面和显示后端，并分别记录各环境的结果。无头检索、Electron 版本探测和第二进程退出码均不作为 GUI 启动通过的证据。
 
 | 场景 | 应观察到的结果 | 测试入口 |
 | --- | --- | --- |

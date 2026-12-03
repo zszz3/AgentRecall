@@ -33,7 +33,7 @@ $env:ELECTRON_MIRROR = "https://npmmirror.com/mirrors/electron/"
 
 在已登录的图形会话中运行 `agent-recall`。托盘可见性和全局快捷键取决于桌面环境。如果托盘不可见或按键没有响应，再次运行 `agent-recall` 可唤起主窗口。
 
-在 Ubuntu 26.04.1 x86_64 的 KDE Plasma 6 上，原生 Wayland 和 XWayland 均已验证可通过再次运行命令唤起原窗口。XWayland 下也已验证托盘菜单的「Open AgentRecall」。原生 X11 会话待验证。
+已验证 Ubuntu 26.04.1 x86_64 上的 KDE Plasma 6：原生 Wayland 和 XWayland 均可再次运行命令唤起原窗口，XWayland 也可从托盘选「Open AgentRecall」。测试环境的 `kernel.apparmor_restrict_unprivileged_userns` 为 `0`；默认 AppArmor 策略下的干净安装启动、原生 X11 均未验证。应用启动不关闭 Electron 沙箱。
 
 若仍无窗口，先退出已有实例，然后在图形会话的终端中前台运行已安装的 Electron，查看错误输出。
 

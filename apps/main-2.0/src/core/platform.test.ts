@@ -91,22 +91,29 @@ describe("app settings", () => {
     expect(launch).toHaveBeenCalledExactlyOnceWith("konsole", ["-e", settings.deepseekBinary, "--profile", "web"], undefined);
   });
 
-  it.runIf(process.platform === "linux")("runs a CLI in the original project with literal arguments and a sanitized title", async () => {
+  it.runIf(process.platform !== "win32")("rejects a missing local CLI before opening the terminal and runs an installed CLI in the project", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "recall-terminal-"));
     const cwd = path.join(root, "project 'one'");
     mkdirSync(cwd);
-    const cli = path.join(root, "record cli");
+    const bin = path.join(cwd, "bin");
+    mkdirSync(bin);
+    const cli = path.join(bin, "record cli");
     const recorded = path.join(cwd, "argv");
+    const originalPlatform = process.platform;
     try {
       // Simulate a terminal server whose working directory differs from the caller's.
       writeFileSync(path.join(root, "konsole"), '#!/bin/sh\nshift\ncd / && exec "$@"\n', { mode: 0o700 });
-      writeFileSync(cli, '#!/bin/sh\nprintf "%s\\n" "$PWD" "$@" > argv\n', { mode: 0o700 });
-      vi.stubEnv("PATH", root);
+      Object.defineProperty(process, "platform", { value: "linux" });
+      vi.stubEnv("PATH", `${root}${path.delimiter}bin`);
       const rawId = "one 'two' $three";
       const session = { source: "claude-cli", rawId, displayTitle: "测试\n终端", projectPath: cwd } as SessionSearchResult;
-      await openResumeInTerminal(session, { ...defaultSettings, defaultTerminal: "Konsole", claudeBinary: cli });
+      const settings = { ...defaultSettings, defaultTerminal: "Konsole" as const, claudeBinary: "record cli" };
+      await expect(openResumeInTerminal(session, settings)).rejects.toThrow(/Cannot run record cli.*Check the CLI path/);
+      writeFileSync(cli, '#!/bin/sh\nprintf "%s\\n" "$PWD" "$@" > argv\n', { mode: 0o700 });
+      await openResumeInTerminal(session, settings);
       await vi.waitFor(() => expect(readFileSync(recorded, "utf8")).toBe([cwd, "--resume", rawId, ""].join("\n")));
     } finally {
+      Object.defineProperty(process, "platform", { value: originalPlatform });
       vi.unstubAllEnvs();
       rmSync(root, { recursive: true, force: true });
     }
