@@ -2,14 +2,13 @@ import type { TeamPushDraft } from "../../shared/team-push";
 import {
   Suspense,
   lazy,
-  memo,
   useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
-import type { MouseEvent as ReactMouseEvent, ReactElement, ReactNode } from "react";
+import type { MouseEvent as ReactMouseEvent, ReactElement } from "react";
 import { OPTIONAL_SESSION_SOURCE_DESCRIPTORS } from "../../core/session-sources";
 import type {
   ProjectSummary,
@@ -28,6 +27,7 @@ import { SessionDetailHost } from "./features/sessions/session-detail-host";
 import { useSessionActions } from "./features/sessions/use-session-actions";
 import { SessionOverlaysHost } from "./features/sessions/session-overlays-host";
 import { useSessionDelete } from "./features/sessions/use-session-delete";
+import { KeepAlivePane } from "./features/navigation/keep-alive-pane";
 import { usePageNavigation } from "./features/navigation/use-page-navigation";
 import { useBulkSessionDelete } from "./features/sessions/use-bulk-session-delete";
 import { useSessionMigration } from "./features/sessions/use-session-migration";
@@ -77,19 +77,6 @@ const OPTIONAL_SOURCE_SETTINGS = OPTIONAL_SESSION_SOURCE_DESCRIPTORS.map((descri
   key: descriptor.optionalSetting,
   filter: descriptor.optionalSetting === "includeStepcode" ? "stepcode" : descriptor.id,
 }));
-
-// Keeps visited pages mounted for instant tab switching while preventing hidden pages
-// from re-rendering whenever the active page triggers state updates in App.
-const KeepAlivePane = memo(
-  function KeepAlivePane({ active, fallback, children }: { active: boolean; fallback?: ReactNode; children: ReactNode }): ReactElement {
-    return (
-      <div className="app-page-slot" hidden={!active}>
-        {fallback ? <Suspense fallback={fallback}>{children}</Suspense> : children}
-      </div>
-    );
-  },
-  (prev, next) => !prev.active && !next.active,
-);
 
 export function App(): ReactElement {
   const automation = useAutomation();
