@@ -503,9 +503,9 @@ export class SessionStore {
     return this.sessions.resolveRuntimeInvocationSession(lookup);
   }
 
-  async setAiSummary(sessionKey: string, summary: string, model: string): Promise<boolean> {
+  async setAiSummary(sessionKey: string, summary: string, model: string, contentDigest?: string | null): Promise<boolean> {
     await this.ready;
-    return this.sessions.setAiSummary(sessionKey, summary, model);
+    return this.sessions.setAiSummary(sessionKey, summary, model, contentDigest);
   }
 
   async listSessionsNeedingSummary(

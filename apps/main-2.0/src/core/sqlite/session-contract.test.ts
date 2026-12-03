@@ -241,6 +241,28 @@ describe("SQLite core session/search/stats/family contract", () => {
     await h.close();
   });
 
+  it("refreshes summaries for changed conversation text, not changed file metadata", async () => {
+    const key = "codex:session-a";
+    await h.sessions.upsertIndexedSession(makeSession({ fileMtimeMs: 200 }), baseMessages);
+    await h.sessions.setAiSummary(key, "Original summary", "test-model");
+    const original = await h.sessions.getSession(key);
+
+    await h.sessions.upsertIndexedSession(makeSession({ fileMtimeMs: 400, fileSize: 120 }), baseMessages);
+    expect((await h.sessions.getSession(key))?.aiSummaryStale).toBe(false);
+    expect(await h.sessions.listSessionsNeedingSummary(500, 500, 25)).toEqual([]);
+
+    const edited = baseMessages.map((message, index) => index === 0
+      ? { ...message, content: "Edited question" }
+      : message);
+    await h.sessions.upsertIndexedSession(makeSession({ fileMtimeMs: 300, fileSize: 120 }), edited);
+    await h.sessions.setAiSummary(key, "Finished for the old transcript", "test-model", original?.summaryContentDigest);
+    expect((await h.sessions.getSession(key))?.aiSummaryStale).toBe(true);
+    expect((await h.sessions.listSessionsNeedingSummary(500, 500, 25)).map((s) => s.sessionKey)).toEqual([key]);
+
+    await h.sessions.setAiSummary(key, "Updated summary", "test-model");
+    expect(await h.sessions.listSessionsNeedingSummary(500, 500, 25)).toEqual([]);
+  });
+
   it("upserts sessions, preserves user state, refreshes fingerprints, and sanitizes NUL/surrogates", async () => {
     const fileMtimeMs = 1_786_512_474_899.402;
     await h.sessions.upsertIndexedSession(makeSession({ fileMtimeMs }), baseMessages, baseTokens, baseTraces);

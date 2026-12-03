@@ -1073,4 +1073,12 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
             WHERE version = 5 AND name = 'Refresh OMP images and reconcile preview migration history')`,
     ],
   },
+  {
+    version: 12,
+    name: "Track indexed conversation content for AI summaries",
+    statements: [
+      "ALTER TABLE sessions ADD COLUMN summary_content_digest TEXT",
+      "ALTER TABLE sessions ADD COLUMN ai_summary_content_digest TEXT",
+    ],
+  },
 ];

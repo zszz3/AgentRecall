@@ -98,11 +98,14 @@ describe("SqliteDatabase & schema", () => {
     { startingVersion: "preview v4", migrationCount: 3, preview: true, usageCheckpoint: 0, imageCheckpoint: 100 },
     { startingVersion: "preview v5", migrationCount: 4, preview: false, usageCheckpoint: 100, imageCheckpoint: 100 },
     { startingVersion: "main v10", migrationCount: 10, preview: false, usageCheckpoint: 100, imageCheckpoint: 0 },
+    { startingVersion: "preview v11", migrationCount: 11, preview: false, usageCheckpoint: 100, imageCheckpoint: 100 },
+    { startingVersion: "main v12", migrationCount: 12, preview: false, usageCheckpoint: 100, imageCheckpoint: 0 },
   ])("refreshes only outstanding usage and OMP image checkpoints from $startingVersion", async ({
     startingVersion, migrationCount, preview, usageCheckpoint, imageCheckpoint,
   }) => {
     const dbPath = makeTempDbPath();
-    const migrations = SQLITE_MIGRATIONS.slice(0, migrationCount);
+    const migrations = SQLITE_MIGRATIONS.slice(0, migrationCount)
+      .filter(({ version }) => startingVersion !== "main v12" || version !== 11);
     if (preview) {
       // The fixture models a preview database after OMP images were reindexed.
       migrations.push({ version: 4, name: "Refresh locally indexed OMP image attachments", statements: [] });
@@ -134,6 +137,11 @@ describe("SqliteDatabase & schema", () => {
     const upgraded = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS });
     openDbs.push(upgraded);
     await upgraded.initialize();
+    expect(upgraded.get(`SELECT summary_content_digest, ai_summary_content_digest
+      FROM sessions WHERE session_key = 'omp-image'`)).toEqual({
+      summary_content_digest: null,
+      ai_summary_content_digest: null,
+    });
     expect(upgraded.all(`SELECT session_key, original_title, content_indexed_mtime_ms FROM local_sessions ORDER BY session_key`))
       .toEqual([
         { session_key: "antigravity", original_title: "Kept title", content_indexed_mtime_ms: usageCheckpoint },
