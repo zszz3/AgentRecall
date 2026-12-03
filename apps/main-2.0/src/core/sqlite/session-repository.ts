@@ -538,6 +538,39 @@ function sessionEstimatedCostUsd(
   return typeof candidate === "number" && Number.isFinite(candidate) && candidate >= 0 ? candidate : null;
 }
 
+function summaryContentDigest(db: SqliteQueryable, sessionKey: string): string {
+  const messages = db.all<{ role: string; content: string }>(`
+    select messages.role, messages.content
+    from session_turns turns
+    join turn_messages messages on messages.turn_id = turns.id
+    where turns.session_key = ? and messages.role in ('user', 'assistant')
+    order by messages.source_message_index, turns.turn_index, messages.message_index
+  `, sessionKey);
+  const hash = createHash("sha256");
+  for (const { role, content } of messages) {
+    const text = content.trim();
+    if (text) hash.update(JSON.stringify([role, text]));
+  }
+  return hash.digest("hex");
+}
+
+function previousSummaryDigest(tx: SqliteQueryable, sessionKey: string): string | null {
+  const row = tx.get<{ summary_content_digest: string | null; ai_summary: string | null }>(
+    "select summary_content_digest, ai_summary from local_sessions where session_key = ?",
+    sessionKey,
+  );
+  // Existing summaries lack a digest. Use the already indexed transcript as their baseline.
+  return row?.ai_summary && row.summary_content_digest === null ? summaryContentDigest(tx, sessionKey) : null;
+}
+
+function updateSummaryContentDigest(tx: SqliteQueryable, sessionKey: string, previous: string | null): void {
+  tx.run(`
+    update sessions set summary_content_digest = ?,
+      ai_summary_content_digest = coalesce(ai_summary_content_digest, ?)
+    where session_key = ? and team_snapshot_key is null
+  `, summaryContentDigest(tx, sessionKey), previous, sessionKey);
+}
+
 function insertTurns(
   tx: SqliteQueryable,
   sessionKey: string,
@@ -679,6 +712,7 @@ export class SqliteSessionRepository {
       ) {
         throw new Error("Session changed while indexing; retry the update");
       }
+      const previousDigest = previousSummaryDigest(tx, session.sessionKey);
       tx.run(
         "delete from session_turns where session_key = ? and turn_index >= ?",
         session.sessionKey,
@@ -702,6 +736,7 @@ export class SqliteSessionRepository {
           Number.isFinite(occurredAt) && occurredAt >= 0 ? occurredAt : 0,
         );
       }
+      updateSummaryContentDigest(tx, session.sessionKey, previousDigest);
       tx.run(
         `
           update sessions set
@@ -901,6 +936,8 @@ export class SqliteSessionRepository {
         .filter((turn) => previousFingerprints.get(turn.id) === turn.indexFingerprint)
         .map((turn) => turn.id));
       const replacedTurnIds = previousTurns.filter((turn) => !retainedTurnIds.has(turn.id)).map((turn) => turn.id);
+      const transcriptMayHaveChanged = replacedTurnIds.length > 0 || changedTurns.length > 0;
+      const previousDigest = transcriptMayHaveChanged ? previousSummaryDigest(tx, session.sessionKey) : null;
       if (replacedTurnIds.length > 0) {
         tx.run(
           "delete from session_turns where session_key = ? and id in (select value from json_each(?))",
@@ -960,6 +997,7 @@ export class SqliteSessionRepository {
       }
 
       insertTurns(tx, session.sessionKey, changedTurns);
+      if (transcriptMayHaveChanged) updateSummaryContentDigest(tx, session.sessionKey, previousDigest);
 
       const attachmentSql = `
         insert into session_attachments (
@@ -1893,12 +1931,14 @@ export class SqliteSessionRepository {
         ai_summary_model: string | null;
         ai_summary_at: number | null;
         ai_summary_basis: number | string | null;
+        ai_summary_content_digest: string | null;
         codex_history_mode: string | null;
         codex_tool_call_state: string | null;
       }>(
         `
           select custom_title, favorited, hidden, last_opened_at, last_resumed_at,
             ai_summary, ai_summary_model, ai_summary_at, ai_summary_basis,
+            ai_summary_content_digest,
             codex_history_mode, codex_tool_call_state
           from local_sessions
           where session_key = ?
@@ -1922,6 +1962,7 @@ export class SqliteSessionRepository {
               input_tokens, output_tokens, cached_input_tokens, cache_creation_input_tokens, reasoning_output_tokens,
               total_tokens, estimated_cost_usd, indexed_at, is_subagent, parent_session_id,
               ai_summary, ai_summary_model, ai_summary_at, ai_summary_basis,
+              summary_content_digest, ai_summary_content_digest,
               codex_history_mode, codex_tool_call_state
             )
             select
@@ -1932,6 +1973,7 @@ export class SqliteSessionRepository {
               input_tokens, output_tokens, cached_input_tokens, cache_creation_input_tokens, reasoning_output_tokens,
               total_tokens, estimated_cost_usd, indexed_at, is_subagent, parent_session_id,
               ai_summary, ai_summary_model, ai_summary_at, ai_summary_basis,
+              summary_content_digest, ai_summary_content_digest,
               codex_history_mode, codex_tool_call_state
             from local_sessions sessions
             where session_key = ?
@@ -1978,6 +2020,7 @@ export class SqliteSessionRepository {
               ai_summary_model = case when ai_summary is null then ? else ai_summary_model end,
               ai_summary_at = case when ai_summary is null then ? else ai_summary_at end,
               ai_summary_basis = case when ai_summary is null then ? else ai_summary_basis end,
+              ai_summary_content_digest = case when ai_summary is null then ? else ai_summary_content_digest end,
               codex_history_mode = coalesce(codex_history_mode, ?),
               codex_tool_call_state = coalesce(codex_tool_call_state, ?)
             where session_key = ? and team_snapshot_key is null
@@ -1997,6 +2040,7 @@ export class SqliteSessionRepository {
           legacy.ai_summary_model,
           legacy.ai_summary_at,
           legacy.ai_summary_basis === null ? null : numberValue(legacy.ai_summary_basis),
+          legacy.ai_summary_content_digest,
           legacy.codex_history_mode,
           legacy.codex_tool_call_state,
           targetKey,
@@ -2313,9 +2357,9 @@ export class SqliteSessionRepository {
     };
   }
 
-  async setAiSummary(sessionKey: string, summary: string, model: string): Promise<boolean> {
-    const row = this.database.get<{ file_mtime_ms: number | string }>(
-      "select file_mtime_ms from local_sessions where session_key = ?",
+  async setAiSummary(sessionKey: string, summary: string, model: string, contentDigest?: string | null): Promise<boolean> {
+    const row = this.database.get<{ file_mtime_ms: number | string; summary_content_digest: string | null }>(
+      "select file_mtime_ms, summary_content_digest from local_sessions where session_key = ?",
       sessionKey,
     );
     if (!row) return false;
@@ -2325,13 +2369,15 @@ export class SqliteSessionRepository {
         set ai_summary = ?,
           ai_summary_model = ?,
           ai_summary_at = ?,
-          ai_summary_basis = ?
+          ai_summary_basis = ?,
+          ai_summary_content_digest = ?
         where session_key = ? and team_snapshot_key is null
       `,
       summary.trim(),
       model.trim(),
       Date.now(),
       numberValue(row.file_mtime_ms),
+      contentDigest === undefined ? row.summary_content_digest : contentDigest,
       sessionKey,
     );
     return true;
@@ -2353,7 +2399,7 @@ export class SqliteSessionRepository {
           and sessions.source <> 'codewiz-cli'
           and (
             sessions.ai_summary is null
-            or sessions.file_mtime_ms > coalesce(sessions.ai_summary_basis, 0)
+            or sessions.summary_content_digest is not sessions.ai_summary_content_digest
           )
         order by sessions.file_mtime_ms desc
         limit ?
