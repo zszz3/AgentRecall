@@ -80,7 +80,8 @@ export interface SqliteSessionRow extends Record<string, unknown> {
   forked_from_ordinal_exclusive: number | null;
   ai_summary: string | null;
   ai_summary_at: number | string | null;
-  ai_summary_basis: number | string | null;
+  summary_content_digest: string | null;
+  ai_summary_content_digest: string | null;
   tag_names: string | string[] | null;
   total_count?: number | string;
   best_turn_id?: string | null;
@@ -635,8 +636,9 @@ export function hydrateSqliteSession(
     lastActivityAt: timeValue(row.last_activity_at),
     messageCount: numberValue(row.message_count),
     aiSummary: row.ai_summary?.trim() || null,
+    summaryContentDigest: row.summary_content_digest ?? null,
     aiSummaryStale: Boolean(row.ai_summary)
-      && numberValue(row.file_mtime_ms) > numberValue(row.ai_summary_basis),
+      && (row.summary_content_digest ?? null) !== (row.ai_summary_content_digest ?? null),
     matchHits: [],
     messageMatchCount: 0,
     metadataMatch: null,

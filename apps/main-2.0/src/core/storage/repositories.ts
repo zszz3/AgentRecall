@@ -188,7 +188,7 @@ export interface SessionRepository {
   resolveRuntimeInvocationSession(
     lookup: RuntimeInvocationLookup,
   ): Promise<RuntimeInvocationSessionResolution>;
-  setAiSummary(sessionKey: string, summary: string, model: string): Promise<boolean>;
+  setAiSummary(sessionKey: string, summary: string, model: string, contentDigest?: string | null): Promise<boolean>;
   listSessionsNeedingSummary(
     now: number,
     maxAgeMs: number,

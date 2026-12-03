@@ -502,6 +502,7 @@ export interface SessionSearchResult extends IndexedSession {
   messageCount: number;
   aiSummary: string | null;
   aiSummaryStale: boolean;
+  summaryContentDigest?: string | null;
   matchHits?: SessionMatchHit[];
   messageMatchCount?: number;
   metadataMatch?: "title" | "project" | "summary" | null;

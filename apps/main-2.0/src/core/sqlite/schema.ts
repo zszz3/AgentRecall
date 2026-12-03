@@ -1040,4 +1040,13 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
           AND total_tokens > 0`,
     ],
   },
+  {
+    // Version 11 is reserved for the preview migration in PR #691.
+    version: 12,
+    name: "Track indexed conversation content for AI summaries",
+    statements: [
+      "ALTER TABLE sessions ADD COLUMN summary_content_digest TEXT",
+      "ALTER TABLE sessions ADD COLUMN ai_summary_content_digest TEXT",
+    ],
+  },
 ];

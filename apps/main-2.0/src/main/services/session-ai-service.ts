@@ -109,7 +109,7 @@ export function createSessionAiService(deps: {
           omittedCount: count - SUMMARY_HEAD_MESSAGES - SUMMARY_TAIL_MESSAGES,
         };
     const result = await summarizeSession(excerpt, endpoint);
-    await store.setAiSummary(sessionKey, result.summary, endpoint.model);
+    await store.setAiSummary(sessionKey, result.summary, endpoint.model, session?.summaryContentDigest);
   };
 
   return {
