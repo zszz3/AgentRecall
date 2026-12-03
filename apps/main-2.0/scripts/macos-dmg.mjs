@@ -188,7 +188,8 @@ export async function createMacosDmg({ appPath, outputRoot }) {
       execFileSync("/usr/bin/xattr", ["-r", "-s", "-d", "com.apple.FinderInfo", mountedApp], { stdio: "pipe", timeout: 60_000 });
       execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", mountedApp], { stdio: "pipe", timeout: 60_000 });
     });
-    execFileSync("/usr/bin/hdiutil", ["convert", writableImage, "-format", "UDZO", "-o", temporaryImage], {
+    // ULMO is readable on macOS 10.15+, below the App's deployment minimum.
+    execFileSync("/usr/bin/hdiutil", ["convert", writableImage, "-format", "ULMO", "-o", temporaryImage], {
       stdio: "pipe", timeout: 300_000,
     });
     const verification = await verifyMacosDmg(temporaryImage);
