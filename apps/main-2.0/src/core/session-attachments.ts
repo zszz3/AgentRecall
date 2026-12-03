@@ -1,9 +1,14 @@
 import { createHash } from "node:crypto";
 import {
+  closeSync,
+  constants,
   copyFileSync,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
+  openSync,
+  readSync,
   realpathSync,
   writeFileSync,
 } from "node:fs";
@@ -27,6 +32,7 @@ export function materializeSessionAttachment(
     attachmentId: string;
     remainingSessionBytes: number;
     homeDir?: string;
+    allowOmpBlob?: boolean;
   },
 ): MaterializedAttachment {
   const unavailable = (
@@ -46,11 +52,22 @@ export function materializeSessionAttachment(
   if (!options.cacheRoot || !attachment.source) return unavailable("missing");
 
   let bytes: Buffer;
+  let expectedDigest: string | undefined;
   if (attachment.source.kind === "inline") {
-    try {
-      bytes = Buffer.from(attachment.source.value, "base64");
-    } catch {
-      return unavailable("missing");
+    // OMP stores an image's content address in its otherwise base64-only `data` field.
+    if (attachment.previewKind === "image" && attachment.source.value.startsWith("blob:")) {
+      const digest = /^blob:sha256:([a-f0-9]{64})$/u.exec(attachment.source.value)?.[1];
+      if (!digest || !options.allowOmpBlob) return unavailable("missing");
+      const blob = readOmpImageBlob(digest, options);
+      if (!Buffer.isBuffer(blob)) return unavailable(blob.status, blob.sizeBytes);
+      bytes = blob;
+      expectedDigest = digest;
+    } else {
+      try {
+        bytes = Buffer.from(attachment.source.value, "base64");
+      } catch {
+        return unavailable("missing");
+      }
     }
   } else {
     const sourcePath = decodeAttachmentPath(attachment.source.value);
@@ -87,6 +104,7 @@ export function materializeSessionAttachment(
     return unavailable("too_large", bytes.length);
   }
   const digest = createHash("sha256").update(bytes).digest("hex");
+  if (expectedDigest && digest !== expectedDigest) return unavailable("missing");
   const extension = safeExtension(attachment.fileName);
   const cachePath = path.join(options.cacheRoot, `${digest}${extension}`);
   mkdirSync(options.cacheRoot, { recursive: true });
@@ -102,6 +120,45 @@ export function materializeSessionAttachment(
     ...(attachment.sha256 ? { sha256: attachment.sha256 } : {}),
     cachePath,
   };
+}
+
+function readOmpImageBlob(
+  digest: string,
+  options: { homeDir?: string; sessionFilePath: string; remainingSessionBytes: number },
+): Buffer | { status: "missing" | "unsafe" | "too_large"; sizeBytes?: number } {
+  try {
+    const home = realpathSync(options.homeDir ?? os.homedir());
+    const agentRoot = path.join(home, ".omp", "agent");
+    const sessionPath = realpathSync(options.sessionFilePath);
+    const relative = path.relative(path.join(agentRoot, "sessions"), sessionPath);
+    if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) return { status: "unsafe" };
+
+    const blobsRoot = path.join(agentRoot, "blobs");
+    if (path.relative(blobsRoot, realpathSync(blobsRoot))) return { status: "unsafe" };
+    const filePath = path.join(blobsRoot, digest);
+    if (!lstatSync(filePath).isFile()) return { status: "unsafe" };
+    const fd = openSync(filePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const stat = fstatSync(fd);
+      if (!stat.isFile()) return { status: "unsafe" };
+      if (stat.size > MAX_ATTACHMENT_BYTES || stat.size > options.remainingSessionBytes) {
+        return { status: "too_large", sizeBytes: stat.size };
+      }
+      if (stat.size === 0) return { status: "missing" };
+      const bytes = Buffer.allocUnsafe(stat.size);
+      let offset = 0;
+      while (offset < bytes.length) {
+        const count = readSync(fd, bytes, offset, bytes.length - offset, offset);
+        if (count === 0) return { status: "missing" };
+        offset += count;
+      }
+      return bytes;
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return { status: "missing" };
+  }
 }
 
 function decodeAttachmentPath(value: string): string | null {

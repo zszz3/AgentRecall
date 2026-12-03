@@ -3,7 +3,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SearchOptions, SessionSearchResult } from "../../../../core/types";
+import type { ProjectSummary, SearchOptions, SessionSearchResult } from "../../../../core/types";
 import { useSessionCatalog } from "./use-session-catalog";
 
 const emptyLiveSessions = { generatedAt: "2026-08-05T00:00:00.000Z", sessions: [] };
@@ -156,6 +156,37 @@ describe("useSessionCatalog pagination", () => {
     await vi.waitFor(() => expect(searchSessionPage).toHaveBeenLastCalledWith(
       expect.objectContaining({ origin: "agentrecall", invocationSurface: "workflow", offset: 0 }),
     ));
+  });
+
+  it("shows the tagged project's sessions when switching across environments", async () => {
+    const remoteProject: ProjectSummary = {
+      path: "/project", label: "Project", labelKind: "path", labelSuffix: null,
+      sessionCount: 1, environmentId: "remote", environmentLabel: "Remote",
+      createdAt: 0, lastActivityAt: 0,
+    };
+    const taggedSession = session("remote:tagged");
+    const searchSessionPage = vi.fn(async (options: SearchOptions) => {
+      const matches = options.environmentId === "remote" && options.projectPath === remoteProject.path
+        && options.tag === "important";
+      return { sessions: matches ? [taggedSession] : [], totalCount: Number(matches), hasMore: false };
+    });
+    Object.defineProperty(window, "sessionSearch", { configurable: true, value: { searchSessionPage } });
+    function Harness() {
+      const catalog = useSessionCatalog({
+        active: true, liveSessions: emptyLiveSessions, projects: [remoteProject], environments: [], tags: ["important"],
+      });
+      return <>
+        <button onClick={() => catalog.selectEnvironment("local")}>Local</button>
+        <button onClick={() => catalog.toggleProjectTag(remoteProject, "important")}>Remote project tag</button>
+        <output>{catalog.displayedResults.map((result) => result.sessionKey).join(", ")}</output>
+      </>;
+    }
+
+    await act(async () => root.render(createElement(Harness)));
+    const [localButton, projectTagButton] = container.querySelectorAll("button");
+    await act(async () => localButton.click());
+    await act(async () => projectTagButton.click());
+    expect(container.querySelector("output")?.textContent).toBe(taggedSession.sessionKey);
   });
 });
 

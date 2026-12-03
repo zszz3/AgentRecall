@@ -74,16 +74,22 @@ export function SubagentSessionTree({
       ) : null}
       {family.parent ? (
         <div className="subagent-parent">
-          <span className="subagent-relation-label">
-            <CornerUpLeft size={13} />
-            {family.parentOriginTurnIndex === null || family.parentOriginTurnIndex === undefined
-              ? l("Parent session", "父会话")
-              : l(
-                  `Parent session · started in Turn ${family.parentOriginTurnIndex + 1}`,
-                  `父会话 · 由第 ${family.parentOriginTurnIndex + 1} 轮发起`,
-                )}
-          </span>
-          <SessionSummaryButton session={family.parent} language={language} onOpen={onOpen} />
+          <SessionSummaryButton
+            session={family.parent}
+            language={language}
+            onOpen={onOpen}
+            label={(
+              <span className="subagent-relation-label">
+                <CornerUpLeft size={13} aria-hidden="true" />
+                {family.parentOriginTurnIndex == null
+                  ? l("Parent session", "父会话")
+                  : l(
+                      `Parent session · started in Turn ${family.parentOriginTurnIndex + 1}`,
+                      `父会话 · 由第 ${family.parentOriginTurnIndex + 1} 轮发起`,
+                    )}
+              </span>
+            )}
+          />
         </div>
       ) : null}
 
@@ -184,10 +190,12 @@ function SessionSummaryButton({
   session,
   language,
   onOpen,
+  label,
 }: {
   session: SubagentSessionSummary;
   language: LanguageMode;
   onOpen: (sessionKey: string) => void;
+  label?: ReactElement;
 }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
   const startedIn = session.originTurnIndex === null || session.originTurnIndex === undefined
@@ -200,6 +208,7 @@ function SessionSummaryButton({
       title={session.aiSummary ? `${session.title}\n\n${session.aiSummary}` : session.title}
       onClick={() => onOpen(session.sessionKey)}
     >
+      {label}
       <AgentIcon source={session.source} size={14} />
       <strong>{session.title}</strong>
       <span className="subagent-session-meta">

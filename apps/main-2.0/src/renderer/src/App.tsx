@@ -2,14 +2,13 @@ import type { TeamPushDraft } from "../../shared/team-push";
 import {
   Suspense,
   lazy,
-  memo,
   useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
-import type { MouseEvent as ReactMouseEvent, ReactElement, ReactNode } from "react";
+import type { MouseEvent as ReactMouseEvent, ReactElement } from "react";
 import { OPTIONAL_SESSION_SOURCE_DESCRIPTORS } from "../../core/session-sources";
 import type {
   ProjectSummary,
@@ -28,6 +27,7 @@ import { SessionDetailHost } from "./features/sessions/session-detail-host";
 import { useSessionActions } from "./features/sessions/use-session-actions";
 import { SessionOverlaysHost } from "./features/sessions/session-overlays-host";
 import { useSessionDelete } from "./features/sessions/use-session-delete";
+import { KeepAlivePane } from "./features/navigation/keep-alive-pane";
 import { usePageNavigation } from "./features/navigation/use-page-navigation";
 import { useBulkSessionDelete } from "./features/sessions/use-bulk-session-delete";
 import { useSessionMigration } from "./features/sessions/use-session-migration";
@@ -48,6 +48,8 @@ import type { SettingsSection } from "./features/settings/settings-dialog";
 import { WorkbenchPage } from "./features/workbench/workbench-page";
 import { useWorkbenchOverview } from "./features/workbench/use-workbench-overview";
 import { useAutomation } from "./features/automation/automation-provider";
+import { useSessionTreeState } from "./features/sessions/use-session-tree-state";
+import { buildSessionScopeFilters } from "./features/sessions/session-scope-filters";
 import { displayTagName, resumeActionLabel, resumeRouteMessage } from "./session-ui";
 
 const TeamWorkspacePage = lazy(() =>
@@ -75,19 +77,6 @@ const OPTIONAL_SOURCE_SETTINGS = OPTIONAL_SESSION_SOURCE_DESCRIPTORS.map((descri
   key: descriptor.optionalSetting,
   filter: descriptor.optionalSetting === "includeStepcode" ? "stepcode" : descriptor.id,
 }));
-
-// Keeps visited pages mounted for instant tab switching while preventing hidden pages
-// from re-rendering whenever the active page triggers state updates in App.
-const KeepAlivePane = memo(
-  function KeepAlivePane({ active, fallback, children }: { active: boolean; fallback?: ReactNode; children: ReactNode }): ReactElement {
-    return (
-      <div className="app-page-slot" hidden={!active}>
-        {fallback ? <Suspense fallback={fallback}>{children}</Suspense> : children}
-      </div>
-    );
-  },
-  (prev, next) => !prev.active && !next.active,
-);
 
 export function App(): ReactElement {
   const automation = useAutomation();
@@ -141,6 +130,7 @@ export function App(): ReactElement {
     environments,
     tags,
   });
+  const sessionTree = useSessionTreeState();
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialSection, setSettingsInitialSection] = useState<SettingsSection>("terminal");
@@ -475,6 +465,15 @@ export function App(): ReactElement {
     () => buildSidebarTree(projects, environments, projectTags, catalog.projectPath, catalog.projectEnvironmentId),
     [projects, environments, projectTags, catalog.projectPath, catalog.projectEnvironmentId],
   );
+  const activeScopeFilters = buildSessionScopeFilters({
+    language,
+    environment: environments.find((environment) => environment.id === catalog.environmentId) ?? null,
+    project: selectedProject,
+    tag: catalog.tag,
+    clearEnvironment: catalog.clearEnvironmentScopeFilter,
+    clearProject: catalog.clearProjectScopeFilter,
+    clearTag: () => catalog.setTag(undefined),
+  });
   const searchPlaceholder = catalog.projectPath
     ? t(`Search within ${selectedProject?.label || "project"}`, `在 ${selectedProject?.label || "项目"} 中搜索`)
     : catalog.tag
@@ -587,12 +586,15 @@ export function App(): ReactElement {
                   language,
                   indexStatus,
                   sessionTotalCount: catalog.sessionTotalCount,
+                  sidebarSections: sessionTree.sections,
                   environmentId: catalog.environmentId,
                   projectPath: catalog.projectPath,
                   projectEnvironmentId: catalog.projectEnvironmentId,
                   tag: catalog.tag,
                   tags,
                   sidebarTree,
+                  collapsedProjectGroups: sessionTree.collapsedEnvironments,
+                  expandedTreeProjects: sessionTree.expandedProjects,
                   source: catalog.source,
                   origin: catalog.origin,
                   originCounts: catalog.originCounts,
@@ -603,6 +605,7 @@ export function App(): ReactElement {
                   searchRef: catalog.searchRef,
                   searchPlaceholder,
                   query: catalog.query,
+                  activeScopeFilters,
                   liveStatus: catalog.liveStatus,
                   customDateRange: catalog.customDateRange,
                   dateRange: catalog.dateRange,
@@ -620,17 +623,17 @@ export function App(): ReactElement {
                 }}
                 actions={{
                   refresh: () => void sessionActions.refreshNow(),
-                  selectAllSessions: () => {
-                    catalog.selectEnvironment("all");
-                    catalog.clearProjectFilter();
-                    catalog.setTag(undefined);
-                  },
+                  toggleSidebarSection: sessionTree.toggleSection,
+                  selectAllSessions: catalog.clearEnvironmentScopeFilter,
+                  toggleEnvironment: sessionTree.toggleEnvironment,
                   selectEnvironment: (nextEnvironmentId) => {
                     catalog.selectEnvironment(nextEnvironmentId);
                     catalog.clearProjectFilter();
                     catalog.setTag(undefined);
                   },
+                  toggleProject: sessionTree.toggleProject,
                   selectProject: catalog.selectProject,
+                  toggleProjectTag: catalog.toggleProjectTag,
                   deleteTag: sessionActions.setDeleteTagName,
                   setSource: catalog.setSource,
                   setOrigin: catalog.setOrigin,

@@ -646,6 +646,7 @@
 .workbench-token-part {
   display: grid;
   min-width: 0;
+  align-content: start;
   gap: 2px;
 }
 
@@ -662,25 +663,23 @@
   display: flex;
   min-width: 0;
   align-items: baseline;
-  gap: 3px;
+  flex-wrap: wrap;
+  gap: 0 3px;
 }
 
 .workbench-token-value > strong {
   flex: 0 0 auto;
-  overflow: hidden;
   color: var(--ink);
   font-size: var(--type-sm);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .workbench-token-delta {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  flex: 0 0 auto;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   font-size: var(--type-xs);
   font-style: normal;
   font-weight: 600;

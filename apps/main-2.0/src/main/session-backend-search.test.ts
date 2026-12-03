@@ -21,6 +21,11 @@ describe("local session search response", () => {
       { role: "user", content: "git push rejected", timestamp: "2026-11-05T00:00:00.000Z", index: 0 },
       { role: "assistant", content: "fetch then rebase", timestamp: "2026-11-05T00:00:01.000Z", index: 1 },
     ]);
+    await store.upsertIndexedSession({
+      sessionKey: "codex-cli:empty", rawId: "empty", source: "codex-cli", projectPath: "/repo", filePath: "/fixture/empty.jsonl",
+      originalTitle: "git push rejected", firstQuestion: "", timestamp: Date.parse("2026-11-05T00:00:00.000Z"),
+      fileMtimeMs: 1, fileSize: 1, prUrl: null, prNumber: null,
+    }, []);
     const repository = await store.memoryCardRepository();
     const [oldCard] = await repository.applyExtraction({
       sessionKey: "codex-cli:s1", projectPath: "/repo", firstTurnIndex: 0, lastTurnIndex: 0, candidateIds: [], model: "m", now: "2026-11-06T00:00:00.000Z",

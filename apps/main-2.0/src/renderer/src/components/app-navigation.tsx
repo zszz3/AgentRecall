@@ -86,7 +86,11 @@ export const AppNavigation = memo(function AppNavigation({
           data-active={settingsOpen || undefined}
           aria-label={l("Settings", "设置")}
           title={l("Settings", "设置")}
-          onClick={onOpenSettings}
+          onClick={(event) => {
+            // Escape must not reveal focus left behind by a pointer click.
+            if (event.detail > 0) event.currentTarget.blur();
+            onOpenSettings();
+          }}
         >
           <Settings /><span className="truncate max-[1060px]:hidden">{l("Settings", "设置")}</span>
           {signalUpdate ? <i className="ml-auto size-1.5 shrink-0 rounded-full bg-destructive" aria-label={l("Update available", "有新版本可用")} /> : null}

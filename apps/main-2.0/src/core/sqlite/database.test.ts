@@ -92,34 +92,76 @@ describe("SqliteDatabase & schema", () => {
     ]);
   });
 
-  it("re-reads local DeepSeek Harness and Antigravity sessions once to recount their usage", async () => {
+  it.each([
+    { startingVersion: "v3", migrationCount: 3, preview: false, usageCheckpoint: 0, imageCheckpoint: 0 },
+    { startingVersion: "main v4", migrationCount: 4, preview: false, usageCheckpoint: 100, imageCheckpoint: 0 },
+    { startingVersion: "preview v4", migrationCount: 3, preview: true, usageCheckpoint: 0, imageCheckpoint: 100 },
+    { startingVersion: "preview v5", migrationCount: 4, preview: false, usageCheckpoint: 100, imageCheckpoint: 100 },
+    { startingVersion: "main v10", migrationCount: 10, preview: false, usageCheckpoint: 100, imageCheckpoint: 0 },
+    { startingVersion: "preview v11", migrationCount: 11, preview: false, usageCheckpoint: 100, imageCheckpoint: 100 },
+    { startingVersion: "main v12", migrationCount: 12, preview: false, usageCheckpoint: 100, imageCheckpoint: 0 },
+  ])("refreshes only outstanding usage and OMP image checkpoints from $startingVersion", async ({
+    startingVersion, migrationCount, preview, usageCheckpoint, imageCheckpoint,
+  }) => {
     const dbPath = makeTempDbPath();
-    const legacy = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS.slice(0, 3) });
+    const migrations = SQLITE_MIGRATIONS.slice(0, migrationCount)
+      .filter(({ version }) => startingVersion !== "main v12" || version !== 11);
+    if (preview) {
+      // The fixture models a preview database after OMP images were reindexed.
+      migrations.push({ version: 4, name: "Refresh locally indexed OMP image attachments", statements: [] });
+    }
+    if (startingVersion === "preview v5") {
+      migrations.push({ version: 5, name: "Refresh OMP images and reconcile preview migration history", statements: [] });
+    }
+    const legacy = SqliteDatabase.open(dbPath, { migrations });
     openDbs.push(legacy);
     await legacy.initialize();
     const insertSession = `INSERT INTO sessions (
-      session_key, raw_id, source, environment_id, project_path, file_path, original_title,
-      first_question, started_at, file_mtime_ms, file_size, indexed_at, content_indexed_mtime_ms
-    ) VALUES (?, 'example', ?, 'local', '', '/example.jsonl', 'Kept title', '', 100, 100, 42, 100, 100)`;
+      session_key, raw_id, source, environment_id, storage_environment_id, project_path, file_path,
+      original_title, first_question, started_at, file_mtime_ms, file_size, indexed_at, content_indexed_mtime_ms
+    ) VALUES (?, ?, ?, 'local', ?, '', '/example.jsonl', 'Kept title', '', 100, 100, 42, 100, 100)`;
+    legacy.run(insertSession, "omp-image", "local-image", "omp-cli", "local");
+    legacy.run(insertSession, "omp-text", "local-text", "omp-cli", "local");
+    legacy.run(insertSession, "omp-remote", "remote-image", "omp-cli", "ssh-devbox");
+    legacy.run(insertSession, "pi-image", "local-image", "pi-cli", "local");
+    for (const key of ["omp-image", "omp-remote", "pi-image"]) {
+      legacy.run(`INSERT INTO session_attachments (
+        session_key, attachment_id, message_index, file_name, mime_type, preview_kind, status
+      ) VALUES (?, 'image', 0, 'image.png', 'image/png', 'image', 'available')`, key);
+    }
     for (const source of ["deepseek-cli", "antigravity-cli", "antigravity", "claude-cli"]) {
-      legacy.run(insertSession, `${source}:example`, source);
+      legacy.run(insertSession, source, "example", source, "local");
     }
     await legacy.close();
 
-    const db = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS });
-    openDbs.push(db);
-    await db.initialize();
-    expect(db.all("SELECT source, content_indexed_mtime_ms FROM local_sessions ORDER BY source")).toEqual([
-      { source: "antigravity", content_indexed_mtime_ms: 0 },
-      { source: "antigravity-cli", content_indexed_mtime_ms: 0 },
-      { source: "claude-cli", content_indexed_mtime_ms: 100 },
-      { source: "deepseek-cli", content_indexed_mtime_ms: 0 },
-    ]);
+    const upgraded = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS });
+    openDbs.push(upgraded);
+    await upgraded.initialize();
+    expect(upgraded.get(`SELECT summary_content_digest, ai_summary_content_digest
+      FROM sessions WHERE session_key = 'omp-image'`)).toEqual({
+      summary_content_digest: null,
+      ai_summary_content_digest: null,
+    });
+    expect(upgraded.all(`SELECT session_key, original_title, content_indexed_mtime_ms FROM local_sessions ORDER BY session_key`))
+      .toEqual([
+        { session_key: "antigravity", original_title: "Kept title", content_indexed_mtime_ms: usageCheckpoint },
+        { session_key: "antigravity-cli", original_title: "Kept title", content_indexed_mtime_ms: usageCheckpoint },
+        { session_key: "claude-cli", original_title: "Kept title", content_indexed_mtime_ms: 100 },
+        { session_key: "deepseek-cli", original_title: "Kept title", content_indexed_mtime_ms: usageCheckpoint },
+        { session_key: "omp-image", original_title: "Kept title", content_indexed_mtime_ms: imageCheckpoint },
+        { session_key: "omp-remote", original_title: "Kept title", content_indexed_mtime_ms: 100 },
+        { session_key: "omp-text", original_title: "Kept title", content_indexed_mtime_ms: 100 },
+        { session_key: "pi-image", original_title: "Kept title", content_indexed_mtime_ms: 100 },
+      ]);
   });
 
-  it("gives back experience card extractions that failed only because the model rejected the key or was unreachable", async () => {
+  it.each(["main v4", "preview v5"])("retries experience card extractions blocked by model setup after $startingVersion", async (startingVersion) => {
     const dbPath = makeTempDbPath();
-    const legacy = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS.slice(0, 4) });
+    const migrations = SQLITE_MIGRATIONS.slice(0, 4);
+    if (startingVersion === "preview v5") {
+      migrations.push({ version: 5, name: "Refresh OMP images and reconcile preview migration history", statements: [] });
+    }
+    const legacy = SqliteDatabase.open(dbPath, { migrations });
     openDbs.push(legacy);
     await legacy.initialize();
     const failures = {

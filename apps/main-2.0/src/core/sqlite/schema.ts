@@ -1041,7 +1041,39 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
     ],
   },
   {
-    // Version 11 is reserved for the preview migration in PR #691.
+    version: 11,
+    name: "Refresh OMP images and reconcile preview migration history",
+    statements: [
+      // Preview v4 refreshed OMP images instead of usage. Preview v5 covered
+      // the missed usage refresh but occupied the released Memory retry version.
+      `UPDATE sessions SET content_indexed_mtime_ms = 0
+        WHERE storage_environment_id = 'local' AND team_snapshot_key IS NULL
+          AND source IN ('deepseek-cli', 'antigravity', 'antigravity-cli')
+          AND EXISTS (SELECT 1 FROM schema_migrations
+            WHERE version = 4 AND name = 'Refresh locally indexed OMP image attachments')
+          AND NOT EXISTS (SELECT 1 FROM schema_migrations
+            WHERE version = 5 AND name = 'Refresh OMP images and reconcile preview migration history')`,
+      `UPDATE sessions SET content_indexed_mtime_ms = 0
+        WHERE environment_id = 'local' AND storage_environment_id = 'local'
+          AND team_snapshot_key IS NULL AND source = 'omp-cli'
+          AND EXISTS (SELECT 1 FROM session_attachments
+            WHERE session_attachments.session_key = sessions.session_key AND preview_kind = 'image')
+          AND NOT EXISTS (SELECT 1 FROM schema_migrations
+            WHERE (version = 4 AND name = 'Refresh locally indexed OMP image attachments')
+               OR (version = 5 AND name = 'Refresh OMP images and reconcile preview migration history'))`,
+      `UPDATE memory_extraction_state
+        SET status = 'pending', attempts = 0, next_retry_at = NULL
+        WHERE status = 'failed'
+          AND (last_error LIKE 'The model call failed: 401%'
+            OR last_error LIKE 'The model call failed: 403%'
+            OR last_error LIKE 'The model call failed: 429%'
+            OR last_error LIKE 'The model call failed: Connection error%'
+            OR last_error LIKE 'The model call failed: Request timed out%')
+          AND EXISTS (SELECT 1 FROM schema_migrations
+            WHERE version = 5 AND name = 'Refresh OMP images and reconcile preview migration history')`,
+    ],
+  },
+  {
     version: 12,
     name: "Track indexed conversation content for AI summaries",
     statements: [

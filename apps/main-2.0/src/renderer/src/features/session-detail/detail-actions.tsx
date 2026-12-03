@@ -1,5 +1,5 @@
 import type { ReactElement } from "react";
-import { ArrowRightLeft, CloudUpload, Copy, Download, FolderOpen, MoreHorizontal, Play, Sparkles, Tag, Terminal as TerminalIcon, Trash2 } from "lucide-react";
+import { ArrowRightLeft, ChevronDown, CloudUpload, Copy, Download, FolderOpen, Play, Sparkles, Tag, Terminal as TerminalIcon, Trash2 } from "lucide-react";
 import { canDeleteSessionLocally } from "../../../../core/session-environment";
 import { isSessionSource, sessionSourceDescriptor, supportsAiSummarySource } from "../../../../core/session-sources";
 import type { RuntimeInvocationSummary, SessionSearchResult } from "../../../../core/types";
@@ -9,8 +9,8 @@ import { MenuButton } from "../../ui/menu";
 import { InvocationOwnerActions } from "./invocation-owner";
 
 /**
- * Session action bar: primary actions stay visible and the rest live in the
- * More menu. Capability rules (local-only reveal, AI summary support, remote
+ * Session action bar: every action is a visible button grouped by purpose; only the
+ * two Markdown export variants share a menu. Capability rules (local-only reveal, AI summary support, remote
  * sync, local deletion) are derived from the session here.
  */
 export function DetailActions({
@@ -87,6 +87,11 @@ export function DetailActions({
         <button onClick={onReveal} disabled={actionRunning || localOnlyDisabled} title={revealTitle}>
           <FolderOpen size={14} /> {revealLabel}
         </button>
+      </div>
+      <div className="detail-action-group">
+        <button onClick={onAddTag} disabled={actionRunning}>
+          <Tag size={14} /> {l("Add Tag", "添加标签")}
+        </button>
         {supportsAiSummarySource(session.source) ? (
           <button onClick={onSummarize} disabled={actionRunning || summarizing}>
             <Sparkles size={14} />{" "}
@@ -97,31 +102,48 @@ export function DetailActions({
                 : l("AI Summary", "AI 摘要")}
           </button>
         ) : null}
+        <button onClick={onMigrate} disabled={actionRunning || !canMigrate} title={migrationTitle}>
+          <ArrowRightLeft size={14} /> {l("Migrate to…", "迁移到…")}
+        </button>
+        {onUploadRemote && canSyncSession ? (
+          <button
+            onClick={onUploadRemote}
+            disabled={actionRunning || remoteUploadDisabled}
+            title={remoteUploadDisabled ? l("This session cannot be saved to cloud.", "此会话不能保存到云端。") : undefined}
+          >
+            <CloudUpload size={14} /> {l("Save to Remote", "保存到远程")}
+          </button>
+        ) : null}
+      </div>
+      <div className="detail-action-group">
+        {canResume ? (
+          <button onClick={onCopyResume} disabled={actionRunning}>
+            <Copy size={14} /> {l("Copy Cmd", "复制命令")}
+          </button>
+        ) : null}
+        <button onClick={onCopyMarkdown} disabled={actionRunning}>Markdown</button>
         <MenuButton
-          className="detail-more"
-          label={l("More actions", "更多操作")}
-          icon={<MoreHorizontal size={15} />}
+          label={l("Export Markdown", "导出 Markdown")}
+          icon={<Download size={14} />}
+          text={<>{l("Export MD", "导出 MD")} <ChevronDown size={13} /></>}
           disabled={actionRunning}
           items={[
-            { key: "tag", label: l("Add Tag", "添加标签"), icon: <Tag size={14} />, onSelect: onAddTag },
-            { key: "migrate", label: l("Migrate to…", "迁移到…"), icon: <ArrowRightLeft size={14} />, disabled: !canMigrate, hint: canMigrate ? undefined : migrationTitle || undefined, onSelect: onMigrate },
-            ...(onUploadRemote && canSyncSession ? [{
-              key: "remote", label: l("Save to Remote", "保存到远程"), icon: <CloudUpload size={14} />,
-              disabled: remoteUploadDisabled, onSelect: onUploadRemote,
-            }] : []),
-            ...(canResume ? [{ key: "copy-command", label: l("Copy Resume Command", "复制恢复命令"), icon: <Copy size={14} />, onSelect: onCopyResume }] : []),
-            { key: "copy-markdown", label: l("Copy Markdown", "复制 Markdown"), icon: <Copy size={14} />, onSelect: onCopyMarkdown },
-            { key: "export-conversation", label: l("Export Markdown", "导出 Markdown"), hint: l("Conversation only, no Tool Trace", "仅会话内容，不含 Tool Trace"), icon: <Download size={14} />, onSelect: () => onExportMarkdown(false) },
-            { key: "export-complete", label: l("Export Markdown", "导出 Markdown"), hint: l("Complete record with Tool Trace", "完整记录，包含 Tool Trace"), icon: <Download size={14} />, onSelect: () => onExportMarkdown(true) },
-            { key: "export-json", label: l("Export JSON", "导出 JSON"), icon: <Download size={14} />, onSelect: onExportJson },
-            { key: "copy-plain", label: l("Copy Plain Text", "复制纯文本"), icon: <Copy size={14} />, onSelect: onCopyPlain },
-            ...(canDelete ? [{
-              key: "delete", label: session.sourceAvailable === false ? l("Delete Cache", "删除缓存") : l("Delete", "删除"),
-              icon: <Trash2 size={14} />, danger: true, onSelect: onDelete,
-            }] : []),
+            { key: "export-conversation", label: l("Conversation only", "仅导出会话内容"), hint: l("No Tool Trace", "不含 Tool Trace"), onSelect: () => onExportMarkdown(false) },
+            { key: "export-complete", label: l("Complete record", "导出完整记录"), hint: l("Include Tool Trace", "包含 Tool Trace"), onSelect: () => onExportMarkdown(true) },
           ]}
         />
+        <button onClick={onExportJson} disabled={actionRunning}>
+          <Download size={14} /> {l("Export JSON", "导出 JSON")}
+        </button>
+        <button onClick={onCopyPlain} disabled={actionRunning}>{l("Plain Text", "纯文本")}</button>
       </div>
+      {canDelete ? (
+        <div className="detail-action-group">
+          <button className="danger" onClick={onDelete} disabled={actionRunning}>
+            <Trash2 size={14} /> {session.sourceAvailable === false ? l("Delete Cache", "删除缓存") : l("Delete", "删除")}
+          </button>
+        </div>
+      ) : null}
       {onOpenInvocationOwner ? (
         <InvocationOwnerActions session={session} language={language} onOpen={onOpenInvocationOwner} />
       ) : null}

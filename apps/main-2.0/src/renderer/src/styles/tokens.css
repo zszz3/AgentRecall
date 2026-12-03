@@ -8,37 +8,39 @@
 :root {
   color-scheme: light;
 
-  /* Older page styles read these names; they follow the shadcn/ui theme in styles/theme.css. */
+  /* Layers, back to front: window frame (sidebar), page card, grouped surface, control.
+     Shared colors follow the shadcn/ui theme in styles/theme.css; the values below keep
+     the distinct hover, hairline, ink and brand steps that theme does not name. */
   --frame: var(--sidebar);
   --canvas: var(--background);
   --surface: var(--card);
   --inset: var(--muted);
   --control: var(--card);
-  --hover: var(--accent);
-  --selected: var(--accent);
+  --hover: #eef1f5;
+  --selected: #e5e7eb;
 
   --line: var(--border);
-  --line-subtle: color-mix(in oklab, var(--foreground) 5%, transparent);
+  --line-subtle: #e5e7eb;
   --line-strong: var(--input);
 
   --ink: var(--foreground);
-  --ink-2: color-mix(in oklab, var(--foreground) 82%, var(--background));
+  --ink-2: #374151;
   --ink-muted: var(--muted-foreground);
-  --ink-faint: color-mix(in oklab, var(--muted-foreground) 70%, var(--background));
+  --ink-faint: #8a94a6;
 
   --brand: var(--primary);
-  --brand-hover: color-mix(in oklab, var(--primary) 88%, var(--foreground));
-  --brand-soft: var(--accent);
-  --brand-line: var(--ring);
-  --brand-ring: color-mix(in oklab, var(--ring) 50%, transparent);
+  --brand-hover: #3d5af5;
+  --brand-soft: #eef1fe;
+  --brand-line: #4f6ef7;
+  --brand-ring: rgba(79, 110, 247, 0.12);
   --brand-contrast: var(--primary-foreground);
 
   --danger: var(--destructive);
-  --danger-hover: color-mix(in oklab, var(--destructive) 90%, var(--foreground));
-  --danger-soft: color-mix(in oklab, var(--destructive) 10%, transparent);
+  --danger-hover: #dc5a45;
+  --danger-soft: rgba(194, 65, 48, 0.1);
   --danger-contrast: #ffffff;
-  --warning-soft: color-mix(in oklab, var(--warning) 12%, transparent);
-  --success-soft: color-mix(in oklab, var(--success) 12%, transparent);
+  --warning-soft: rgba(214, 140, 18, 0.12);
+  --success-soft: rgba(18, 121, 90, 0.1);
 
   --claude: #d97928;
   --claude-badge-bg: #fbefe2;
@@ -126,7 +128,43 @@
   --motion-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --motion-ease-spring: cubic-bezier(0.2, 0, 0, 1);
 
-  --message-user-border: color-mix(in oklab, var(--primary) 20%, transparent);
+  --message-user-border: #bfdbfe;
+
+  /* Session list and detail palette (styles/sessions.css, styles/session-detail.css). */
+  --app-bg: #ffffff;
+  --sidebar-bg: #f3f4f6;
+  --panel-bg: #ffffff;
+  --panel-subtle: #f6f8fa;
+  --panel-hover: #eef1f5;
+  --panel-active: #e5e7eb;
+  --surface-raised: var(--panel-bg);
+  --surface-subtle: var(--panel-subtle);
+  --row-bg: #ffffff;
+  --row-hover-bg: #f6f8fa;
+  --row-selected-bg: #f1f6fd;
+  --message-user-bg: #f6faff;
+  --border-subtle: #e5e7eb;
+  --border-strong: #cbd5e1;
+  --text: #111827;
+  --text-dim: #374151;
+  --text-secondary: var(--text-dim);
+  --text-muted: #6b7280;
+  --text-faint: #8a94a6;
+  --accent-hover: #3d5af5;
+  --accent-bright: #4f6ef7;
+  --accent-soft: #eef1fe;
+  --accent-line: #4f6ef7;
+  --accent-ring: rgba(79, 110, 247, 0.12);
+  --accent-contrast: #ffffff;
+  --tag-bg: #f1f5f9;
+  --tag-text: #475569;
+  --running-bg: #fff7ed;
+  --running-text: #a45013;
+  --success-bg: #e6f4ef;
+  --success-text: #096b4b;
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.05);
+  --shadow-popover: 0 18px 48px rgba(0, 0, 0, 0.12);
+  --shadow-panel: -16px 0 48px rgba(0, 0, 0, 0.1);
 
   /* Tailwind sizes are in rem and assume a 16px root; body text is 14px. */
   font-family: var(--font-sans);
@@ -143,7 +181,55 @@ body {
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  --danger-contrast: #ffffff;
+  --app-bg: #0a0b0d;
+  --sidebar-bg: #0d0e11;
+  --panel-bg: #15171b;
+  --panel-subtle: #1a1d22;
+  --panel-hover: rgba(255, 255, 255, 0.06);
+  --panel-active: rgba(255, 255, 255, 0.08);
+  --row-bg: #15171b;
+  --row-hover-bg: #1a1d22;
+  --row-selected-bg: rgba(123, 147, 248, 0.13);
+  --message-user-bg: rgba(123, 147, 248, 0.12);
+  --border-subtle: rgba(255, 255, 255, 0.065);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --text: #eceef1;
+  --text-dim: #c9ced6;
+  --text-muted: #9aa1aa;
+  --text-faint: #626871;
+  --accent-hover: #95a9f9;
+  --accent-bright: #95a9f9;
+  --accent-soft: rgba(123, 147, 248, 0.14);
+  --accent-line: rgba(123, 147, 248, 0.55);
+  --accent-ring: rgba(123, 147, 248, 0.18);
+  --accent-contrast: #0e1020;
+  --tag-bg: rgba(255, 255, 255, 0.05);
+  --tag-text: #c9ced6;
+  --running-bg: rgba(244, 184, 110, 0.1);
+  --running-text: #f4b86e;
+  --success-bg: rgba(52, 199, 154, 0.15);
+  --success-text: #4fd6ad;
+  --shadow-popover: 0 24px 60px rgba(0, 0, 0, 0.5);
+  --shadow-panel: -16px 0 48px rgba(0, 0, 0, 0.34);
+
+  --control: #1a1d22;
+  --hover: rgba(255, 255, 255, 0.06);
+  --selected: rgba(255, 255, 255, 0.08);
+  --line-subtle: rgba(255, 255, 255, 0.065);
+  --ink-2: #c9ced6;
+  --ink-faint: #626871;
+
+  --brand-hover: #95a9f9;
+  --brand-soft: rgba(123, 147, 248, 0.14);
+  --brand-line: #7b93f8;
+  --brand-ring: rgba(123, 147, 248, 0.18);
+
+  --danger-hover: #f58c74;
+  --danger-soft: rgba(240, 121, 95, 0.13);
+  --danger-contrast: #1a0a07;
+  --warning-soft: rgba(240, 180, 100, 0.12);
+  --success-soft: rgba(76, 211, 168, 0.13);
+  --message-user-border: rgba(123, 147, 248, 0.24);
 
   --claude: #e8924a;
   --claude-badge-bg: rgba(232, 146, 74, 0.16);
