@@ -1,4 +1,4 @@
-import type { ReactElement } from "react";
+import type { ReactElement, ReactNode } from "react";
 import { ArrowRightLeft, ChevronDown, CloudUpload, Copy, Download, FolderOpen, Play, Sparkles, Tag, Terminal as TerminalIcon, Trash2 } from "lucide-react";
 import { canDeleteSessionLocally } from "../../../../core/session-environment";
 import { isSessionSource, sessionSourceDescriptor, supportsAiSummarySource } from "../../../../core/session-sources";
@@ -38,6 +38,7 @@ export function DetailActions({
   onCopyPlain,
   onDelete,
   onOpenInvocationOwner,
+  trailing,
 }: {
   session: SessionSearchResult;
   language: LanguageMode;
@@ -63,6 +64,7 @@ export function DetailActions({
   onCopyPlain: () => void;
   onDelete: () => void;
   onOpenInvocationOwner?: (invocation: RuntimeInvocationSummary) => void;
+  trailing?: ReactNode;
 }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
   const localOnlyDisabled = isRemoteSession(session);
@@ -147,6 +149,7 @@ export function DetailActions({
       {onOpenInvocationOwner ? (
         <InvocationOwnerActions session={session} language={language} onOpen={onOpenInvocationOwner} />
       ) : null}
+      {trailing ? <div className="detail-actions-trailing">{trailing}</div> : null}
     </div>
   );
 }

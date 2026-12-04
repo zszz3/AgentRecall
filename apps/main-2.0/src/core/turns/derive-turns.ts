@@ -7,7 +7,7 @@ import type {
   SessionTurnStatus,
   TokenUsageEvent,
 } from "../types";
-import { sumEstimatedCostUsd } from "../model-pricing";
+import { sumEstimatedCostUsd, summarizeModelUsage } from "../model-pricing";
 import { tracePresentation } from "../trace-presentation";
 
 export const TURN_DERIVATION_VERSION = 11;
@@ -69,6 +69,7 @@ export interface DerivedSessionTurn {
   reasoningOutputTokens: number;
   totalTokens: number;
   estimatedCostUsd: number | null;
+  models: string[];
   errorCount: number;
   toolNames: string[];
   derivationVersion: number;
@@ -697,6 +698,7 @@ function buildTurns(
       searchText: [userText, assistantText].filter(Boolean).join("\n\n"),
       ...tokenUsage,
       estimatedCostUsd: sumEstimatedCostUsd(draft.tokenEvents),
+      models: summarizeModelUsage(draft.tokenEvents).map((entry) => entry.model),
       errorCount,
       toolNames: [...new Set(toolSpans.map((span) => span.name))],
       derivationVersion: TURN_DERIVATION_VERSION,

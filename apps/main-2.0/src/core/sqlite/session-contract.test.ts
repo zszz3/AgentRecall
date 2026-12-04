@@ -1094,11 +1094,17 @@ describe("SQLite incremental indexing write avoidance", () => {
       // Sonnet 4.6: 1M * $3 + 0.1M * $15 + 0.5M * $0.30 + 0.2M * $3.75 = $3 + $1.50 + $0.15 + $0.75 = $5.40
       const hydrated = await repo.getSession("claude:cost-1");
       expect(hydrated?.tokenUsage.estimatedCostUsd).toBeCloseTo(5.4, 6);
+      expect(hydrated?.models).toEqual([
+        { model: "claude-sonnet-4-6", calls: 1, totalTokens: 1_800_000, estimatedCostUsd: 5.4 },
+        { model: "unknown-private-model", calls: 1, totalTokens: 600, estimatedCostUsd: null },
+      ]);
 
       const turns = await turnsRepo.listSessionTurns("claude:cost-1");
       expect(turns).toHaveLength(2);
       expect(turns[0]?.estimatedCostUsd).toBeCloseTo(5.4, 6);
+      expect(turns[0]?.models).toEqual(["claude-sonnet-4-6"]);
       expect(turns[1]?.estimatedCostUsd).toBeUndefined();
+      expect(turns[1]?.models).toEqual(["unknown-private-model"]);
 
       const context = await turnsRepo.listSessionContext("claude:cost-1");
       expect(context).toHaveLength(2);
@@ -1124,6 +1130,26 @@ describe("SQLite incremental indexing write avoidance", () => {
       );
       const unpriced = await repo.getSession("claude:cost-unknown");
       expect(unpriced?.tokenUsage.estimatedCostUsd).toBeUndefined();
+
+      // Re-indexing an existing token_events row in place (both metadata backfill and token-count updates)
+      // must succeed without tripping daily_token_usage_dirty's PRIMARY KEY inside token_events_daily_au.
+      await repo.upsertIndexedSession(
+        makeSession({ sessionKey: "claude:cost-unknown", rawId: "cost-unknown", source: "claude-cli" }),
+        [{ role: "user", content: "Hi", timestamp: "2026-07-21T09:00:00.000Z", index: 0 }],
+        [{
+          timestamp: Date.parse("2026-07-21T09:00:01.000Z"),
+          dedupeKey: "claude-code:u1",
+          model: "claude-opus-5.5",
+          inputTokens: 1_000_000,
+          outputTokens: 500_000,
+          cachedInputTokens: 0,
+          reasoningOutputTokens: 0,
+          totalTokens: 1_500_000,
+        }],
+      );
+      const backfilled = await repo.getSession("claude:cost-unknown");
+      // Opus 5.5: 1M * $4 + 0.5M * $20 = $14.00
+      expect(backfilled?.tokenUsage.estimatedCostUsd).toBeCloseTo(14.0, 6);
     } finally {
       await db.close();
     }

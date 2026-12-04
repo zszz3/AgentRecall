@@ -1,8 +1,8 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import { formatTokenCount } from "../../format-count";
 import { localize, type LanguageMode } from "../../language";
-import type { ContextChart } from "./context-chart";
+import { sampleContextIndices, type ContextChart } from "./context-chart";
 
 const PLOT_HEIGHT = 56;
 const TOP_GAP = 4;
@@ -14,12 +14,21 @@ const TURN_LABEL_GAP = 64;
  * The context every model call sent, squeezed to the width of the trajectory: where the Session
  * grew, where it was compacted, and which part of it the ledger below shows.
  */
-export function ContextLine({ chart, visibleTurns, language, onJump }: {
+export const ContextLine = memo(function ContextLine({
+  chart,
+  firstVisibleTurnId,
+  lastVisibleTurnId,
+  language,
+  onJump,
+  onOpenContext,
+}: {
   chart: ContextChart;
-  /** Turn ids the ledger shows right now, in order. */
-  visibleTurns: string[];
+  /** First and last Turn ids currently visible in the ledger below. */
+  firstVisibleTurnId: string | null;
+  lastVisibleTurnId: string | null;
   language: LanguageMode;
   onJump(turnId: string): void;
+  onOpenContext?: () => void;
 }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
   const plotRef = useRef<HTMLDivElement>(null);
@@ -41,7 +50,12 @@ export function ContextLine({ chart, visibleTurns, language, onJump }: {
     const step = points.length > 1 ? width / (points.length - 1) : 0;
     const x = (index: number) => (points.length > 1 ? index * step : width / 2);
     const y = (value: number) => TOP_GAP + (PLOT_HEIGHT - TOP_GAP) * (1 - value / Math.max(summary.peak, 1));
-    return { xOf: x, yOf: y, line: points.map((point, index) => `${x(index)},${y(point.total)}`).join(" ") };
+    const sampled = sampleContextIndices(points, Math.max(240, Math.ceil(width * 2)));
+    return {
+      xOf: x,
+      yOf: y,
+      line: sampled.map((index) => `${x(index)},${y(points[index].total)}`).join(" "),
+    };
   }, [points, summary.peak, width]);
 
   /** First and last call of each Turn, so the ledger's visible Turns map onto the line. */
@@ -56,11 +70,15 @@ export function ContextLine({ chart, visibleTurns, language, onJump }: {
   }, [chart.turns, points.length]);
 
   const visibleWindow = useMemo(() => {
-    const ranges = visibleTurns.map((turnId) => turnRanges.get(turnId)).filter((range) => range !== undefined);
-    if (ranges.length === 0 || width === 0) return null;
-    const left = xOf(ranges[0].first);
-    return { left, width: Math.max(xOf(ranges[ranges.length - 1].last) - left, 2) };
-  }, [turnRanges, visibleTurns, width, xOf]);
+    if (width === 0) return null;
+    const firstRange = firstVisibleTurnId ? turnRanges.get(firstVisibleTurnId) : undefined;
+    const lastRange = lastVisibleTurnId ? turnRanges.get(lastVisibleTurnId) : firstRange;
+    const startRange = firstRange ?? lastRange;
+    const endRange = lastRange ?? firstRange;
+    if (!startRange || !endRange) return null;
+    const left = xOf(startRange.first);
+    return { left, width: Math.max(xOf(endRange.last) - left, 2) };
+  }, [firstVisibleTurnId, lastVisibleTurnId, turnRanges, width, xOf]);
 
   const labelledTurns = useMemo(() => {
     let lastX = -Infinity;
@@ -115,9 +133,9 @@ export function ContextLine({ chart, visibleTurns, language, onJump }: {
           ) : null}
           <polygon className="trajectory-context-area" points={`0,${PLOT_HEIGHT} ${line} ${xOf(points.length - 1)},${PLOT_HEIGHT}`} />
           <polyline className="trajectory-context-line" points={line} />
-          {points.map((item, index) => (item.compacted ? (
-            <circle key={index} className="trajectory-context-compaction" cx={xOf(index)} cy={yOf(item.total)} r={2.5} />
-          ) : null))}
+          {chart.compactionIndices.map((index) => (
+            <circle key={index} className="trajectory-context-compaction" cx={xOf(index)} cy={yOf(points[index].total)} r={2.5} />
+          ))}
           {labelledTurns.map((turn) => (
             <text key={turn.index} className="context-turn-label" x={xOf(turn.index)} y={PLOT_HEIGHT + LABEL_HEIGHT - 2}>
               {l(`Turn ${turn.turnIndex! + 1}`, `第 ${turn.turnIndex! + 1} 轮`)}
@@ -138,6 +156,11 @@ export function ContextLine({ chart, visibleTurns, language, onJump }: {
           </div>
         ) : null}
       </div>
+      {onOpenContext ? (
+        <button type="button" className="trajectory-context-open" onClick={onOpenContext}>
+          {l("Full context ›", "看完整上下文 ›")}
+        </button>
+      ) : null}
     </div>
   );
-}
+});

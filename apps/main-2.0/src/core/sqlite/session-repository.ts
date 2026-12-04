@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { SQLInputValue } from "node:sqlite";
-import { estimateTokenUsageCostUsd, sumEstimatedCostUsd } from "../model-pricing";
+import { estimateTokenUsageCostUsd, sumEstimatedCostUsd, summarizeModelUsage } from "../model-pricing";
 import { isCodexSqliteSession } from "../session-environment";
 import type {
   CodexIncrementalState,
@@ -571,6 +571,11 @@ function updateSummaryContentDigest(tx: SqliteQueryable, sessionKey: string, pre
   `, summaryContentDigest(tx, sessionKey), previous, sessionKey);
 }
 
+function serializeModelUsageJson(events: readonly TokenUsageEvent[]): string | null {
+  const summary = summarizeModelUsage(events);
+  return summary.length > 0 ? JSON.stringify(summary) : null;
+}
+
 function insertTurns(
   tx: SqliteQueryable,
   sessionKey: string,
@@ -582,9 +587,9 @@ function insertTurns(
       started_at, ended_at, duration_ms, time_to_first_token_ms, abort_reason,
       user_text, assistant_text, tool_text, search_text,
       input_tokens, output_tokens, cached_input_tokens, cache_creation_input_tokens, reasoning_output_tokens,
-      total_tokens, estimated_cost_usd, error_count, tool_names, derivation_version, index_fingerprint
+      total_tokens, estimated_cost_usd, models, error_count, tool_names, derivation_version, index_fingerprint
     )
-    values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `;
   const messageSql = `
     insert into turn_messages (
@@ -628,6 +633,7 @@ function insertTurns(
       turn.reasoningOutputTokens,
       turn.totalTokens,
       turn.estimatedCostUsd ?? null,
+      turn.models.length > 0 ? JSON.stringify(turn.models) : null,
       turn.errorCount,
       JSON.stringify(turn.toolNames),
       turn.derivationVersion,
@@ -821,6 +827,7 @@ export class SqliteSessionRepository {
     });
     const tokenUsage = tokenUsageFromEvents(persistedTokenEvents, session.tokenUsage);
     const estimatedCostUsd = sessionEstimatedCostUsd(persistedTokenEvents, session.tokenUsage);
+    const modelUsageJson = serializeModelUsageJson(persistedTokenEvents);
     const environmentId = session.environmentId || "local";
     const startedAt = Math.max(0, Math.trunc(numberValue(session.timestamp)));
     const now = Date.now();
@@ -845,7 +852,7 @@ export class SqliteSessionRepository {
             session_key, raw_id, source, environment_id, storage_environment_id, project_path, file_path,
             original_title, first_question, started_at, file_mtime_ms, file_size,
             pr_url, pr_number, message_count, turn_count, input_tokens, output_tokens,
-            cached_input_tokens, cache_creation_input_tokens, reasoning_output_tokens, total_tokens, estimated_cost_usd, indexed_at,
+            cached_input_tokens, cache_creation_input_tokens, reasoning_output_tokens, total_tokens, estimated_cost_usd, model_usage_json, indexed_at,
             content_indexed_mtime_ms, content_indexed_size, is_subagent, parent_session_id,
             forked_from_id, forked_from_ordinal_exclusive,
             codex_history_mode, codex_tool_call_state
@@ -854,7 +861,7 @@ export class SqliteSessionRepository {
             ?, ?, ?, ?, ?, ?, ?,
             ?, ?, ?, ?, ?,
             ?, ?, ?, ?, ?, ?,
-            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
           )
           on conflict (session_key) do update set
             raw_id = excluded.raw_id,
@@ -879,6 +886,7 @@ export class SqliteSessionRepository {
             reasoning_output_tokens = excluded.reasoning_output_tokens,
             total_tokens = excluded.total_tokens,
             estimated_cost_usd = excluded.estimated_cost_usd,
+            model_usage_json = excluded.model_usage_json,
             indexed_at = excluded.indexed_at,
             content_indexed_mtime_ms = excluded.content_indexed_mtime_ms,
             content_indexed_size = excluded.content_indexed_size,
@@ -913,6 +921,7 @@ export class SqliteSessionRepository {
         tokenUsage.reasoningOutputTokens,
         tokenUsage.totalTokens,
         estimatedCostUsd,
+        modelUsageJson,
         now,
         session.fileMtimeMs,
         session.fileSize,
@@ -1136,6 +1145,7 @@ export class SqliteSessionRepository {
     const persistedTokenEvents = tokenEvents?.map(normalizePersistedTokenEvent);
     const tokenUsage = tokenUsageFromEvents(persistedTokenEvents ?? [], session.tokenUsage);
     const estimatedCostUsd = sessionEstimatedCostUsd(persistedTokenEvents ?? [], session.tokenUsage);
+    const modelUsageJson = serializeModelUsageJson(persistedTokenEvents ?? []);
     const environmentId = session.environmentId || "local";
     const now = Date.now();
     await this.database.transaction(async (tx) => {
@@ -1158,7 +1168,7 @@ export class SqliteSessionRepository {
             session_key, raw_id, source, environment_id, storage_environment_id, project_path, file_path,
             original_title, first_question, started_at, file_mtime_ms, file_size,
             pr_url, pr_number, message_count, turn_count, input_tokens, output_tokens,
-            cached_input_tokens, cache_creation_input_tokens, reasoning_output_tokens, total_tokens, estimated_cost_usd, indexed_at,
+            cached_input_tokens, cache_creation_input_tokens, reasoning_output_tokens, total_tokens, estimated_cost_usd, model_usage_json, indexed_at,
             content_indexed_mtime_ms, content_indexed_size, is_subagent, parent_session_id,
             forked_from_id, forked_from_ordinal_exclusive
           )
@@ -1166,7 +1176,7 @@ export class SqliteSessionRepository {
             ?, ?, ?, ?, ?, ?, ?,
             ?, ?, ?, ?, ?,
             ?, ?, ?, 0, ?, ?,
-            ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?
+            ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?
           )
           on conflict (session_key) do update set
             raw_id = excluded.raw_id,
@@ -1190,6 +1200,7 @@ export class SqliteSessionRepository {
             reasoning_output_tokens = excluded.reasoning_output_tokens,
             total_tokens = excluded.total_tokens,
             estimated_cost_usd = excluded.estimated_cost_usd,
+            model_usage_json = excluded.model_usage_json,
             indexed_at = excluded.indexed_at,
             is_subagent = excluded.is_subagent,
             parent_session_id = excluded.parent_session_id,
@@ -1219,6 +1230,7 @@ export class SqliteSessionRepository {
         tokenUsage.reasoningOutputTokens,
         tokenUsage.totalTokens,
         estimatedCostUsd,
+        modelUsageJson,
         now,
         session.isSubagent ? 1 : 0,
         session.parentSessionId ?? null,
@@ -1964,7 +1976,7 @@ export class SqliteSessionRepository {
               pr_url, pr_number, custom_title, favorited, hidden,
               last_opened_at, last_resumed_at, message_count, turn_count,
               input_tokens, output_tokens, cached_input_tokens, cache_creation_input_tokens, reasoning_output_tokens,
-              total_tokens, estimated_cost_usd, indexed_at, is_subagent, parent_session_id,
+              total_tokens, estimated_cost_usd, model_usage_json, indexed_at, is_subagent, parent_session_id,
               ai_summary, ai_summary_model, ai_summary_at, ai_summary_basis,
               summary_content_digest, ai_summary_content_digest,
               codex_history_mode, codex_tool_call_state
@@ -1975,7 +1987,7 @@ export class SqliteSessionRepository {
               pr_url, pr_number, custom_title, favorited, hidden,
               last_opened_at, last_resumed_at, message_count, turn_count,
               input_tokens, output_tokens, cached_input_tokens, cache_creation_input_tokens, reasoning_output_tokens,
-              total_tokens, estimated_cost_usd, indexed_at, is_subagent, parent_session_id,
+              total_tokens, estimated_cost_usd, model_usage_json, indexed_at, is_subagent, parent_session_id,
               ai_summary, ai_summary_model, ai_summary_at, ai_summary_basis,
               summary_content_digest, ai_summary_content_digest,
               codex_history_mode, codex_tool_call_state
@@ -2435,6 +2447,7 @@ export class SqliteSessionRepository {
           reasoning_output_tokens = 0,
           total_tokens = 0,
           estimated_cost_usd = null,
+          model_usage_json = null,
           original_title = '',
           first_question = ''
         where team_snapshot_key is null

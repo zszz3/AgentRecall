@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { SessionContextSample, SessionTraceSpan, SessionTurnDetail, SessionTurnMessage } from "../../../../core/types";
+import { contextChart, sampleContextIndices } from "./context-chart";
 import { TrajectoryView } from "./trajectory-view";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -317,10 +318,31 @@ describe("TrajectoryView", () => {
     }
   });
 
-  it("shows estimated cost on Turn dividers when priced", async () => {
-    const pricedTurns = preview.map((turn, index) => (index === 0 ? { ...turn, estimatedCostUsd: 0.64 } : turn));
+  it("shows model name and estimated cost on Turn dividers when available", async () => {
+    const pricedTurns = preview.map((turn, index) => (
+      index === 0 ? { ...turn, estimatedCostUsd: 0.64, models: ["claude-opus-5.5"] } : turn
+    ));
     const { host: element } = await render({ loadTrajectory: async () => pricedTurns });
-    expect(rowTexts(element)[0]).toMatch(/^Turn 1 .*12K tokens ~\$0\.64$/);
+    expect(rowTexts(element)[0]).toMatch(/^Turn 1 .*claude-opus-5\.5 12K tokens ~\$0\.64$/);
+    expect(element.querySelector(".trajectory-turn-cost")?.textContent).toBe("~$0.64");
     expect(rowTexts(element)[5]).not.toContain("$");
+  });
+
+  it("downsamples dense context charts while preserving endpoints and compaction points", () => {
+    const samples = Array.from({ length: 5000 }, (_, index) => ({
+      turnId: `t-${Math.floor(index / 50)}`,
+      turnIndex: Math.floor(index / 50),
+      occurredAt: new Date(1_700_000_000_000 + index * 1000).toISOString(),
+      inputTokens: index === 2500 ? 100 : 10_000 + (index % 50) * 100,
+      cachedInputTokens: index === 2500 ? 100 : 90_000,
+      cacheCreationInputTokens: 0,
+      outputTokens: 500,
+    }));
+    const chart = contextChart(samples);
+    const sampled = sampleContextIndices(chart.points, 400);
+    expect(sampled[0]).toBe(0);
+    expect(sampled[sampled.length - 1]).toBe(4999);
+    expect(sampled).toContain(2500);
+    expect(sampled.length).toBeLessThanOrEqual(410);
   });
 });

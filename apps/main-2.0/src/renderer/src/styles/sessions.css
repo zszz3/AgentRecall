@@ -1290,14 +1290,45 @@
   font-size: var(--type-xs);
 }
 
-.session-meta > span:not(.source-badge):not(.environment-badge):not(.live-status) {
+.session-meta > span:not(.source-badge):not(.environment-badge):not(.live-status):not(.session-model) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.session-meta > .session-model {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 156px;
+  flex: 0 1 auto;
+  height: 19px;
+  padding: 0 6px;
+  border-radius: var(--corner-xs);
+  background: color-mix(in oklab, var(--ink) 4%, transparent);
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: var(--type-xs);
+  white-space: nowrap;
+}
+
+.session-meta > .session-model > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.session-model-extra {
+  flex: 0 0 auto;
+  color: var(--ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+
 .session-meta > .session-cost {
   flex: 0 0 auto;
+  color: var(--ink-2);
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
 

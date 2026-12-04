@@ -461,6 +461,18 @@ export function DetailPanel({
               onCopyPlain={onCopyPlain}
               onDelete={onDelete}
               onOpenInvocationOwner={onOpenInvocationOwner}
+              trailing={turns !== null ? (
+                <Segmented<DetailView>
+                  label={l("Session view", "会话视图")}
+                  value={view}
+                  onChange={chooseView}
+                  options={[
+                    { value: "turns", label: l("Turns", "对话") },
+                    { value: "trajectory", label: l("Trajectory", "轨迹") },
+                    { value: "context", label: l("Context", "上下文") },
+                  ]}
+                />
+              ) : undefined}
             />
           ) : null}
           <SessionContextComponentsPanel session={session} language={language} />
@@ -483,7 +495,7 @@ export function DetailPanel({
               onRetry={onRetrySessionFamily}
             />
           ) : null}
-          {turns !== null ? (
+          {readOnly && turns !== null ? (
             <div className="detail-view-switch">
               <Segmented<DetailView>
                 label={l("Session view", "会话视图")}
@@ -527,6 +539,7 @@ export function DetailPanel({
               matchedTurnId={trajectoryTurnId ?? matchedTurnId}
               findRequest={trajectoryFindRequest}
               onLoadTurn={onLoadTurn}
+              onOpenContext={() => chooseView("context")}
               loadTrajectory={onLoadTrajectory}
               loadContext={onLoadContext}
             />

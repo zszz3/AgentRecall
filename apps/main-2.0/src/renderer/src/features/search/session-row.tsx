@@ -18,7 +18,13 @@ import type {
   SessionSearchResult,
   SessionSortBy,
 } from "../../../../core/types";
-import { formatApproxCost, formatTokenCount } from "../../format-count";
+import {
+  formatApproxCost,
+  formatCostBreakdownTooltip,
+  formatModelDisplayName,
+  formatModelUsageTooltip,
+  formatTokenCount,
+} from "../../format-count";
 import { HighlightedSearchText } from "../../search-highlight";
 import { localize, type LanguageMode } from "../../language";
 import type { LiveSessionState } from "../../live-filter";
@@ -79,7 +85,14 @@ export const SessionRow = memo(function SessionRow({
           ? l("Matched session summary", "命中会话摘要")
           : null;
   const compactCost = formatApproxCost(session.tokenUsage.estimatedCostUsd, language, { compact: true });
-  const detailedCost = formatApproxCost(session.tokenUsage.estimatedCostUsd, language, { precise: true });
+  const sessionModels = session.models ?? [];
+  const primaryModel = sessionModels[0] ?? null;
+  const costTooltip = formatCostBreakdownTooltip({
+    estimatedCostUsd: session.tokenUsage.estimatedCostUsd,
+    tokenUsage: session.tokenUsage,
+    models: sessionModels,
+    language,
+  });
   return (
     <article
       className={`session-row ${selected ? "selected" : ""} ${bulkSelectionActive ? "bulk-selecting" : ""}`}
@@ -147,19 +160,27 @@ export const SessionRow = memo(function SessionRow({
             </span>
           ) : null}
           <span className={`environment-badge ${session.environmentKind}`} title={environmentBadgeTitle(session, language)}>
-              {session.environmentKind === "wsl" ? <Container size={13} /> : isRemoteSession(session) ? <Server size={13} /> : <Laptop size={13} />}
+            {session.environmentKind === "wsl" ? <Container size={13} /> : isRemoteSession(session) ? <Server size={13} /> : <Laptop size={13} />}
             {environmentBadgeLabel(session, language)}
           </span>
+          {primaryModel ? (
+            <span
+              className="session-model"
+              title={formatModelUsageTooltip(sessionModels, language)}
+            >
+              <span>{formatModelDisplayName(primaryModel.model)}</span>
+              {sessionModels.length > 1 ? (
+                <span className="session-model-extra">+{sessionModels.length - 1}</span>
+              ) : null}
+            </span>
+          ) : null}
           <span>{session.projectPath || l("No project path", "无项目路径")}</span>
           <span>{formatRelativeTime(sessionSortTimestamp(session, sortBy), language)}</span>
           <span>{l(`${session.messageCount} messages`, `${session.messageCount} 条消息`)}</span>
           {hasTokenUsage(session.tokenUsage) ? <span>{l(`${formatTokenCount(session.tokenUsage.totalTokens)} tokens`, `${formatTokenCount(session.tokenUsage.totalTokens)} token`)}</span> : null}
           <span
             className="session-cost"
-            title={detailedCost ? l(
-              `Estimated API cost: ${detailedCost} (standard list pricing)`,
-              `估算 API 费用：${detailedCost}（按官方标准费率估算）`,
-            ) : undefined}
+            title={costTooltip}
           >
             {compactCost ?? ""}
           </span>

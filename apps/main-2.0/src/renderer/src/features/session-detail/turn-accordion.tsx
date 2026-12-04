@@ -9,7 +9,12 @@ import type {
   SessionTurnDetail,
   SessionTurnSummary,
 } from "../../../../core/types";
-import { formatApproxCost, formatTokenCount } from "../../format-count";
+import {
+  formatApproxCost,
+  formatCostBreakdownTooltip,
+  formatModelDisplayName,
+  formatTokenCount,
+} from "../../format-count";
 import type { ContextMenuPoint } from "../../context-menu-position";
 import { HighlightedSearchText, searchHighlightTerms } from "../../search-highlight";
 import { localize, type LanguageMode } from "../../language";
@@ -388,6 +393,16 @@ export function TurnAccordion({
         const elapsed = durationLabel(turn.durationMs ?? durationMs(turn.startedAt, turn.endedAt));
         const firstToken = durationLabel(turn.timeToFirstTokenMs ?? null);
         const turnCost = formatApproxCost(turn.estimatedCostUsd, language);
+        const turnModels = turn.models ?? [];
+        const turnModelLabel = turnModels.length > 0
+          ? `${formatModelDisplayName(turnModels[0])}${turnModels.length > 1 ? ` +${turnModels.length - 1}` : ""}`
+          : null;
+        const turnCostTooltip = formatCostBreakdownTooltip({
+          estimatedCostUsd: turn.estimatedCostUsd,
+          tokenUsage: turn,
+          modelNames: turnModels,
+          language,
+        });
         const presentation = turnPresentation.get(turn.id) ?? {
           agentTriggered: false,
           displayTurnNumber: turn.turnIndex + 1,
@@ -512,8 +527,9 @@ export function TurnAccordion({
                   </span>
                 ) : null}
                 {firstToken ? <span>TTFT {firstToken}</span> : null}
+                {turnModelLabel ? <span className="turn-card-model" title={turnModels.join(", ")}>{turnModelLabel}</span> : null}
                 {turn.totalTokens > 0 ? <span>{formatTokenCount(turn.totalTokens)} token</span> : null}
-                {turnCost ? <span>{turnCost}</span> : null}
+                {turnCost ? <strong className="turn-card-cost" title={turnCostTooltip}>{turnCost}</strong> : null}
               </span>
             </button>
             </div>

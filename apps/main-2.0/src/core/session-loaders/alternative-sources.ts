@@ -1663,6 +1663,7 @@ function loadAntigravitySessionFile(
   const usageKey = (stepIndex: number) => `antigravity:${conversationId}:${stepIndex}`;
   const pendingCalls: Array<{ callId: string; title: string }> = [];
   const createdAtByStep = new Map<number, string>();
+  const modelByStep = new Map<number, string>();
   const transcriptCallsByRealId = new Map<string, { callId: string; title: string; timestamp: string }>();
   const pairedRealIds = new Set<string>();
   let firstUserQuestion = "";
@@ -1677,6 +1678,8 @@ function loadAntigravitySessionFile(
     }
     const stepIndex = numberField(row, "step_index");
     if (timestamp) createdAtByStep.set(stepIndex, timestamp);
+    const stepModel = (stringField(row, "model") || stringField(row, "model_name")).trim();
+    if (stepModel) modelByStep.set(stepIndex, stepModel);
     const type = stringField(row, "type");
     const content = stringField(row, "content");
     const thinking = stringField(row, "thinking");
@@ -1684,7 +1687,6 @@ function loadAntigravitySessionFile(
     // The CLI transcript reports its own usage; the desktop transcript omits it
     // and the database supplies it instead. Prefer whichever has the step.
     if (numberField(row, "input_tokens") || numberField(row, "output_tokens") || numberField(row, "cache_read_tokens")) {
-      const model = (stringField(row, "model") || stringField(row, "model_name")).trim();
       putTokenEvent(tokenEntries, {
         ...tokenEvent(
           timestampMs(timestamp),
@@ -1694,7 +1696,7 @@ function loadAntigravitySessionFile(
           numberField(row, "cache_read_tokens"),
           0,
         ),
-        ...(model ? { model } : {}),
+        ...(stepModel ? { model: stepModel } : {}),
       });
     }
     if (thinking.trim()) {
@@ -1842,14 +1844,18 @@ function loadAntigravitySessionFile(
     if (tokenEntries.has(usageKey(stepIndex))) continue;
     const timestamp = createdAtByStep.get(stepIndex);
     if (!timestamp) continue;
-    putTokenEvent(tokenEntries, tokenEvent(
-      timestampMs(timestamp),
-      usageKey(stepIndex),
-      usage.inputTokens,
-      usage.outputTokens,
-      usage.cachedInputTokens,
-      usage.reasoningOutputTokens,
-    ));
+    const stepModel = modelByStep.get(stepIndex);
+    putTokenEvent(tokenEntries, {
+      ...tokenEvent(
+        timestampMs(timestamp),
+        usageKey(stepIndex),
+        usage.inputTokens,
+        usage.outputTokens,
+        usage.cachedInputTokens,
+        usage.reasoningOutputTokens,
+      ),
+      ...(stepModel ? { model: stepModel } : {}),
+    });
   }
 
   if (!messages.length) return null;

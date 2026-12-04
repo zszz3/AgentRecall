@@ -44,6 +44,11 @@ export class SessionReadCache<T> {
     return entry.value;
   }
 
+  /** Returns an in-flight read for `key` so sibling views share one IPC call. */
+  peekPending(key: string): Promise<T> | undefined {
+    return this.pending.get(key);
+  }
+
   read(key: string, loader: () => Promise<T>, refresh = false): Promise<T> {
     const cached = this.peek(key);
     if (!refresh && cached !== undefined) return Promise.resolve(cached);

@@ -18,6 +18,7 @@ import {
 } from "../storage/types";
 import type { SqliteDatabase } from "./database";
 import {
+  SQLITE_SESSION_TURN_BASE_COLUMNS_SQL,
   SQLITE_SESSION_TURN_SUMMARY_SQL,
   isoValue,
   jsonValue,
@@ -26,6 +27,7 @@ import {
   numberValue,
   optionalTimeMs,
   sessionTurnSummaryFromRow,
+  type SqliteSessionTurnBaseRow,
   type SqliteSessionTurnSummaryRow,
 } from "./session-records";
 
@@ -147,6 +149,7 @@ type TrajectorySpanRow = {
   attr_title: unknown;
   attr_nested_tools: unknown;
   attr_tool: unknown;
+  attr_collaboration: unknown;
 };
 
 function sqlitePayloadPreviewSql(column: string, keys: readonly string[]): string {
@@ -274,9 +277,11 @@ export class SqliteSessionTurnRepository {
   }
 
   async listSessionTrajectory(sessionKey: string): Promise<SessionTurnDetail[]> {
-    const summaryRows = this.database.all<SqliteSessionTurnSummaryRow>(
+    const summaryRows = this.database.all<SqliteSessionTurnBaseRow>(
       `
-        ${SQLITE_SESSION_TURN_SUMMARY_SQL}
+        select
+          ${SQLITE_SESSION_TURN_BASE_COLUMNS_SQL}
+        from session_turns turns
         where turns.session_key = ?
         order by turns.turn_index
       `,
@@ -309,7 +314,14 @@ export class SqliteSessionTurnRepository {
           spans.attributes ->> '$.eventType' as attr_event_type,
           spans.attributes ->> '$.title' as attr_title,
           spans.attributes -> '$.nestedTools' as attr_nested_tools,
-          spans.attributes -> '$.tool' as attr_tool
+          spans.attributes -> '$.tool' as attr_tool,
+          case
+            when spans.kind = 'event'
+              and instr(spans.attributes, 'codex.collaboration.message') > 0
+              and spans.attributes ->> '$.eventType' = 'codex.collaboration.message'
+            then spans.attributes -> '$.collaboration'
+            else null
+          end as attr_collaboration
         from trace_spans spans
         join session_turns turns on turns.id = spans.turn_id
         where turns.session_key = ?
@@ -336,6 +348,9 @@ export class SqliteSessionTurnRepository {
       messagesByTurn.set(row.turn_id, list);
     }
     const spansByTurn = new Map<string, SessionTraceSpan[]>();
+    const toolCountByTurn = new Map<string, number>();
+    const agentTriggeredTurns = new Set<string>();
+    const subagentStartTurns = new Set<string>();
     for (const row of spanRows) {
       const list = spansByTurn.get(row.turn_id) ?? [];
       list.push({
@@ -354,13 +369,36 @@ export class SqliteSessionTurnRepository {
         attributes: trajectorySpanAttributesFromRow(row),
       });
       spansByTurn.set(row.turn_id, list);
+      if (row.kind === "tool") {
+        toolCountByTurn.set(row.turn_id, (toolCountByTurn.get(row.turn_id) ?? 0) + 1);
+      } else if (row.attr_collaboration !== null && row.attr_collaboration !== undefined) {
+        const collaboration = parseOptionalJson(row.attr_collaboration);
+        if (collaboration && typeof collaboration === "object" && !Array.isArray(collaboration)) {
+          const record = collaboration as Record<string, unknown>;
+          const triggered = record.triggerTurn === true || record.triggerTurn === 1 || record.triggerTurn === "true";
+          if (triggered) {
+            agentTriggeredTurns.add(row.turn_id);
+            if (record.direction === "incoming" && record.messageType === "new_task") {
+              subagentStartTurns.add(row.turn_id);
+            }
+          }
+        }
+      }
     }
     return summaryRows.map((row) => {
-      const summary = sessionTurnSummaryFromRow(row);
+      const messages = messagesByTurn.get(row.id) ?? [];
+      const spans = spansByTurn.get(row.id) ?? [];
+      const summary = sessionTurnSummaryFromRow({
+        ...row,
+        agent_triggered: agentTriggeredTurns.has(row.id) ? 1 : 0,
+        subagent_execution_start: subagentStartTurns.has(row.id) ? 1 : 0,
+        message_count: messages.length,
+        span_count: toolCountByTurn.get(row.id) ?? 0,
+      });
       return {
         ...summary,
-        messages: messagesByTurn.get(summary.id) ?? [],
-        spans: spansByTurn.get(summary.id) ?? [],
+        messages,
+        spans,
       };
     });
   }

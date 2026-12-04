@@ -286,6 +286,8 @@ export interface SessionTurnSummary {
   totalTokens: number;
   /** Estimated USD cost for this Turn based on model API rates, or null when unpriced. */
   estimatedCostUsd?: number | null;
+  /** Distinct model identifiers used during this Turn, ordered by token share. */
+  models?: string[];
   errorCount: number;
   toolNames: string[];
   messageCount: number;
@@ -484,11 +486,21 @@ export interface ProjectSummary {
   lastActivityAt: number;
 }
 
+/** Aggregated usage for one model inside a Session, ordered by token share. */
+export interface SessionModelUsage {
+  model: string;
+  calls: number;
+  totalTokens: number;
+  estimatedCostUsd: number | null;
+}
+
 export interface SessionSearchResult extends IndexedSession {
   environmentId: string;
   environmentKind: EnvironmentKind;
   environmentLabel: string;
   tokenUsage: TokenUsage;
+  /** Per-model usage breakdown for this Session, ordered by total tokens descending. */
+  models?: SessionModelUsage[];
   customTitle: string | null;
   displayTitle: string;
   favorited: boolean;
