@@ -1,3 +1,7 @@
+import { statSync } from "node:fs";
+import { realpath } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { basename, delimiter, resolve } from "node:path";
 import { normalizeTerminal } from "../terminal-options";
 import { normalizeTerminalTitle, withPosixTerminalTitle } from "../terminal-title";
 import type { MigrationTarget, SessionSearchResult } from "../types";
@@ -10,7 +14,10 @@ import {
   buildWindowsResumeLaunchPlan,
   getMigrationResumeProcessSpec,
   getResumeCommand,
+  getResumeProcessSpec,
+  type ResumeProcessSpec,
   resolveSshArgs,
+  resolveWslDistribution,
   type ResumeOpenOptions,
   type WindowsLaunch,
 } from "./resume-commands";
@@ -18,10 +25,13 @@ import {
   escapeAppleScript,
   existingDirectory,
   runProcess,
+  shellQuote,
   spawnDetached,
   type ProcessRunner,
   type ShellCommands,
 } from "./shell-quoting";
+
+const which = createRequire(import.meta.url)("which") as (name: string, options: { nothrow: true; path?: string }) => Promise<string | null>;
 
 const ITERM_APPLICATION_NAMES = ["iTerm", "iTerm2"];
 
@@ -110,6 +120,66 @@ tell application "${escapeAppleScript(appName)}"
 end tell`;
 }
 
+async function openLinuxTerminal(
+  spec: Pick<ResumeProcessSpec, "command" | "args" | "cwd">,
+  terminal: AppSettings["defaultTerminal"],
+  launch: typeof spawnDetached,
+  { title, checkExecutable }: { title?: string; checkExecutable?: boolean } = {},
+): Promise<void> {
+  const { cwd } = spec;
+  if (cwd && !statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new Error(`Project directory is unavailable: ${cwd}`);
+  }
+  let executable = spec.command;
+  if (checkExecutable) {
+    const project = resolve(cwd || ".");
+    // Resolve against the project, including relative PATH entries. A running
+    // terminal server can have a different PATH, so pass the resolved file.
+    const found = executable.includes("/")
+      ? await which(resolve(project, executable), { nothrow: true })
+      : await which(executable, {
+        nothrow: true,
+        path: (process.env.PATH ?? "/usr/bin:/bin").split(delimiter).map(entry => resolve(project, entry)).join(delimiter),
+      });
+    if (!found) {
+      throw new Error(`Cannot run ${executable}. Check the CLI path in Settings or copy the resume command.`);
+    }
+    executable = found;
+  }
+  // A terminal server may already be running in another directory. Set cwd
+  // inside the terminal, and pass the command and all user data as argv.
+  const command = [executable, ...spec.args];
+  if (cwd || title) {
+    const script = [
+      'if [ -n "$1" ]; then cd -- "$1" || exit 1; fi',
+      'if [ -n "$2" ]; then printf "\\033]0;%s\\007" "$2"; fi',
+      'shift 2',
+      'exec "$@"',
+    ].join("\n");
+    command.unshift("/bin/sh", "-c", script, "agent-recall", cwd ?? "", title ? normalizeTerminalTitle(title) : "");
+  }
+  const candidates = terminal === "Konsole" ? ["konsole"]
+    : terminal === "GnomeTerminal" ? ["gnome-terminal"]
+    : ["x-terminal-emulator", "konsole", "gnome-terminal"];
+  for (const candidate of candidates) {
+    try {
+      let args = [candidate === "gnome-terminal" ? "--" : "-e", ...command];
+      if (candidate === "x-terminal-emulator") {
+        const executable = await which(candidate, { nothrow: true });
+        // Ubuntu's Black Box alternative parses -e as a single shell-quoted argument.
+        if (executable && basename(await realpath(executable)) === "blackbox-terminal") {
+          args = ["-e", command.map(shellQuote).join(" ")];
+        }
+      }
+      await launch(candidate, args, cwd);
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
+  throw new Error(`Could not launch ${candidates.join(", ")}. Choose an installed terminal in Settings or copy the resume command.`);
+}
+
 async function openResumeInWindowsTerminal(
   session: SessionSearchResult,
   settings: AppSettings,
@@ -123,6 +193,14 @@ export async function openResumeInTerminal(
   settings: AppSettings,
   opts: ResumeOpenOptions = {},
 ): Promise<void> {
+  if (process.platform === "linux") {
+    const spec = getResumeProcessSpec(session, settings, opts);
+    await openLinuxTerminal(spec, settings.defaultTerminal, spawnDetached, {
+      title: session.displayTitle || session.originalTitle || session.rawId,
+      checkExecutable: !resolveSshArgs(opts) && !resolveWslDistribution(opts),
+    });
+    return;
+  }
   const sshArgs = resolveSshArgs(opts);
   const command = getResumeCommand(session, settings, { ...opts, withCwd: true });
   const title = session.displayTitle || session.originalTitle || session.rawId;
@@ -132,7 +210,6 @@ export async function openResumeInTerminal(
     return;
   }
   if (process.platform !== "darwin") {
-    // Linux / other: best-effort POSIX shell.
     await runProcess("sh", ["-lc", titledCommand]);
     return;
   }
@@ -286,8 +363,8 @@ export async function openMigrationResumeInTerminal(
     settings,
     { platform, homeDir: deps.homeDir },
   );
-  if (platform === "linux" && target === "antigravity") {
-    await (deps.spawnDetached ?? spawnDetached)("x-terminal-emulator", ["-e", spec.command, ...spec.args], spec.cwd);
+  if (platform === "linux") {
+    await openLinuxTerminal(spec, settings.defaultTerminal, deps.spawnDetached ?? spawnDetached);
     return;
   }
   const commands = buildMigrationResumeCommands(spec, projectPath, platform !== "win32");
@@ -310,6 +387,10 @@ export async function openDeepSeekWebInTerminal(
   deps: TerminalLaunchDeps = {},
 ): Promise<void> {
   const spec = { command: settings.deepseekBinary, args: ["--profile", "web"] };
+  if ((deps.platform ?? process.platform) === "linux") {
+    await openLinuxTerminal({ ...spec, cwd: existingDirectory(projectPath) || undefined }, settings.defaultTerminal, deps.spawnDetached ?? spawnDetached);
+    return;
+  }
   const commands = buildMigrationResumeCommands(spec, projectPath, (deps.platform ?? process.platform) !== "win32");
   const run = deps.runProcess ?? runProcess;
   if ((deps.platform ?? process.platform) === "darwin" && settings.defaultTerminal === "Warp") {

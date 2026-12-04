@@ -19,7 +19,7 @@ npm install -g https://github.com/zszz3/AgentRecall/releases/latest/download/age
 agent-recall
 ```
 
-应用会自动准备内置 PostgreSQL 数据服务，不需要另外安装数据库。内置 PostgreSQL 需要从 npm 下载当前系统对应的平台组件，因此安装命令明确使用 npm 官方源（`--registry=https://registry.npmjs.org/`）；部分镜像缺少平台包却仍可能报告安装成功，请勿替换为其他 npm 镜像。
+本地搜索后台会自动创建 SQLite 数据库。
 
 `--registry` 只影响依赖下载，不会加速 GitHub Release 安装包。GitHub 连接超时时，可先通过浏览器或代理下载 `agent-recall.tgz`，再使用上面的 npm 官方源从本地文件安装。
 
@@ -35,7 +35,23 @@ Windows PowerShell 用：
 $env:ELECTRON_MIRROR = "https://npmmirror.com/mirrors/electron/"
 ```
 
-装好后，在任意终端运行 `agent-recall` 即可启动。应用常驻菜单栏或系统托盘，macOS 默认按 **⌥ Option + Space**、Windows 默认按 **Ctrl + Alt + Space** 唤起快速搜索，可在设置中修改或关闭。
+装好后，在任意终端运行 `agent-recall` 即可启动。应用常驻菜单栏或系统托盘，macOS 默认按 **⌥ Option + Space**、Windows 和 Ubuntu 默认按 **Ctrl + Alt + Space** 唤起快速搜索，可在设置中修改或关闭。
+
+### Ubuntu x86_64 桌面
+
+在已登录的图形会话中运行 `agent-recall`。托盘可见性和全局快捷键取决于桌面环境。如果托盘不可见或按键没有响应，再次运行 `agent-recall` 可唤起主窗口。
+
+已验证 Ubuntu 26.04.1 x86_64 上的 KDE Plasma 6：原生 Wayland 和 XWayland 均可再次运行命令唤起原窗口，XWayland 也可从托盘选「Open AgentRecall」。测试环境的 `kernel.apparmor_restrict_unprivileged_userns` 为 `0`；默认 AppArmor 策略下的干净安装启动、原生 X11 均未验证。应用启动不关闭 Electron 沙箱。
+
+若仍无窗口，先退出已有实例，然后在图形会话的终端中前台运行已安装的 Electron，查看错误输出。
+
+```bash
+package_dir="$(npm root -g)/agent-recall"
+electron_bin="$(node -p 'require(process.argv[1])' "$package_dir/node_modules/electron" | tail -n 1)"
+"$electron_bin" "$package_dir"
+```
+
+若输出涉及沙箱或用户命名空间，请向管理员提供 Electron 的实际路径（`echo "$electron_bin"`）和对应的 AppArmor 拒绝记录，以便核对本机策略。[Ubuntu 官方说明](https://documentation.ubuntu.com/release-notes/24.04/)
 
 ### 从 V1 或旧版 V2 预览版升级
 
