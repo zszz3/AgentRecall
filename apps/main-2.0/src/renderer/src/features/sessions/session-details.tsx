@@ -2,7 +2,9 @@ import { useEffect, useRef, useState, type ReactElement } from "react";
 import type { RemoteSessionDetailSnapshot } from "../../../../core/remote-session-sync";
 import type { SessionFamily } from "../../../../core/storage/types";
 import type {
+  SessionMessage,
   SessionSearchResult,
+  SessionTraceEvent,
   RuntimeInvocationSummary,
   SessionTurnDetail,
   SessionTurnSummary,
@@ -24,6 +26,8 @@ const EMPTY_SESSION_FAMILY: SessionFamily = {
   children: [],
   truncated: false,
 };
+const EMPTY_MESSAGES: SessionMessage[] = [];
+const EMPTY_TRACE_EVENTS: SessionTraceEvent[] = [];
 
 type SessionFamilyLoadState = {
   sessionKey: string | null;
@@ -169,10 +173,10 @@ export function SessionDetails({
         sessionFamilyLoadFailed={familyLoadFailed}
         onRetrySessionFamily={() => setFamilyRetryVersion((current) => current + 1)}
         onOpenInvocationOwner={actions.openInvocationOwner}
-        messages={[]}
-        matchedContextMessages={[]}
+        messages={EMPTY_MESSAGES}
+        matchedContextMessages={EMPTY_MESSAGES}
         matchedMessageIndex={matchedMessageIndex}
-        traceEvents={[]}
+        traceEvents={EMPTY_TRACE_EVENTS}
         loading={false}
         actionStatus={actionStatus}
         query={query}
@@ -213,14 +217,14 @@ export function SessionDetails({
   return (
     <DetailPanel
       session={remoteDetail.snapshot.session}
-      sessionFamily={{ parent: null, children: [], truncated: false }}
+      sessionFamily={EMPTY_SESSION_FAMILY}
       turns={null}
       turnsLoading={false}
       matchedTurnId={null}
         onLoadTurn={async () => null}
         onMigrateTurn={undefined}
       messages={remoteDetail.snapshot.messages}
-      matchedContextMessages={[]}
+      matchedContextMessages={EMPTY_MESSAGES}
       matchedMessageIndex={null}
       traceEvents={remoteDetail.snapshot.traceEvents}
       loading={false}

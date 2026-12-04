@@ -1,7 +1,14 @@
+import { Fragment } from "react";
 import type { ReactElement, ReactNode, RefObject } from "react";
 import { ChevronDown, ChevronUp, Container, Edit3, Laptop, Search, Server, Star, X } from "lucide-react";
 import type { SessionSearchResult } from "../../../../core/types";
-import { formatApproxCost, formatTokenCount } from "../../format-count";
+import {
+  formatApproxCost,
+  formatCostBreakdownTooltip,
+  formatModelDisplayName,
+  formatModelUsageTooltip,
+  formatTokenCount,
+} from "../../format-count";
 import { localize, type LanguageMode } from "../../language";
 import type { LiveSessionState } from "../../live-filter";
 import {
@@ -43,7 +50,15 @@ export function DetailHeader({
 }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
   const estimatedCost = formatApproxCost(session.tokenUsage.estimatedCostUsd, language);
-  const detailMeta = [
+  const sessionModels = session.models ?? [];
+  const singleModel = sessionModels.length === 1 ? sessionModels[0] : null;
+  const costTooltip = formatCostBreakdownTooltip({
+    estimatedCostUsd: session.tokenUsage.estimatedCostUsd,
+    tokenUsage: session.tokenUsage,
+    models: sessionModels,
+    language,
+  });
+  const detailMetaItems: ReactNode[] = [
     session.projectPath || l("No project", "无项目"),
     new Date(session.timestamp).toLocaleString(
       language === "zh" ? "zh-CN" : "en-US",
@@ -51,7 +66,7 @@ export function DetailHeader({
     ),
     l(`${session.messageCount} messages`, `${session.messageCount} 条消息`),
     ...(hasTokenUsage(session.tokenUsage) ? [l(`${formatTokenCount(session.tokenUsage.totalTokens)} tokens`, `${formatTokenCount(session.tokenUsage.totalTokens)} token`)] : []),
-    ...(estimatedCost ? [estimatedCost] : []),
+    ...(estimatedCost ? [<strong key="cost" className="detail-meta-cost" title={costTooltip}>{estimatedCost}</strong>] : []),
     ...(traceCount > 0 ? [l(`${traceCount} trace events`, `${traceCount} 条轨迹`)] : []),
   ];
   return (
@@ -79,6 +94,14 @@ export function DetailHeader({
             {session.environmentKind === "wsl" ? <Container size={13} /> : isRemoteSession(session) ? <Server size={13} /> : <Laptop size={13} />}
             {environmentBadgeLabel(session, language)}
           </span>
+          {singleModel ? (
+            <span
+              className="detail-model-inline"
+              title={formatModelUsageTooltip(sessionModels, language)}
+            >
+              {formatModelDisplayName(singleModel.model)}
+            </span>
+          ) : null}
         </div>
         <div className="detail-title-row">
           <h2>{session.displayTitle}</h2>
@@ -88,7 +111,36 @@ export function DetailHeader({
             </button>
           ) : null}
         </div>
-        <p>{detailMeta.join(" · ")}</p>
+        <p>
+          {detailMetaItems.map((item, index) => (
+            <Fragment key={index}>
+              {index > 0 ? " · " : null}
+              {item}
+            </Fragment>
+          ))}
+        </p>
+        {sessionModels.length > 1 ? (
+          <div className="detail-model-list" aria-label={l("Models used", "使用的模型")}>
+            {sessionModels.map((entry) => {
+              const entryCost = formatApproxCost(entry.estimatedCostUsd, language);
+              const chipParts = [
+                formatModelDisplayName(entry.model),
+                l(entry.calls === 1 ? "1 call" : `${entry.calls} calls`, `${entry.calls} 次`),
+                ...(entry.totalTokens > 0 ? [formatTokenCount(entry.totalTokens)] : []),
+                ...(entryCost ? [entryCost] : []),
+              ];
+              return (
+                <span
+                  key={entry.model}
+                  className="detail-model-chip"
+                  title={formatModelUsageTooltip([entry], language)}
+                >
+                  {chipParts.join(" · ")}
+                </span>
+              );
+            })}
+          </div>
+        ) : null}
       </div>
       <div className="detail-header-actions">
         {!readOnly ? (

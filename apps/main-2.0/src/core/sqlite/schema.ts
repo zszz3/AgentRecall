@@ -1081,4 +1081,92 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
       "ALTER TABLE sessions ADD COLUMN ai_summary_content_digest TEXT",
     ],
   },
+  {
+    version: 13,
+    name: "Use ON CONFLICT DO NOTHING in daily token dirty triggers and retry cost backfill",
+    statements: [
+      // SQLite overrides legacy `INSERT OR IGNORE` inside triggers with ABORT when
+      // fired by an outer `INSERT ... ON CONFLICT DO UPDATE` statement. Switching
+      // to `ON CONFLICT DO NOTHING` keeps token_events UPSERTs safe when updating
+      // existing rows in place (such as backfilling model names and costs).
+      "DROP TRIGGER IF EXISTS token_events_daily_ai",
+      "DROP TRIGGER IF EXISTS token_events_daily_au",
+      "DROP TRIGGER IF EXISTS token_events_daily_ad",
+      `CREATE TRIGGER token_events_daily_ai
+        AFTER INSERT ON token_events
+        BEGIN
+          INSERT INTO daily_token_usage_dirty (day_key)
+          VALUES (date(NEW.occurred_at / 1000, 'unixepoch', 'localtime'))
+          ON CONFLICT DO NOTHING;
+        END`,
+      `CREATE TRIGGER token_events_daily_au
+        AFTER UPDATE OF occurred_at, input_tokens, output_tokens, cached_input_tokens,
+          cache_creation_input_tokens, reasoning_output_tokens, total_tokens ON token_events
+        BEGIN
+          INSERT INTO daily_token_usage_dirty (day_key)
+          VALUES (date(OLD.occurred_at / 1000, 'unixepoch', 'localtime'))
+          ON CONFLICT DO NOTHING;
+          INSERT INTO daily_token_usage_dirty (day_key)
+          VALUES (date(NEW.occurred_at / 1000, 'unixepoch', 'localtime'))
+          ON CONFLICT DO NOTHING;
+        END`,
+      `CREATE TRIGGER token_events_daily_ad
+        AFTER DELETE ON token_events
+        BEGIN
+          INSERT INTO daily_token_usage_dirty (day_key)
+          VALUES (date(OLD.occurred_at / 1000, 'unixepoch', 'localtime'))
+          ON CONFLICT DO NOTHING;
+        END`,
+      `UPDATE sessions SET content_indexed_mtime_ms = 0
+        WHERE storage_environment_id = 'local' AND team_snapshot_key IS NULL
+          AND total_tokens > 0 AND estimated_cost_usd IS NULL`,
+    ],
+  },
+  {
+    version: 14,
+    name: "Persist per-session model usage breakdowns and per-turn model lists",
+    statements: [
+      "ALTER TABLE sessions ADD COLUMN model_usage_json TEXT",
+      "ALTER TABLE session_turns ADD COLUMN models TEXT",
+      // Populate session-level model breakdowns immediately from indexed token_events.
+      `UPDATE sessions
+        SET model_usage_json = (
+          SELECT json_group_array(
+            json_object(
+              'model', grouped.model,
+              'calls', grouped.calls,
+              'totalTokens', grouped.total_tokens,
+              'estimatedCostUsd', grouped.estimated_cost_usd
+            )
+            ORDER BY grouped.total_tokens DESC, grouped.calls DESC, grouped.model ASC
+          )
+          FROM (
+            SELECT
+              model,
+              count(*) AS calls,
+              sum(total_tokens) AS total_tokens,
+              CASE
+                WHEN count(estimated_cost_usd) > 0 THEN sum(estimated_cost_usd)
+                ELSE NULL
+              END AS estimated_cost_usd
+            FROM token_events
+            WHERE token_events.session_key = sessions.session_key
+              AND token_events.model IS NOT NULL
+              AND trim(token_events.model) <> ''
+            GROUP BY model
+          ) grouped
+        )
+        WHERE EXISTS (
+          SELECT 1
+          FROM token_events
+          WHERE token_events.session_key = sessions.session_key
+            AND token_events.model IS NOT NULL
+            AND trim(token_events.model) <> ''
+        )`,
+      // Re-derive per-turn model lists once in the background for local sessions that have model data.
+      `UPDATE sessions SET content_indexed_mtime_ms = 0
+        WHERE storage_environment_id = 'local' AND team_snapshot_key IS NULL
+          AND model_usage_json IS NOT NULL`,
+    ],
+  },
 ];

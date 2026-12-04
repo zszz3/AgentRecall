@@ -4,7 +4,12 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { Clock3, CornerDownRight, Rows3, Search, Wrench, X } from "lucide-react";
 import { formatMessageTime } from "../../../../core/format-session";
 import type { SessionContextSample, SessionTraceSpan, SessionTurnDetail, SessionTurnMessage } from "../../../../core/types";
-import { formatApproxCost, formatTokenCount } from "../../format-count";
+import {
+  formatApproxCost,
+  formatCostBreakdownTooltip,
+  formatModelDisplayName,
+  formatTokenCount,
+} from "../../format-count";
 import { localize, type LanguageMode } from "../../language";
 import { Markdown } from "../../markdown";
 import { markdownPreview } from "../../markdown-preview";
@@ -58,6 +63,7 @@ export function TrajectoryView({
   matchedTurnId,
   findRequest,
   onLoadTurn,
+  onOpenContext,
   loadTrajectory,
   loadContext,
 }: {
@@ -69,6 +75,7 @@ export function TrajectoryView({
   /** Changes each time the reader asks to search the panel. */
   findRequest: number;
   onLoadTurn: (turnId: string) => Promise<SessionTurnDetail | null>;
+  onOpenContext?: () => void;
   loadTrajectory?: (sessionKey: string) => Promise<SessionTurnDetail[]>;
   loadContext?: (sessionKey: string) => Promise<SessionContextSample[]>;
 }): ReactElement {
@@ -209,9 +216,16 @@ export function TrajectoryView({
   const scrollOffset = virtualizer.scrollOffset ?? 0;
   const viewport = virtualizer.scrollRect?.height ?? 0;
   const items = virtualizer.getVirtualItems();
-  const visibleTurns = items
-    .filter((item) => item.end > scrollOffset && item.start < scrollOffset + viewport && rows[item.index])
-    .map((item) => rowTurnId(rows[item.index]));
+  let firstVisibleTurnId: string | null = null;
+  let lastVisibleTurnId: string | null = null;
+  for (const item of items) {
+    if (item.end <= scrollOffset || item.start >= scrollOffset + viewport) continue;
+    const row = rows[item.index];
+    if (!row) continue;
+    const turnId = rowTurnId(row);
+    if (firstVisibleTurnId === null) firstVisibleTurnId = turnId;
+    lastVisibleTurnId = turnId;
+  }
 
   const toggle = (part: "turns" | "calls" | "subcalls") => setOptions((current) => ({ ...current, [part]: !current[part] }));
   const toggles = [
@@ -252,7 +266,16 @@ export function TrajectoryView({
           />
         </label>
       </div>
-      {chart ? <ContextLine chart={chart} visibleTurns={visibleTurns} language={language} onJump={jumpToTurn} /> : null}
+      {chart ? (
+        <ContextLine
+          chart={chart}
+          firstVisibleTurnId={firstVisibleTurnId}
+          lastVisibleTurnId={lastVisibleTurnId}
+          language={language}
+          onJump={jumpToTurn}
+          onOpenContext={onOpenContext}
+        />
+      ) : null}
       {loadError ? <Notice kind="error">{l(`Could not load the trajectory: ${loadError}`, `没能读取运行轨迹：${loadError}`)}</Notice> : null}
       <div className="trajectory-body" data-inspecting={selection ? "true" : "false"}>
         <div className="trajectory-ledger" ref={ledgerRef} role="list" aria-label={l("Trajectory records", "轨迹记录")}>
@@ -305,13 +328,24 @@ function LedgerRow({ row, language, selected, onSelect }: {
     const { turn } = row;
     const duration = durationLabel(durationMs(turn.startedAt, turn.endedAt));
     const turnCost = formatApproxCost(turn.estimatedCostUsd, language);
+    const turnModels = turn.models ?? [];
+    const turnModelLabel = turnModels.length > 0
+      ? `${formatModelDisplayName(turnModels[0])}${turnModels.length > 1 ? ` +${turnModels.length - 1}` : ""}`
+      : null;
+    const turnCostTooltip = formatCostBreakdownTooltip({
+      estimatedCostUsd: turn.estimatedCostUsd,
+      tokenUsage: turn,
+      modelNames: turnModels,
+      language,
+    });
     return (
       <div className="trajectory-turn" role="listitem" data-row-kind="turn" data-status={turn.status}>
         <strong>{l(`Turn ${turn.turnIndex + 1}`, `第 ${turn.turnIndex + 1} 轮`)}</strong>
         {turn.startedAt ? <span>{formatMessageTime(turn.startedAt, language)}</span> : null}
         {duration ? <span>{duration}</span> : null}
+        {turnModelLabel ? <span className="trajectory-turn-model" title={turnModels.join(", ")}>{turnModelLabel}</span> : null}
         {turn.totalTokens > 0 ? <span>{l(`${formatTokenCount(turn.totalTokens)} tokens`, `${formatTokenCount(turn.totalTokens)} token`)}</span> : null}
-        {turnCost ? <span>{turnCost}</span> : null}
+        {turnCost ? <strong className="trajectory-turn-cost" title={turnCostTooltip}>{turnCost}</strong> : null}
         {turn.status === "failed" || turn.status === "running" || turn.status === "aborted" ? (
           <span className="trajectory-status" data-status={turn.status}>{turnStatusLabel(turn.status, language)}</span>
         ) : null}

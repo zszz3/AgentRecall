@@ -358,12 +358,16 @@ describe("SessionsPage search tools", () => {
     expect(actions.clearCustomDateRange).toHaveBeenCalledExactlyOnceWith();
   });
 
-  it("renders estimated API cost on priced sessions and leaves unpriced rows blank", async () => {
+  it("renders estimated API cost and model summary on priced sessions and leaves unpriced rows blank", async () => {
     const model = createModel();
     model.sessions = [
       {
         ...session("priced", false),
         tokenUsage: { inputTokens: 100_000, outputTokens: 20_000, cachedInputTokens: 0, reasoningOutputTokens: 0, totalTokens: 120_000, estimatedCostUsd: 1.86 },
+        models: [
+          { model: "anthropic/claude-opus-5.5", calls: 12, totalTokens: 100_000, estimatedCostUsd: 1.8 },
+          { model: "deepseek-flash", calls: 3, totalTokens: 20_000, estimatedCostUsd: 0.06 },
+        ],
       },
       {
         ...session("tiny", false),
@@ -378,9 +382,22 @@ describe("SessionsPage search tools", () => {
       title: node.getAttribute("title"),
     }));
     expect(costs).toEqual([
-      { text: "~$1.86", title: "Estimated API cost: ~$1.86 (standard list pricing)" },
-      { text: "<$0.01", title: "Estimated API cost: ~$0.0024 (standard list pricing)" },
+      {
+        text: "$1.86",
+        title: "Estimated API cost: $1.86 (standard list pricing)\nclaude-opus-5.5 $1.80 · deepseek-flash $0.06",
+      },
+      { text: "<$0.01", title: "Estimated API cost: $0.0024 (standard list pricing)" },
       { text: "", title: null },
+    ]);
+    const modelBadges = [...container.querySelectorAll<HTMLElement>(".session-model")].map((node) => ({
+      text: node.textContent,
+      title: node.getAttribute("title"),
+    }));
+    expect(modelBadges).toEqual([
+      {
+        text: "claude-opus-5.5+1",
+        title: "anthropic/claude-opus-5.5 · 12 calls · 100K tokens · ~$1.80\ndeepseek-flash · 3 calls · 20K tokens · ~$0.06",
+      },
     ]);
   });
 });

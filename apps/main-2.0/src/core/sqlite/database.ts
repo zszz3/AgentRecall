@@ -55,7 +55,8 @@ export interface SqliteDatabaseOptions {
 }
 
 const DEFAULT_BUSY_TIMEOUT_MS = 10_000;
-const DEFAULT_CACHE_SIZE_KIB = 16_000;
+const DEFAULT_CACHE_SIZE_KIB = 32_000;
+const DEFAULT_MMAP_SIZE_BYTES = 256 * 1024 * 1024;
 const DEFAULT_WAL_JOURNAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024;
 
 export const SQLITE_URL_PREFIX = "sqlite:";
@@ -151,6 +152,9 @@ export class SqliteDatabase implements SqliteQueryable {
       db.exec("PRAGMA foreign_keys = ON");
       db.exec("PRAGMA temp_store = MEMORY");
       db.exec(`PRAGMA cache_size = -${cacheSizeKiB}`);
+      if (!isMemory) {
+        db.exec(`PRAGMA mmap_size = ${DEFAULT_MMAP_SIZE_BYTES}`);
+      }
       if (!isMemory && !readOnly) {
         db.exec("PRAGMA journal_mode = WAL");
         db.exec("PRAGMA synchronous = NORMAL");

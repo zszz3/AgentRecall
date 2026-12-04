@@ -40,10 +40,12 @@ export function useSessionDetail(onLoadError: (error: unknown) => void) {
     if (!fresh) return null;
     const trajectoryKey = JSON.stringify([fresh.sessionKey, JSON.stringify([fresh.fileMtimeMs, fresh.fileSize])]);
     const cachedTrajectory = cache.trajectories.peek(trajectoryKey);
-    return {
-      session: fresh,
-      turns: cachedTrajectory ?? await window.sessionSearch.listSessionTurns(sessionKey),
-    };
+    if (cachedTrajectory) return { session: fresh, turns: cachedTrajectory };
+    const pendingTrajectory = cache.trajectories.peekPending(trajectoryKey);
+    const turns = pendingTrajectory
+      ? await pendingTrajectory.catch(() => window.sessionSearch.listSessionTurns(sessionKey))
+      : await window.sessionSearch.listSessionTurns(sessionKey);
+    return { session: fresh, turns };
   }, true), [cache]);
 
   const openLocal = useCallback(async (

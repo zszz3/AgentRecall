@@ -94,9 +94,25 @@
 
 .detail-badges {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 7px;
   min-width: 0;
+}
+
+.detail-model-inline {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: var(--type-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.detail-meta-cost {
+  color: var(--ink);
+  font-weight: 600;
 }
 
 .detail-title-row .title-edit-button {
@@ -124,6 +140,27 @@
   font-family: var(--font-mono);
   font-size: var(--type-xs);
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.detail-model-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  margin-top: var(--space-1);
+}
+
+.detail-model-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 var(--space-2);
+  border-radius: var(--corner-sm);
+  background: var(--inset);
+  color: var(--ink-2);
+  font-size: var(--type-xs);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
@@ -193,7 +230,13 @@
 }
 
 .detail-actions {
+  align-items: center;
   gap: 14px;
+}
+
+.detail-actions-trailing {
+  flex: 0 0 auto;
+  margin-left: auto;
 }
 
 .detail-action-group {
@@ -1087,6 +1130,19 @@
   color: var(--text-faint);
   font-family: var(--font-mono);
   font-size: var(--type-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.turn-card-meta .turn-card-model {
+  font-family: var(--font-mono);
+  font-size: var(--type-xs);
+}
+
+.turn-card-meta .turn-card-cost {
+  color: var(--ink);
+  font-size: var(--type-sm);
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }

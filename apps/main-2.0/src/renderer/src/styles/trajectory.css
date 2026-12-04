@@ -129,10 +129,27 @@
 .trajectory-context {
   display: grid;
   flex: 0 0 auto;
-  grid-template-columns: 52px minmax(0, 1fr);
+  grid-template-columns: 52px minmax(0, 1fr) auto;
+  align-items: start;
   gap: var(--space-2);
   padding: var(--space-2) var(--space-4) var(--space-1);
   border-bottom: 1px solid var(--line-subtle);
+}
+
+.trajectory-context-open {
+  align-self: center;
+  padding: 2px var(--space-2);
+  border: 0;
+  border-radius: var(--corner-xs);
+  background: transparent;
+  color: var(--brand);
+  font-size: var(--type-xs);
+  white-space: nowrap;
+}
+
+.trajectory-context-open:hover {
+  background: var(--hover);
+  text-decoration: underline;
 }
 
 .trajectory-context-label {
@@ -258,6 +275,15 @@
 .trajectory-turn strong {
   color: var(--ink-2);
   font-weight: 500;
+}
+
+.trajectory-turn-model {
+  font-family: var(--font-mono);
+}
+
+.trajectory-turn .trajectory-turn-cost {
+  color: var(--ink);
+  font-weight: 600;
 }
 
 .trajectory-row {

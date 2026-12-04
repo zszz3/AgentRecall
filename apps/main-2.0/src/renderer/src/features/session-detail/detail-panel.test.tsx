@@ -305,11 +305,16 @@ describe("DetailPanel", () => {
         totalTokens: 120_000,
         estimatedCostUsd: 1.86,
       },
+      models: [
+        { model: "claude-sonnet-4-6", calls: 4, totalTokens: 100_000, estimatedCostUsd: 1.8 },
+        { model: "deepseek-flash", calls: 1, totalTokens: 20_000, estimatedCostUsd: 0.06 },
+      ],
     };
     const pricedTurn: SessionTurnSummary = {
       ...turn,
       totalTokens: 60_000,
       estimatedCostUsd: 0.64,
+      models: ["claude-sonnet-4-6"],
     };
     await renderPanel({
       session: pricedSession,
@@ -330,9 +335,16 @@ describe("DetailPanel", () => {
       ],
     });
     expect(container.querySelector(".detail-header p")?.textContent).toContain("120K tokens · ~$1.86");
+    expect(container.querySelector(".detail-meta-cost")?.textContent).toBe("~$1.86");
+    expect(container.querySelector(".detail-meta-cost")?.getAttribute("title")).toContain("claude-sonnet-4-6 $1.80 · deepseek-flash $0.06");
+    expect([...container.querySelectorAll(".detail-model-chip")].map((node) => node.textContent)).toEqual([
+      "claude-sonnet-4-6 · 4 calls · 100K · ~$1.80",
+      "deepseek-flash · 1 call · 20K · ~$0.06",
+    ]);
 
     await act(async () => viewTab("Turns").click());
-    expect(container.querySelector(".turn-card-meta")?.textContent).toContain("~$0.64");
+    expect(container.querySelector(".turn-card-meta")?.textContent).toContain("claude-sonnet-4-6");
+    expect(container.querySelector(".turn-card-cost")?.textContent).toBe("~$0.64");
 
     await act(async () => viewTab("Context").click());
     expect(container.querySelector(".context-stats")?.textContent).toContain("Est. cost~$0.06");
@@ -342,6 +354,27 @@ describe("DetailPanel", () => {
       svg.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 1 }));
     });
     expect(container.querySelector(".context-tip")?.textContent).toContain("claude-sonnet-4-6 · ~$0.06");
+
+    // Single-model sessions render inline on the badge row with cache savings breakdown in cost tooltip.
+    await renderPanel({
+      session: {
+        ...pricedSession,
+        tokenUsage: {
+          inputTokens: 100_000,
+          outputTokens: 20_000,
+          cachedInputTokens: 1_000_000,
+          cacheCreationInputTokens: 50_000,
+          reasoningOutputTokens: 0,
+          totalTokens: 1_170_000,
+          estimatedCostUsd: 1.09,
+        },
+        models: [{ model: "claude-sonnet-4-6", calls: 4, totalTokens: 1_170_000, estimatedCostUsd: 1.09 }],
+      },
+      turns: [pricedTurn],
+    });
+    expect(container.querySelector(".detail-model-inline")?.textContent).toBe("claude-sonnet-4-6");
+    expect(container.querySelectorAll(".detail-model-chip")).toHaveLength(0);
+    expect(container.querySelector(".detail-meta-cost")?.getAttribute("title")).toContain("Est. cache savings: $2.70");
 
     // Unpriced sessions render no cost marker anywhere in header.
     await renderPanel({ session, turns: [turn] });

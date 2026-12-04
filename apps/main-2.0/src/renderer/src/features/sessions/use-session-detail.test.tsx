@@ -98,3 +98,38 @@ it("reuses cached trajectory turns during background revalidation instead of re-
     expect(hook.turns).toEqual(cachedTrajectory);
   } finally { await act(async () => root.unmount()); }
 });
+
+it("shares an in-flight trajectory read instead of firing a duplicate listSessionTurns query", async () => {
+  Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+  const session = { sessionKey: "deepseek:inflight", fileMtimeMs: 12, fileSize: 300 } as SessionSearchResult;
+  const inflightTurns = [{ id: "turn-from-inflight", messages: [], spans: [] }] as unknown as SessionTurnDetail[];
+  let resolveTrajectory!: (value: SessionTurnDetail[]) => void;
+  const api = {
+    getSession: vi.fn().mockResolvedValue(session),
+    listSessionTurns: vi.fn().mockResolvedValue([{ id: "turn-from-list" }]),
+  };
+  Object.defineProperty(window, "sessionSearch", { configurable: true, value: api });
+  const cache = sessionReadCache(window.sessionSearch);
+  const trajectoryKey = JSON.stringify([session.sessionKey, JSON.stringify([session.fileMtimeMs, session.fileSize])]);
+  const pending = cache.trajectories.read(
+    trajectoryKey,
+    () => new Promise<SessionTurnDetail[]>((resolve) => { resolveTrajectory = resolve; }),
+  );
+
+  let hook!: ReturnType<typeof useSessionDetail>;
+  const root = createRoot(document.createElement("div"));
+  function Harness() { hook = useSessionDetail(vi.fn()); return null; }
+  try {
+    await act(async () => root.render(createElement(Harness)));
+    let opening!: Promise<void>;
+    await act(async () => { opening = hook.openLocal(session); });
+    await act(async () => {
+      resolveTrajectory(inflightTurns);
+      await pending;
+      await opening;
+    });
+    expect(api.getSession).toHaveBeenCalledTimes(1);
+    expect(api.listSessionTurns).not.toHaveBeenCalled();
+    expect(hook.turns).toEqual(inflightTurns);
+  } finally { await act(async () => root.unmount()); }
+});

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  estimateTokenCostBreakdown,
   estimateTokenUsageCostUsd,
   lookupModelPrice,
   normalizeModelIdentifier,
@@ -23,6 +24,16 @@ describe("model pricing", () => {
     expect(lookupModelPrice("gpt-5-mini")).toMatchObject({ input: 0.25, output: 2 });
     expect(lookupModelPrice("gpt-5-codex")).toMatchObject({ input: 1.25, output: 10 });
     expect(lookupModelPrice("deepseek-chat")).toMatchObject({ input: 0.28, output: 0.42, cacheRead: 0.028 });
+    expect(lookupModelPrice("claude-opus-5.5")).toMatchObject({ input: 4, output: 20, cacheRead: 0.2 });
+    expect(lookupModelPrice("claude-opus-5-5")).toMatchObject({ input: 4, output: 20 });
+    expect(lookupModelPrice("gpt-6-astra")).toMatchObject({ input: 10, output: 50, cacheRead: 1 });
+    expect(lookupModelPrice("gemini-4-neon-xhigh")).toMatchObject({ input: 3, output: 15, cacheRead: 0.15 });
+    expect(lookupModelPrice("gemini-4-hydrogen-tiered-high")).toMatchObject({ input: 1.5, output: 7.5 });
+    expect(lookupModelPrice("gemini-4-argon")).toMatchObject({ input: 4, output: 20 });
+    expect(lookupModelPrice("deepseek-flash")).toMatchObject({ input: 0.15, output: 0.6, cacheRead: 0.003 });
+    expect(lookupModelPrice("deepseek-v4.1-flash-1017")).toMatchObject({ input: 0.15, output: 0.6 });
+    expect(lookupModelPrice("deepseek-v4-pro-ioa")).toMatchObject({ input: 0.66, output: 1.98 });
+    expect(lookupModelPrice("step-5-preview")).toMatchObject({ input: 1, output: 2.7, cacheRead: 0.1 });
     expect(lookupModelPrice("local/custom-llama-8b")).toBeNull();
   });
 
@@ -67,5 +78,28 @@ describe("model pricing", () => {
       { model: "unknown-model", inputTokens: 1000, outputTokens: 100, cachedInputTokens: 0, reasoningOutputTokens: 0 },
       { model: "deepseek-chat", inputTokens: 1_000_000, outputTokens: 1_000_000, cachedInputTokens: 0, reasoningOutputTokens: 0 },
     ])).toBe(3.2);
+  });
+
+  it("computes per-bucket cost breakdown and cache savings for priced models", () => {
+    expect(estimateTokenCostBreakdown({
+      inputTokens: 100_000,
+      outputTokens: 20_000,
+      reasoningOutputTokens: 0,
+      cacheCreationInputTokens: 50_000,
+      cachedInputTokens: 1_000_000,
+    }, "claude-sonnet-4-6")).toEqual({
+      inputUsd: 0.3,
+      outputUsd: 0.3,
+      cacheWriteUsd: 0.1875,
+      cacheReadUsd: 0.3,
+      totalUsd: 1.0875,
+      cacheSavingsUsd: 2.7,
+    });
+    expect(estimateTokenCostBreakdown({
+      inputTokens: 10_000,
+      outputTokens: 2_000,
+      reasoningOutputTokens: 0,
+      cachedInputTokens: 0,
+    }, "ollama/local")).toBeNull();
   });
 });

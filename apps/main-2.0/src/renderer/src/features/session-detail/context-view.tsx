@@ -8,7 +8,7 @@ import { localize, type LanguageMode } from "../../language";
 import { ipcErrorText } from "../status/status-messages";
 import { sessionReadCache } from "../sessions/session-read-cache";
 import { Button, IconButton, Notice } from "../../ui/primitives";
-import { contextCallWidth, contextChart, type ContextPoint } from "./context-chart";
+import { contextCallWidth, contextChart, sampleContextIndices, type ContextPoint } from "./context-chart";
 
 const ZOOM_STEP = 1.5;
 const MIN_ZOOM = 0.25;
@@ -16,6 +16,7 @@ const MAX_ZOOM = 16;
 const CHART_HEIGHT = 300;
 const TOP_GAP = 12;
 const TURN_LABEL_GAP = 72;
+const TURN_LINE_MIN_GAP = 4;
 const LOADING_INDICATOR_DELAY_MS = 120;
 
 function niceStep(peak: number): number {
@@ -24,10 +25,20 @@ function niceStep(peak: number): number {
   return [1, 2, 2.5, 5, 10].map((factor) => factor * power).find((step) => step >= rough) ?? rough;
 }
 
-function areaPath(values: number[], scale: (value: number) => number, base: number[], callWidth: number): string {
-  if (values.length === 0) return "";
-  const top = values.map((value, index) => `${index * callWidth + callWidth / 2},${scale(value)}`);
-  const bottom = base.map((value, index) => `${index * callWidth + callWidth / 2},${scale(value)}`).reverse();
+function areaPath(
+  indices: readonly number[],
+  values: readonly number[],
+  scale: (value: number) => number,
+  base: readonly number[],
+  callWidth: number,
+): string {
+  if (indices.length === 0) return "";
+  const top = indices.map((index) => `${index * callWidth + callWidth / 2},${scale(values[index])}`);
+  const bottom: string[] = [];
+  for (let pos = indices.length - 1; pos >= 0; pos -= 1) {
+    const index = indices[pos];
+    bottom.push(`${index * callWidth + callWidth / 2},${scale(base[index])}`);
+  }
   return `M${top.join("L")}L${bottom.join("L")}Z`;
 }
 
@@ -202,13 +213,26 @@ export function ContextView({
     });
   }, [callWidth, chart]);
 
-  const svgGeometry = useMemo(() => ({
-    cachedArea: areaPath(layers.cached, scale, layers.zero, callWidth),
-    createdArea: areaPath(layers.created, scale, layers.cached, callWidth),
-    inputArea: areaPath(layers.total, scale, layers.created, callWidth),
-    totalLine: layers.total.map((value, index) => `${index * callWidth + callWidth / 2},${scale(value)}`).join(" "),
-    compactionIndices: chart.points.flatMap((item, index) => (item.compacted ? [index] : [])),
-  }), [callWidth, chart.points, layers, scale]);
+  const visibleTurnLines = useMemo(() => {
+    let lastX = -Infinity;
+    return chart.turns.filter((turn) => {
+      const x = turn.index * callWidth;
+      if (x - lastX < TURN_LINE_MIN_GAP) return false;
+      lastX = x;
+      return true;
+    });
+  }, [callWidth, chart]);
+
+  const svgGeometry = useMemo(() => {
+    const sampled = sampleContextIndices(chart.points, Math.max(400, Math.ceil(width * 2)));
+    return {
+      cachedArea: areaPath(sampled, layers.cached, scale, layers.zero, callWidth),
+      createdArea: areaPath(sampled, layers.created, scale, layers.cached, callWidth),
+      inputArea: areaPath(sampled, layers.total, scale, layers.created, callWidth),
+      totalLine: sampled.map((index) => `${index * callWidth + callWidth / 2},${scale(layers.total[index])}`).join(" "),
+      compactionIndices: chart.compactionIndices,
+    };
+  }, [callWidth, chart.compactionIndices, chart.points, layers, scale, width]);
 
   const point: ContextPoint | null = hovered === null ? null : chart.points[hovered] ?? null;
   const { summary } = chart;
@@ -294,7 +318,7 @@ export function ContextView({
             {gridLines.map((value) => (
               <line key={value} className="context-grid" x1={0} x2={width} y1={scale(value)} y2={scale(value)} />
             ))}
-            {chart.turns.map((turn) => (
+            {visibleTurnLines.map((turn) => (
               <line key={`turn-${turn.index}`} className="context-turn" x1={turn.index * callWidth} x2={turn.index * callWidth} y1={TOP_GAP} y2={CHART_HEIGHT} />
             ))}
             <path className="context-area" data-layer="cached" d={svgGeometry.cachedArea} />
