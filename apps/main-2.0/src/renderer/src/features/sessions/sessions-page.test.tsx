@@ -397,7 +397,7 @@ describe("SessionsPage search tools", () => {
     expect(modelBadges).toEqual([
       {
         text: "claude-opus-5-5+1",
-        title: "claude-opus-5-5 · 12 calls · 100K tokens · ~$1.80\ndeepseek-flash · 3 calls · 20K tokens · ~$0.06",
+        title: "claude-opus-5-5 · 12 prompts · 100K tokens · ~$1.80\ndeepseek-flash · 3 prompts · 20K tokens · ~$0.06",
       },
     ]);
   });

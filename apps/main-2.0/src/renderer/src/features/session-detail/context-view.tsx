@@ -306,6 +306,7 @@ export function ContextView({
   const modelLedgerRows = useMemo<SessionModelLedgerRow[]>(() => {
     const byModel = new Map<string, {
       calls: number;
+      turnIds: Set<string>;
       inputTokens: number;
       cachedInputTokens: number;
       cacheCreationInputTokens: number;
@@ -319,6 +320,7 @@ export function ContextView({
       if (!model) continue;
       const bucket = byModel.get(model) ?? {
         calls: 0,
+        turnIds: new Set<string>(),
         inputTokens: 0,
         cachedInputTokens: 0,
         cacheCreationInputTokens: 0,
@@ -328,6 +330,7 @@ export function ContextView({
         hasCost: false,
       };
       bucket.calls += 1;
+      if (sample.turnId) bucket.turnIds.add(sample.turnId);
       bucket.inputTokens += Math.max(0, sample.inputTokens);
       bucket.cachedInputTokens += Math.max(0, sample.cachedInputTokens);
       bucket.cacheCreationInputTokens += Math.max(0, sample.cacheCreationInputTokens);
@@ -396,7 +399,7 @@ export function ContextView({
         return {
           model,
           tone: classifyModelSpendTone(model),
-          calls: bucket.calls,
+          calls: bucket.turnIds.size > 0 ? bucket.turnIds.size : bucket.calls,
           inputTokens: bucket.inputTokens,
           cachedInputTokens: bucket.cachedInputTokens,
           cacheCreationInputTokens: bucket.cacheCreationInputTokens,
@@ -488,7 +491,7 @@ export function ContextView({
           <div className="context-model-table">
             <div className="context-model-row is-head" aria-hidden="true">
               <span>{l("Model", "模型名称")}</span>
-              <span>{l("Calls", "调用次数")}</span>
+              <span>{l("Prompts", "提问次数")}</span>
               <span>{l("Uncached In", "新增输入")}</span>
               <span>{l("Cache Read", "缓存命中")}</span>
               <span>{l("Output", "输出")}</span>

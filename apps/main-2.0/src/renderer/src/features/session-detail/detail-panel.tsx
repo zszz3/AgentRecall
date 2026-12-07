@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import { Sparkles } from "lucide-react";
-import { estimateTokenCostBreakdown, lookupModelPrice } from "../../../../core/model-pricing";
+import { canonicalModelName, estimateTokenCostBreakdown, lookupModelPrice } from "../../../../core/model-pricing";
 import { tracePresentation } from "../../../../core/trace-presentation";
 import type {
   SessionMessage,
@@ -412,7 +412,30 @@ export function DetailPanel({
     setView("trajectory");
   };
 
-  const mergedModels = useMemo(() => mergeSessionModelUsages(session.models), [session.models]);
+  const mergedModels = useMemo(() => {
+    const base = mergeSessionModelUsages(session.models);
+    if (!turns || base.length === 0) return base;
+    const promptTurns = turns.filter((turn) => !turn.synthetic);
+    if (promptTurns.length === 0 || !base.some((entry) => entry.calls > promptTurns.length)) {
+      return base;
+    }
+    const promptCounts = new Map<string, number>();
+    for (const turn of promptTurns) {
+      const turnModels = new Set(
+        (turn.models ?? [])
+          .map((model) => canonicalModelName(model))
+          .filter((model): model is string => Boolean(model)),
+      );
+      for (const model of turnModels) {
+        promptCounts.set(model, (promptCounts.get(model) ?? 0) + 1);
+      }
+    }
+    if (promptCounts.size === 0) return base;
+    return base.map((entry) => ({
+      ...entry,
+      calls: promptCounts.get(entry.model) ?? Math.min(entry.calls, promptTurns.length),
+    }));
+  }, [session.models, turns]);
   const estimatedCost = formatApproxCost(session.tokenUsage.estimatedCostUsd, language);
   const cacheRate = usageCacheRate(session.tokenUsage);
   const costTooltip = useMemo(() => formatCostBreakdownTooltip({
@@ -547,7 +570,7 @@ export function DetailPanel({
                     const tone = classifyModelSpendTone(entry.model);
                     const labelParts = [
                       formatModelDisplayName(entry.model),
-                      l(entry.calls === 1 ? "1 call" : `${entry.calls} calls`, `${entry.calls} 次`),
+                      l(entry.calls === 1 ? "1 prompt" : `${entry.calls} prompts`, `${entry.calls} 次提问`),
                       ...(entry.totalTokens > 0 ? [formatTokenCount(entry.totalTokens)] : []),
                       ...(entryCost ? [entryCost] : []),
                       ...(sharePct ? [sharePct] : []),

@@ -53,8 +53,8 @@ export function formatModelUsageTooltip(
         entry.model,
         localize(
           language,
-          entry.calls === 1 ? "1 call" : `${entry.calls} calls`,
-          `${entry.calls} 次`,
+          entry.calls === 1 ? "1 prompt" : `${entry.calls} prompts`,
+          `${entry.calls} 次提问`,
         ),
       ];
       if (entry.totalTokens > 0) {

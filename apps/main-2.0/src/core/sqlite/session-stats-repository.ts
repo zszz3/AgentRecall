@@ -788,6 +788,7 @@ export class SqliteSessionStatsRepository {
     const rows = this.database.all<{
       model: string;
       session_key: string;
+      is_subagent: number | boolean;
       call_count: number | string;
       input_tokens: number | string;
       output_tokens: number | string;
@@ -807,6 +808,7 @@ export class SqliteSessionStatsRepository {
           select
             events.model,
             events.session_key,
+            sessions.is_subagent,
             events.input_tokens,
             events.output_tokens,
             events.cached_input_tokens,
@@ -825,6 +827,7 @@ export class SqliteSessionStatsRepository {
         select
           model,
           session_key,
+          max(is_subagent) as is_subagent,
           count(*) as call_count,
           coalesce(sum(input_tokens), 0) as input_tokens,
           coalesce(sum(output_tokens), 0) as output_tokens,
@@ -845,9 +848,175 @@ export class SqliteSessionStatsRepository {
       ...params,
     );
 
+    if (rows.length === 0) return [];
+
+    // Count real user prompts (`session_turns` with `synthetic = 0` on non-subagent sessions) per canonical model.
+    const promptCountByModel = new Map<string, number>();
+    const sessionsWithTurnModels = new Set<string>();
+    const turnWhere = [
+      "turns.synthetic = 0",
+      "sessions.is_subagent = 0",
+      "turns.models is not null",
+      ...(since === null
+        ? []
+        : [
+            "coalesce(turns.started_at, turns.ended_at, sessions.started_at) >= ? and coalesce(turns.started_at, turns.ended_at, sessions.started_at) <= ?",
+          ]),
+      ...tokenPredicates,
+    ];
+    const turnRows = this.database.all<{
+      session_key: string;
+      models_json: string;
+    }>(
+      `
+        select
+          turns.session_key as session_key,
+          turns.models as models_json
+        from session_turns turns
+        join local_sessions sessions on sessions.session_key = turns.session_key
+        where ${turnWhere.join(" and ")}
+      `,
+      ...params,
+    );
+    for (const turnRow of turnRows) {
+      sessionsWithTurnModels.add(turnRow.session_key);
+      let parsedModels: unknown;
+      try {
+        parsedModels = JSON.parse(turnRow.models_json);
+      } catch {
+        continue;
+      }
+      if (!Array.isArray(parsedModels)) continue;
+      const canonicalInTurn = new Set<string>();
+      for (const rawModel of parsedModels) {
+        const canonical = typeof rawModel === "string" ? canonicalModelName(rawModel) : null;
+        if (canonical) canonicalInTurn.add(canonical);
+      }
+      for (const model of canonicalInTurn) {
+        promptCountByModel.set(model, (promptCountByModel.get(model) ?? 0) + 1);
+      }
+    }
+
+    // Fallback for any active non-subagent session whose turns have not had `models` populated yet or lack `session_turns` rows.
+    const fallbackSessionKeys = new Set<string>();
+    for (const row of rows) {
+      const isSub = row.is_subagent === true || numberValue(row.is_subagent) === 1;
+      if (!isSub && !sessionsWithTurnModels.has(row.session_key)) {
+        fallbackSessionKeys.add(row.session_key);
+      }
+    }
+    if (fallbackSessionKeys.size > 0) {
+      const keysJson = JSON.stringify([...fallbackSessionKeys]);
+      const fallbackTurnsBySession = new Map<
+        string,
+        Array<{ id: string; startedAt: number | null; sourceTurnId: string | null }>
+      >();
+      const rawFallbackTurns = this.database.all<{
+        id: string;
+        session_key: string;
+        started_at: number | string | null;
+        source_turn_id: string | null;
+      }>(
+        `
+          select id, session_key, started_at, source_turn_id
+          from session_turns
+          where synthetic = 0 and session_key in (select value from json_each(?))
+          order by session_key, coalesce(started_at, 0), turn_index
+        `,
+        keysJson,
+      );
+      for (const t of rawFallbackTurns) {
+        const list = fallbackTurnsBySession.get(t.session_key) ?? [];
+        list.push({
+          id: t.id,
+          startedAt: t.started_at === null ? null : timeValue(t.started_at),
+          sourceTurnId: t.source_turn_id,
+        });
+        fallbackTurnsBySession.set(t.session_key, list);
+      }
+
+      const fallbackEventWhere = [
+        "events.session_key in (select value from json_each(?))",
+        "events.model is not null",
+        "trim(events.model) <> ''",
+        ...(since === null ? [] : ["events.occurred_at >= ? and events.occurred_at <= ?"]),
+      ];
+      const fallbackEvents = this.database.all<{
+        session_key: string;
+        model: string;
+        occurred_at: number | string;
+        source_turn_id: string | null;
+      }>(
+        `
+          select events.session_key, events.model, events.occurred_at, events.source_turn_id
+          from token_events events
+          where ${fallbackEventWhere.join(" and ")}
+        `,
+        keysJson,
+        ...params,
+      );
+      const matchedTurnsByModel = new Map<string, Set<string>>();
+      const summaryOnlyModelsBySession = new Map<string, Set<string>>();
+      for (const ev of fallbackEvents) {
+        const model = canonicalModelName(ev.model);
+        if (!model) continue;
+        const sessionTurns = fallbackTurnsBySession.get(ev.session_key);
+        if (!sessionTurns || sessionTurns.length === 0) {
+          const set = summaryOnlyModelsBySession.get(ev.session_key) ?? new Set<string>();
+          set.add(model);
+          summaryOnlyModelsBySession.set(ev.session_key, set);
+          continue;
+        }
+        const occurredAt = timeValue(ev.occurred_at);
+        let owner = ev.source_turn_id
+          ? sessionTurns.find((t) => t.sourceTurnId === ev.source_turn_id)
+          : undefined;
+        if (!owner) {
+          for (let i = sessionTurns.length - 1; i >= 0; i -= 1) {
+            const candidate = sessionTurns[i]!;
+            if (candidate.startedAt === null || candidate.startedAt <= occurredAt) {
+              owner = candidate;
+              break;
+            }
+          }
+        }
+        owner ??= sessionTurns[0];
+        if (owner) {
+          const set = matchedTurnsByModel.get(model) ?? new Set<string>();
+          set.add(owner.id);
+          matchedTurnsByModel.set(model, set);
+        }
+      }
+      for (const [model, turnSet] of matchedTurnsByModel) {
+        promptCountByModel.set(model, (promptCountByModel.get(model) ?? 0) + turnSet.size);
+      }
+      if (summaryOnlyModelsBySession.size > 0) {
+        const summaryKeysJson = JSON.stringify([...summaryOnlyModelsBySession.keys()]);
+        const msgRows = since === null
+          ? this.database.all<{ session_key: string; msg_count: number | string }>(
+              `select session_key, message_count as msg_count from local_sessions where session_key in (select value from json_each(?))`,
+              summaryKeysJson,
+            )
+          : this.database.all<{ session_key: string; msg_count: number | string }>(
+              `select session_key, count(*) as msg_count from session_message_events where session_key in (select value from json_each(?)) and occurred_at >= ? and occurred_at <= ? group by session_key`,
+              summaryKeysJson,
+              since,
+              until,
+            );
+        const msgCountBySession = new Map(msgRows.map((r) => [r.session_key, numberValue(r.msg_count)]));
+        for (const [sessionKey, modelsInSession] of summaryOnlyModelsBySession) {
+          const msgCount = msgCountBySession.get(sessionKey) ?? 0;
+          const estimatedPrompts = Math.max(1, Math.ceil(msgCount / 2));
+          for (const model of modelsInSession) {
+            promptCountByModel.set(model, (promptCountByModel.get(model) ?? 0) + estimatedPrompts);
+          }
+        }
+      }
+    }
+
     const grouped = new Map<string, {
-      sessions: Set<string>;
-      callCount: number;
+      userSessions: Set<string>;
+      allSessions: Set<string>;
       inputTokens: number;
       outputTokens: number;
       cachedInputTokens: number;
@@ -868,8 +1037,8 @@ export class SqliteSessionStatsRepository {
       let bucket = grouped.get(model);
       if (!bucket) {
         bucket = {
-          sessions: new Set<string>(),
-          callCount: 0,
+          userSessions: new Set<string>(),
+          allSessions: new Set<string>(),
           inputTokens: 0,
           outputTokens: 0,
           cachedInputTokens: 0,
@@ -885,8 +1054,9 @@ export class SqliteSessionStatsRepository {
         };
         grouped.set(model, bucket);
       }
-      bucket.sessions.add(row.session_key);
-      bucket.callCount += numberValue(row.call_count);
+      const isSub = row.is_subagent === true || numberValue(row.is_subagent) === 1;
+      bucket.allSessions.add(row.session_key);
+      if (!isSub) bucket.userSessions.add(row.session_key);
       bucket.inputTokens += numberValue(row.input_tokens);
       bucket.outputTokens += numberValue(row.output_tokens);
       bucket.cachedInputTokens += numberValue(row.cached_input_tokens);
@@ -920,10 +1090,11 @@ export class SqliteSessionStatsRepository {
         }, model);
         const estimatedCostUsd = roundUsd(bucket.reportedCostUsd + (unpricedBreakdown?.totalUsd ?? 0));
         const cacheSavingsUsd = roundUsd(totalBreakdown?.cacheSavingsUsd ?? 0);
+        const promptCount = promptCountByModel.get(model) ?? (bucket.userSessions.size > 0 ? bucket.userSessions.size : 0);
         return {
           model,
-          sessionCount: bucket.sessions.size,
-          callCount: bucket.callCount,
+          sessionCount: bucket.userSessions.size > 0 ? bucket.userSessions.size : bucket.allSessions.size,
+          callCount: promptCount,
           inputTokens: bucket.inputTokens,
           outputTokens: bucket.outputTokens,
           cachedInputTokens: bucket.cachedInputTokens,

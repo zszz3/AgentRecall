@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { SQLInputValue } from "node:sqlite";
-import { estimateTokenUsageCostUsd, sumEstimatedCostUsd, summarizeModelUsage } from "../model-pricing";
+import { canonicalModelName, estimateTokenUsageCostUsd, sumEstimatedCostUsd, summarizeModelUsage } from "../model-pricing";
 import { isCodexSqliteSession } from "../session-environment";
 import type {
   CodexIncrementalState,
@@ -573,9 +573,33 @@ function updateSummaryContentDigest(tx: SqliteQueryable, sessionKey: string, pre
   `, summaryContentDigest(tx, sessionKey), previous, sessionKey);
 }
 
-function serializeModelUsageJson(events: readonly TokenUsageEvent[]): string | null {
+function serializeModelUsageJson(
+  events: readonly TokenUsageEvent[],
+  turns?: readonly Pick<DerivedSessionTurn, "synthetic" | "models">[],
+): string | null {
   const summary = summarizeModelUsage(events);
-  return summary.length > 0 ? JSON.stringify(summary) : null;
+  if (summary.length === 0) return null;
+  if (!turns) return JSON.stringify(summary);
+  const promptTurns = turns.filter((turn) => !turn.synthetic);
+  if (promptTurns.length === 0) return JSON.stringify(summary);
+  const promptCounts = new Map<string, number>();
+  for (const turn of promptTurns) {
+    const turnModels = new Set(
+      turn.models
+        .map((model) => canonicalModelName(model))
+        .filter((model): model is string => Boolean(model)),
+    );
+    for (const model of turnModels) {
+      promptCounts.set(model, (promptCounts.get(model) ?? 0) + 1);
+    }
+  }
+  if (promptCounts.size === 0) return JSON.stringify(summary);
+  return JSON.stringify(
+    summary.map((entry) => ({
+      ...entry,
+      calls: promptCounts.get(entry.model) ?? entry.calls,
+    })),
+  );
 }
 
 function insertTurns(
@@ -830,7 +854,7 @@ export class SqliteSessionRepository {
     });
     const tokenUsage = tokenUsageFromEvents(persistedTokenEvents, session.tokenUsage);
     const estimatedCostUsd = sessionEstimatedCostUsd(persistedTokenEvents, session.tokenUsage);
-    const modelUsageJson = serializeModelUsageJson(persistedTokenEvents);
+    const modelUsageJson = serializeModelUsageJson(persistedTokenEvents, timeline.turns);
     const environmentId = session.environmentId || "local";
     const startedAt = Math.max(0, Math.trunc(numberValue(session.timestamp)));
     const now = Date.now();

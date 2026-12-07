@@ -533,7 +533,7 @@ export function WorkbenchPage({
                     <div className="workbench-model-table">
                       <div className="workbench-model-row is-head" aria-hidden="true">
                         <span>{l("Model", "模型名称")}</span>
-                        <span>{l("Sess / Calls", "会话 / 调用")}</span>
+                        <span>{l("Sess / Prompts", "会话 / 提问")}</span>
                         <span>{l("Tokens (Cache)", "Token (缓存)")}</span>
                         <span>{l("Share", "花费占比")}</span>
                         <span className="is-end">{l("Est. Cost", "估算花费")}</span>
@@ -561,10 +561,15 @@ export function WorkbenchPage({
                             </span>
 
                             <span className="workbench-model-cell">
-                              {l(
-                                `${row.sessionCount} / ${formatCompactNumber(row.callCount)}`,
-                                `${row.sessionCount} 会话 · ${formatCompactNumber(row.callCount)} 次`,
-                              )}
+                              {row.callCount > 0
+                                ? l(
+                                    `${row.sessionCount} / ${formatCompactNumber(row.callCount)}`,
+                                    `${row.sessionCount} 会话 · ${formatCompactNumber(row.callCount)} 次`,
+                                  )
+                                : l(
+                                    `${row.sessionCount} / subagent`,
+                                    `${row.sessionCount} 会话 · 子代理`,
+                                  )}
                             </span>
 
                             <span className="workbench-model-cell">
@@ -594,8 +599,8 @@ export function WorkbenchPage({
                       <footer className="workbench-pool-foot">
                         <span>
                           {l(
-                            `${totalModelCalls.toLocaleString()} model calls in ${statsPeriodLabel(statsPeriod, language)} · click a model to filter sessions`,
-                            `当前周期共 ${totalModelCalls.toLocaleString()} 次模型调用 · 点击模型可筛选对应会话`,
+                            `${totalModelCalls.toLocaleString()} prompts in ${statsPeriodLabel(statsPeriod, language)} · click a model to filter sessions`,
+                            `当前周期共 ${totalModelCalls.toLocaleString()} 次提问 · 点击模型可筛选对应会话`,
                           )}
                         </span>
                         <span className="workbench-model-total-foot">

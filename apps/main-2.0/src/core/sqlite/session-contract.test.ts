@@ -1161,9 +1161,10 @@ describe("SQLite incremental indexing write avoidance", () => {
       );
       const backfilled = await repo.getSession("claude:cost-unknown");
       // u1: 1M * $4 + 0.5M * $20 = $14.00; u2: 0.5M * $4 + 0.25M * $20 + 1M * $0.20 = $7.20 -> $21.20
+      // Both token events ran inside the single user prompt ("Hi"), so prompt count is 1.
       expect(backfilled?.tokenUsage.estimatedCostUsd).toBeCloseTo(21.2, 6);
       expect(backfilled?.models).toEqual([
-        { model: "claude-opus-5-5", calls: 2, totalTokens: 3_250_000, estimatedCostUsd: 21.2 },
+        { model: "claude-opus-5-5", calls: 1, totalTokens: 3_250_000, estimatedCostUsd: 21.2 },
       ]);
 
       const statsRepo = new SqliteSessionStatsRepository(db);
@@ -1172,7 +1173,7 @@ describe("SQLite incremental indexing write avoidance", () => {
         expect.objectContaining({
           model: "claude-opus-5-5",
           sessionCount: 1,
-          callCount: 2,
+          callCount: 1,
           totalTokens: 3_250_000,
           estimatedCostUsd: 21.2,
           cacheSavingsUsd: 3.8,

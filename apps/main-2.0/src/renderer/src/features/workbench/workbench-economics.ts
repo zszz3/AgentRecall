@@ -188,8 +188,8 @@ export function formatWorkbenchSessionModel(
     .map((entry) => {
       const callsText = localize(
         language,
-        entry.calls === 1 ? "1 call" : `${entry.calls} calls`,
-        `${entry.calls} 次`,
+        entry.calls === 1 ? "1 prompt" : `${entry.calls} prompts`,
+        `${entry.calls} 次提问`,
       );
       const parts = [entry.model, callsText];
       if (entry.totalTokens > 0) {
