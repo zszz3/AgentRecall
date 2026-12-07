@@ -107,6 +107,18 @@ export interface SessionAttachment {
   sha256?: string;
 }
 
+export type SshSearchCheckpoint = {
+  digest: string;
+  count: number;
+};
+
+export interface SshSearchUpdate {
+  previousDigest: string | null;
+  digest: string;
+  offset: number;
+  messages: Array<Pick<SessionMessage, "role" | "content">>;
+}
+
 export interface SessionMessageEvent {
   index: number;
   timestamp: number;

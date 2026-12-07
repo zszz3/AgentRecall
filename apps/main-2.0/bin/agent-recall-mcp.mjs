@@ -112,9 +112,15 @@ export async function openSqliteMcpDatabase(databaseUrl) {
   sqlite.exec("PRAGMA busy_timeout = 10000");
   sqlite.exec("PRAGMA foreign_keys = ON");
   sqlite.prepare("SELECT 1").get();
+  let hasSshSearch = false;
   return {
     kind: "sqlite",
     sqlite,
+    // Standalone MCP can open a database before the desktop has upgraded it.
+    get hasSshSearch() {
+      hasSshSearch ||= Boolean(sqlite.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ssh_search_messages'").get());
+      return hasSshSearch;
+    },
     async end() {
       sqlite.close();
     },
@@ -140,23 +146,32 @@ export async function searchSessions(db, { query = "", source = "", project = ""
   if (terms.length > 0) {
     const searchable = "lower(concat_ws(' ', t.search_text, s.original_title, s.first_question, s.custom_title, s.ai_summary))";
     for (const term of terms) {
+      let predicate;
       const likePattern = `%${escapeLike(term)}%`;
       if ([...term].length >= 3) {
         const phrase = fts5Phrase(term);
-        filters.push(
-          `((t.rowid IN (SELECT rowid FROM session_turns_fts WHERE session_turns_fts MATCH ?) OR s.rowid IN (SELECT rowid FROM sessions_fts WHERE sessions_fts MATCH ?)) AND ${searchable} LIKE lower(?) ESCAPE '\\')`,
-        );
+        predicate = `((t.rowid IN (SELECT rowid FROM session_turns_fts WHERE session_turns_fts MATCH ?) OR s.rowid IN (SELECT rowid FROM sessions_fts WHERE sessions_fts MATCH ?)) AND ${searchable} LIKE lower(?) ESCAPE '\\')`;
         params.push(phrase, phrase, likePattern);
+        if (db.hasSshSearch) {
+          predicate += " OR s.session_key IN (SELECT b.session_key FROM ssh_search_fts JOIN ssh_search_messages b ON b.rowid = ssh_search_fts.rowid WHERE ssh_search_fts MATCH ?)";
+          params.push(phrase);
+        }
       } else {
-        filters.push(`${searchable} LIKE lower(?) ESCAPE '\\'`);
+        predicate = `${searchable} LIKE lower(?) ESCAPE '\\'`;
         params.push(likePattern);
+        if (db.hasSshSearch) {
+          predicate += " OR s.session_key IN (SELECT session_key FROM ssh_search_messages WHERE content LIKE ? ESCAPE '\\')";
+          params.push(likePattern);
+        }
       }
+      filters.push(`(${predicate})`);
     }
     params.push(cap);
     const rows = db.sqlite.prepare(
       `SELECT ${RESULT_COLUMNS}
          FROM sessions s
          LEFT JOIN session_turns t ON t.session_key = s.session_key
+           ${db.hasSshSearch ? "AND (s.ssh_search_digest IS NULL OR (s.file_mtime_ms = s.content_indexed_mtime_ms AND s.file_size = s.content_indexed_size))" : ""}
         WHERE ${filters.join(" AND ")}
         GROUP BY s.session_key
         ORDER BY s.file_mtime_ms DESC
@@ -181,12 +196,14 @@ export async function getSession(db, { sessionKey, maxMessages = 40, offset = 0 
   const start = Number.isFinite(offset) && offset > 0 ? Math.floor(offset) : 0;
 
   const row = db.sqlite.prepare(
-    `SELECT ${RESULT_COLUMNS}
+    `SELECT ${RESULT_COLUMNS}, ${db.hasSshSearch
+      ? "s.ssh_search_digest IS NOT NULL AND (s.file_mtime_ms != s.content_indexed_mtime_ms OR s.file_size != s.content_indexed_size)"
+      : "0"} AS read_ssh_text
        FROM sessions s
       WHERE s.team_snapshot_key IS NULL AND s.session_key = ?`,
   ).get(sessionKey);
   if (!row) return null;
-  const hasInjectedNoise = Boolean(db.sqlite.prepare(
+  const hasInjectedNoise = !row.read_ssh_text && Boolean(db.sqlite.prepare(
     `SELECT 1
        FROM turn_messages m
        JOIN session_turns t ON t.id = m.turn_id
@@ -202,7 +219,11 @@ export async function getSession(db, { sessionKey, maxMessages = 40, offset = 0 
   ).get(sessionKey));
   let totalMessages;
   let page;
-  if (hasInjectedNoise) {
+  if (row.read_ssh_text) {
+    totalMessages = Number(db.sqlite.prepare("SELECT count(*) AS n FROM ssh_search_messages WHERE session_key = ?").get(sessionKey).n);
+    page = db.sqlite.prepare("SELECT role, content FROM ssh_search_messages WHERE session_key = ? ORDER BY message_index LIMIT ? OFFSET ?")
+      .all(sessionKey, cap, start);
+  } else if (hasInjectedNoise) {
     const messages = db.sqlite.prepare(
       `SELECT m.role, m.content
          FROM turn_messages m

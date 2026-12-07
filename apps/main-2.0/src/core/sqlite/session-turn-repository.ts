@@ -459,6 +459,17 @@ export class SqliteSessionTurnRepository {
   }
 
   async getMessages(sessionKey: string, offset = 0, limit = 120, fromTurnIndex?: number): Promise<SessionMessage[]> {
+    if (fromTurnIndex === undefined && this.database.get(
+      `select 1 from sessions where session_key = ? and ssh_search_digest is not null
+        and (file_mtime_ms != content_indexed_mtime_ms or file_size != content_indexed_size)`, sessionKey,
+    )) {
+      return this.database.all<{ message_index: number; role: SessionMessage["role"]; content: string; occurred_at: number | null }>(
+        `select body.message_index, body.role, body.content, events.occurred_at
+          from ssh_search_messages body left join session_message_events events using (session_key, message_index)
+          where body.session_key = ? order by body.message_index limit ? offset ?`,
+        sessionKey, Math.max(0, limit), Math.max(0, offset),
+      ).map((row) => ({ index: row.message_index, role: row.role, content: row.content, timestamp: isoValue(row.occurred_at) }));
+    }
     const rows = this.database.all<{
       role: SessionMessage["role"];
       content: string;

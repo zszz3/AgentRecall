@@ -75,10 +75,10 @@ it("keeps cached content on refresh errors and ignores results after switching o
   } finally { await act(async () => root.unmount()); }
 });
 
-it("reuses cached trajectory turns during background revalidation instead of re-querying listSessionTurns", async () => {
+it("reuses cached trajectory turns and locates an SSH text hit by its source message index", async () => {
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
-  const session = { sessionKey: "deepseek:a", fileMtimeMs: 10, fileSize: 200 } as SessionSearchResult;
-  const cachedTrajectory = [{ id: "turn-from-trajectory", messages: [], spans: [] }] as unknown as SessionTurnDetail[];
+  const session = { sessionKey: "ssh:fixture:codex-cli:a", environmentKind: "ssh", fileMtimeMs: 10, fileSize: 200 } as SessionSearchResult;
+  const cachedTrajectory = [{ id: "turn-from-trajectory", messages: [{ sourceMessageIndex: 4 }], spans: [] }] as unknown as SessionTurnDetail[];
   const api = {
     getSession: vi.fn().mockResolvedValue(session),
     listSessionTurns: vi.fn().mockResolvedValue([{ id: "turn-from-list" }]),
@@ -96,6 +96,10 @@ it("reuses cached trajectory turns during background revalidation instead of re-
     expect(api.getSession).toHaveBeenCalledTimes(1);
     expect(api.listSessionTurns).not.toHaveBeenCalled();
     expect(hook.turns).toEqual(cachedTrajectory);
+    await act(async () => hook.openLocal(session, {
+      messageIndex: 4, role: "assistant", timestamp: "", snippet: "卸载", matchedTerms: ["卸载"],
+    }));
+    expect(hook.matchedTurnId).toBe("turn-from-trajectory");
   } finally { await act(async () => root.unmount()); }
 });
 

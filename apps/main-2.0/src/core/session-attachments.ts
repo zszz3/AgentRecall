@@ -33,6 +33,7 @@ export function materializeSessionAttachment(
     remainingSessionBytes: number;
     homeDir?: string;
     allowOmpBlob?: boolean;
+    allowFileSource?: boolean;
   },
 ): MaterializedAttachment {
   const unavailable = (
@@ -70,6 +71,7 @@ export function materializeSessionAttachment(
       }
     }
   } else {
+    if (options.allowFileSource === false) return unavailable("missing");
     const sourcePath = decodeAttachmentPath(attachment.source.value);
     if (!sourcePath || !isTrustedAttachmentPath(sourcePath, options.sessionFilePath, options.homeDir)) {
       return unavailable("unsafe");

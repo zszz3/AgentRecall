@@ -71,9 +71,16 @@ export function useSessionDetail(onLoadError: (error: unknown) => void) {
         return;
       }
       const { session: fresh, turns: loadedTurns } = snapshot;
+      let turnId = matchHit ? matchHit.turnId ?? fresh.bestTurn?.turnId ?? null : null;
+      if (matchHit && !turnId && fresh.environmentKind === "ssh") {
+        const key = JSON.stringify([fresh.sessionKey, JSON.stringify([fresh.fileMtimeMs, fresh.fileSize])]);
+        const trajectory = await cache.trajectories.read(key, () => window.sessionSearch.getSessionTrajectory(fresh.sessionKey));
+        if (requestId !== loadSequence.current || revision !== cache.details.revision) return;
+        turnId = trajectory.find(turn => turn.messages.some(message => message.sourceMessageIndex === matchHit.messageIndex))?.id ?? null;
+      }
       setDetail(fresh);
       setTurns(loadedTurns);
-      setMatchedTurnId(matchHit ? matchHit.turnId ?? fresh.bestTurn?.turnId ?? null : null);
+      setMatchedTurnId(turnId);
       setMatchedMessageIndex(matchHit?.messageIndex ?? null);
       setTurnsLoading(false);
     } catch (error) {

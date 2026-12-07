@@ -58,6 +58,8 @@ import type {
   SessionEnvironment,
   SessionMessage,
   SessionMessageEvent,
+  SshSearchCheckpoint,
+  SshSearchUpdate,
   SessionMigrationRecord,
   SessionSearchPage,
   SessionSearchResult,
@@ -140,11 +142,13 @@ export interface SessionRepository {
     sessionKey: string,
     attachmentId: string,
   ): Promise<(MaterializedAttachment & { cachePath: string }) | null>;
+  getSshSearchCheckpoint(sessionKey: string): Promise<SshSearchCheckpoint | null>;
   upsertIndexedSessionSummary(
     session: IndexedSession,
     messageCount: number,
     tokenEvents?: readonly TokenUsageEvent[],
     messageEvents?: readonly SessionMessageEvent[],
+    searchUpdate?: SshSearchUpdate | SshSearchCheckpoint,
   ): Promise<void>;
   isIndexedSessionFresh(session: IndexedSession): Promise<boolean>;
   isSessionContentFresh(sessionKey: string, fileMtimeMs: number, fileSize: number): Promise<boolean>;

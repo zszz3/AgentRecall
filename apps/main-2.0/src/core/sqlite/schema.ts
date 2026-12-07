@@ -1169,4 +1169,25 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
           AND model_usage_json IS NOT NULL`,
     ],
   },
+  {
+    version: 15,
+    name: "Index searchable SSH message text independently of full session details",
+    statements: [
+      "ALTER TABLE sessions ADD COLUMN ssh_search_digest TEXT",
+      `CREATE TABLE ssh_search_messages (
+        session_key TEXT NOT NULL REFERENCES sessions(session_key) ON DELETE CASCADE ON UPDATE CASCADE,
+        message_index INTEGER NOT NULL,
+        role TEXT NOT NULL,
+        content TEXT NOT NULL,
+        PRIMARY KEY (session_key, message_index)
+      )`,
+      `CREATE VIRTUAL TABLE ssh_search_fts USING fts5(content, content='ssh_search_messages', tokenize='trigram')`,
+      `CREATE TRIGGER ssh_search_ai AFTER INSERT ON ssh_search_messages BEGIN
+        INSERT INTO ssh_search_fts(rowid, content) VALUES (new.rowid, new.content);
+      END`,
+      `CREATE TRIGGER ssh_search_ad AFTER DELETE ON ssh_search_messages BEGIN
+        INSERT INTO ssh_search_fts(ssh_search_fts, rowid, content) VALUES ('delete', old.rowid, old.content);
+      END`,
+    ],
+  },
 ];

@@ -225,7 +225,9 @@ export class SqliteSessionSearchRepository {
 
     const bestTurnsCte = buildBestTurnsCte(clauses);
     const bestTurnJoin = clauses.length > 0
-      ? "left join best_turns best_turn on best_turn.session_key = sessions.session_key"
+      ? `left join best_turns best_turn on best_turn.session_key = sessions.session_key
+          and (sessions.ssh_search_digest is null or (sessions.content_indexed_mtime_ms = sessions.file_mtime_ms
+            and sessions.content_indexed_size = sessions.file_size))`
       : "";
 
     if (clauses.length > 0) {
@@ -243,10 +245,15 @@ export class SqliteSessionSearchRepository {
       const metadataPredicates = clauses.map((clause) => {
         if (canUseFts5Trigram(clause)) {
           baseFilterParams.push(fts5TrigramQuery(clause));
-          return "sessions.session_rowid in (select rowid from sessions_fts where sessions_fts match ?)";
+          baseFilterParams.push(fts5TrigramQuery(clause));
+          return `(sessions.session_rowid in (select rowid from sessions_fts where sessions_fts match ?)
+            or sessions.session_key in (select body.session_key from ssh_search_fts
+              join ssh_search_messages body on body.rowid = ssh_search_fts.rowid where ssh_search_fts match ?))`;
         }
         baseFilterParams.push(`%${escapeLike(clause)}%`);
-        return `${metadataText} like ? escape '\\'`;
+        baseFilterParams.push(`%${escapeLike(clause)}%`);
+        return `(${metadataText} like ? escape '\\' or sessions.session_key in
+          (select session_key from ssh_search_messages where content like ? escape '\\'))`;
       });
       baseFilters.push(`(best_turn.id is not null or (${metadataPredicates.join(" and ")}))`);
     }
@@ -503,7 +510,8 @@ export class SqliteSessionSearchRepository {
     query: string,
   ): void {
     const turnMatched = sessions.filter((session) => session.bestTurn);
-    if (turnMatched.length === 0) return;
+    const sshSessions = sessions.filter((session) => session.environmentKind === "ssh" && !session.bestTurn);
+    if (turnMatched.length === 0 && sshSessions.length === 0) return;
 
     const params: SQLInputValue[] = [JSON.stringify(turnMatched.map((session) => session.sessionKey))];
     const matchingTurnQueries = clauses.map((clause) => {
@@ -521,8 +529,8 @@ export class SqliteSessionSearchRepository {
 
     const rows = this.database.all<{
       session_key: string;
-      turn_id: string;
-      turn_index: number | string;
+      turn_id: string | null;
+      turn_index: number | string | null;
       source_message_index: number | string;
       role: SessionMessage["role"];
       content: string;
@@ -547,9 +555,16 @@ export class SqliteSessionSearchRepository {
         join turn_messages messages on messages.turn_id = turns.id
         where messages.role in ('user', 'assistant')
           and (${messagePredicates.join(" or ")})
-        order by turns.session_key, turns.turn_index, messages.message_index
+        union all
+        select messages.session_key, null, null, messages.message_index, messages.role, messages.content, events.occurred_at
+        from ssh_search_messages messages
+        left join session_message_events events on events.session_key = messages.session_key and events.message_index = messages.message_index
+        where messages.session_key in (select value from json_each(?)) and (${messagePredicates.join(" or ")})
+        order by session_key, turn_index, source_message_index
       `,
       ...params,
+      JSON.stringify(sshSessions.map((session) => session.sessionKey)),
+      ...clauses.map((clause) => `%${escapeLike(clause)}%`),
     );
 
     const sessionsByKey = new Map(sessions.map((session) => [session.sessionKey, session]));
@@ -596,8 +611,8 @@ export class SqliteSessionSearchRepository {
       const seenTurnIds = new Set<string>();
       const bestPerTurn: typeof sessionRows = [];
       for (const row of sessionRows) {
-        if (seenTurnIds.has(row.turn_id)) continue;
-        seenTurnIds.add(row.turn_id);
+        if (row.turn_id && seenTurnIds.has(row.turn_id)) continue;
+        if (row.turn_id) seenTurnIds.add(row.turn_id);
         bestPerTurn.push(row);
         if (bestPerTurn.length >= MAX_TURN_HITS) break;
       }
@@ -610,8 +625,7 @@ export class SqliteSessionSearchRepository {
           timestamp: isoValue(row.occurred_at),
           snippet: row.snippet,
           matchedTerms: row.matchedTerms,
-          turnId: row.turn_id,
-          turnIndex: numberValue(row.turn_index),
+          ...(row.turn_id ? { turnId: row.turn_id, turnIndex: numberValue(row.turn_index) } : {}),
         };
         session.matchHits?.push(hit);
       }
