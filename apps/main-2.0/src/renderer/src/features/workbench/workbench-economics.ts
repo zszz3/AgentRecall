@@ -935,6 +935,12 @@ export function buildQuotaPoolRows(options: {
     if ((left.tone === "disabled") !== (right.tone === "disabled")) {
       return left.tone === "disabled" ? 1 : -1;
     }
+    // Keep accounts with known balance/quota/meter ahead of rows without a found balance ("—" / pay-as-you-go).
+    const leftHasQuota = left.quotaStyle !== "muted";
+    const rightHasQuota = right.quotaStyle !== "muted";
+    if (leftHasQuota !== rightHasQuota) {
+      return leftHasQuota ? -1 : 1;
+    }
     if (right.lastUsedAt !== left.lastUsedAt) {
       return right.lastUsedAt - left.lastUsedAt;
     }

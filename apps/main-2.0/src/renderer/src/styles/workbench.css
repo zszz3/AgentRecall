@@ -297,9 +297,10 @@
 
 .workbench-panel-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 6px 8px;
   min-height: 26px;
 }
 
@@ -314,8 +315,9 @@
 .workbench-panel-title-group {
   display: flex;
   min-width: 0;
+  overflow: hidden;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .workbench-panel-actions {
@@ -343,7 +345,7 @@
 
 .workbench-pool-tabs > button {
   height: 21px;
-  padding: 0 8px;
+  padding: 0 7px;
   border: 0;
   border-radius: var(--corner-xs);
   background: transparent;

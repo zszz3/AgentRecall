@@ -614,5 +614,55 @@ describe("workbench economics and multi-account quota pool", () => {
       "Never Used Backup",
       "Disabled Relay",
     ]);
+
+    // Standby accounts with a known balance still sort ahead of active rows with no found balance ("—" / pay-as-you-go)
+    const rowsWithStandbyBalance = buildQuotaPoolRows({
+      quotas: emptyQuotas,
+      sessions: [{ source: "deepseek-cli", lastActivityAt: 8_000 }],
+      modelImports: [
+        {
+          id: "imp-no-balance",
+          name: "Unknown Balance Relay",
+          host: "unknown.example.com",
+          sources: ["dsh"],
+          choices: [{ label: "deepseek-flash", config: { provider: "deepseek", model: "deepseek-flash", baseUrl: "", api: "openai-completions" } }],
+        },
+        {
+          id: "imp-payg",
+          name: "OpenAI PayGo",
+          host: "api.openai.com",
+          sources: ["codex"],
+          choices: [{ label: "gpt-5.4", config: { provider: "openai", model: "gpt-5.4", baseUrl: "", api: "openai-responses" } }],
+        },
+        {
+          id: "imp-standby-balance",
+          name: "Standby Wallet",
+          host: "wallet.example.com",
+          sources: ["cc-switch"],
+          choices: [{ label: "claude-opus-5-5", config: { provider: "custom", model: "claude-opus-5-5", baseUrl: "https://wallet.example.com", api: "anthropic-messages" } }],
+        },
+      ],
+      poolQuotas: {
+        generatedAt: new Date().toISOString(),
+        entries: {
+          "import:imp-payg": {
+            key: "import:imp-payg",
+            kind: "pay_as_you_go",
+          },
+          "import:imp-standby-balance": {
+            key: "import:imp-standby-balance",
+            kind: "balance",
+            currency: "USD",
+            remaining: 871.6,
+          },
+        },
+      },
+      language: "zh",
+    });
+    expect(rowsWithStandbyBalance.map((r) => r.name)).toEqual([
+      "Standby Wallet",
+      "Unknown Balance Relay",
+      "OpenAI PayGo",
+    ]);
   });
 });

@@ -624,11 +624,13 @@ export function WorkbenchPage({
             <header className="workbench-panel-head">
               <div className="workbench-panel-title-group">
                 <strong>{l("Model quotas & pool", "模型配额与号池")}</strong>
-                {poolCounts.all > 0 ? (
-                  <span className={`workbench-pill ${poolCounts.attention > 0 ? "is-amber" : "is-emerald"}`}>
-                    {poolCounts.attention > 0
-                      ? l(`${poolCounts.healthy} ready · ${poolCounts.attention} low`, `${poolCounts.healthy} 可用 · ${poolCounts.attention} 低额`)
-                      : l(`${poolCounts.healthy} ready`, `${poolCounts.healthy} 个可用`)}
+                {poolCounts.attention > 0 ? (
+                  <span className="workbench-pill is-compact is-amber">
+                    {l(`${poolCounts.attention} low`, `${poolCounts.attention} 低额`)}
+                  </span>
+                ) : poolCounts.all === 1 ? (
+                  <span className="workbench-pill is-compact is-emerald">
+                    {l("1 ready", "1 个可用")}
                   </span>
                 ) : null}
               </div>
