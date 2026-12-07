@@ -39,7 +39,7 @@ export function formatRemoteSyncProcessError(
 }
 
 function looksLikeRemotePayload(output: string): boolean {
-  return /(?:^|\n)\s*\{\s*"kind"\s*:\s*"(?:codex-session|codex-guardian-review|codex-index|claude-project|claude-session-index|codebuddy-project|codewiz-session|opencode-session|qoder-project|omp-session)"/.test(output);
+  return /(?:^|\n)\s*\{\s*"kind"\s*:\s*"(?:antigravity-session|antigravity-transcript|codex-read-error|codex-session|codex-guardian-review|codex-index|claude-project|claude-session-index|codebuddy-project|codewiz-session|opencode-session|qoder-project|omp-session)"/.test(output);
 }
 
 function truncateRemoteError(value: string, maxChars = 1200): string {

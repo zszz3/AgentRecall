@@ -74,6 +74,8 @@ import type {
   SessionEnvironment,
   SessionMessage,
   SessionMessageEvent,
+  SshSearchCheckpoint,
+  SshSearchUpdate,
   SessionMigrationRecord,
   SessionSearchPage,
   SessionSearchResult,
@@ -225,14 +227,20 @@ export class SessionStore {
     return this.sessions.listIndexedSessionFiles(environmentId);
   }
 
+  async getSshSearchCheckpoint(sessionKey: string): Promise<SshSearchCheckpoint | null> {
+    await this.ready;
+    return this.sessions.getSshSearchCheckpoint(sessionKey);
+  }
+
   async upsertIndexedSessionSummary(
     session: IndexedSession,
     messageCount: number,
     tokenEvents?: readonly TokenUsageEvent[],
     messageEvents?: readonly SessionMessageEvent[],
+    searchUpdate?: SshSearchUpdate | SshSearchCheckpoint,
   ): Promise<void> {
     await this.ready;
-    await this.sessions.upsertIndexedSessionSummary(session, messageCount, tokenEvents, messageEvents);
+    await this.sessions.upsertIndexedSessionSummary(session, messageCount, tokenEvents, messageEvents, searchUpdate);
   }
 
   async setCustomTitle(sessionKey: string, title: string | null): Promise<void> {

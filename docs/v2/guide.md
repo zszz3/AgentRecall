@@ -217,6 +217,10 @@ SSH 环境中的 Claude Code 和 Codex 会话可以在同一台远程主机上�
 
 ### SSH、WSL 和跨设备同步
 
+SSH 环境同步完成后，可直接在全局搜索中查找出现在用户或助手正文里的词，包括“卸载”这样的两字词。已同步的文字在主机离线时仍可搜索。历史会话在首次同步时补齐，后续追加的消息增量传输。查看完整工具轨迹可能需要重新连接主机。
+
+Codex 压缩后的历史日志也支持搜索和分页。使用较旧 Python 的主机需要能使用 `zstd`、`libzstd` 或 Python 的 `zstandard` 模块。在设置中的会话来源里分别开启 **Antigravity** 和 **Antigravity CLI**，再同步 SSH 主机，即可按各自来源查看会话。
+
 在 **设置 → 连接** 中添加 SSH 主机；Windows 用户还可以添加 WSL 发行版。连接成功后，对应环境和项目会显示在 Session 左侧。SSH 中的 Claude Code 和 Codex 会话支持在原主机上互相迁移；WSL 中的 Claude Code、Codex、TClaude、TCodex 和 CodeBuddy 支持搜索、详情、Resume、手动云备份，以及选择本地或 WSL 目标创建会话副本。迁移到 WSL 时必须输入 Linux 项目目录或明确选择无项目路径，CodeWiz 共享数据库暂不作为 WSL/SSH 目标。
 
 点击 Session 右上角的云朵按钮打开远程会话：

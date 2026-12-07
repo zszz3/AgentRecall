@@ -1273,10 +1273,11 @@ function antigravityFieldText(fields: AntigravityProtoField[], field: number): s
   return fields.find((entry) => entry.field === field && entry.bytes)?.bytes?.toString("utf8").trim() ?? "";
 }
 
-function antigravityFolderUriToPath(uri: string): string {
+function antigravityFolderUriToPath(uri: string, remote: boolean): string {
   if (!uri.startsWith("file://")) return "";
   try {
-    return fileURLToPath(new URL(uri));
+    const url = new URL(uri);
+    return fileURLToPath(url, remote ? { windows: Boolean(url.hostname) || /^\/[a-z]:\//iu.test(url.pathname) } : undefined);
   } catch {
     // A malformed or non-URL folder id from an older build: the caller falls back
     // to the transcript path, which is a usable project identity.
@@ -1344,23 +1345,31 @@ function antigravityErrorText(errorDetails: Uint8Array | undefined): string {
     || antigravityFieldText(fields, 3);
 }
 
-function readAntigravityMetadataFromDb(db: import("node:sqlite").DatabaseSync): {
-  projectPath: string;
-  gitBranch: string | null;
-  createdAtMs: number;
-  ownerConversationId: string;
-  agentName: string;
-} | null {
-  const row = db.prepare("SELECT data FROM trajectory_metadata_blob WHERE id = 'main'").get() as
-    | { data?: Uint8Array }
-    | undefined;
-  if (!row?.data) return null;
-  const outer = antigravityProtoFields(Buffer.from(row.data));
+export const ANTIGRAVITY_METADATA_SQL = "SELECT data FROM trajectory_metadata_blob WHERE id = 'main'";
+export const ANTIGRAVITY_STEPS_SQL = "SELECT idx, step_type, status, step_payload, error_details FROM steps WHERE step_type IN (15, 23, 132) ORDER BY idx";
+
+export interface AntigravityStepRow {
+  idx: number;
+  step_type: number;
+  status: number;
+  step_payload?: Uint8Array;
+  error_details?: Uint8Array;
+}
+
+export interface AntigravitySidecars {
+  annotation: string;
+  metadata?: Uint8Array;
+  steps: AntigravityStepRow[];
+}
+
+function parseAntigravityMetadata(data: Uint8Array | undefined, remote: boolean) {
+  if (!data) return null;
+  const outer = antigravityProtoFields(Buffer.from(data));
   const workspace = antigravityFieldBytes(outer, 1);
   const createdAt = antigravityFieldBytes(outer, 2);
   const projectPath = workspace
-    ? antigravityFolderUriToPath(antigravityFieldText(antigravityProtoFields(workspace), 1))
-      || antigravityFolderUriToPath(antigravityFieldText(outer, 7))
+    ? antigravityFolderUriToPath(antigravityFieldText(antigravityProtoFields(workspace), 1), remote)
+      || antigravityFolderUriToPath(antigravityFieldText(outer, 7), remote)
     : "";
   const gitBranch = workspace ? antigravityFieldText(antigravityProtoFields(workspace), 4) || null : null;
   const seconds = createdAt ? antigravityFieldVarint(antigravityProtoFields(createdAt), 1) : 0;
@@ -1383,21 +1392,9 @@ function readAntigravityMetadataFromDb(db: import("node:sqlite").DatabaseSync): 
 // The steps table carries what the display transcript drops: failed tool results,
 // per-call token usage, and the conversation title. Field numbers were verified
 // against the transcript of the same step (see the design note).
-function readAntigravityStepsFromDb(db: import("node:sqlite").DatabaseSync): Pick<
-  AntigravityConversationDb,
-  "title" | "usageByStep" | "toolCallIdsByStep" | "resultCallIdsByStep" | "failedCalls"
+function parseAntigravitySteps(rows: AntigravityStepRow[]): Pick<
+  AntigravityConversationDb, "title" | "usageByStep" | "toolCallIdsByStep" | "resultCallIdsByStep" | "failedCalls"
 > {
-  // Only 15 (model step), 23 (title) and 132 (tool result) carry anything this
-  // reader uses; tool result payloads are large, so filter before decoding.
-  const rows = db.prepare(
-    "SELECT idx, step_type, status, step_payload, error_details FROM steps WHERE step_type IN (15, 23, 132) ORDER BY idx",
-  ).all() as Array<{
-    idx: number;
-    step_type: number;
-    status: number;
-    step_payload?: Uint8Array;
-    error_details?: Uint8Array;
-  }>;
   const usageByStep = new Map<number, AntigravityTokenUsage>();
   const toolCallIdsByStep = new Map<number, string[]>();
   const resultCallIdsByStep = new Map<number, string>();
@@ -1457,51 +1454,33 @@ function readAntigravityStepsFromDb(db: import("node:sqlite").DatabaseSync): Pic
   return { title, usageByStep, toolCallIdsByStep, resultCallIdsByStep, failedCalls };
 }
 
-function readAntigravityConversationDb(dbPath: string): AntigravityConversationDb | null {
-  const db = readOnlyDatabase(dbPath);
-  if (!db) return null;
-  try {
-    // Metadata, steps, and their readings are independent: a version change in
-    // one table must not discard the other's contribution.
-    let metadata: ReturnType<typeof readAntigravityMetadataFromDb> = null;
+function readAntigravitySidecars(root: string, id: string): AntigravitySidecars {
+  const result: AntigravitySidecars = { annotation: "", steps: [] };
+  const annotationPath = path.join(root, "annotations", `${id}.pbtxt`);
+  if (fs.existsSync(annotationPath)) {
     try {
-      metadata = readAntigravityMetadataFromDb(db);
+      result.annotation = fs.readFileSync(annotationPath, "utf8");
     } catch {
-      // Keep the transcript-only fallbacks for workspace and creation time.
-    }
-    let steps: ReturnType<typeof readAntigravityStepsFromDb> = {
-      title: "",
-      usageByStep: new Map(),
-      toolCallIdsByStep: new Map(),
-      resultCallIdsByStep: new Map(),
-      failedCalls: [],
-    };
-    try {
-      steps = readAntigravityStepsFromDb(db);
-    } catch {
-      // The steps table can be absent or carry a schema this version does not know.
-    }
-    if (!metadata && !steps.title && !steps.usageByStep.size && !steps.failedCalls.length) return null;
-    return {
-      projectPath: metadata?.projectPath ?? "",
-      gitBranch: metadata?.gitBranch ?? null,
-      createdAtMs: metadata?.createdAtMs ?? 0,
-      ownerConversationId: metadata?.ownerConversationId ?? "",
-      agentName: metadata?.agentName ?? "",
-      ...steps,
-    };
-  } catch {
-    // A read that fails after a successful open means the file is being rewritten
-    // or the schema is beyond this reader; the transcript alone still yields a
-    // usable session, so the enrichment is dropped instead of failing the load.
-    return null;
-  } finally {
-    try {
-      db.close();
-    } catch {
-      // Closing a read-only handle has no recovery path; the file lock is released on process exit.
+      // The optional annotation may disappear or be unreadable during discovery.
     }
   }
+  const db = readOnlyDatabase(path.join(root, "conversations", `${id}.db`));
+  if (!db) return result;
+  try {
+    try {
+      result.metadata = (db.prepare(ANTIGRAVITY_METADATA_SQL).get() as { data?: Uint8Array } | undefined)?.data;
+    } catch {
+      // Old databases may lack metadata while still containing readable steps.
+    }
+    try {
+      result.steps = db.prepare(ANTIGRAVITY_STEPS_SQL).all() as unknown as AntigravityStepRow[];
+    } catch {
+      // An unknown steps schema still permits metadata and transcript indexing.
+    }
+  } finally {
+    db.close();
+  }
+  return result;
 }
 
 function antigravityUnescapeProtoText(value: string): string {
@@ -1518,15 +1497,7 @@ function antigravityUnescapeProtoText(value: string): string {
   });
 }
 
-function readAntigravityAnnotationTitle(annotationPath: string): string {
-  let text = "";
-  try {
-    text = fs.readFileSync(annotationPath, "utf8");
-  } catch {
-    // Most conversations have no annotation file, and a deleted one is expected
-    // too; the caller falls back to the database title or the first question.
-    return "";
-  }
+function antigravityAnnotationTitle(text: string): string {
   const raw = /(?:^|\s)title:\s*"((?:[^"\\]|\\.)*)"/u.exec(text)?.[1] ?? "";
   return raw ? antigravityUnescapeProtoText(raw).trim() : "";
 }
@@ -1635,15 +1606,17 @@ function antigravityToolResultBody(content: string): string {
   return content.replace(/^(?:Created At:[^\n]*\n)?(?:Completed At:[^\n]*\n)?/u, "").trim();
 }
 
-function loadAntigravitySessionFile(
+export function loadAntigravitySessionRows(
   filePath: string,
   conversationId: string,
-  root: string,
   stat: VirtualSessionFileStat,
-  source: SessionSource = "antigravity",
+  source: "antigravity" | "antigravity-cli",
+  transcript: unknown[],
+  sidecars: AntigravitySidecars,
+  remote = false,
 ): LoadedSession | null {
-  const traceSource: SessionFormat = source === "antigravity-cli" ? "antigravity-cli" : "antigravity";
-  const rows = readJsonl(filePath).filter(isRecord);
+  const traceSource = source;
+  const rows = transcript.filter(isRecord);
   if (!rows.length) return null;
   const entries = rows
     .map((row, arrival) => ({ row, arrival }))
@@ -1652,9 +1625,7 @@ function loadAntigravitySessionFile(
       return stepDelta !== 0 ? stepDelta : left.arrival - right.arrival;
     });
 
-  const conversationDb = readAntigravityConversationDb(
-    path.join(root, "conversations", `${conversationId}.db`),
-  );
+  const conversationDb = { ...parseAntigravityMetadata(sidecars.metadata, remote), ...parseAntigravitySteps(sidecars.steps) };
   const messages: SessionMessage[] = [];
   const traceDrafts: TraceEventDraft[] = [];
   const tokenEntries = new Map<string, TokenUsageEvent>();
@@ -1864,9 +1835,7 @@ function loadAntigravitySessionFile(
   // (an older build wrote the conversation id here) is not a parent.
   const ownerId = conversationDb?.ownerConversationId ?? "";
   const parentConversationId = ownerId && ownerId !== conversationId ? ownerId : null;
-  const annotationTitle = readAntigravityAnnotationTitle(
-    path.join(root, "annotations", `${conversationId}.pbtxt`),
-  );
+  const annotationTitle = antigravityAnnotationTitle(sidecars.annotation);
   return {
     session: createIndexedSession({
       keyPrefix: source === "antigravity-cli" ? "antigravity-cli" : "antigravity",
@@ -1920,7 +1889,7 @@ export function* loadAntigravitySessionsIterator(root: string, options: SessionL
       safeStat(path.join(root, "annotations", `${entry.name}.pbtxt`)).mtimeMs,
     );
     if (shouldSkipFile(options, transcriptPath, stat, dependencyMtimeMs, source)) continue;
-    const loaded = loadAntigravitySessionFile(transcriptPath, entry.name, root, stat, source);
+    const loaded = loadAntigravitySessionRows(transcriptPath, entry.name, stat, source, readJsonl(transcriptPath), readAntigravitySidecars(root, entry.name));
     if (loaded) yield loaded;
   }
 }

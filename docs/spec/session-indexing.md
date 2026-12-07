@@ -44,7 +44,7 @@ V2 的本地索引执行归属独立常驻 Node 后台，桌面与 CLI/Gateway M
 
 - DeepSeek Harness 发现 `session.v1.jsonl.zstd` 至 `session.v4.jsonl.zstd`，并兼容旧的 `session.jsonl.zstd`。同一会话目录只读取最高支持版本，避免旧副本覆盖当前内容；新版 `role: tool` 结果和旧版嵌套工具结果均保留调用关联、正文与失败状态。
 - V2 的本地 DeepSeek Harness Resume 优先前置已运行的桌面窗口；此分支不启动桌面应用、不打开指定会话，也不更新该会话的最近恢复时间。前置失败时沿用 DSH Web 路径。SSH 和 WSL 路由不变。见 [Resume 路由测试](../../apps/main-2.0/src/main/services/session-command-service.test.ts)及[使用说明](../v2/session-lifecycle.md#继续迁移与共享恢复如何选择)。
-- Oh My Pi（omp）沿用 Pi 的 JSONL 树形格式，复用 Pi 解析：去掉文件开头固定宽度的 `title` 槽位后再读取会话头，标题依次取标题槽位、最后一条 `title_change`、会话头 `title`；用量同时统计助手消息和 `model_usage` 附带调用。`<会话>/<AgentId>.jsonl` 形式的子代理转录以同名父文件的会话头 id 作为父会话，只读取父文件开头而不解析全文。删除会话时同时移除其 `<会话>/` 产物目录（溢出文件与子代理转录），文件名不以 `_<rawId>` 结尾时不认领目录；删除子代理只移除它自己的文件和嵌套目录。迁移到 omp 与云端恢复总是以独占方式新建会话文件，写入后经 omp 加载器回读校验，不覆盖已有会话。SSH/WSL 采集端只回传摘要，消息分页与本地相同只取当前分支。
+- Oh My Pi（omp）沿用 Pi 的 JSONL 树形格式，复用 Pi 解析：去掉文件开头固定宽度的 `title` 槽位后再读取会话头，标题依次取标题槽位、最后一条 `title_change`、会话头 `title`；用量同时统计助手消息和 `model_usage` 附带调用。`<会话>/<AgentId>.jsonl` 形式的子代理转录以同名父文件的会话头 id 作为父会话，只读取父文件开头而不解析全文。删除会话时同时移除其 `<会话>/` 产物目录（溢出文件与子代理转录），文件名不以 `_<rawId>` 结尾时不认领目录；删除子代理只移除它自己的文件和嵌套目录。迁移到 omp 与云端恢复总是以独占方式新建会话文件，写入后经 omp 加载器回读校验，不覆盖已有会话。SSH/WSL 消息分页与本地一样只取当前分支。SSH 同步该分支的可搜索正文，流程见下文。
 - 本机 Oh My Pi 的图片内容引用从本机附件目录读取，受单文件和会话总附件大小限制，并校验内容摘要。图片不存在或与摘要不符时显示为不可用；远程会话不能用本机目录解析此类引用。升级后，包含图片的已有本机会话会重新索引附件，不改写会话源文件。
 - V2 文本尾部写入在同一事务内锁定会话，核对正文游标的大小和修改时间，再写消息、Turn 和源文件游标；过期写入失败并等待重试。它复用现有持久化字段，不新增磁盘格式。旧记录的派生版本、格式或尾部条件不满足时使用完整解析，不把旧记录当作有效增量检查点。
 - 批量写入中一条会话失败时，其他会话继续处理；失败会计入最终状态并保留诊断信息，不应将整轮显示为完全成功。
@@ -127,6 +127,20 @@ IndexStatus 的 running、indexed、skipped、total、lastIndexedAt 和 error �
 
 ## SSH/WSL 环境采集限制
 
+### SSH 正文搜索
+
+SSH 采集器按消息分页使用的可见分支规则提取用户与助手文本。首次同步按会话和页补齐正文，已有摘要在下一次同步时自动补齐。采集器计算有序消息文本的 SHA-256 摘要。已提交的摘要相同就跳过正文传输。发生变化时，远端核对本机已保存的消息数及前缀摘要，前缀一致就仅回传压缩后的新增文本。回滚、截断或改写导致前缀失配时，只替换受影响会话的文本。远端仍需读取日志以核验内容。
+
+多个会话共用一次 SSH 往返，并在本次采集的缓冲上限内分页。单条消息超出批次份额时可单独传输，超过单次上限时同步报错。每条会话的搜索文本、定位序号和进度一起提交。传输中断或两次读取间内容变化时保留上次已提交版本；下次同步重试该会话。已同步的文字可在 SSH 断开时检索。搜索正文独立于完整轨迹的新鲜度，打开详情或导出仍可获取原会话的工具记录和附件信息。
+
+Codex 在会话目录中同时发现 `.jsonl` 和 `.jsonl.zst`，按来源与原生会话 ID 去重。同一 ID 优先采用普通文件。索引里的普通文件消失后，分页和完整读取可打开同名压缩文件，并校验原生 ID。远端支持 Python 3.8，可使用 Python 的 Zstandard 模块、系统 `zstd` 命令或 `libzstd`。缺少解码器或文件损坏会反馈同步错误。SSH 和 WSL 共用这套 Codex 读取规则。
+
+SSH 上的 Antigravity 和 Antigravity CLI 分别受对应的会话来源开关控制。每个来源优先使用 `transcript_full.jsonl`，缺失时采用 `transcript.jsonl`。转录、标题注解、会话数据库及其 WAL 参与版本检查，有变化时按会话传输。两种来源沿用本机转录与元数据解析规则，保留独立身份、步骤顺序、标题、项目及可用的工具和用量信息。远端文件型附件显示名称和不可用状态，内联附件遵循已有缓存限制。
+
+验证见 [SSH 采集集成测试](../../apps/main-2.0/src/core/remote-sync.test.ts)及 [MCP 读取测试](../../apps/main-2.0/src/core/mcp-server.test.ts)。
+
+### 执行限制
+
 统一应用的每个 SSH/WSL 环境可在添加连接时或“设置 → 连接 → 同步设置”中配置整轮采集命令的执行上限：
 
 | 字段 | 单位 | 默认值 | 可接受的整数范围 |
@@ -138,7 +152,7 @@ IndexStatus 的 running、indexed、skipped、total、lastIndexedAt 和 error �
 
 环境仓储在保存前校验整数与范围，SQLite 迁移为已有环境补上默认值。更新请求省略字段时保留已有设置；在 SSH 配置主机列表重新启用连接时，保留未编辑的限制。凭据保存失败时连同其他连接配置恢复原值。采集进行中保存新限制时，当前命令继续使用启动时的值，完成或失败后使用最新设置再采集；仅调整限制不会删除已有会话索引。
 
-普通消息分页、单文件获取、连接诊断和监听继续使用各自原有的执行限制。超时错误显示本次实际使用的秒数，缓冲超限错误显示本次 MiB 上限；整轮采集失败时不回显命令或原始输出。设置保存失败时保留输入供重试，保存进行中禁止重复提交。
+SSH 正文回填的每次批量请求使用该环境的采集限制。按需从远端读取消息页和单文件、连接诊断和监听使用各自的执行限制。超时错误显示本次实际使用的秒数，缓冲超限错误显示本次 MiB 上限；整轮采集失败时不回显命令或原始输出。设置保存失败时保留输入供重试，保存进行中禁止重复提交。
 
 实现见 [环境仓储](../../apps/main-2.0/src/core/sqlite/environment-repository.ts)、[采集执行](../../apps/main-2.0/src/core/remote-sync.ts)和 [SSH 服务](../../apps/main-2.0/src/main/services/ssh-command-service.ts)。验证见 [持久化契约](../../apps/main-2.0/src/core/sqlite/lightweight-contract.test.ts)、[数据库升级](../../apps/main-2.0/src/core/sqlite/database.test.ts)、[执行限制](../../apps/main-2.0/src/core/remote-collection.test.ts)、[环境生命周期](../../apps/main-2.0/src/core/remote-environment-lifecycle.test.ts)、[桌面注入](../../apps/main-2.0/src/main/services/session-indexing-runtime.test.ts)和 [设置交互](../../apps/main-2.0/src/renderer/src/features/settings/environment-collection-settings.test.tsx)。
 

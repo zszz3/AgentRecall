@@ -1,4 +1,8 @@
+import { REMOTE_ANTIGRAVITY_PY, decodeAntigravitySnapshot, type RemoteAntigravityFile } from "./remote-antigravity";
+import { readSshSearchUpdate, REMOTE_SEARCH_BODY_PY, type SearchBodyRequest } from "./remote-search-body";
+import { REMOTE_CODEX_LOG_PY } from "./remote-codex-log";
 import {
+  loadRemoteAntigravity,
   loadRemoteSessionPayloads,
   loadWslSessionPayloads,
   type RemoteSessionFileKind,
@@ -63,6 +67,7 @@ export interface RemoteSessionSummaryPayload {
   tokenUsage?: TokenUsage;
   tokenEvents?: TokenUsageEvent[];
   messageEvents?: SessionMessageEvent[];
+  searchDigest?: string;
 }
 
 export interface RemoteSessionFileFetchOptions {
@@ -549,21 +554,38 @@ export async function syncRemoteEnvironment(
   try {
     const enabledOptionalSources = new Set(options.enabledOptionalSources ?? []);
     const output = await runSsh(environment, buildRemoteCollectorCommand([...enabledOptionalSources]), collectionExecOptions(environment));
-    const { payloads, summaries, excludedCodexSessions } = decodeRemoteSyncOutput(output);
+    const { payloads, summaries, excludedCodexSessions, antigravityFiles, errors } = decodeRemoteSyncOutput(output);
     const enabledSummaries = summaries.filter(
       (summary) => !isOptionalRemoteSource(summarySource(summary)) || enabledOptionalSources.has(summarySource(summary)),
     );
-    for (const summary of enabledSummaries) {
-      const session = remoteSummaryToIndexedSession(environment, summary);
-      await migrateLegacyRemoteSessionRecord(store, session);
-      await store.upsertIndexedSessionSummary(
-        session,
-        summary.messageCount,
-        summary.tokenEvents,
-        summary.messageEvents,
-      );
+    await indexSshSummaries(store, environment, enabledSummaries, runSsh, errors);
+    let antigravityIndexed = 0;
+    for (const file of antigravityFiles) {
+      if (!enabledOptionalSources.has(file.source)) continue;
+      try {
+        const key = remoteSessionKey(environment, file.source, file.rawId);
+        const existing = await store.getSession(key);
+        if (existing?.filePath === file.path && await store.isSessionContentFresh(key, file.mtimeMs, file.size)) continue;
+        const limits = collectionExecOptions(environment);
+        const command = buildRemoteFileFetchCommand({ ...file, kind: "antigravity-session" });
+        const payload = decodeRemoteSyncOutput(await runSsh(environment, command, limits), limits.maxBuffer).payloads[0];
+        if (!payload || payload.kind !== "antigravity-session" || payload.path !== file.path || payload.source !== file.source) {
+          throw new Error("SSH Antigravity transcript could not be read.");
+        }
+        const session = loadRemoteAntigravity(environment, payload);
+        if (session && session.session.sessionKey !== key) throw new Error("SSH Antigravity conversation identity changed.");
+        if (session) {
+          await store.upsertIndexedSession(session.session, session.messages, session.tokenEvents, session.traceEvents);
+          antigravityIndexed++;
+        }
+      } catch (error) {
+        errors.push(error instanceof Error ? error.message : "SSH Antigravity indexing failed.");
+      }
     }
-    const loaded = loadRemoteSessionPayloads(environment, payloads);
+    const loaded = loadRemoteSessionPayloads(environment, payloads.filter(payload => {
+      const source = payloadSourceForPayload(payload);
+      return !isOptionalRemoteSource(source) || enabledOptionalSources.has(source);
+    }));
     for (const item of loaded) {
       await migrateLegacyRemoteSessionRecord(store, item.session);
       await store.upsertIndexedSession(
@@ -575,12 +597,56 @@ export async function syncRemoteEnvironment(
       );
     }
     await pruneExcludedCodexSessions(store, environment, excludedCodexSessions);
+    if (errors.length) throw new Error([...new Set(errors)].join("\n"));
     await store.updateEnvironmentSyncState(environment.id, "watching", { lastSyncedAt: Date.now(), lastError: null });
-    return { environmentId: environment.id, indexed: enabledSummaries.length + loaded.length, error: null };
+    return { environmentId: environment.id, indexed: enabledSummaries.length + loaded.length + antigravityIndexed, error: null };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     await store.updateEnvironmentSyncState(environment.id, "error", { lastError: message });
     throw error;
+  }
+}
+
+/** Commit complete sessions independently so a retry only fetches uncommitted changes. */
+async function indexSshSummaries(
+  store: SessionStore,
+  environment: SessionEnvironment,
+  summaries: RemoteSessionSummaryPayload[],
+  runSsh: NonNullable<RemoteSyncOptions["runSsh"]>,
+  errors: string[],
+): Promise<void> {
+  const limits = collectionExecOptions(environment);
+  // Reserve room for JSON framing, deflate overhead and base64 on the wire.
+  const pageBudget = (n: number) => Math.floor((limits.maxBuffer / n - 1024) * 0.74);
+  const pending: Array<{ summary: RemoteSessionSummaryPayload; session: IndexedSession; request: SearchBodyRequest }> = [];
+  for (const summary of summaries) {
+    const session = remoteSummaryToIndexedSession(environment, summary);
+    await migrateLegacyRemoteSessionRecord(store, session);
+    const checkpoint = summary.searchDigest ? await store.getSshSearchCheckpoint(session.sessionKey) : null;
+    if (!summary.searchDigest || checkpoint?.digest === summary.searchDigest) {
+      await store.upsertIndexedSessionSummary(session, summary.messageCount, summary.tokenEvents, summary.messageEvents, checkpoint ?? undefined);
+      continue;
+    }
+    pending.push({ summary, session, request: {
+      kind: summary.kind, source: session.source, path: summary.path, rawId: summary.rawId, digest: summary.searchDigest,
+      previous: checkpoint?.digest ?? null, count: checkpoint?.count ?? 0, offset: -1, maxBytes: pageBudget(1),
+    } });
+  }
+  const fetch = (requests: SearchBodyRequest[]) => runSsh(environment, buildRemoteCollectorCommand([], { searchBodies: requests }), limits);
+  for (let i = 0; i < pending.length; i += 16) {
+    const batch = pending.slice(i, i + 16);
+    const maxBytes = pageBudget(batch.length);
+    const output = await fetch(batch.map(({ request }) => ({ ...request, maxBytes })));
+    const pages = output.trimEnd().split(/\r?\n/u);
+    if (pages.length !== batch.length) throw new Error("Incomplete SSH search batch. Sync again.");
+    for (const [index, { summary, session, request }] of batch.entries()) {
+      try {
+        const update = await readSshSearchUpdate(request, summary.messageCount, { output: pages[index], maxBytes }, page => fetch([page]));
+        await store.upsertIndexedSessionSummary(session, summary.messageCount, summary.tokenEvents, summary.messageEvents, update);
+      } catch (error) {
+        errors.push(error instanceof Error ? error.message : "SSH search indexing failed.");
+      }
+    }
   }
 }
 
@@ -596,10 +662,11 @@ async function syncWslEnvironment(
   try {
     const enabledOptionalSources = new Set(options.enabledOptionalSources ?? []);
     const output = await runWsl(environment, buildRemoteCollectorCommand([...enabledOptionalSources], {
+      wsl: true,
       includeCodeWiz: true,
       includeOpenCode: true,
     }), collectionExecOptions(environment));
-    const { payloads, summaries, excludedCodexSessions } = decodeRemoteSyncOutput(output);
+    const { payloads, summaries, excludedCodexSessions, errors } = decodeRemoteSyncOutput(output);
     const enabledSummaries = summaries.filter((summary) => isSupportedWslSource(summarySource(summary), enabledOptionalSources));
     for (const summary of enabledSummaries) {
       await store.upsertIndexedSessionSummary(
@@ -623,6 +690,7 @@ async function syncWslEnvironment(
       );
     }
     await pruneExcludedCodexSessions(store, environment, excludedCodexSessions);
+    if (errors.length) throw new Error([...new Set(errors)].join("\n"));
     // RemoteWatchManager owns the WSL mode. Preserve polling until an event
     // watcher has actually been recreated and reported ready.
     const state = previousState;
@@ -758,33 +826,46 @@ export function decodeRemotePayload(output: string): RemoteSessionFilePayload[] 
   return decodeRemoteSyncOutput(output).payloads;
 }
 
-function decodeRemoteSyncOutput(output: string): {
+function decodeRemoteSyncOutput(output: string, maxBytes = REMOTE_SYNC_EXEC_OPTIONS.maxBuffer): {
+  antigravityFiles: RemoteAntigravityFile[];
   payloads: RemoteSessionFilePayload[];
   summaries: RemoteSessionSummaryPayload[];
   excludedCodexSessions: ExcludedCodexSession[];
+  errors: string[];
 } {
+  const antigravityFiles: RemoteAntigravityFile[] = [];
   const payloads: RemoteSessionFilePayload[] = [];
   const summaries: RemoteSessionSummaryPayload[] = [];
   const excludedCodexSessions: ExcludedCodexSession[] = [];
+  const errors: string[] = [];
   for (const [index, line] of output.split(/\r?\n/).entries()) {
     if (!line.trim()) continue;
     const parsed = parseRemotePayloadLine(line, index + 1);
-    if (parsed.kind === "codex-guardian-review") {
+    if (parsed.kind === "antigravity-transcript") {
+      antigravityFiles.push(parsed);
+    } else if (parsed.kind === "codex-read-error") {
+      errors.push(parsed.reason === "decoder-unavailable"
+        ? "Codex compressed sessions need a Zstandard decoder on the remote host. Install zstd, libzstd, or the Python zstandard module."
+        : "A compressed Codex session could not be decoded. Check the remote file and sync again.");
+    } else if (parsed.kind === "codex-guardian-review") {
       excludedCodexSessions.push(parsed);
     } else if ("contentBase64" in parsed) {
+      const bytes = Buffer.from(parsed.contentBase64, "base64");
       payloads.push({
         kind: parsed.kind,
         source: parsed.source,
         path: parsed.path,
         mtimeMs: parsed.mtimeMs,
         size: parsed.size,
-        content: Buffer.from(parsed.contentBase64 || "", "base64").toString("utf-8"),
+        ...(parsed.kind === "antigravity-session"
+          ? decodeAntigravitySnapshot(bytes, maxBytes)
+          : { content: bytes.toString("utf8") }),
       });
     } else {
       summaries.push(parsed);
     }
   }
-  return { payloads, summaries, excludedCodexSessions };
+  return { payloads, summaries, excludedCodexSessions, antigravityFiles, errors };
 }
 
 export function buildRemoteSyncSshArgs(environment: SessionEnvironment, remoteCommand: string): string[] {
@@ -842,7 +923,7 @@ async function runSystemSsh(environment: SessionEnvironment, remoteCommand: stri
 }
 
 /** Move large collectors through stdin so Windows never passes them as argv. */
-function decodeInlinePythonCommand(command: string): string | null {
+export function decodeInlinePythonCommand(command: string): string | null {
   const match = command.match(/^python3 -c 'import base64,zlib; exec\(zlib\.decompress\(base64\.b64decode\("([A-Za-z0-9+/=]+)"\), -15\)\.decode\("utf-8"\)\)'$/u);
   if (!match?.[1]) return null;
   try {
@@ -857,27 +938,13 @@ export async function fetchRemoteSessionFilePayload(
   session: SessionSearchResult,
   options: RemoteSessionFileFetchOptions = {},
 ): Promise<RemoteSessionFilePayload> {
-  if (environment.kind === "wsl") return fetchWslSessionFilePayload(environment, session, options);
-  const runSsh = options.runSsh ?? runSystemSsh;
+  const run = options.runSsh ?? (environment.kind === "wsl" ? runSystemRemote : runSystemSsh);
   const kind = remoteKindForSource(session.source);
-  const output = await runSsh(environment, buildRemoteFileFetchCommand({ path: session.filePath, source: session.source, kind }));
-  const payloads = decodeRemotePayload(output);
-  const payload = payloads.find((item) => item.path === session.filePath && item.kind === kind) ?? payloads[0];
-  if (!payload) throw new Error("Remote session file fetch returned no payload.");
-  return payload;
-}
-
-async function fetchWslSessionFilePayload(
-  environment: SessionEnvironment,
-  session: SessionSearchResult,
-  options: RemoteSessionFileFetchOptions,
-): Promise<RemoteSessionFilePayload> {
-  const runWsl = options.runSsh ?? runSystemRemote;
-  const kind = remoteKindForSource(session.source);
-  const output = await runWsl(environment, buildRemoteFileFetchCommand({ path: session.filePath, source: session.source, kind }));
-  const payloads = decodeRemotePayload(output);
-  const payload = payloads.find((item) => item.path === session.filePath && item.kind === kind) ?? payloads[0];
-  if (!payload) throw new Error("Remote session file fetch returned no payload.");
+  const output = await run(environment, buildRemoteFileFetchCommand({ path: session.filePath, source: session.source, kind, rawId: session.rawId }));
+  const payload = decodeRemotePayload(output).find(item => item.kind === kind
+    && (!item.source || item.source === session.source)
+    && (item.path === session.filePath || (kind === "codex-session" && item.path === `${session.filePath}.zst`)));
+  if (!payload) throw new Error("Remote session file fetch returned no payload for this session.");
   return payload;
 }
 
@@ -888,6 +955,11 @@ export async function fetchRemoteSessionMessagePage(
   limit = 120,
   options: RemoteSessionFileFetchOptions = {},
 ): Promise<SessionMessage[]> {
+  if (session.source === "antigravity" || session.source === "antigravity-cli") {
+    const loaded = loadRemoteAntigravity(environment, await fetchRemoteSessionFilePayload(environment, session, options));
+    const start = Math.max(0, Math.floor(offset));
+    return loaded?.messages.slice(start, start + Math.min(500, Math.max(0, Math.floor(limit)))) ?? [];
+  }
   if (environment.kind === "wsl") return fetchWslSessionMessagePage(environment, session, offset, limit, options);
   const runSsh = options.runSsh ?? runSystemSsh;
   const output = await runSsh(environment, buildRemoteMessagePageCommand(session, offset, limit));
@@ -917,27 +989,49 @@ function remoteKindForSource(source: SessionSource): RemoteSessionFileKind {
   if (family === "codebuddy") return "codebuddy-project";
   if (family === "opencode") return "opencode-session";
   if (family === "qoder") return "qoder-project";
+  if (family === "antigravity") return "antigravity-session";
   if (family === "omp") return "omp-session";
   return "codex-session";
 }
 
-function buildRemoteFileFetchCommand(request: { path: string; source: SessionSource; kind: RemoteSessionFileKind }): string {
+function buildRemoteFileFetchCommand(request: { path: string; source: SessionSource; kind: RemoteSessionFileKind; rawId: string }): string {
   const requestBase64 = Buffer.from(JSON.stringify(request), "utf-8").toString("base64");
-  const script = String.raw`import base64, json
+  const script = String.raw`import base64, json, sys
 from pathlib import Path
+${REMOTE_CODEX_LOG_PY}
+${REMOTE_ANTIGRAVITY_PY}
 
 request = json.loads(base64.b64decode("__REQUEST_B64__").decode("utf-8"))
 path = Path(request["path"])
-stat = path.stat()
-content = path.read_bytes()
-print(json.dumps({
-  "kind": request["kind"],
-  "source": request["source"],
-  "path": str(path),
-  "mtimeMs": int(stat.st_mtime * 1000),
-  "size": stat.st_size,
-  "contentBase64": base64.b64encode(content).decode("ascii"),
-}, ensure_ascii=False))`.replace("__REQUEST_B64__", requestBase64);
+
+def send_file(actual, version, chunks):
+  header = {"kind": request["kind"], "source": request["source"], "path": str(actual), **version}
+  write = sys.stdout.write
+  write(json.dumps(header, ensure_ascii=False)[:-1] + ',"contentBase64":"')
+  remainder = b""
+  for chunk in chunks:
+    data = remainder + chunk
+    end = len(data) - len(data) % 3
+    write(base64.b64encode(memoryview(data)[:end]).decode("ascii"))
+    remainder = data[end:]
+  write(base64.b64encode(remainder).decode("ascii") + '"}\n')
+
+if request["kind"] == "antigravity-session":
+  if path.parents[2].name != request["rawId"] or path.parents[4].name != request["source"]:
+    raise ValueError("Antigravity conversation identity changed")
+  version = antigravity_version(path)
+  content = read_antigravity(path)
+  if version != antigravity_version(path):
+    raise ValueError("Antigravity transcript changed during sync")
+  send_file(path, version, [content])
+else:
+  codex = request["kind"] == "codex-session"
+  actual = codex_path(path) if codex else path
+  stat = actual.stat()
+  with (open_codex_bytes(actual) if codex else actual.open("rb")) as stream:
+    chunks = (checked_codex_lines(io.BufferedReader(stream), request["rawId"]) if actual != path
+      else iter(lambda: stream.read(48 * 1024), b""))
+    send_file(actual, {"mtimeMs": int(stat.st_mtime * 1000), "size": stat.st_size}, chunks)`.replace("__REQUEST_B64__", requestBase64);
   return buildPythonBase64Command(script);
 }
 
@@ -947,6 +1041,7 @@ function buildRemoteMessagePageCommand(session: SessionSearchResult, offset: num
     path: dbPath,
     codeWizSessionId,
     kind: remoteFamilyForSource(session.source),
+    rawId: session.rawId,
     offset: Math.max(0, Math.floor(offset)),
     limit: Math.max(0, Math.min(500, Math.floor(limit))),
   };
@@ -983,7 +1078,7 @@ if kind in {"codewiz", "opencode"}:
     if not content or (role == "user" and not meaningful_user(content)):
       return None
     return {"role": role, "content": content, "timestamp": row[4] if isinstance(row[4], (int, float)) else row[1]}
-  db = sqlite3.connect(str(path))
+  db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
   try:
     rows = db.execute("""
       SELECT message.id, message.time_created, message.data AS message_data,
@@ -1009,8 +1104,10 @@ if kind in {"codewiz", "opencode"}:
 else:
   if kind in {"codex", "claude", "omp"}:
     rows = []
-    with path.open("r", encoding="utf-8", errors="replace") as handle:
-      for line in handle:
+    actual = codex_path(path) if kind == "codex" else path
+    with (open_codex_bytes(actual) if kind == "codex" else path.open("rb")) as stream:
+      handle = io.TextIOWrapper(stream, encoding="utf-8", errors="replace")
+      for line in checked_codex_lines(handle, request["rawId"] if actual != path else None):
         try:
           row = json.loads(line)
         except Exception:
@@ -1063,7 +1160,7 @@ else:
           break
 
 print(json.dumps({"messages": messages}, ensure_ascii=False))`.replace("__REQUEST_JSON__", () => JSON.stringify(request));
-  const script = `import json\nfrom pathlib import Path\n${REMOTE_MESSAGE_PARSER_PY}\n${REMOTE_VISIBLE_ROWS_PY}\n${body}`;
+  const script = `import json\nfrom pathlib import Path\n${REMOTE_CODEX_LOG_PY}\n${REMOTE_MESSAGE_PARSER_PY}\n${REMOTE_VISIBLE_ROWS_PY}\n${body}`;
   return buildPythonBase64Command(script);
 }
 
@@ -1086,7 +1183,7 @@ function decodeRemoteMessagePage(output: string): SessionMessage[] {
 }
 
 type RemotePayloadWireRecord = Omit<RemoteSessionFilePayload, "content"> & { contentBase64: string };
-type RemoteSyncWireRecord = RemotePayloadWireRecord | RemoteSessionSummaryPayload | ExcludedCodexSession;
+type RemoteSyncWireRecord = RemotePayloadWireRecord | RemoteSessionSummaryPayload | ExcludedCodexSession | RemoteAntigravityFile | { kind: "codex-read-error"; reason: string };
 
 const REMOTE_SESSION_FILE_KINDS = new Set<RemoteSessionFilePayload["kind"]>([
   "codex-session",
@@ -1098,6 +1195,7 @@ const REMOTE_SESSION_FILE_KINDS = new Set<RemoteSessionFilePayload["kind"]>([
   "codebuddy-project",
   "qoder-project",
   "omp-session",
+  "antigravity-session",
 ]);
 
 const REMOTE_SUMMARY_SOURCES = new Set<SessionSource>(
@@ -1118,6 +1216,17 @@ function parseRemotePayloadLine(line: string, lineNumber: number): RemoteSyncWir
   if (!isRecord(parsed)) throw new Error(`Invalid remote payload at line ${lineNumber}: expected object`);
 
   const kind = parsed.kind;
+  if (kind === "antigravity-transcript") {
+    const { source, rawId, path, mtimeMs, size } = parsed;
+    if ((source !== "antigravity" && source !== "antigravity-cli") || typeof rawId !== "string" || !rawId
+      || typeof path !== "string" || !path || typeof mtimeMs !== "number" || !Number.isFinite(mtimeMs)
+      || typeof size !== "number" || !Number.isSafeInteger(size) || size < 0) throw new Error("Invalid SSH Antigravity file record.");
+    return { kind, source, rawId, path, mtimeMs, size };
+  }
+  if (kind === "codex-read-error") return { kind, reason: stringField(parsed, "reason") };
+  if (kind === "antigravity-session" && parsed.source !== "antigravity" && parsed.source !== "antigravity-cli") {
+    throw new Error(`Invalid remote payload at line ${lineNumber}: invalid Antigravity source`);
+  }
   if (kind === "codex-guardian-review") {
     const { source, rawId, path } = parsed;
     if ((source !== "codex-cli" && source !== "tcodex-cli") || typeof rawId !== "string" || !rawId
@@ -1168,11 +1277,16 @@ function parseRemoteSummaryRecord(
   if (!rawId) throw new Error(`Invalid remote payload at line ${lineNumber}: missing rawId`);
   if (!Number.isFinite(timestamp) || timestamp < 0) throw new Error(`Invalid remote payload at line ${lineNumber}: invalid timestamp`);
   if (!Number.isFinite(messageCount) || messageCount < 0) throw new Error(`Invalid remote payload at line ${lineNumber}: invalid messageCount`);
+  const searchDigest = parsed.searchDigest;
+  if (searchDigest !== undefined && (typeof searchDigest !== "string" || !/^[a-f0-9]{64}$/u.test(searchDigest))) {
+    throw new Error(`Invalid remote payload at line ${lineNumber}: invalid search digest`);
+  }
   const forkId = kind === "codex-session" ? stringField(parsed, "forkedFromId").trim() : "";
   const forkedFromId = forkId && forkId !== rawId ? forkId : null;
   const ordinal = parsed.forkedFromOrdinalExclusive;
   return {
     kind,
+    ...(typeof searchDigest === "string" ? { searchDigest } : {}),
     source: remoteSourceField(parsed, lineNumber),
     path: stringField(parsed, "path"),
     mtimeMs: numberField(parsed, "mtimeMs"),
@@ -1344,13 +1458,17 @@ function isCanonicalBase64(value: string): boolean {
 }
 
 const REMOTE_COLLECTOR_SCRIPT = String.raw`import json
-import sqlite3
+import sqlite3, base64
 from pathlib import Path
 
 MAX_SESSION_FILES = 2500
 enabled_optional_sources = set(__ENABLED_OPTIONAL_SOURCES__)
 
 home = Path.home()
+
+${REMOTE_ANTIGRAVITY_PY}
+
+${REMOTE_CODEX_LOG_PY}
 
 ${REMOTE_MESSAGE_PARSER_PY}
 
@@ -1407,32 +1525,19 @@ def load_claude_index(config_dir):
       }
   return index
 
-def emit(record):
-  print(json.dumps(record, ensure_ascii=False))
+index_search_text = __INDEX_SEARCH_TEXT__
+search_requests = json.loads(base64.b64decode("__SEARCH_BODIES__"))
+search_request = {}
+${REMOTE_SEARCH_BODY_PY}
 
-def is_codex_guardian_review_source(source):
-  if isinstance(source, str):
-    return source.strip().lower() == "guardian" or source == "guardian_review"
-  if not isinstance(source, dict):
-    return False
-  subagent = source.get("subagent")
-  if isinstance(subagent, str) and subagent.strip().lower() == "guardian":
-    return True
-  if isinstance(subagent, dict):
-    other = subagent.get("other")
-    if (isinstance(other, str) and other.strip().lower() == "guardian") or "guardian" in subagent:
-      return True
-  internal = source.get("internal")
-  if isinstance(internal, str) and internal.strip().lower() == "guardian":
-    return True
-  if isinstance(internal, dict):
-    other = internal.get("other")
-    if (isinstance(other, str) and other.strip().lower() == "guardian") or "guardian" in internal:
-      return True
-  return False
+def emit_excluded_codex(source, raw_id, path):
+  record = {"kind": "codex-guardian-review", "source": source, "rawId": raw_id, "path": str(path)}
+  emit(record)
+  if path.suffix == ".zst" and not path.with_suffix("").exists():
+    emit(dict(record, path=str(path.with_suffix(""))))
 
 def emit_codex_summary(path, stat, titles, source):
-  raw_id = path.stem
+  raw_id = (path.with_suffix("") if path.suffix == ".zst" else path).stem
   project_path = ""
   timestamp = int(stat.st_mtime * 1000)
   # Child rollouts may repeat inherited parent metadata; the first valid identity owns the file.
@@ -1449,7 +1554,8 @@ def emit_codex_summary(path, stat, titles, source):
   token_state = new_codex_token_state()
   rows = []
   try:
-    with path.open("r", encoding="utf-8", errors="replace") as handle:
+    with open_codex_bytes(path) as binary:
+      handle = io.TextIOWrapper(binary, encoding="utf-8", errors="replace")
       for line in handle:
         try:
           row = json.loads(line)
@@ -1469,8 +1575,8 @@ def emit_codex_summary(path, stat, titles, source):
                 session_identity_found = True
               same_identity = meta_id == raw_id
             if same_identity:
-              if is_codex_guardian_review_source(payload.get("source")) or is_codex_guardian_review_source(payload.get("thread_source")):
-                emit({"kind": "codex-guardian-review", "source": source, "rawId": raw_id, "path": str(path)})
+              if is_codex_guardian_meta(row):
+                emit_excluded_codex(source, raw_id, path)
                 return
               candidate_project_path = payload.get("cwd")
               if not usable_codex_project_path(project_path) and isinstance(candidate_project_path, str):
@@ -1518,12 +1624,16 @@ def emit_codex_summary(path, stat, titles, source):
               session_timestamp_found = True
           continue
         accumulate_codex_tokens(token_state, row)
-  except Exception:
+  except FileNotFoundError:
     return
+  except Exception as error:
+    if path.suffix == ".zst":
+      raise CodexLogError("decoder-unavailable" if str(error) == "decoder-unavailable" else "invalid-frame") from error
+    raise
   for row in visible_codex_rows(rows):
     parsed = parse_message(row, "codex")
     if parsed:
-      message_events.append({"index": message_count, "timestamp": _tok_timestamp(parsed["timestamp"])})
+      message_events.append(message_event(message_count, parsed))
       message_count += 1
       if parsed["role"] == "user" and not first_question:
         first_question = parsed["content"]
@@ -1591,7 +1701,7 @@ def emit_claude_summary(path, stat, index, source):
   for row in visible_claude_rows(rows):
     parsed = parse_message(row, "claude")
     if parsed:
-      message_events.append({"index": message_count, "timestamp": _tok_timestamp(parsed["timestamp"])})
+      message_events.append(message_event(message_count, parsed))
       message_count += 1
       if parsed["role"] == "user" and not first_question:
         first_question = parsed["content"]
@@ -1717,11 +1827,12 @@ def codewiz_token_usage(session):
     session["tokens_reasoning"] if "tokens_reasoning" in session.keys() and session["tokens_reasoning"] else 0,
   )
 
-def emit_codewiz_summaries(db_path, stat, kind="codewiz-session", trace_source="codewiz"):
+def emit_codewiz_summaries(db_path, stat, kind="codewiz-session", trace_source="codewiz", raw_id=None):
   try:
-    db = sqlite3.connect(str(db_path))
+    db = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
     db.row_factory = sqlite3.Row
-    sessions = db.execute("SELECT * FROM session ORDER BY time_updated DESC LIMIT ?", (MAX_SESSION_FILES,)).fetchall()
+    sessions = (db.execute("SELECT * FROM session WHERE id = ?", (raw_id,)) if raw_id is not None
+      else db.execute("SELECT * FROM session ORDER BY time_updated DESC LIMIT ?", (MAX_SESSION_FILES,))).fetchall()
   except Exception:
     return
   try:
@@ -1739,7 +1850,7 @@ def emit_codewiz_summaries(db_path, stat, kind="codewiz-session", trace_source="
         parsed = parse_codewiz_row(row)
         if not parsed:
           continue
-        message_events.append({"index": message_count, "timestamp": _tok_timestamp(parsed["timestamp"])})
+        message_events.append(message_event(message_count, parsed))
         message_count += 1
         if parsed["role"] == "user" and not first_question:
           first_question = parsed["content"]
@@ -1839,7 +1950,7 @@ def emit_codebuddy_summary(path, stat):
             _tok_put(token_entries, key, _tok_event(row_timestamp, key, usage, model))
         parsed = parse_message(row, "codebuddy")
         if parsed:
-          message_events.append({"index": message_count, "timestamp": _tok_timestamp(parsed["timestamp"])})
+          message_events.append(message_event(message_count, parsed))
           message_count += 1
           if parsed["role"] == "user" and not first_question:
             first_question = parsed["content"]
@@ -1889,7 +2000,7 @@ def emit_qoder_summary(path, stat):
           continue
         parsed = parse_message(row, "qoder")
         if parsed:
-          message_events.append({"index": message_count, "timestamp": _tok_timestamp(parsed["timestamp"])})
+          message_events.append(message_event(message_count, parsed))
           message_count += 1
           if parsed["role"] == "user" and not first_question:
             first_question = parsed["content"]
@@ -1975,7 +2086,7 @@ def emit_omp_summary(path, stat):
   for row in active:
     parsed = parse_message(row, "omp")
     if parsed:
-      message_events.append({"index": message_count, "timestamp": _tok_timestamp(parsed["timestamp"])})
+      message_events.append(message_event(message_count, parsed))
       message_count += 1
       if parsed["role"] == "user" and not first_question:
         first_question = parsed["content"]
@@ -2037,7 +2148,51 @@ def emit_omp_summary(path, stat):
     "tokenUsage": _tok_total(token_events),
     "tokenEvents": token_events,
   })
+def emit_session(kind, source, path, stat, titles, claude_index):
+  if kind == "codex-session":
+    emit_codex_summary(path, stat, titles, source)
+  elif kind == "claude-project":
+    emit_claude_summary(path, stat, claude_index, source)
+  elif kind == "qoder-project":
+    emit_qoder_summary(path, stat)
+  elif kind == "omp-session":
+    emit_omp_summary(path, stat)
+  elif kind == "codebuddy-project":
+    emit_codebuddy_summary(path, stat)
+
+if search_requests:
+  for search_request in search_requests:
+    search_page = {"error": "session-changed"}
+    try:
+      kind, source = search_request["kind"], search_request["source"]
+      if kind in {"codewiz-session", "opencode-session"}:
+        path = Path(search_request["path"].rsplit("#", 1)[0])
+        emit_codewiz_summaries(path, path.stat(), kind, "codewiz" if kind == "codewiz-session" else "opencode", search_request["rawId"])
+      else:
+        path = Path(search_request["path"])
+        if kind == "codex-session":
+          path = codex_path(path)
+        emit_session(kind, source, path, path.stat(), {}, {})
+    except (OSError, ValueError, CodexLogError, sqlite3.DatabaseError):
+      # The source can rotate or change between discovery and body collection.
+      search_page = {"error": "session-changed"}
+    print(json.dumps(search_page, separators=(",", ":")))
+  raise SystemExit(0)
+
 candidates = []
+for source in ("antigravity", "antigravity-cli"):
+  if source not in enabled_optional_sources:
+    continue
+  brain = home / ".gemini" / source / "brain"
+  for logs in brain.glob("*/.system_generated/logs"):
+    if logs.parents[1].name.startswith("."):
+      continue
+    for name in ("transcript_full.jsonl", "transcript.jsonl"):
+      path = logs / name
+      if path.is_file():
+        version = antigravity_version(path)
+        candidates.append((version["mtimeMs"] / 1000, "antigravity-transcript", source, path, version["size"]))
+        break
 sources = [
   ("codex-session", "codex-cli", home / ".codex" / "sessions", "*.jsonl"),
   ("claude-project", "claude-cli", home / ".claude" / "projects", "*.jsonl"),
@@ -2048,6 +2203,9 @@ for kind, source, root, pattern in sources:
   if not root.exists():
     continue
   paths = root.rglob(pattern) if root.is_dir() else []
+  if kind == "codex-session" and root.is_dir():
+    from itertools import chain
+    paths = chain(paths, root.rglob("*.jsonl.zst"))
   for path in paths:
     try:
       stat = path.stat()
@@ -2065,25 +2223,63 @@ claude_indexes = {
   "claude-cli": load_claude_index(".claude"),
   __OPTIONAL_CLAUDE_INDEXES__
 }
-for _mtime, kind, source, path, _size in sorted(candidates, key=lambda item: item[0], reverse=True)[:MAX_SESSION_FILES]:
+# Choose the representation by native identity before applying the scan limit.
+# Guardian cleanup records keep their individual path even when an id collides.
+codex_files = {}
+other_files = []
+for item in sorted(candidates, key=lambda item: (-item[0], str(item[3]))):
+  mtime, kind, source, path, size = item
+  if kind != "codex-session":
+    other_files.append(item)
+    continue
+  try:
+    with open_codex_bytes(path, header_only=True) as binary:
+      for line in io.TextIOWrapper(binary, encoding="utf-8", errors="replace"):
+        try:
+          row = json.loads(line)
+        except ValueError:
+          continue
+        raw_id = codex_record_id(row)
+        if isinstance(raw_id, str) and raw_id:
+          if is_codex_guardian_meta(row):
+            emit_excluded_codex(source, raw_id, path)
+            break
+          key = (source, raw_id)
+          previous = codex_files.get(key)
+          if previous is None:
+            codex_files[key] = item
+          elif previous[3].suffix == ".zst" and path.suffix != ".zst":
+            codex_files[key] = (previous[0], kind, source, path, size)
+          break
+      else:
+        other_files.append(item)
+  except FileNotFoundError:
+    continue
+  except Exception as error:
+    if path.suffix != ".zst":
+      raise
+    emit({"kind": "codex-read-error", "reason": "decoder-unavailable" if str(error) == "decoder-unavailable" else "invalid-frame"})
+for _mtime, kind, source, path, _size in sorted(other_files + list(codex_files.values()), key=lambda item: -item[0])[:MAX_SESSION_FILES]:
   try:
     stat = path.stat()
-    if kind == "codex-session":
-      emit_codex_summary(path, stat, codex_titles.get(source, {}), source)
-    elif kind == "claude-project":
-      emit_claude_summary(path, stat, claude_indexes.get(source, {}), source)
-    elif kind == "qoder-project":
-      emit_qoder_summary(path, stat)
-    elif kind == "omp-session":
-      emit_omp_summary(path, stat)
+    if kind == "antigravity-transcript":
+      emit({"kind": kind, "source": source, "rawId": path.parents[2].name, "path": str(path),
+        "mtimeMs": round(_mtime * 1000), "size": _size})
     else:
-      emit_codebuddy_summary(path, stat)
+      emit_session(kind, source, path, stat, codex_titles.get(source, {}), claude_indexes.get(source, {}))
+  except CodexLogError as error:
+    emit({"kind": "codex-read-error", "reason": str(error)})
+  except FileNotFoundError:
+    continue
   except Exception:
-    pass`;
+    if kind in {"codex-session", "antigravity-transcript"}:
+      raise
+    # Existing optional sources may lack usable records on an older application schema.
+    continue`;
 
 function buildRemoteCollectorCommand(
   enabledOptionalSources: SessionSource[],
-  options: { includeCodeWiz?: boolean; includeOpenCode?: boolean } = {},
+  options: { includeCodeWiz?: boolean; includeOpenCode?: boolean; searchBodies?: SearchBodyRequest[]; wsl?: boolean } = {},
 ): string {
   const descriptors: Record<string, string> = {
     "tclaude-cli": '("claude-project", "tclaude-cli", home / ".tclaude" / "projects", "*.jsonl")',
@@ -2093,6 +2289,7 @@ function buildRemoteCollectorCommand(
     "omp-cli": '("omp-session", "omp-cli", home / ".omp" / "agent" / "sessions", "*.jsonl")',
   };
   const optionalSources = enabledOptionalSources.filter((source) => source in descriptors);
+  const antigravitySources = options.wsl ? [] : enabledOptionalSources.filter((source) => source === "antigravity" || source === "antigravity-cli");
   const optionalCodexTitleIndexes = optionalSources.includes("tcodex-cli")
     ? '"tcodex-cli": load_codex_titles(".tcodex"),'
     : "";
@@ -2116,7 +2313,9 @@ try:
 except Exception:
   pass`;
   const script = REMOTE_COLLECTOR_SCRIPT
-    .replace("__ENABLED_OPTIONAL_SOURCES__", JSON.stringify(optionalSources))
+    .replace("__INDEX_SEARCH_TEXT__", options.wsl ? "False" : "True")
+    .replace("__SEARCH_BODIES__", Buffer.from(JSON.stringify(options.searchBodies ?? [])).toString("base64"))
+    .replace("__ENABLED_OPTIONAL_SOURCES__", JSON.stringify([...optionalSources, ...antigravitySources]))
     .replace("__OPTIONAL_SOURCE_DESCRIPTORS__", optionalSources.map((source) => descriptors[source]).join(",\n  "))
     .replace("__OPTIONAL_CODEX_TITLE_INDEXES__", optionalCodexTitleIndexes)
     .replace("__OPTIONAL_CLAUDE_INDEXES__", optionalClaudeIndexes)

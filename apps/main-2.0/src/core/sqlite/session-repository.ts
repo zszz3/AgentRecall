@@ -15,6 +15,8 @@ import type {
   RuntimeInvocationSummary,
   SessionMessage,
   SessionMessageEvent,
+  SshSearchCheckpoint,
+  SshSearchUpdate,
   SessionSearchResult,
   SessionSource,
   SessionSourceMetadata,
@@ -787,6 +789,7 @@ export class SqliteSessionRepository {
         const materialized = materializeSessionAttachment(attachment, {
           cacheRoot: this.attachmentCacheRoot,
           sessionFilePath: session.filePath,
+          allowFileSource: (session.storageEnvironmentId ?? session.environmentId ?? "local") === "local",
           allowOmpBlob: session.source === "omp-cli"
             && (session.environmentKind ?? "local") === "local"
             && (session.environmentId ?? "local") === "local"
@@ -1136,11 +1139,21 @@ export class SqliteSessionRepository {
     };
   }
 
+  async getSshSearchCheckpoint(sessionKey: string): Promise<SshSearchCheckpoint | null> {
+    const row = this.database.get<SshSearchCheckpoint>(
+      `select ssh_search_digest as digest,
+        (select count(*) from ssh_search_messages where session_key = sessions.session_key) as count
+       from sessions where session_key = ? and ssh_search_digest is not null`, sessionKey,
+    );
+    return row ?? null;
+  }
+
   async upsertIndexedSessionSummary(
     session: IndexedSession,
     messageCount: number,
     tokenEvents?: readonly TokenUsageEvent[],
     messageEvents?: readonly SessionMessageEvent[],
+    searchUpdate?: SshSearchUpdate | SshSearchCheckpoint,
   ): Promise<void> {
     const persistedTokenEvents = tokenEvents?.map(normalizePersistedTokenEvent);
     const tokenUsage = tokenUsageFromEvents(persistedTokenEvents ?? [], session.tokenUsage);
@@ -1237,6 +1250,26 @@ export class SqliteSessionRepository {
         session.forkedFromId ?? null,
         session.forkedFromOrdinalExclusive ?? null,
       );
+
+      if (searchUpdate) {
+        const current = tx.get<{ digest: string | null }>(
+          "select ssh_search_digest as digest from sessions where session_key = ?", session.sessionKey,
+        );
+        const expected = "previousDigest" in searchUpdate ? searchUpdate.previousDigest : searchUpdate.digest;
+        if ((current?.digest ?? null) !== expected) {
+          throw new Error("Another SSH index update committed first. Sync again.");
+        }
+      }
+      if (searchUpdate && "messages" in searchUpdate) {
+        tx.run("delete from ssh_search_messages where session_key = ? and message_index >= ?", session.sessionKey, searchUpdate.offset);
+        for (const [index, message] of searchUpdate.messages.entries()) {
+          tx.run("insert into ssh_search_messages(session_key, message_index, role, content) values (?, ?, ?, ?)",
+            session.sessionKey, searchUpdate.offset + index, message.role, message.content);
+        }
+        tx.run(`update sessions set ssh_search_digest = ?,
+          content_indexed_mtime_ms = case when ssh_search_digest is not null then 0 else content_indexed_mtime_ms end
+          where session_key = ?`, searchUpdate.digest, session.sessionKey);
+      }
 
       if (persistedTokenEvents !== undefined) {
         tx.run("delete from token_events where session_key = ?", session.sessionKey);
@@ -2428,13 +2461,14 @@ export class SqliteSessionRepository {
 
   async clearSearchIndex(): Promise<void> {
     await this.database.transaction(async (tx) => {
+      tx.run("delete from ssh_search_messages where session_key in (select session_key from local_sessions)");
       tx.run("delete from session_raw_events where session_key in (select session_key from local_sessions)");
       tx.run("delete from session_message_events where session_key in (select session_key from local_sessions)");
       tx.run("delete from session_turns where session_key in (select session_key from local_sessions)");
       tx.run("delete from token_events where session_key in (select session_key from local_sessions)");
       tx.run(`
         update sessions
-        set file_mtime_ms = 0,
+        set ssh_search_digest = null, file_mtime_ms = 0,
           file_size = 0,
           content_indexed_mtime_ms = 0,
           content_indexed_size = 0,
