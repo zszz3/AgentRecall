@@ -174,8 +174,12 @@ describe("workbench economics and multi-account quota pool", () => {
 
     const built = buildQuotaPoolRows({ quotas, gatewaySnapshot, savedProviders, poolQuotas, language: "zh" });
     expect(built).toHaveLength(6);
-    // Low-quota account (18%) sorts to the very top for immediate attention
+    // Low-quota account (18%) sorts to the very top for immediate attention and shows explicit 5h & 7天 windows
     expect(built[0]?.name).toContain("Claude Code");
+    expect(built[0]?.fiveHourLabel).toBe("5h 18%");
+    expect(built[0]?.sevenDayLabel).toBe("7天 54%");
+    expect(built.find((r) => r.id === "quota:codex")?.fiveHourLabel).toBe("5h 76%");
+    expect(built.find((r) => r.id === "quota:codex")?.sevenDayLabel).toBe("7天 —");
     expect(built.find((r) => r.id === "gateway:gw-3")?.fiveHourLabel).toContain("¥86.42");
     expect(built.find((r) => r.id === "saved:11111111-1111-4111-8111-111111111111")?.fiveHourLabel).toBe("$38.50");
 
@@ -664,5 +668,73 @@ describe("workbench economics and multi-account quota pool", () => {
       "Unknown Balance Relay",
       "OpenAI PayGo",
     ]);
+
+    // Special CC recognition displays 5h and 7天 windows for Sub2API/CRS 5h+7d pools and explicit `cc` accounts
+    const ccRows = buildQuotaPoolRows({
+      quotas: emptyQuotas,
+      modelImports: [
+        {
+          id: "imp-sub2-cc",
+          name: "Sub2API Relay",
+          host: "sub2.example.com",
+          sources: ["cc-switch"],
+          choices: [{ label: "claude-opus-5-5", config: { provider: "custom", model: "claude-opus-5-5", baseUrl: "https://sub2.example.com", api: "anthropic-messages" } }],
+        },
+        {
+          id: "imp-cc-named",
+          name: "cc",
+          host: "cc.example.com",
+          sources: ["cc-switch"],
+          choices: [{ label: "claude-opus-5-5", config: { provider: "custom", model: "claude-opus-5-5", baseUrl: "https://cc.example.com", api: "anthropic-messages" } }],
+        },
+        {
+          id: "imp-cc-unprobed",
+          name: "cc-backup",
+          host: "backup.example.com",
+          sources: ["cc-switch"],
+          choices: [{ label: "claude-sonnet-4-6", config: { provider: "custom", model: "claude-sonnet-4-6", baseUrl: "https://backup.example.com", api: "anthropic-messages" } }],
+        },
+      ],
+      poolQuotas: {
+        generatedAt: new Date().toISOString(),
+        entries: {
+          "import:imp-sub2-cc": {
+            key: "import:imp-sub2-cc",
+            kind: "quota",
+            currency: "USD",
+            remaining: 15,
+            total: 20,
+            remainingPercent: 75,
+            secondaryPercent: 68,
+            windowLabel: "5h",
+            lastActiveAt: 9_000,
+          },
+          "import:imp-cc-named": {
+            key: "import:imp-cc-named",
+            kind: "quota",
+            currency: "USD",
+            remaining: 80,
+            total: 100,
+            remainingPercent: 80,
+            lastActiveAt: 7_000,
+          },
+        },
+      },
+      language: "zh",
+    });
+
+    expect(ccRows.find((r) => r.name === "Sub2API Relay")).toMatchObject({
+      fiveHourLabel: "5h 75%",
+      sevenDayLabel: "7天 68%",
+    });
+    expect(ccRows.find((r) => r.name === "cc")).toMatchObject({
+      fiveHourLabel: "5h 80%",
+      sevenDayLabel: "7天 —",
+    });
+    expect(ccRows.find((r) => r.name === "cc-backup")).toMatchObject({
+      quotaStyle: "muted",
+      fiveHourLabel: "5h —",
+      sevenDayLabel: "7天 —",
+    });
   });
 });

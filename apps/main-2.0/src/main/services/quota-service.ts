@@ -14,7 +14,7 @@ const CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const AUTH_CHANGE_DEBOUNCE_MS = 500;
 const POOL_FRESH_TTL_MS = 30 * 60 * 1000;
 const POOL_MAX_STALE_MS = 7 * 24 * 60 * 60 * 1000;
-const POOL_CACHE_SCHEMA_VERSION = 2;
+const POOL_CACHE_SCHEMA_VERSION = 3;
 
 export interface PoolQuotaCacheRecord {
   schemaVersion: typeof POOL_CACHE_SCHEMA_VERSION;

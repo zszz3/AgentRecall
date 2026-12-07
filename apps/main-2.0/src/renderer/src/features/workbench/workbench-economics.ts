@@ -362,12 +362,30 @@ export function formatShortQuotaReset(resetsAt: string | undefined, language: La
   return localize(language, `${days}d`, `${days}天后`);
 }
 
+function isCcSubscriptionLikeName(name: string): boolean {
+  return /(?:^|[^a-z0-9])cc(?:\d+|[^a-z0-9]|$)|claude[\s_-]*code/i.test(name.trim());
+}
+
+function formatSevenDayWindowLabel(
+  percent: number | null | undefined,
+  language: LanguageMode,
+): string {
+  const prefix = localize(language, "7d", "7天");
+  if (percent === null || percent === undefined || !Number.isFinite(percent)) {
+    return `${prefix} —`;
+  }
+  const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+  return `${prefix} ${clamped}%`;
+}
+
 function rowFromSubscriptionCard(
   card: UsageQuotaCard,
   language: LanguageMode,
   lastUsedAt: number,
+  showWhenPending = false,
 ): QuotaPoolRow | null {
-  if (card.status === "not_configured" || card.status === "unsupported_api_key") return null;
+  if (card.status === "unsupported_api_key") return null;
+  if (card.status === "not_configured" && !showWhenPending) return null;
   const l = (en: string, zh: string) => localize(language, en, zh);
   const fiveHour = card.quotas.find((item) => item.key === "five_hour") ?? null;
   const sevenDay = card.quotas.find((item) => item.key === "seven_day") ?? null;
@@ -380,24 +398,27 @@ function rowFromSubscriptionCard(
     return {
       id: `quota:${card.provider}`,
       name: baseName,
+      sublabel: l("5h / 7d", "5h · 7天"),
       group,
       dotSource,
       statusLabel: l("Check", "待刷新"),
-      tone: "low",
+      tone: card.status === "error" ? "low" : "standby",
       quotaStyle: "muted",
       fiveHourPercent: null,
-      fiveHourLabel: card.detail ? l("Auth needed", "需刷新凭据") : "—",
-      sevenDayLabel: "—",
+      fiveHourLabel: card.status === "error" ? l("5h auth", "5h 需刷新") : "5h —",
+      sevenDayLabel: formatSevenDayWindowLabel(null, language),
       resetLabel: "—",
       lastUsedAt,
-      sortRank: 2,
+      sortRank: card.status === "error" ? 2 : 4,
     };
   }
 
   const pct = fiveHour ? Math.max(0, Math.min(100, Math.round(fiveHour.remainingPercent))) : null;
-  const tone: QuotaPoolRowTone = pct !== null && pct <= 8
+  const pct7 = sevenDay ? Math.max(0, Math.min(100, Math.round(sevenDay.remainingPercent))) : null;
+  const effectivePct = pct ?? pct7 ?? 100;
+  const tone: QuotaPoolRowTone = effectivePct <= 8
     ? "cooling"
-    : pct !== null && pct <= 25
+    : effectivePct <= 25
       ? "low"
       : "active";
   const statusLabel = tone === "cooling"
@@ -410,8 +431,8 @@ function rowFromSubscriptionCard(
     ? l("Expired", "已过期")
     : formatShortQuotaReset(fiveHour?.resetsAt ?? sevenDay?.resetsAt, language);
   const sublabel = resetText && resetText !== "—"
-    ? l(`5h · ${resetText}`, `5h · ${resetText}`)
-    : l("5h window", "5h 订阅窗口");
+    ? (fiveHour?.stale ? resetText : l(`Resets ${resetText}`, `${resetText}重置`))
+    : l("5h / 7d", "5h · 7天");
 
   return {
     id: `quota:${card.provider}`,
@@ -421,10 +442,10 @@ function rowFromSubscriptionCard(
     dotSource,
     statusLabel,
     tone,
-    quotaStyle: pct !== null ? "meter" : "muted",
+    quotaStyle: pct !== null ? "meter" : "balance",
     fiveHourPercent: pct,
-    fiveHourLabel: pct !== null ? `${pct}%` : "—",
-    sevenDayLabel: sevenDay ? `7d ${Math.round(sevenDay.remainingPercent)}%` : "—",
+    fiveHourLabel: pct !== null ? `5h ${pct}%` : "5h —",
+    sevenDayLabel: formatSevenDayWindowLabel(pct7, language),
     resetLabel: resetText,
     lastUsedAt,
     sortRank: tone === "cooling" ? 0 : tone === "low" ? 1 : 2,
@@ -439,6 +460,8 @@ function applyProbedQuota(
   localSpendForCurrency: (currency: "USD" | "CNY") => string | null,
 ): QuotaPoolRow {
   const l = (en: string, zh: string) => localize(language, en, zh);
+  const isExplicitCc = isCcSubscriptionLikeName(base.name);
+
   if (base.tone === "disabled") {
     return {
       ...base,
@@ -449,6 +472,15 @@ function applyProbedQuota(
   }
 
   if (!probed) {
+    if (isExplicitCc) {
+      return {
+        ...base,
+        quotaStyle: "muted",
+        fiveHourPercent: null,
+        fiveHourLabel: poolQuotaLoading ? l("Querying…", "查询中…") : "5h —",
+        sevenDayLabel: formatSevenDayWindowLabel(null, language),
+      };
+    }
     const fallbackUsed = localSpendForCurrency(base.dotSource === "deepseek" ? "CNY" : "USD");
     return {
       ...base,
@@ -463,7 +495,7 @@ function applyProbedQuota(
   const localSpend = localSpendForCurrency(currency);
   const formatSecondary = (fallback: string): string => {
     if (probed.secondaryPercent !== undefined) {
-      return `7d ${Math.round(probed.secondaryPercent)}%`;
+      return formatSevenDayWindowLabel(probed.secondaryPercent, language);
     }
     if (probed.used !== undefined && probed.used > 0) {
       return formatPoolMoney(probed.used, currency);
@@ -490,8 +522,15 @@ function applyProbedQuota(
 
   if (probed.kind === "quota") {
     const pct = Math.max(0, Math.min(100, Math.round(probed.remainingPercent ?? 0)));
-    const remText = probed.remaining !== undefined ? formatPoolMoney(probed.remaining, currency) : `${pct}%`;
-    const isDepleted = pct <= 8 || (probed.remaining !== undefined && probed.remaining <= 0);
+    const isSevenDayOnlyWindow = probed.windowLabel === "7d";
+    const isFiveHourWindow =
+      !isSevenDayOnlyWindow &&
+      (probed.windowLabel === "5h" ||
+        (probed.remaining === undefined && probed.remainingPercent !== undefined) ||
+        (probed.secondaryPercent !== undefined && probed.windowLabel !== "daily") ||
+        (isExplicitCc && probed.windowLabel !== "daily"));
+    const isDepleted =
+      pct <= 8 || (!isFiveHourWindow && !isSevenDayOnlyWindow && probed.remaining !== undefined && probed.remaining <= 0);
     const isLow = !isDepleted && pct <= 25;
     const tone: QuotaPoolRowTone = isDepleted ? "cooling" : isLow ? "low" : base.tone === "standby" ? "active" : base.tone;
     const statusLabel = isDepleted
@@ -499,6 +538,39 @@ function applyProbedQuota(
       : isLow
         ? l("Low", "低额")
         : base.statusLabel;
+
+    if (isSevenDayOnlyWindow) {
+      const pct7 = Math.max(0, Math.min(100, Math.round(probed.secondaryPercent ?? pct)));
+      return {
+        ...base,
+        ...(mergedSublabel ? { sublabel: mergedSublabel } : {}),
+        tone,
+        statusLabel,
+        quotaStyle: "balance",
+        fiveHourPercent: null,
+        fiveHourLabel: l("5h ∞", "5h 不限"),
+        sevenDayLabel: formatSevenDayWindowLabel(pct7, language),
+        resetLabel: expirySuffix || base.resetLabel,
+        sortRank: isDepleted ? 0 : isLow ? 1 : Math.min(base.sortRank, 2.2),
+      };
+    }
+
+    if (isFiveHourWindow) {
+      return {
+        ...base,
+        ...(mergedSublabel ? { sublabel: mergedSublabel } : {}),
+        tone,
+        statusLabel,
+        quotaStyle: "meter",
+        fiveHourPercent: pct,
+        fiveHourLabel: `5h ${pct}%`,
+        sevenDayLabel: formatSevenDayWindowLabel(probed.secondaryPercent, language),
+        resetLabel: expirySuffix || base.resetLabel,
+        sortRank: isDepleted ? 0 : isLow ? 1 : Math.min(base.sortRank, 2.2),
+      };
+    }
+
+    const remText = probed.remaining !== undefined ? formatPoolMoney(probed.remaining, currency) : `${pct}%`;
     return {
       ...base,
       ...(mergedSublabel ? { sublabel: mergedSublabel } : {}),
@@ -539,6 +611,21 @@ function applyProbedQuota(
   }
 
   if (probed.kind === "unlimited") {
+    if (isExplicitCc) {
+      return {
+        ...base,
+        ...(mergedSublabel ? { sublabel: mergedSublabel } : {}),
+        quotaStyle: "unlimited",
+        fiveHourPercent: null,
+        fiveHourLabel: l("5h ∞", "5h 不限"),
+        sevenDayLabel:
+          probed.secondaryPercent !== undefined
+            ? formatSevenDayWindowLabel(probed.secondaryPercent, language)
+            : l("7d ∞", "7天 不限"),
+        resetLabel: expirySuffix || base.resetLabel,
+        sortRank: Math.min(base.sortRank, 2.5),
+      };
+    }
     return {
       ...base,
       ...(mergedSublabel ? { sublabel: mergedSublabel } : {}),
@@ -559,7 +646,7 @@ function applyProbedQuota(
       quotaStyle: "muted",
       fiveHourPercent: null,
       fiveHourLabel: l("Invalid key", "Key 失效"),
-      sevenDayLabel: localSpend ?? base.sevenDayLabel,
+      sevenDayLabel: isExplicitCc ? formatSevenDayWindowLabel(null, language) : (localSpend ?? base.sevenDayLabel),
       sortRank: 1,
     };
   }
@@ -578,8 +665,8 @@ function applyProbedQuota(
     ...base,
     quotaStyle: "muted",
     fiveHourPercent: null,
-    fiveHourLabel: "—",
-    sevenDayLabel: localSpend ?? base.sevenDayLabel,
+    fiveHourLabel: isExplicitCc ? "5h —" : "—",
+    sevenDayLabel: isExplicitCc ? formatSevenDayWindowLabel(null, language) : (localSpend ?? base.sevenDayLabel),
   };
 }
 
@@ -731,16 +818,23 @@ export function buildQuotaPoolRows(options: {
     rows.push(row);
   }
 
+  const allClaudeTs = maxSessionActivity(["claude-cli", "claude-app", "tclaude-cli"]);
+  const allCodexTs = maxSessionActivity(["codex-cli", "codex-app", "tcodex-cli"]);
   for (const provider of ["claude-code", "codex"] as const) {
     if (quotas.hiddenProviders?.includes(provider)) continue;
     const card = quotas.providers.find((item) => item.provider === provider);
     if (!card) continue;
     const subLastUsed = provider === "claude-code"
-      ? (hasCustomClaudeCli ? maxSessionActivity(["claude-app"]) : maxSessionActivity(["claude-cli", "claude-app", "tclaude-cli"]))
-      : (hasCustomCodexCli ? maxSessionActivity(["codex-app"]) : maxSessionActivity(["codex-cli", "codex-app", "tcodex-cli"]));
-    const built = rowFromSubscriptionCard(card, language, subLastUsed);
+      ? (hasCustomClaudeCli
+          ? Math.max(maxSessionActivity(["claude-app"]), card.status === "supported" && allClaudeTs > 0 ? allClaudeTs - 1 : 0)
+          : allClaudeTs)
+      : (hasCustomCodexCli
+          ? Math.max(maxSessionActivity(["codex-app"]), card.status === "supported" && allCodexTs > 0 ? allCodexTs - 1 : 0)
+          : allCodexTs);
+    const showWhenPending = provider === "claude-code" && !hasCustomClaudeCli && allClaudeTs > 0;
+    const built = rowFromSubscriptionCard(card, language, subLastUsed, showWhenPending);
     if (built) {
-      rows.push(built);
+      pushOrMergeRow(built);
       seenKeys.add(built.name.toLowerCase());
     }
   }

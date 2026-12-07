@@ -701,8 +701,8 @@ export function WorkbenchPage({
                 <div className="workbench-pool-row is-head" aria-hidden="true">
                   <span>{l("Account / Model", "账号 / 模型")}</span>
                   <span>{l("Status", "状态")}</span>
-                  <span>{l("Remaining / Balance", "剩余额度 / 余额")}</span>
-                  <span className="is-end">{l("Used / 7d", "周期已用 / 7d")}</span>
+                  <span>{l("5h / Balance", "剩余 / 5h")}</span>
+                  <span className="is-end">{l("Used / 7d", "已用 / 7天")}</span>
                 </div>
 
                 <div

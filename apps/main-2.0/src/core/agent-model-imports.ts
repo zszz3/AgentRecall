@@ -511,9 +511,9 @@ function parseCcSwitchUsageMeta(rawMeta: string): CcSwitchUsageAuth | undefined 
     const userId = str(script.userId) || (typeof script.userId === "number" ? String(script.userId) : "");
     const baseUrl = str(script.baseUrl);
     const code = str(script.code);
-    const urlMatch = code.match(/url\s*:\s*["'`]([^"'`]+)["'`]/);
+    const urlMatch = code.match(/url\s*:\s*["'`]([^"'`]+)["'`]/) ?? code.match(/fetch\(\s*["'`]([^"'`]+)["'`]/);
     const customUrlTemplate = urlMatch?.[1]?.trim() ?? "";
-    if ((!accessToken || !userId) && !customUrlTemplate) return undefined;
+    if (!customUrlTemplate && !(accessToken && userId) && !(baseUrl && accessToken) && !baseUrl) return undefined;
     const unit: "USD" | "CNY" = code.includes('"CNY"') || code.includes("'CNY'") || code.includes("¥") ? "CNY" : "USD";
     return {
       ...(accessToken ? { accessToken } : {}),

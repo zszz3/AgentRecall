@@ -34,10 +34,12 @@ export interface PoolQuotaProbeOptions {
 
 type BareQuotaResult = Omit<PoolAccountQuotaEntry, "key" | "lookupKey" | "accountKeyId">;
 
-const DEFAULT_TIMEOUT_MS = 2_600;
+const DEFAULT_TIMEOUT_MS = 4_500;
 const DEFAULT_CONCURRENCY = 8;
 const NEW_API_QUOTA_PER_UNIT = 500_000;
 const UNLIMITED_USD_THRESHOLD = 10_000_000;
+const SEVEN_DAYS_SECONDS = 7 * 24 * 60 * 60;
+const CLAUDE_OAUTH_BETA_HEADER = "oauth-2025-04-20";
 
 /** Official chat hosts that bill per token on a web console without a public Bearer-key balance endpoint. */
 const PAY_AS_YOU_GO_HOSTS = new Set([
@@ -181,7 +183,8 @@ function windowRemainingPercent(win: Record<string, unknown> | null): number | u
   if (!win) return undefined;
   const used =
     asNumber(win.used_percent) ??
-    asNumber(win.used_percentage);
+    asNumber(win.used_percentage) ??
+    asNumber(win.utilization);
   if (used !== undefined) {
     return Math.max(0, Math.min(100, Math.round(100 - used)));
   }
@@ -192,7 +195,81 @@ function windowRemainingPercent(win: Record<string, unknown> | null): number | u
   if (rem !== undefined) {
     return Math.max(0, Math.min(100, Math.round(rem)));
   }
+  const limit = asNumber(win.limit);
+  if (limit !== undefined && limit > 0) {
+    const winUsed = asNumber(win.used) ?? 0;
+    const winRem = asNumber(win.remaining) ?? Math.max(0, limit - winUsed);
+    return Math.max(0, Math.min(100, Math.round((Math.max(0, winRem) / limit) * 100)));
+  }
   return undefined;
+}
+
+function normalizeWindowKind(raw: string | undefined): "5h" | "7d" | "daily" | undefined {
+  if (!raw) return undefined;
+  const key = raw.trim().toLowerCase().replace(/[\s_-]+/g, "");
+  if (key === "5h" || key === "5hwindow" || key === "fivehour" || key === "300m") return "5h";
+  if (key === "7d" || key === "7dwindow" || key === "sevenday" || key === "weekly" || key === "1w") return "7d";
+  if (key === "1d" || key === "24h" || key === "daily") return "daily";
+  return undefined;
+}
+
+function parseAnthropicOAuthWindows(
+  root: Record<string, unknown>,
+  nowMs: number,
+): { windowLabel: "5h" | "7d"; remainingPercent: number; secondaryPercent?: number; expiresAt?: string } | null {
+  const data = asRecord(root.data);
+  const containers = [
+    root,
+    data,
+    asRecord(root.rate_limits),
+    asRecord(data?.rate_limits),
+    asRecord(root.oauth_usage),
+    asRecord(data?.oauth_usage),
+    asRecord(root.claude_usage),
+    asRecord(data?.claude_usage),
+  ].filter((item): item is Record<string, unknown> => item !== null);
+
+  for (const container of containers) {
+    const fiveHourWin =
+      asRecord(container.five_hour) ??
+      asRecord(container.fiveHour) ??
+      asRecord(container.sessionWindow) ??
+      asRecord(container.window_5h);
+    const sevenDayWin =
+      asRecord(container.seven_day) ??
+      asRecord(container.sevenDay) ??
+      asRecord(container.seven_day_opus) ??
+      asRecord(container.seven_day_sonnet) ??
+      asRecord(container.weeklyWindow) ??
+      asRecord(container.window_7d);
+    const fiveHourPct = windowRemainingPercent(fiveHourWin);
+    const sevenDayPct = windowRemainingPercent(sevenDayWin);
+    if (fiveHourPct === undefined && sevenDayPct === undefined) continue;
+
+    const expiresAt = parseFlexibleTimestampIso(
+      fiveHourWin?.resets_at ??
+        fiveHourWin?.reset_at ??
+        sevenDayWin?.resets_at ??
+        sevenDayWin?.reset_at,
+      nowMs,
+      fiveHourWin?.reset_after_seconds ?? sevenDayWin?.reset_after_seconds,
+    );
+    if (fiveHourPct !== undefined) {
+      return {
+        windowLabel: "5h",
+        remainingPercent: fiveHourPct,
+        ...(sevenDayPct !== undefined ? { secondaryPercent: sevenDayPct } : {}),
+        ...(expiresAt ? { expiresAt } : {}),
+      };
+    }
+    return {
+      windowLabel: "7d",
+      remainingPercent: sevenDayPct!,
+      secondaryPercent: sevenDayPct!,
+      ...(expiresAt ? { expiresAt } : {}),
+    };
+  }
+  return null;
 }
 
 function startOfLocalDayMs(nowMs: number): number {
@@ -292,14 +369,134 @@ function parseFlexibleUsagePayload(
   const { periodUsedCost, lastActiveAt } = parseSub2ApiUsageActivity(root, nowMs);
   const activityFields = lastActiveAt !== undefined ? { lastActiveAt } : {};
 
-  const rateLimit = asRecord(root.rate_limit);
+  const data = asRecord(root.data) ?? root;
+  const plan = asString(data.planName ?? root.planName ?? root.plan_type ?? root.plan ?? data.group);
+  const rateLimit = asRecord(root.rate_limit) ?? asRecord(data.rate_limit);
   const primaryWin = asRecord(rateLimit?.primary_window);
   const secondaryWin = asRecord(rateLimit?.secondary_window);
   const secondaryRemPct = windowRemainingPercent(secondaryWin);
 
-  // 1. Sub2API nested `sub2api` object (`/backend-api/wham/usage` or `/v1/usage`)
-  const sub2api = asRecord(root.sub2api);
+  // 1a. Sub2API / Codex-compatible `rate_limit.primary_window` + `secondary_window` (5h & 7d)
+  // Evaluated before `sub2api.wallet_balance_usd` / `quota` so CC & Codex subscription pools keep their 5h/7d windows.
+  if (primaryWin) {
+    const remPct = windowRemainingPercent(primaryWin);
+    if (remPct !== undefined) {
+      const expiresAt = parseFlexibleTimestampIso(
+        primaryWin.reset_at ?? secondaryWin?.reset_at,
+        nowMs,
+        primaryWin.reset_after_seconds ?? secondaryWin?.reset_after_seconds,
+      );
+      const isSevenDayOnly = asNumber(primaryWin.limit_window_seconds) === SEVEN_DAYS_SECONDS && !secondaryWin;
+      return {
+        kind: "quota",
+        windowLabel: isSevenDayOnly ? "7d" : "5h",
+        remainingPercent: remPct,
+        ...(isSevenDayOnly
+          ? { secondaryPercent: remPct }
+          : secondaryRemPct !== undefined
+            ? { secondaryPercent: secondaryRemPct }
+            : {}),
+        ...(periodUsedCost !== undefined ? { used: periodUsedCost } : {}),
+        ...(expiresAt ? { expiresAt } : {}),
+        ...(plan ? { plan } : {}),
+        ...activityFields,
+      };
+    }
+  }
+
+  // 1b. Anthropic OAuth & CC relay `five_hour` + `seven_day` windows (`utilization` / `used_percent` / `used_percentage`)
+  const oauthWindows = parseAnthropicOAuthWindows(root, nowMs);
+  if (oauthWindows) {
+    return {
+      kind: "quota",
+      windowLabel: oauthWindows.windowLabel,
+      remainingPercent: oauthWindows.remainingPercent,
+      ...(oauthWindows.secondaryPercent !== undefined ? { secondaryPercent: oauthWindows.secondaryPercent } : {}),
+      ...(periodUsedCost !== undefined ? { used: periodUsedCost } : {}),
+      ...(oauthWindows.expiresAt ? { expiresAt: oauthWindows.expiresAt } : {}),
+      ...(plan ? { plan } : {}),
+      ...activityFields,
+    };
+  }
+
+  // 1c. Sub2API `rate_limits` array (`[{ window: "5h" | "1d" | "7d", limit, used, remaining, reset_at }]`)
+  const rawRateLimits = Array.isArray(root.rate_limits)
+    ? root.rate_limits
+    : Array.isArray(data.rate_limits)
+      ? data.rate_limits
+      : null;
+  const rateLimitsArray = rawRateLimits
+    ? rawRateLimits.map(asRecord).filter((item): item is Record<string, unknown> => item !== null)
+    : null;
+  const sevenDayArrayEntry = rateLimitsArray?.find(
+    (entry) => normalizeWindowKind(asString(entry.window)) === "7d" && windowRemainingPercent(entry) !== undefined,
+  );
+  const sevenDayArrayPct = sevenDayArrayEntry ? windowRemainingPercent(sevenDayArrayEntry) : undefined;
+  const fiveHourArrayEntry = rateLimitsArray?.find(
+    (entry) => normalizeWindowKind(asString(entry.window)) === "5h" && windowRemainingPercent(entry) !== undefined,
+  );
+  if (fiveHourArrayEntry) {
+    const remPct = windowRemainingPercent(fiveHourArrayEntry)!;
+    const limit = asNumber(fiveHourArrayEntry.limit);
+    const winUsed = asNumber(fiveHourArrayEntry.used) ?? 0;
+    const winRem =
+      asNumber(fiveHourArrayEntry.remaining) ?? (limit !== undefined ? Math.max(0, limit - winUsed) : undefined);
+    const currency = normalizeCurrency(root.unit ?? data.unit, defaultCurrency);
+    const expiresAt = parseFlexibleTimestampIso(fiveHourArrayEntry.reset_at ?? root.expires_at, nowMs);
+    return {
+      kind: "quota",
+      ...(limit !== undefined && winRem !== undefined
+        ? {
+            currency,
+            remaining: Math.max(0, winRem),
+            used: Math.max(0, periodUsedCost ?? winUsed),
+            total: limit,
+          }
+        : periodUsedCost !== undefined
+          ? { used: periodUsedCost }
+          : {}),
+      remainingPercent: remPct,
+      ...(sevenDayArrayPct !== undefined ? { secondaryPercent: sevenDayArrayPct } : {}),
+      windowLabel: "5h",
+      ...(expiresAt ? { expiresAt } : {}),
+      ...(plan ? { plan } : {}),
+      ...(lastActiveAt !== undefined
+        ? { lastActiveAt }
+        : winUsed > 0
+          ? { lastActiveAt: startOfLocalDayMs(nowMs) }
+          : {}),
+    };
+  }
+
+  // 2. Sub2API nested `sub2api` object (`/backend-api/wham/usage` or `/v1/usage`)
+  const sub2api = asRecord(root.sub2api) ?? asRecord(data.sub2api);
   if (sub2api) {
+    const fiveHourLimit = asNumber(sub2api.five_hour_limit_usd) ?? asNumber(sub2api.window_cost_limit);
+    const fiveHourUsed = asNumber(sub2api.five_hour_used_usd) ?? asNumber(sub2api.window_used_usd) ?? 0;
+    const weeklyLimit = asNumber(sub2api.weekly_limit_usd) ?? asNumber(sub2api.weekly_cost_limit);
+    const weeklyUsed = asNumber(sub2api.weekly_used_usd) ?? 0;
+    const sub2WeeklyPct =
+      secondaryRemPct ??
+      (weeklyLimit !== undefined && weeklyLimit > 0
+        ? Math.max(0, Math.min(100, Math.round(((weeklyLimit - weeklyUsed) / weeklyLimit) * 100)))
+        : undefined);
+    if (fiveHourLimit !== undefined && fiveHourLimit > 0) {
+      const rem = Math.max(0, fiveHourLimit - fiveHourUsed);
+      const expiresAt = parseFlexibleTimestampIso(sub2api.window_reset_at ?? sub2api.reset_at, nowMs);
+      return {
+        kind: "quota",
+        currency: "USD",
+        remaining: rem,
+        used: periodUsedCost ?? fiveHourUsed,
+        total: fiveHourLimit,
+        remainingPercent: Math.max(0, Math.min(100, Math.round((rem / fiveHourLimit) * 100))),
+        ...(sub2WeeklyPct !== undefined ? { secondaryPercent: sub2WeeklyPct } : {}),
+        windowLabel: "5h",
+        ...(expiresAt ? { expiresAt } : {}),
+        ...(lastActiveAt !== undefined ? { lastActiveAt } : fiveHourUsed > 0 ? { lastActiveAt: startOfLocalDayMs(nowMs) } : {}),
+      };
+    }
+
     const dailyLimit = asNumber(sub2api.daily_limit_usd);
     const dailyUsed = asNumber(sub2api.daily_used_usd) ?? 0;
     const dailyRem =
@@ -322,7 +519,7 @@ function parseFlexibleUsagePayload(
         used: periodUsedCost ?? dailyUsed,
         total: dailyLimit,
         remainingPercent: Math.max(0, Math.min(100, Math.round((dailyRem / dailyLimit) * 100))),
-        ...(secondaryRemPct !== undefined ? { secondaryPercent: secondaryRemPct } : {}),
+        ...(sub2WeeklyPct !== undefined ? { secondaryPercent: sub2WeeklyPct } : {}),
         windowLabel: "daily",
         ...(expiresAt ? { expiresAt } : {}),
         ...(effectiveLastActive !== undefined ? { lastActiveAt: effectiveLastActive } : {}),
@@ -338,52 +535,15 @@ function parseFlexibleUsagePayload(
           : dailyUsed > 0
             ? { used: dailyUsed }
             : {}),
-        ...(secondaryRemPct !== undefined ? { secondaryPercent: secondaryRemPct } : {}),
+        ...(sub2WeeklyPct !== undefined ? { secondaryPercent: sub2WeeklyPct } : {}),
         ...(expiresAt ? { expiresAt } : {}),
         ...(effectiveLastActive !== undefined ? { lastActiveAt: effectiveLastActive } : {}),
       };
     }
   }
 
-  // 2. Sub2API / Codex-compatible `rate_limit.primary_window` + `secondary_window` (5h & 7d)
-  if (primaryWin) {
-    const remPct = windowRemainingPercent(primaryWin);
-    if (remPct !== undefined) {
-      const expiresAt = parseFlexibleTimestampIso(
-        primaryWin.reset_at ?? secondaryWin?.reset_at,
-        nowMs,
-        primaryWin.reset_after_seconds ?? secondaryWin?.reset_after_seconds,
-      );
-      return {
-        kind: "quota",
-        remainingPercent: remPct,
-        ...(secondaryRemPct !== undefined ? { secondaryPercent: secondaryRemPct } : {}),
-        ...(periodUsedCost !== undefined ? { used: periodUsedCost } : {}),
-        ...(expiresAt ? { expiresAt } : {}),
-        ...(asString(root.plan_type) ? { plan: asString(root.plan_type) } : {}),
-        ...activityFields,
-      };
-    }
-  }
-
-  // 2b. Sub2API `rate_limits` array (`[{ window: "5h" | "1d" | "7d", limit, used, remaining, reset_at }]`)
-  const rateLimitsArray = Array.isArray(root.rate_limits)
-    ? root.rate_limits.map(asRecord).filter((item): item is Record<string, unknown> => item !== null)
-    : null;
-  const sevenDayArrayEntry = rateLimitsArray?.find(
-    (entry) => asString(entry.window) === "7d" && (asNumber(entry.limit) ?? 0) > 0,
-  );
-  const sevenDayArrayPct = sevenDayArrayEntry
-    ? (() => {
-        const lim = asNumber(sevenDayArrayEntry.limit)!;
-        const used = asNumber(sevenDayArrayEntry.used) ?? 0;
-        const rem = asNumber(sevenDayArrayEntry.remaining) ?? Math.max(0, lim - used);
-        return Math.max(0, Math.min(100, Math.round((rem / lim) * 100)));
-      })()
-    : undefined;
-
   // 2c. Sub2API `quota` object (`{ limit, used, remaining, unit: "USD" }`)
-  const quotaObj = asRecord(root.quota) ?? asRecord(asRecord(root.data)?.quota);
+  const quotaObj = asRecord(root.quota) ?? asRecord(data.quota);
   if (quotaObj) {
     const limit = asNumber(quotaObj.limit);
     const qUsed = asNumber(quotaObj.used) ?? 0;
@@ -411,29 +571,43 @@ function parseFlexibleUsagePayload(
   }
 
   if (rateLimitsArray && rateLimitsArray.length > 0) {
-    const orderedWindows = ["5h", "1d", "7d"];
+    const orderedWindows: Array<"5h" | "daily" | "7d"> = ["5h", "daily", "7d"];
     const primaryEntry =
       orderedWindows
-        .map((w) => rateLimitsArray.find((entry) => asString(entry.window) === w && (asNumber(entry.limit) ?? 0) > 0))
+        .map((w) =>
+          rateLimitsArray.find(
+            (entry) => normalizeWindowKind(asString(entry.window)) === w && windowRemainingPercent(entry) !== undefined,
+          ),
+        )
         .find((entry): entry is Record<string, unknown> => entry !== undefined) ??
-      rateLimitsArray.find((entry) => (asNumber(entry.limit) ?? 0) > 0);
+      rateLimitsArray.find((entry) => windowRemainingPercent(entry) !== undefined);
     if (primaryEntry) {
-      const limit = asNumber(primaryEntry.limit)!;
+      const remPct = windowRemainingPercent(primaryEntry)!;
+      const limit = asNumber(primaryEntry.limit);
       const winUsed = asNumber(primaryEntry.used) ?? 0;
-      const winRem = asNumber(primaryEntry.remaining) ?? Math.max(0, limit - winUsed);
-      const winName = asString(primaryEntry.window);
+      const winRem =
+        asNumber(primaryEntry.remaining) ?? (limit !== undefined ? Math.max(0, limit - winUsed) : undefined);
+      const normalizedWin = normalizeWindowKind(asString(primaryEntry.window)) ?? asString(primaryEntry.window);
       const currency = normalizeCurrency(root.unit, defaultCurrency);
       const expiresAt = parseFlexibleTimestampIso(primaryEntry.reset_at ?? root.expires_at, nowMs);
-      const showSecondary7d = winName !== "7d" && sevenDayArrayPct !== undefined;
+      const showSecondary7d = normalizedWin !== "7d" && sevenDayArrayPct !== undefined;
       return {
         kind: "quota",
-        currency,
-        remaining: Math.max(0, winRem),
-        used: Math.max(0, periodUsedCost ?? winUsed),
-        total: limit,
-        remainingPercent: Math.max(0, Math.min(100, Math.round((Math.max(0, winRem) / limit) * 100))),
-        ...(showSecondary7d ? { secondaryPercent: sevenDayArrayPct } : {}),
-        ...(winName ? { windowLabel: winName } : {}),
+        ...(limit !== undefined && winRem !== undefined
+          ? {
+              currency,
+              remaining: Math.max(0, winRem),
+              used: Math.max(0, periodUsedCost ?? winUsed),
+              total: limit,
+            }
+          : {}),
+        remainingPercent: remPct,
+        ...(normalizedWin === "7d"
+          ? { secondaryPercent: remPct }
+          : showSecondary7d
+            ? { secondaryPercent: sevenDayArrayPct }
+            : {}),
+        ...(normalizedWin ? { windowLabel: normalizedWin } : {}),
         ...(expiresAt ? { expiresAt } : {}),
         ...(lastActiveAt !== undefined
           ? { lastActiveAt }
@@ -444,35 +618,17 @@ function parseFlexibleUsagePayload(
     }
   }
 
-  // 2d. Claude-compatible `rate_limits.five_hour` + `rate_limits.seven_day`
-  const claudeLimits = asRecord(root.rate_limits);
-  const fiveHourWin = asRecord(claudeLimits?.five_hour);
-  const sevenDayWin = asRecord(claudeLimits?.seven_day);
-  const fiveHourPct = windowRemainingPercent(fiveHourWin);
-  if (fiveHourPct !== undefined) {
-    const sevenDayPct = windowRemainingPercent(sevenDayWin);
-    const expiresAt = parseFlexibleTimestampIso(fiveHourWin?.resets_at ?? sevenDayWin?.resets_at, nowMs);
-    return {
-      kind: "quota",
-      remainingPercent: fiveHourPct,
-      ...(sevenDayPct !== undefined ? { secondaryPercent: sevenDayPct } : {}),
-      ...(periodUsedCost !== undefined ? { used: periodUsedCost } : {}),
-      ...(expiresAt ? { expiresAt } : {}),
-      ...activityFields,
-    };
-  }
-
-  const data = asRecord(root.data) ?? root;
   const currency = normalizeCurrency(data.unit ?? root.unit ?? data.currency ?? root.currency, defaultCurrency);
-  const plan = asString(data.planName ?? root.planName ?? data.group);
   const topExpiresAt = parseFlexibleTimestampIso(
     data.expiresAt ?? data.expires_at ?? data.resetAt ?? data.reset_at ?? root.expiresAt ?? root.reset_at,
     nowMs,
   );
 
-  // 3. Sub2API `subscription` object (`daily_limit_usd`, `weekly_limit_usd`, `monthly_limit_usd`)
+  // 3. Sub2API `subscription` object (`five_hour_limit_usd`, `daily_limit_usd`, `weekly_limit_usd`, `monthly_limit_usd`)
   const sub = asRecord(root.subscription) ?? asRecord(data.subscription);
   if (sub) {
+    const fhLim = asNumber(sub.five_hour_limit_usd) ?? asNumber(sub.window_cost_limit) ?? asNumber(sub.window_5h_limit_usd);
+    const fhUsed = asNumber(sub.five_hour_usage_usd) ?? asNumber(sub.window_usage_usd) ?? asNumber(sub.window_5h_usage_usd) ?? 0;
     const dLim = asNumber(sub.daily_limit_usd);
     const dUsed = asNumber(sub.daily_usage_usd) ?? 0;
     const wLim = asNumber(sub.weekly_limit_usd);
@@ -485,13 +641,30 @@ function parseFlexibleUsagePayload(
       parseFlexibleTimestampIso(sub.reset_at ?? sub.expires_at ?? sub.next_reset_at, nowMs) ?? topExpiresAt;
     const subLastActive =
       lastActiveAt ??
-      (dUsed > 0
+      (fhUsed > 0 || dUsed > 0
         ? startOfLocalDayMs(nowMs)
         : wUsed > 0
           ? nowMs - 3 * 86_400_000
           : mUsed > 0
             ? 1_000
             : undefined);
+
+    if (fhLim && fhLim > 0) {
+      const rem = Math.max(0, fhLim - fhUsed);
+      return {
+        kind: "quota",
+        currency: "USD",
+        remaining: rem,
+        used: periodUsedCost ?? (wUsed > 0 ? wUsed : fhUsed),
+        total: fhLim,
+        remainingPercent: Math.max(0, Math.min(100, Math.round((rem / fhLim) * 100))),
+        ...(weeklyPct !== undefined ? { secondaryPercent: weeklyPct } : {}),
+        windowLabel: "5h",
+        ...(plan ? { plan } : {}),
+        ...(expiresAt ? { expiresAt } : {}),
+        ...(subLastActive !== undefined ? { lastActiveAt: subLastActive } : {}),
+      };
+    }
 
     if (dLim && dLim > 0) {
       const rem = Math.max(0, dLim - dUsed);
@@ -503,6 +676,7 @@ function parseFlexibleUsagePayload(
         total: dLim,
         remainingPercent: Math.max(0, Math.min(100, Math.round((rem / dLim) * 100))),
         ...(weeklyPct !== undefined ? { secondaryPercent: weeklyPct } : {}),
+        windowLabel: "daily",
         ...(plan ? { plan } : {}),
         ...(expiresAt ? { expiresAt } : {}),
         ...(subLastActive !== undefined ? { lastActiveAt: subLastActive } : {}),
@@ -510,13 +684,15 @@ function parseFlexibleUsagePayload(
     }
     if (wLim && wLim > 0) {
       const rem = Math.max(0, wLim - wUsed);
+      const remPct = Math.max(0, Math.min(100, Math.round((rem / wLim) * 100)));
       return {
         kind: "quota",
         currency: "USD",
         remaining: rem,
         used: wUsed > 0 ? wUsed : (periodUsedCost ?? 0),
         total: wLim,
-        remainingPercent: Math.max(0, Math.min(100, Math.round((rem / wLim) * 100))),
+        remainingPercent: remPct,
+        secondaryPercent: remPct,
         windowLabel: "7d",
         ...(plan ? { plan } : {}),
         ...(expiresAt ? { expiresAt } : {}),
@@ -674,23 +850,40 @@ async function probeCcSwitchUsage(
     }
   }
 
-  // 2. Custom URL template in CC-Switch `usage_script` (e.g. `{{baseUrl}}/v1/usage`)
+  // 2. Custom URL template in CC-Switch `usage_script` (`{{baseUrl}}/v1/usage` or `${baseUrl}/v1/usage`)
   if (usage.customUrlTemplate && base) {
+    const encodedApiKey = encodeURIComponent(target.apiKey.trim());
+    const encodedAccessToken = encodeURIComponent(usage.accessToken ?? target.apiKey.trim());
+    const encodedUserId = encodeURIComponent(usage.userId ?? "");
     const resolvedUrl = usage.customUrlTemplate
-      .replace(/\{\{\s*baseUrl\s*\}\}/g, base)
-      .replace(/\{\{\s*apiKey\s*\}\}/g, encodeURIComponent(target.apiKey.trim()))
-      .replace(/\{\{\s*accessToken\s*\}\}/g, encodeURIComponent(usage.accessToken ?? target.apiKey.trim()))
-      .replace(/\{\{\s*userId\s*\}\}/g, encodeURIComponent(usage.userId ?? ""));
+      .replace(/(?:\{\{|\$\{)\s*baseUrl\s*(?:\}\}|\})/g, base)
+      .replace(/(?:\{\{|\$\{)\s*apiKey\s*(?:\}\}|\})/g, encodedApiKey)
+      .replace(/(?:\{\{|\$\{)\s*accessToken\s*(?:\}\}|\})/g, encodedAccessToken)
+      .replace(/(?:\{\{|\$\{)\s*userId\s*(?:\}\}|\})/g, encodedUserId);
     if (URL.canParse(resolvedUrl)) {
       const bearer = usage.accessToken || target.apiKey.trim();
-      const headers: Record<string, string> = {};
-      if (bearer) headers.Authorization = `Bearer ${bearer}`;
+      const headers: Record<string, string> = {
+        "anthropic-beta": CLAUDE_OAUTH_BETA_HEADER,
+      };
+      if (bearer) {
+        headers.Authorization = `Bearer ${bearer}`;
+        headers["x-api-key"] = bearer;
+      }
       if (usage.userId) headers["New-Api-User"] = usage.userId;
       const res = await fetchJson(fetchImpl, resolvedUrl, { headers }, timeoutMs).catch(() => null);
       if (res?.ok) {
         const parsed = parseFlexibleUsagePayload(res.body, currency);
         if (parsed) return parsed;
       }
+    }
+  }
+
+  // 3. Explicit `usage.baseUrl` configured in CC-Switch `usage_script` without a `userId` (e.g. Sub2API / OAuth dashboard host)
+  if (usage.baseUrl && origin) {
+    const bearer = (usage.accessToken || target.apiKey).trim();
+    if (bearer) {
+      const sub2 = await probeSub2Api(origin, usage.baseUrl, bearer, fetchImpl, timeoutMs, Date.now());
+      if (sub2 && sub2.kind !== "auth_error") return sub2;
     }
   }
 
@@ -808,28 +1001,49 @@ async function probeKnownOfficialProvider(
   return null;
 }
 
-/** Probes Wei-Shaw `claude-relay-service` (CRS, commonly deployed on `:3000`). */
+/** Probes Wei-Shaw `claude-relay-service` (CRS, commonly deployed on `:3000` or `/api`). */
 async function probeClaudeRelayService(
   origin: string,
+  rawBaseUrl: string,
   apiKey: string,
   fetchImpl: typeof fetch,
   timeoutMs: number,
   nowMs: number,
 ): Promise<BareQuotaResult | null> {
   const jsonHeaders = { "Content-Type": "application/json" };
-  const keyRes = await fetchJson(
-    fetchImpl,
-    `${origin}/apiStats/api/get-key-id`,
-    { method: "POST", headers: jsonHeaders, body: JSON.stringify({ apiKey }) },
-    timeoutMs,
-  ).catch(() => null);
-  const keyData = asRecord(asRecord(keyRes?.body)?.data);
-  const apiId = asString(keyData?.id);
-  if (!keyRes?.ok || !apiId) return null;
+  const strippedBase = rawBaseUrl
+    .trim()
+    .replace(/\/+$/, "")
+    .replace(/\/(?:v1|api|claude|openai)(?:\/v1)?$/i, "");
+  const crsRoots = [origin];
+  if (strippedBase && strippedBase.startsWith(origin) && strippedBase !== origin) {
+    crsRoots.push(strippedBase);
+  }
+
+  let keyData: Record<string, unknown> | null = null;
+  let apiId: string | undefined;
+  let activeRoot = origin;
+  for (const rootUrl of crsRoots) {
+    const keyRes = await fetchJson(
+      fetchImpl,
+      `${rootUrl}/apiStats/api/get-key-id`,
+      { method: "POST", headers: jsonHeaders, body: JSON.stringify({ apiKey }) },
+      timeoutMs,
+    ).catch(() => null);
+    const candidateData = asRecord(asRecord(keyRes?.body)?.data);
+    const candidateId = asString(candidateData?.id);
+    if (keyRes?.ok && candidateId) {
+      keyData = candidateData;
+      apiId = candidateId;
+      activeRoot = rootUrl;
+      break;
+    }
+  }
+  if (!apiId) return null;
 
   const statsRes = await fetchJson(
     fetchImpl,
-    `${origin}/apiStats/api/user-stats`,
+    `${activeRoot}/apiStats/api/user-stats`,
     { method: "POST", headers: jsonHeaders, body: JSON.stringify({ apiId }) },
     timeoutMs,
   ).catch(() => null);
@@ -843,14 +1057,55 @@ async function probeClaudeRelayService(
   const currentDaily = asNumber(limits?.currentDailyCost) ?? asNumber(data.todayCost) ?? 0;
   const totalLimit = asNumber(limits?.totalCostLimit) ?? asNumber(data.totalCostLimit) ?? 0;
   const totalCost = asNumber(usageTotal?.cost) ?? asNumber(limits?.currentTotalCost) ?? asNumber(data.totalCost) ?? 0;
-  const weeklyLimit = asNumber(limits?.weeklyOpusCostLimit) ?? 0;
-  const currentWeekly = asNumber(limits?.currentWeeklyOpusCost) ?? 0;
+  const weeklyLimit =
+    asNumber(limits?.weeklyOpusCostLimit) ??
+    asNumber(limits?.weeklyCostLimit) ??
+    asNumber(data.weeklyCostLimit) ??
+    0;
+  const currentWeekly =
+    asNumber(limits?.currentWeeklyOpusCost) ??
+    asNumber(limits?.currentWeeklyCost) ??
+    asNumber(data.weeklyCost) ??
+    0;
+  const weeklyPct =
+    weeklyLimit > 0
+      ? Math.max(0, Math.min(100, Math.round(((weeklyLimit - currentWeekly) / weeklyLimit) * 100)))
+      : undefined;
+
+  const windowMinutes = asNumber(limits?.rateLimitWindow) ?? 0;
+  const explicitFiveHourCostLimit = asNumber(limits?.fiveHourCostLimit);
+  const windowCostLimit =
+    explicitFiveHourCostLimit ??
+    asNumber(limits?.windowCostLimit) ??
+    asNumber(limits?.rateLimitCost) ??
+    0;
+  const currentWindowCost =
+    asNumber(limits?.fiveHourCost) ??
+    asNumber(limits?.currentWindowCost) ??
+    0;
+  const windowReqLimit = asNumber(limits?.rateLimitRequests) ?? 0;
+  const currentWindowReq = asNumber(limits?.currentWindowRequests) ?? 0;
+  const windowTokLimit = asNumber(limits?.tokenLimit) ?? 0;
+  const currentWindowTok = asNumber(limits?.currentWindowTokens) ?? 0;
+  const isFiveHourSlidingWindow =
+    explicitFiveHourCostLimit !== undefined ||
+    windowMinutes >= 60 ||
+    (windowCostLimit > 0 && windowMinutes === 0);
+
   const expiresAtStr = asString(data.expiresAt);
-  const expiresAt = expiresAtStr && Number.isFinite(Date.parse(expiresAtStr)) ? new Date(Date.parse(expiresAtStr)).toISOString() : undefined;
+  const expiresAt =
+    expiresAtStr && Number.isFinite(Date.parse(expiresAtStr))
+      ? new Date(Date.parse(expiresAtStr)).toISOString()
+      : undefined;
+  const windowResetIso = parseFlexibleTimestampIso(
+    limits?.windowEndTime ?? limits?.windowResetAt,
+    nowMs,
+    limits?.windowRemainingSeconds,
+  );
   const explicitLastUsedIso = parseFlexibleTimestampIso(data.lastUsedAt ?? keyData?.lastUsedAt, nowMs);
   const lastActiveAt = explicitLastUsedIso
     ? Date.parse(explicitLastUsedIso)
-    : currentDaily > 0
+    : currentWindowCost > 0 || currentDaily > 0
       ? startOfLocalDayMs(nowMs)
       : currentWeekly > 0
         ? nowMs - 3 * 86_400_000
@@ -859,9 +1114,58 @@ async function probeClaudeRelayService(
           : undefined;
   const activityFields = lastActiveAt !== undefined ? { lastActiveAt } : {};
 
+  // 1. Direct OAuth 5h / 7d windows when exposed by CRS
+  const oauthWindows =
+    parseAnthropicOAuthWindows(data, nowMs) ??
+    (limits ? parseAnthropicOAuthWindows(limits, nowMs) : null);
+  if (oauthWindows) {
+    return {
+      kind: "quota",
+      windowLabel: oauthWindows.windowLabel,
+      remainingPercent: oauthWindows.remainingPercent,
+      ...(oauthWindows.secondaryPercent !== undefined
+        ? { secondaryPercent: oauthWindows.secondaryPercent }
+        : weeklyPct !== undefined
+          ? { secondaryPercent: weeklyPct }
+          : {}),
+      ...(totalCost > 0 ? { used: Math.max(0, currentDaily > 0 ? currentDaily : totalCost) } : {}),
+      ...(oauthWindows.expiresAt ?? windowResetIso ?? expiresAt
+        ? { expiresAt: oauthWindows.expiresAt ?? windowResetIso ?? expiresAt }
+        : {}),
+      ...activityFields,
+    };
+  }
+
+  // 2. CRS 5-hour sliding window (`rateLimitWindow: 300` minutes = 5h, with cost / request / token cap)
+  if (isFiveHourSlidingWindow && (windowCostLimit > 0 || windowReqLimit > 0 || windowTokLimit > 0)) {
+    let fiveHourPct: number;
+    let remainingUsd: number | undefined;
+    let totalUsd: number | undefined;
+    if (windowCostLimit > 0) {
+      remainingUsd = Math.max(0, windowCostLimit - currentWindowCost);
+      totalUsd = windowCostLimit;
+      fiveHourPct = Math.max(0, Math.min(100, Math.round((remainingUsd / windowCostLimit) * 100)));
+    } else if (windowTokLimit > 0) {
+      fiveHourPct = Math.max(0, Math.min(100, Math.round(((windowTokLimit - currentWindowTok) / windowTokLimit) * 100)));
+    } else {
+      fiveHourPct = Math.max(0, Math.min(100, Math.round(((windowReqLimit - currentWindowReq) / windowReqLimit) * 100)));
+    }
+    return {
+      kind: "quota",
+      currency: "USD",
+      ...(remainingUsd !== undefined && totalUsd !== undefined
+        ? { remaining: remainingUsd, total: totalUsd, used: Math.max(0, currentWindowCost) }
+        : {}),
+      remainingPercent: fiveHourPct,
+      ...(weeklyPct !== undefined ? { secondaryPercent: weeklyPct } : {}),
+      windowLabel: "5h",
+      ...(windowResetIso ?? expiresAt ? { expiresAt: windowResetIso ?? expiresAt } : {}),
+      ...activityFields,
+    };
+  }
+
   if (dailyLimit > 0) {
     const remaining = Math.max(0, dailyLimit - currentDaily);
-    const weeklyPct = weeklyLimit > 0 ? Math.max(0, Math.min(100, Math.round(((weeklyLimit - currentWeekly) / weeklyLimit) * 100))) : undefined;
     // Daily limits reset at next midnight when no explicit expiresAt is returned.
     const nextMidnight = new Date(nowMs);
     nextMidnight.setHours(24, 0, 0, 0);
@@ -883,6 +1187,23 @@ async function probeClaudeRelayService(
     };
   }
 
+  if (weeklyLimit > 0) {
+    const remaining = Math.max(0, weeklyLimit - currentWeekly);
+    const remPct = Math.max(0, Math.min(100, Math.round((remaining / weeklyLimit) * 100)));
+    return {
+      kind: "quota",
+      currency: "USD",
+      remaining,
+      used: Math.max(0, currentWeekly),
+      total: weeklyLimit,
+      remainingPercent: remPct,
+      secondaryPercent: remPct,
+      windowLabel: "7d",
+      ...(expiresAt ? { expiresAt } : {}),
+      ...activityFields,
+    };
+  }
+
   if (totalLimit > 0) {
     const remaining = Math.max(0, totalLimit - totalCost);
     return {
@@ -892,20 +1213,6 @@ async function probeClaudeRelayService(
       used: Math.max(0, totalCost),
       total: totalLimit,
       remainingPercent: Math.max(0, Math.min(100, Math.round((remaining / totalLimit) * 100))),
-      ...(expiresAt ? { expiresAt } : {}),
-      ...activityFields,
-    };
-  }
-
-  if (weeklyLimit > 0) {
-    const remaining = Math.max(0, weeklyLimit - currentWeekly);
-    return {
-      kind: "quota",
-      currency: "USD",
-      remaining,
-      used: Math.max(0, currentWeekly),
-      total: weeklyLimit,
-      remainingPercent: Math.max(0, Math.min(100, Math.round((remaining / weeklyLimit) * 100))),
       ...(expiresAt ? { expiresAt } : {}),
       ...activityFields,
     };
@@ -922,7 +1229,18 @@ async function probeClaudeRelayService(
 
 const SUB2API_AUTH_ERROR_CODES = new Set(["INVALID_API_KEY", "API_KEY_DISABLED", "USER_INACTIVE"]);
 
-/** Probes Sub2API (`/v1/usage?days=7`, `/antigravity/v1/usage?days=7`, `<basePath>/v1/usage?days=7`, `/backend-api/wham/usage`). */
+function sub2ApiResultScore(result: BareQuotaResult): number {
+  const hasFiveHourOrSevenDay =
+    result.windowLabel === "5h" ||
+    result.windowLabel === "7d" ||
+    (result.secondaryPercent !== undefined && result.windowLabel !== "daily");
+  if (result.kind === "quota" && hasFiveHourOrSevenDay) {
+    return result.windowLabel === "5h" && result.secondaryPercent !== undefined ? 12 : 10;
+  }
+  return resultPriority(result);
+}
+
+/** Probes Sub2API & CC/Codex subscription relays (`/v1/usage?days=7`, `/antigravity/v1/usage?days=7`, `/backend-api/wham/usage`, `/api/oauth/usage`). */
 async function probeSub2Api(
   origin: string,
   rawBaseUrl: string,
@@ -934,27 +1252,47 @@ async function probeSub2Api(
   const headers = {
     Authorization: `Bearer ${apiKey}`,
     "x-api-key": apiKey,
+    "anthropic-beta": CLAUDE_OAUTH_BETA_HEADER,
   };
   const trimmedBase = rawBaseUrl.trim().replace(/\/+$/, "").replace(/\/v1$/i, "");
   const candidateUrls = new Set<string>([
     `${origin}/v1/usage?days=7`,
     `${origin}/antigravity/v1/usage?days=7`,
     `${origin}/backend-api/wham/usage`,
+    `${origin}/api/oauth/usage`,
   ]);
   if (trimmedBase && trimmedBase.startsWith(origin) && trimmedBase !== origin) {
     candidateUrls.add(`${trimmedBase}/v1/usage?days=7`);
     candidateUrls.add(`${trimmedBase}/usage`);
+    candidateUrls.add(`${trimmedBase}/api/oauth/usage`);
   }
 
   const responses = await Promise.all(
     [...candidateUrls].map((url) => fetchJson(fetchImpl, url, { headers }, timeoutMs).catch(() => null)),
   );
+  let bestParsed: BareQuotaResult | null = null;
+  let fallbackLastActiveAt = 0;
+  let fallbackUsed: number | undefined;
+  let fallbackPlan: string | undefined;
   let explicitAuthError: BareQuotaResult | null = null;
+
   for (const res of responses) {
     if (!res || !res.body) continue;
     if (res.ok) {
       const parsed = parseFlexibleUsagePayload(res.body, "USD", nowMs);
-      if (parsed) return parsed;
+      if (!parsed) continue;
+      if (parsed.lastActiveAt && parsed.lastActiveAt > fallbackLastActiveAt) {
+        fallbackLastActiveAt = parsed.lastActiveAt;
+      }
+      if (parsed.used !== undefined && fallbackUsed === undefined) {
+        fallbackUsed = parsed.used;
+      }
+      if (parsed.plan && !fallbackPlan) {
+        fallbackPlan = parsed.plan;
+      }
+      if (!bestParsed || sub2ApiResultScore(parsed) > sub2ApiResultScore(bestParsed)) {
+        bestParsed = parsed;
+      }
     } else if (res.status === 401 || res.status === 403) {
       const errRoot = asRecord(res.body);
       const errCode = asString(errRoot?.code) ?? asString(asRecord(errRoot?.error)?.code);
@@ -962,6 +1300,17 @@ async function probeSub2Api(
         explicitAuthError = { kind: "auth_error", detail: errCode };
       }
     }
+  }
+
+  if (bestParsed) {
+    return {
+      ...bestParsed,
+      ...(bestParsed.lastActiveAt === undefined && fallbackLastActiveAt > 0
+        ? { lastActiveAt: fallbackLastActiveAt }
+        : {}),
+      ...(bestParsed.used === undefined && fallbackUsed !== undefined ? { used: fallbackUsed } : {}),
+      ...(!bestParsed.plan && fallbackPlan ? { plan: fallbackPlan } : {}),
+    };
   }
   return explicitAuthError;
 }
@@ -980,7 +1329,7 @@ async function probeRelayTokenQuota(
   // and OpenAI-compatible billing (`/v1/dashboard/billing/subscription`) concurrently for low latency!
   const [sub2Result, crsResult, tokenUsageRes, subRes] = await Promise.all([
     probeSub2Api(origin, rawBaseUrl, apiKey, fetchImpl, timeoutMs, nowMs),
-    probeClaudeRelayService(origin, apiKey, fetchImpl, timeoutMs, nowMs),
+    probeClaudeRelayService(origin, rawBaseUrl, apiKey, fetchImpl, timeoutMs, nowMs),
     fetchJson(fetchImpl, `${origin}/api/usage/token`, { headers }, timeoutMs).catch(() => null),
     fetchJson(fetchImpl, `${origin}/v1/dashboard/billing/subscription`, { headers }, timeoutMs).catch(() => null),
   ]);
@@ -1141,6 +1490,26 @@ async function probeSingleCandidateUrl(
   }
 
   const host = new URL(origin).hostname.toLowerCase();
+  if (host === "api.anthropic.com" && /^sk-ant-oat/i.test(apiKey)) {
+    const oauthRes = await fetchJson(
+      fetchImpl,
+      "https://api.anthropic.com/api/oauth/usage",
+      {
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "anthropic-beta": CLAUDE_OAUTH_BETA_HEADER,
+        },
+      },
+      timeoutMs,
+    ).catch(() => null);
+    if (oauthRes?.status === 401 || oauthRes?.status === 403) {
+      return { kind: "auth_error", detail: `HTTP ${oauthRes.status}` };
+    }
+    if (oauthRes?.ok) {
+      const parsed = parseFlexibleUsagePayload(oauthRes.body, "USD", nowMs);
+      if (parsed) return parsed;
+    }
+  }
   if (PAY_AS_YOU_GO_HOSTS.has(host)) {
     return { kind: "pay_as_you_go" };
   }
@@ -1271,9 +1640,9 @@ export async function probePoolAccountQuotas(
       const target = targets[index];
       if (!target) continue;
 
-      // During automatic background refresh (`!force`), skip re-probing hosts already known to lack a quota endpoint.
+      // During automatic background refresh (`!force`), skip static pay-as-you-go hosts; re-probe `"unsupported"` so transient timeouts self-heal.
       const prev = previousEntries[target.key] ?? (target.lookupKey ? previousEntries[target.lookupKey] : undefined);
-      if (!options.force && prev && (prev.kind === "unsupported" || prev.kind === "pay_as_you_go")) {
+      if (!options.force && prev && prev.kind === "pay_as_you_go") {
         resolvedResults[index] = { target, result: { kind: prev.kind } };
         continue;
       }

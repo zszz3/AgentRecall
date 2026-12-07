@@ -11,6 +11,8 @@ import type { UsageQuota, UsageQuotaCard, UsageQuotaProvider, UsageQuotaSnapshot
 
 const CODEX_USAGE_PRIMARY_URL = "https://chatgpt.com/backend-api/wham/usage";
 const CODEX_USAGE_FALLBACK_URL = "https://chatgpt.com/api/codex/usage";
+const CLAUDE_OAUTH_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
+const CLAUDE_OAUTH_BETA_HEADER = "oauth-2025-04-20";
 const HTTP_BODY_LIMIT = 64 * 1024;
 
 const QUOTA_FIVE_HOUR = "five_hour";
@@ -29,11 +31,13 @@ interface QuotaLoadOptions {
 
 export interface UsageQuotaLoadOptions extends QuotaLoadOptions {
   codexFetcher?: CodexUsageFetcher;
+  claudeFetcher?: ClaudeOAuthUsageFetcher;
   hideCodexQuota?: boolean;
   hideClaudeQuota?: boolean;
 }
 
 export type CodexUsageFetcher = (accessToken: string, accountId: string) => Promise<CodexUsageResponse>;
+export type ClaudeOAuthUsageFetcher = (accessToken: string) => Promise<ClaudeOAuthUsageResponse>;
 
 export interface CodexUsageWindow {
   used_percent?: number;
@@ -83,12 +87,34 @@ interface ClaudeStatuslineFile {
     five_hour?: ClaudeOnwatchWindow;
     seven_day?: ClaudeOnwatchWindow;
   };
+  five_hour?: ClaudeOnwatchWindow;
+  seven_day?: ClaudeOnwatchWindow;
+  seven_day_opus?: ClaudeOnwatchWindow;
 }
 
 interface ClaudeOnwatchWindow {
+  utilization?: number;
+  used_percent?: number;
   used_percentage?: number;
+  remaining_percent?: number;
   remaining_percentage?: number;
-  resets_at?: number;
+  resets_at?: number | string;
+}
+
+export interface ClaudeOAuthUsageResponse {
+  plan?: string;
+  five_hour?: ClaudeOnwatchWindow | null;
+  seven_day?: ClaudeOnwatchWindow | null;
+  seven_day_opus?: ClaudeOnwatchWindow | null;
+  seven_day_sonnet?: ClaudeOnwatchWindow | null;
+}
+
+interface ClaudeCredentialsFile {
+  claudeAiOauth?: {
+    accessToken?: string;
+    subscriptionType?: string;
+    rateLimitTier?: string;
+  };
 }
 
 interface ClaudeStatuslineQuota {
@@ -107,7 +133,7 @@ export async function loadUsageQuotaSnapshot(options: UsageQuotaLoadOptions = {}
   // reported in hiddenProviders so the UI can distinguish "user hid everything" from a real failure.
   const [codex, claudeCode] = await Promise.all([
     options.hideCodexQuota ? Promise.resolve(null) : loadCodexQuotaCard({ ...options, now }),
-    options.hideClaudeQuota ? Promise.resolve(null) : Promise.resolve(loadClaudeQuotaCard({ ...options, now })),
+    options.hideClaudeQuota ? Promise.resolve(null) : resolveClaudeQuotaCard({ ...options, now }),
   ]);
   const hiddenProviders: UsageQuotaProvider[] = [];
   if (options.hideCodexQuota) hiddenProviders.push("codex");
@@ -231,12 +257,99 @@ export function loadClaudeQuotaCard(options: QuotaLoadOptions = {}): UsageQuotaC
   return next;
 }
 
+async function resolveClaudeQuotaCard(options: UsageQuotaLoadOptions = {}): Promise<UsageQuotaCard> {
+  const now = options.now ?? new Date();
+  const statusCard = loadClaudeQuotaCard({ ...options, now });
+  const hasFreshQuotas =
+    statusCard.status === "supported" &&
+    statusCard.quotas.length > 0 &&
+    statusCard.quotas.some((item) => !item.stale);
+  if (hasFreshQuotas) return statusCard;
+
+  const oauthCred = readClaudeOAuthCredential(options);
+  if (!oauthCred) return statusCard;
+
+  const proxyUrl = selectProxyUrl(options.env ?? process.env);
+  const fetcher: ClaudeOAuthUsageFetcher =
+    options.claudeFetcher ?? ((token) => fetchClaudeOAuthUsageHTTP(token, { proxyUrl }));
+  try {
+    const usage = await fetcher(oauthCred.accessToken);
+    const quotas = claudeQuotasFromStatusline(
+      {
+        five_hour: usage.five_hour ?? undefined,
+        seven_day: (usage.seven_day ?? usage.seven_day_opus ?? usage.seven_day_sonnet) ?? undefined,
+      },
+      now,
+    );
+    if (quotas.length === 0) return statusCard;
+    return {
+      provider: "claude-code",
+      displayName: "Claude Code",
+      status: "supported",
+      source: "api.anthropic.com",
+      plan: displayPlanName(usage.plan ?? oauthCred.plan) ?? statusCard.plan,
+      quotas,
+    };
+  } catch {
+    // Fall back to local statusline state when the OAuth usage endpoint is unreachable or expired.
+    return statusCard;
+  }
+}
+
+function claudeConfigDir(options: QuotaLoadOptions): string | null {
+  const env = options.env ?? process.env;
+  const explicit = env.CLAUDE_CONFIG_DIR?.trim();
+  if (explicit) return expandHome(explicit, getHomeDir(options));
+  const home = getHomeDir(options);
+  return home ? path.join(home, ".claude") : null;
+}
+
+function readClaudeOAuthCredential(options: QuotaLoadOptions): { accessToken: string; plan?: string } | null {
+  const claudeDir = claudeConfigDir(options);
+  if (!claudeDir) return null;
+
+  for (const filename of [".credentials.json", "credentials.json"]) {
+    const credPath = path.join(claudeDir, filename);
+    if (!existsSync(credPath)) continue;
+    try {
+      const parsed = JSON.parse(readFileSync(credPath, "utf8")) as ClaudeCredentialsFile;
+      const token = parsed?.claudeAiOauth?.accessToken?.trim() ?? "";
+      if (token) {
+        return {
+          accessToken: token,
+          plan: parsed?.claudeAiOauth?.subscriptionType?.trim() || undefined,
+        };
+      }
+    } catch {
+      // Ignore unreadable or malformed credential files and try remaining candidates.
+    }
+  }
+
+  const settingsPath = path.join(claudeDir, "settings.json");
+  if (existsSync(settingsPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(settingsPath, "utf8")) as unknown;
+      if (isPlainObject(parsed) && isPlainObject(parsed.env)) {
+        const baseUrl = typeof parsed.env.ANTHROPIC_BASE_URL === "string" ? parsed.env.ANTHROPIC_BASE_URL.trim() : "";
+        const isOfficialHost = !baseUrl || /^https:\/\/api\.anthropic\.com\/?$/i.test(baseUrl);
+        const authToken = typeof parsed.env.ANTHROPIC_AUTH_TOKEN === "string" ? parsed.env.ANTHROPIC_AUTH_TOKEN.trim() : "";
+        if (isOfficialHost && /^sk-ant-oat/i.test(authToken)) {
+          return { accessToken: authToken };
+        }
+      }
+    } catch {
+      // Ignore malformed settings.json; statusline card reports details separately.
+    }
+  }
+  return null;
+}
+
 type ClaudeStatuslineBridgeStatus = "installed" | "already" | "conflict" | "error" | "skipped";
 
 function ensureClaudeStatuslineBridge(options: QuotaLoadOptions): ClaudeStatuslineBridgeStatus {
-  const home = getHomeDir(options);
-  if (!home) return "skipped";
-  const settingsPath = path.join(home, ".claude", "settings.json");
+  const claudeDir = claudeConfigDir(options);
+  if (!claudeDir) return "skipped";
+  const settingsPath = path.join(claudeDir, "settings.json");
   const command = buildClaudeStatuslineCommand();
 
   let settings: Record<string, unknown> = {};
@@ -327,16 +440,23 @@ function codexAuthCandidates(options: QuotaLoadOptions): string[] {
 function claudeStatuslineCandidates(options: QuotaLoadOptions): string[] {
   const env = options.env ?? process.env;
   const home = getHomeDir(options);
+  const claudeDir = claudeConfigDir(options);
   const candidates: string[] = [];
   const explicitPaths = [env.AGENT_RECALL_CLAUDE_STATUSLINE?.trim(), env.KABOO_CLAUDE_STATUSLINE?.trim()];
   for (const explicitPath of explicitPaths) {
     if (explicitPath) candidates.push(expandHome(explicitPath, home));
   }
+  if (claudeDir) {
+    candidates.push(
+      path.join(claudeDir, "statusline-snapshot.json"),
+      path.join(claudeDir, "kaboo-statusline.json"),
+      path.join(claudeDir, "anthropic-statusline.json"),
+      path.join(claudeDir, "ccline", "usage.json"),
+      path.join(claudeDir, "usage-cache.json"),
+    );
+  }
   if (home) {
     candidates.push(
-      path.join(home, ".claude", "statusline-snapshot.json"),
-      path.join(home, ".claude", "kaboo-statusline.json"),
-      path.join(home, ".claude", "anthropic-statusline.json"),
       path.join(home, ".local", "share", "kaboo", "claude_statusline.json"),
       path.join(home, ".onwatch", "data", "anthropic-statusline.json"),
       path.join(home, ".local", "share", "onwatch", "claude_statusline.json"),
@@ -434,16 +554,34 @@ function claudeQuotasFromStatusline(raw: ClaudeStatuslineFile, now: Date): Usage
     return quotas;
   }
 
+  const addWindow = (key: string, label: string, win: ClaudeOnwatchWindow | undefined): void => {
+    if (!win) return;
+    const used =
+      pickNumber(win.used_percentage) ??
+      pickNumber(win.used_percent) ??
+      pickNumber(win.utilization);
+    const remaining =
+      pickNumber(win.remaining_percentage) ??
+      pickNumber(win.remaining_percent);
+    const resetsAt =
+      typeof win.resets_at === "string" && win.resets_at.trim()
+        ? win.resets_at.trim()
+        : typeof win.resets_at === "number"
+          ? unixSecondsToIso(win.resets_at)
+          : undefined;
+    add(key, label, used, remaining, resetsAt);
+  };
+
   if (raw.rate_limits) {
-    const fiveHour = raw.rate_limits.five_hour;
-    const sevenDay = raw.rate_limits.seven_day;
-    if (fiveHour) {
-      add(QUOTA_FIVE_HOUR, "5h", fiveHour.used_percentage, fiveHour.remaining_percentage, unixSecondsToIso(fiveHour.resets_at));
-    }
-    if (sevenDay) {
-      add(QUOTA_SEVEN_DAY, "7d", sevenDay.used_percentage, sevenDay.remaining_percentage, unixSecondsToIso(sevenDay.resets_at));
-    }
-    return quotas;
+    addWindow(QUOTA_FIVE_HOUR, "5h", raw.rate_limits.five_hour);
+    addWindow(QUOTA_SEVEN_DAY, "7d", raw.rate_limits.seven_day);
+    if (quotas.length > 0) return quotas;
+  }
+
+  if (raw.five_hour || raw.seven_day || raw.seven_day_opus) {
+    addWindow(QUOTA_FIVE_HOUR, "5h", raw.five_hour);
+    addWindow(QUOTA_SEVEN_DAY, "7d", raw.seven_day ?? raw.seven_day_opus);
+    if (quotas.length > 0) return quotas;
   }
 
   add(QUOTA_FIVE_HOUR, "5h", raw.five_hour_used_percent, raw.five_hour_remaining_percent, raw.five_hour_resets_at);
@@ -522,6 +660,67 @@ function quotaLabel(key: string): string {
 }
 
 const CODEX_REQUEST_TIMEOUT_MS = 20_000;
+const CLAUDE_REQUEST_TIMEOUT_MS = 8_000;
+
+async function fetchClaudeOAuthUsageHTTP(
+  accessToken: string,
+  options: { proxyUrl?: string } = {},
+): Promise<ClaudeOAuthUsageResponse> {
+  const target = new URL(CLAUDE_OAUTH_USAGE_URL);
+  const host = target.hostname;
+  const port = target.port ? Number(target.port) : 443;
+  const tunnelSocket = options.proxyUrl
+    ? await connectViaProxy(options.proxyUrl, host, port, CLAUDE_REQUEST_TIMEOUT_MS)
+    : undefined;
+
+  return new Promise((resolve, reject) => {
+    const headers: Record<string, string> = {
+      Accept: "application/json",
+      Authorization: `Bearer ${accessToken}`,
+      "anthropic-beta": CLAUDE_OAUTH_BETA_HEADER,
+      "User-Agent": "claude-code/2.0",
+    };
+
+    const requestOptions: https.RequestOptions = { method: "GET", headers, timeout: CLAUDE_REQUEST_TIMEOUT_MS };
+    if (tunnelSocket) {
+      const agent = new https.Agent({ maxSockets: 1 });
+      (agent as unknown as { createConnection: () => net.Socket }).createConnection = () =>
+        tls.connect({ socket: tunnelSocket, servername: host }) as unknown as net.Socket;
+      requestOptions.agent = agent;
+    }
+
+    const request = https.request(CLAUDE_OAUTH_USAGE_URL, requestOptions, (response) => {
+      const statusCode = response.statusCode ?? 0;
+      const chunks: Buffer[] = [];
+      let size = 0;
+
+      response.on("data", (chunk: Buffer) => {
+        size += chunk.length;
+        if (size > HTTP_BODY_LIMIT) {
+          request.destroy(new Error("Claude OAuth usage response is too large."));
+          return;
+        }
+        chunks.push(chunk);
+      });
+
+      response.on("end", () => {
+        if (statusCode !== 200) {
+          reject(new Error(`Claude OAuth usage returned HTTP ${statusCode}.`));
+          return;
+        }
+        try {
+          resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")) as ClaudeOAuthUsageResponse);
+        } catch (error) {
+          reject(error instanceof Error ? error : new Error(String(error)));
+        }
+      });
+    });
+
+    request.on("timeout", () => request.destroy(new Error("Claude OAuth usage timed out.")));
+    request.on("error", (error) => reject(normalizeNetworkError(error)));
+    request.end();
+  });
+}
 
 // chatgpt.com is unreachable directly on many networks; Node's https does not honor proxy
 // env vars, so we resolve one here and tunnel through it via HTTP CONNECT. SOCKS proxies are

@@ -1,5 +1,9 @@
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { probePoolAccountQuotas } from "./pool-account-quota";
+import { loadUsageQuotaSnapshot } from "./quota";
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -319,5 +323,174 @@ describe("probePoolAccountQuotas", () => {
       kind: "auth_error",
       detail: "INVALID_API_KEY",
     });
+  });
+
+  it("extracts 5h and 7d quotas for Anthropic OAuth tokens, Sub2API OAuth pools, CRS 5h/7d windows, and CC-Switch JS template URLs", async () => {
+    const nowMs = Date.parse("2026-12-07T12:00:00Z");
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const headers = new Headers(init?.headers);
+
+      // Official Anthropic OAuth token (`sk-ant-oat...`)
+      if (url === "https://api.anthropic.com/api/oauth/usage") {
+        expect(headers.get("anthropic-beta")).toBe("oauth-2025-04-20");
+        return jsonResponse({
+          five_hour: { utilization: 22, resets_at: "2026-12-07T16:00:00Z" },
+          seven_day: { utilization: 41, resets_at: "2026-12-12T00:00:00Z" },
+        });
+      }
+
+      // Sub2API host where `/v1/usage?days=7` returns unrestricted wrapper + activity, while `/api/oauth/usage` exposes 5h & 7d
+      if (url === "https://ccpool.sub2api.example.com/v1/usage?days=7") {
+        return jsonResponse({
+          mode: "unrestricted",
+          isValid: true,
+          planName: "CC Max Pool",
+          remaining: -1,
+          daily_usage: [{ date: "2026-12-07", requests: 14, total_tokens: 320_000, cost: 4.8 }],
+        });
+      }
+      if (url === "https://ccpool.sub2api.example.com/api/oauth/usage") {
+        return jsonResponse({
+          five_hour: { utilization: 15, resets_at: "2026-12-07T15:30:00Z" },
+          seven_day: { utilization: 36, resets_at: "2026-12-13T00:00:00Z" },
+        });
+      }
+
+      // CRS (`:3000`) with 5-hour sliding window (`rateLimitWindow: 300`) + 7-day Opus limit
+      if (url === "http://198.51.100.20:3000/apiStats/api/get-key-id" && init?.method === "POST") {
+        return jsonResponse({ success: true, data: { id: "crs-cc-5h" } });
+      }
+      if (url === "http://198.51.100.20:3000/apiStats/api/user-stats" && init?.method === "POST") {
+        return jsonResponse({
+          success: true,
+          data: {
+            limits: {
+              rateLimitWindow: 300,
+              rateLimitCost: 25,
+              currentWindowCost: 5,
+              weeklyOpusCostLimit: 120,
+              currentWeeklyOpusCost: 30,
+              windowRemainingSeconds: 7_200,
+            },
+            usage: { total: { cost: 48 } },
+          },
+        });
+      }
+
+      // CC-Switch JS template literal `${baseUrl}/api/oauth/usage`
+      if (url === "https://tpl-cc.example.com/api/oauth/usage") {
+        return jsonResponse({
+          five_hour: { utilization: 32, resets_at: "2026-12-07T14:00:00Z" },
+          seven_day_opus: { utilization: 50, resets_at: "2026-12-11T00:00:00Z" },
+        });
+      }
+
+      return new Response("Not Found", { status: 404 });
+    };
+
+    const snapshot = await probePoolAccountQuotas(
+      [
+        {
+          key: "import:oat",
+          name: "cc-oauth",
+          provider: "anthropic",
+          baseUrl: "",
+          apiKey: "sk-ant-oat01-synthetic-token",
+        },
+        {
+          key: "import:sub2-cc",
+          name: "Sub2API CC",
+          baseUrl: "https://ccpool.sub2api.example.com",
+          apiKey: "sk-sub2-cc",
+        },
+        {
+          key: "import:crs-5h",
+          name: "198.51.100.20:3000",
+          baseUrl: "http://198.51.100.20:3000/api",
+          apiKey: "cr_synthetic_5h",
+        },
+        {
+          key: "import:tpl-cc",
+          name: "cc-template",
+          baseUrl: "https://tpl-cc.example.com",
+          apiKey: "sk-tpl-cc",
+          ccSwitchUsage: {
+            customUrlTemplate: "${baseUrl}/api/oauth/usage",
+            unit: "USD",
+          },
+        },
+      ],
+      { fetchImpl: mockFetch, now: () => nowMs },
+    );
+
+    expect(snapshot.entries["import:oat"]).toMatchObject({
+      kind: "quota",
+      windowLabel: "5h",
+      remainingPercent: 78,
+      secondaryPercent: 59,
+    });
+    expect(snapshot.entries["import:sub2-cc"]).toMatchObject({
+      kind: "quota",
+      windowLabel: "5h",
+      remainingPercent: 85,
+      secondaryPercent: 64,
+      plan: "CC Max Pool",
+      lastActiveAt: Date.parse("2026-12-07"),
+    });
+    expect(snapshot.entries["import:crs-5h"]).toMatchObject({
+      kind: "quota",
+      windowLabel: "5h",
+      remainingPercent: 80,
+      secondaryPercent: 75,
+    });
+    expect(snapshot.entries["import:tpl-cc"]).toMatchObject({
+      kind: "quota",
+      windowLabel: "5h",
+      remainingPercent: 68,
+      secondaryPercent: 50,
+    });
+  });
+
+  it("falls back to Claude Code OAuth credentials in temporary HOME when statusline snapshot is absent", async () => {
+    const tempHome = mkdtempSync(path.join(tmpdir(), "ar-claude-quota-test-"));
+    try {
+      const claudeDir = path.join(tempHome, ".claude");
+      mkdirSync(claudeDir, { recursive: true });
+      writeFileSync(
+        path.join(claudeDir, ".credentials.json"),
+        JSON.stringify({
+          claudeAiOauth: {
+            accessToken: "sk-ant-oat01-temp-fixture",
+            subscriptionType: "max",
+          },
+        }),
+        "utf8",
+      );
+
+      const snapshot = await loadUsageQuotaSnapshot({
+        homeDir: tempHome,
+        env: {},
+        hideCodexQuota: true,
+        now: new Date("2026-12-07T12:00:00Z"),
+        claudeFetcher: async (token) => {
+          expect(token).toBe("sk-ant-oat01-temp-fixture");
+          return {
+            five_hour: { utilization: 20, resets_at: "2026-12-07T16:00:00Z" },
+            seven_day: { utilization: 35, resets_at: "2026-12-12T00:00:00Z" },
+          };
+        },
+      });
+
+      const claudeCard = snapshot.providers.find((item) => item.provider === "claude-code");
+      expect(claudeCard).toMatchObject({
+        status: "supported",
+        plan: "Max",
+      });
+      expect(claudeCard?.quotas.find((q) => q.key === "five_hour")?.remainingPercent).toBe(80);
+      expect(claudeCard?.quotas.find((q) => q.key === "seven_day")?.remainingPercent).toBe(65);
+    } finally {
+      rmSync(tempHome, { recursive: true, force: true });
+    }
   });
 });

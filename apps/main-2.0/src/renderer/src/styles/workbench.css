@@ -404,7 +404,7 @@
 
 .workbench-pool-row {
   display: grid;
-  grid-template-columns: minmax(140px, 1.55fr) 50px minmax(104px, 1.1fr) 82px;
+  grid-template-columns: minmax(132px, 1.5fr) 50px minmax(114px, 1.15fr) 82px;
   align-items: center;
   gap: 10px;
   min-height: 35px;
@@ -505,7 +505,7 @@
 .workbench-pool-track > i.tone-cooling { background: var(--danger); }
 
 .workbench-pool-meter > strong {
-  min-width: 42px;
+  min-width: 50px;
   flex: 0 0 auto;
   color: var(--ink);
   font-family: var(--font-mono);
