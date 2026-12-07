@@ -43,13 +43,11 @@ function persistDetailWidth(width: number): void {
  */
 export function DetailSheet({
   backdropClassName,
-  docked = false,
   language,
   onClose,
   children,
 }: {
   backdropClassName: string;
-  docked?: boolean;
   language: LanguageMode;
   onClose: () => void;
   children: ReactNode;
@@ -157,14 +155,6 @@ export function DetailSheet({
       updateWidthByKeyboard(detailWidthMax);
     }
   };
-
-  if (docked) {
-    return (
-      <aside className="detail is-docked" ref={detailRef}>
-        {children}
-      </aside>
-    );
-  }
 
   return (
     <div className={`detail-backdrop ${backdropClassName} ${resizing ? "is-resizing" : ""}`.trim()} onClick={onClose}>

@@ -38,15 +38,6 @@
   box-shadow: var(--shadow-panel);
 }
 
-.detail.is-docked {
-  width: 100%;
-  min-width: 0;
-  flex: 1;
-  border: 0;
-  border-radius: 0;
-  box-shadow: none;
-}
-
 .detail-resize-handle {
   position: absolute;
   z-index: 3;
@@ -85,6 +76,7 @@
   position: sticky;
   z-index: 2;
   top: 0;
+  flex: 0 0 auto;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;

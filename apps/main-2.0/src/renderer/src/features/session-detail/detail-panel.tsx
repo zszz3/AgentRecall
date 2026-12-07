@@ -102,7 +102,6 @@ export function DetailPanel({
   onDelete,
   onReveal,
   readOnly = false,
-  docked = false,
   backdropClassName = "",
   sessionFamily,
   onOpenFamilySession,
@@ -157,7 +156,6 @@ export function DetailPanel({
   onDelete: () => void;
   onReveal: () => void;
   readOnly?: boolean;
-  docked?: boolean;
   backdropClassName?: string;
   sessionFamily: SessionFamily;
   onOpenFamilySession?: (sessionKey: string) => void;
@@ -451,7 +449,7 @@ export function DetailPanel({
   const showTelemetryStrip = hasTokenUsage(session.tokenUsage) || mergedModels.length > 0;
 
   return (
-    <DetailSheet docked={docked} backdropClassName={backdropClassName} language={language} onClose={onClose}>
+    <DetailSheet backdropClassName={backdropClassName} language={language} onClose={onClose}>
       <div className="detail-body" ref={bodyRef}>
         <DetailHeader
           session={session}

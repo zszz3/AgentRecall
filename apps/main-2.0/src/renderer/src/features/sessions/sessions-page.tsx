@@ -20,7 +20,6 @@ import {
   GitBranch,
   Laptop,
   Layers,
-  PanelLeft,
   RefreshCw,
   Server,
   SlidersHorizontal,
@@ -183,14 +182,10 @@ function dateInputValue(timestamp: number): string {
 export function SessionsPage({
   model,
   actions,
-  detailPane = null,
 }: {
   model: SessionsPageModel;
   actions: SessionsPageActions;
-  detailPane?: ReactNode;
 }): ReactElement {
-  const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [splitSidebarOpen, setSplitSidebarOpen] = useState(false);
   const [hoveredScopeFilter, setHoveredScopeFilter] = useState<string | null>(null);
   const [queryBuilderOpen, setQueryBuilderOpen] = useState(false);
   const [savedSearchesOpen, setSavedSearchesOpen] = useState(false);
@@ -364,15 +359,40 @@ export function SessionsPage({
     />;
   }
 
-  const isSplitView = Boolean(detailPane);
-  const effectiveSidebarOpen = isSplitView ? splitSidebarOpen : sidebarOpen;
-  const toggleScopeSidebar = () => {
-    if (isSplitView) setSplitSidebarOpen((open) => !open);
-    else setSidebarOpen((open) => !open);
-  };
+  return (
+    <div className="sessions-page" data-page="sessions">
+      <header className="app-page-head sessions-page-head">
+        <div className="sessions-head-title">
+          <h2>Session</h2>
+          <p>{l(
+            "Search, filter, and continue local or remote Agent sessions.",
+            "搜索、筛选并继续本地或远程 Agent 会话。",
+          )}</p>
+        </div>
+        <button
+          type="button"
+          className={`sessions-page-refresh ${model.indexStatus?.running ? "is-running" : ""}`}
+          onClick={actions.refresh}
+          disabled={model.indexStatus?.running}
+          title={model.indexStatus?.lastIndexedAt
+            ? `${l("Update index", "更新索引")} · ${formatRelativeTime(model.indexStatus.lastIndexedAt, model.language)}`
+            : l("Update index", "更新索引")}
+          aria-label={model.indexStatus?.running
+            ? l("Updating index", "正在更新索引")
+            : l("Update index", "更新索引")}
+        >
+          <RefreshCw size={14} />
+          <span>{model.indexStatus?.running
+            ? l("Updating...", "更新中...")
+            : l("Update index", "更新索引")}</span>
+        </button>
+      </header>
 
-  const listColumn = (
-      <section className={`content ${isSplitView ? "is-split-list" : ""}`.trim()}>
+      <ResizableSplit className="sessions-layout" storageKey="agent-recall-sessions-pane" initialWidth={240}
+        minWidth={200} maxWidth={440} label={l("Resize session sidebar", "调整会话侧栏宽度")}>
+      <SessionSidebar model={model} actions={actions} l={l} />
+
+      <section className="content">
         <header className="toolbar">
           <div className="toolbar-primary">
             <SearchBox
@@ -789,84 +809,7 @@ export function SessionsPage({
           </nav>
         ) : null}
       </section>
-  );
-
-  const explorerWorkspace = effectiveSidebarOpen ? (
-    <ResizableSplit
-      className="sessions-layout"
-      storageKey="agent-recall-sessions-pane"
-      initialWidth={224}
-      minWidth={190}
-      maxWidth={400}
-      label={l("Resize session sidebar", "调整会话侧栏宽度")}
-    >
-      <SessionSidebar model={model} actions={actions} l={l} />
-      {listColumn}
-    </ResizableSplit>
-  ) : (
-    <div className="sessions-layout is-sidebar-collapsed">
-      {listColumn}
-    </div>
-  );
-
-  return (
-    <div className={`sessions-page ${isSplitView ? "has-docked-detail" : ""}`.trim()} data-page="sessions">
-      <header className="app-page-head sessions-page-head">
-        <div className="sessions-head-title">
-          <h2>Session</h2>
-          <p>{l(
-            "Search, filter, and continue local or remote Agent sessions.",
-            "搜索、筛选并继续本地或远程 Agent 会话",
-          )}</p>
-        </div>
-        <div className="sessions-head-actions">
-          <button
-            type="button"
-            className={`sessions-scope-toggle ${effectiveSidebarOpen ? "is-active" : ""}`}
-            onClick={toggleScopeSidebar}
-            aria-pressed={effectiveSidebarOpen}
-            title={l("Toggle project & source scope", "切换目录与来源筛选栏")}
-          >
-            <PanelLeft size={14} />
-            <span>{l("Scope", "目录筛选")}</span>
-          </button>
-          <button
-            type="button"
-            className={`sessions-page-refresh ${model.indexStatus?.running ? "is-running" : ""}`}
-            onClick={actions.refresh}
-            disabled={model.indexStatus?.running}
-            title={model.indexStatus?.lastIndexedAt
-              ? `${l("Update index", "更新索引")} · ${formatRelativeTime(model.indexStatus.lastIndexedAt, model.language)}`
-              : l("Update index", "更新索引")}
-            aria-label={model.indexStatus?.running
-              ? l("Updating index", "正在更新索引")
-              : l("Update index", "更新索引")}
-          >
-            <RefreshCw size={14} />
-            <span>{model.indexStatus?.running
-              ? l("Updating...", "更新中...")
-              : l("Update index", "更新索引")}</span>
-          </button>
-        </div>
-      </header>
-
-      {isSplitView ? (
-        <ResizableSplit
-          className="sessions-reader-split"
-          storageKey="agent-recall-sessions-reader"
-          initialWidth={effectiveSidebarOpen ? 560 : 368}
-          minWidth={300}
-          maxWidth={720}
-          label={l("Resize session list", "调整会话列表宽度")}
-        >
-          {explorerWorkspace}
-          <div className="sessions-docked-detail-host">
-            {detailPane}
-          </div>
-        </ResizableSplit>
-      ) : (
-        explorerWorkspace
-      )}
+      </ResizableSplit>
     </div>
   );
 }

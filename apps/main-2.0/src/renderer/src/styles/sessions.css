@@ -1178,64 +1178,6 @@
   font-size: var(--type-xs);
 }
 
-.content.is-split-list .toolbar {
-  grid-template-rows: auto;
-  gap: 6px;
-}
-
-.content.is-split-list .searchbox {
-  height: 32px;
-  padding: 0 9px;
-}
-
-.content.is-split-list .toolbar-icon-button {
-  width: 30px;
-  height: 30px;
-}
-
-.content.is-split-list .date-filter,
-.content.is-split-list .top-actions,
-.content.is-split-list .session-cleanup-button,
-.content.is-split-list .selected-path {
-  display: none;
-}
-
-.content.is-split-list .toolbar-filters {
-  --live-filter-width: auto;
-  --sort-filter-width: auto;
-  flex-basis: auto;
-  gap: 5px;
-}
-
-.content.is-split-list .live-filter {
-  height: 28px;
-  width: auto;
-  flex: 0 0 auto;
-}
-
-.content.is-split-list .live-filter button {
-  min-width: 36px;
-  height: 22px;
-  padding: 0 7px;
-  font-size: var(--type-xs);
-}
-
-.content.is-split-list .sort-filter {
-  height: 28px;
-  width: auto;
-  flex: 0 0 auto;
-}
-
-.content.is-split-list .sort-filter button {
-  height: 22px;
-  padding: 0 6px;
-}
-
-.content.is-split-list .result-count {
-  min-height: 24px;
-  margin: 4px 0;
-}
-
 .session-row {
   position: relative;
   display: flex;
