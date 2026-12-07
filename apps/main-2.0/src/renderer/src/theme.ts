@@ -7,13 +7,13 @@ export const THEME_STORAGE_KEY = "agent-recall-theme";
 export const DARK_SCHEME_QUERY = "(prefers-color-scheme: dark)";
 
 /**
- * Reads the saved choice. "warm" was a third palette in releases up to 0.41;
- * users who chose it keep a light interface instead of jumping to the system theme.
- * index.html repeats this rule in its pre-paint script.
+ * Reads the saved choice. New installs default to "dark" (Obsidian Flight Deck);
+ * "warm" was a third palette in releases up to 0.41 and maps to "light".
+ * index.html and quick-search.html repeat this rule in their pre-paint scripts.
  */
 export function readStoredTheme(value: string | null): ThemeMode {
-  if (value === "light" || value === "dark") return value;
-  return value === "warm" ? "light" : "system";
+  if (value === "light" || value === "dark" || value === "system") return value;
+  return value === "warm" ? "light" : "dark";
 }
 
 export function resolveTheme(mode: ThemeMode, systemPrefersDark: boolean): ResolvedTheme {
@@ -22,7 +22,7 @@ export function resolveTheme(mode: ThemeMode, systemPrefersDark: boolean): Resol
 }
 
 export function readInitialTheme(): ThemeMode {
-  if (typeof window === "undefined") return "system";
+  if (typeof window === "undefined") return "dark";
   return readStoredTheme(window.localStorage.getItem(THEME_STORAGE_KEY));
 }
 

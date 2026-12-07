@@ -1,8 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { McpServerDefinition } from "../../../../automation/contracts";
+import type { AgentModelImport } from "../../../../core/agent-model-config";
 import type { InstalledSkill, InstalledSkillsSnapshot } from "../../../../core/skill-manager";
+import type { ExperienceCardStatus } from "../../../../shared/ipc/experience-cards";
 import type { IslandSnapshot } from "../../../../shared/ipc/island";
 import type { GatewaySnapshot } from "../../../../shared/ipc/model-gateway";
+import type { SavedProvider } from "../../../../shared/ipc/providers";
+import type { PoolAccountQuotaSnapshot } from "../../../../shared/ipc/quota";
 import type { AppPage } from "../../components/app-navigation";
 
 export interface EvalFindingCount {
@@ -18,6 +22,12 @@ export interface WorkbenchFeeds {
   workbenchMcpServers: McpServerDefinition[] | null;
   workbenchSkills: InstalledSkill[] | null;
   workbenchSkillsSnapshot: InstalledSkillsSnapshot | null;
+  savedProviders: SavedProvider[] | null;
+  modelImports: AgentModelImport[] | null;
+  poolQuotas: PoolAccountQuotaSnapshot | null;
+  poolQuotaLoading: boolean;
+  refreshPoolQuotas: () => Promise<void>;
+  experienceCardStatus: ExperienceCardStatus | null;
   evalFindingCounts: EvalFindingCount[];
 }
 
@@ -40,6 +50,30 @@ export function useWorkbenchFeeds(options: {
   const [workbenchSkillsSnapshot, setWorkbenchSkillsSnapshot] = useState<InstalledSkillsSnapshot | null>(null);
   const [islandSnapshot, setIslandSnapshot] = useState<IslandSnapshot | null>(null);
   const [gatewaySnapshot, setGatewaySnapshot] = useState<GatewaySnapshot | null>(null);
+  const [savedProviders, setSavedProviders] = useState<SavedProvider[] | null>(null);
+  const [modelImports, setModelImports] = useState<AgentModelImport[] | null>(null);
+  const [poolQuotas, setPoolQuotas] = useState<PoolAccountQuotaSnapshot | null>(null);
+  const [poolQuotaLoading, setPoolQuotaLoading] = useState(false);
+  const [experienceCardStatus, setExperienceCardStatus] = useState<ExperienceCardStatus | null>(null);
+
+  const refreshPoolQuotas = useCallback(async () => {
+    if (!window.sessionSearch.getPoolQuotas) return;
+    setPoolQuotaLoading(true);
+    try {
+      const [nextPool, nextSaved, nextImports] = await Promise.all([
+        window.sessionSearch.getPoolQuotas(true),
+        window.sessionSearch.listSavedProviders?.().catch(() => null),
+        window.sessionSearch.listAgentModelImports?.().catch(() => null),
+      ]);
+      setPoolQuotas(nextPool);
+      if (nextSaved) setSavedProviders(nextSaved);
+      if (nextImports) setModelImports(nextImports.imports);
+    } catch {
+      // Preserve last known pool quota snapshot on transient network error.
+    } finally {
+      setPoolQuotaLoading(false);
+    }
+  }, []);
   const [evalFindingCounts, setEvalFindingCounts] = useState<EvalFindingCount[]>([]);
   const evalCountsFetchedRef = useRef(false);
   const evalCountsLastSigRef = useRef<string | null>(null);
@@ -82,9 +116,23 @@ export function useWorkbenchFeeds(options: {
     const offIsland = window.sessionSearch.onIslandSnapshot?.((next) => {
       if (active) setIslandSnapshot(next);
     }) ?? (() => undefined);
+    const offPoolQuota = window.sessionSearch.onPoolQuotaUpdated?.((next) => {
+      if (active) {
+        setPoolQuotas(next);
+        setPoolQuotaLoading(false);
+      }
+    }) ?? (() => undefined);
     void window.sessionSearch.getIslandSnapshot?.().then((snapshot) => {
       if (active) setIslandSnapshot(snapshot);
     }).catch(() => undefined);
+    if (window.sessionSearch.getPoolQuotas) {
+      if (!poolQuotas) setPoolQuotaLoading(true);
+      void window.sessionSearch.getPoolQuotas(false).then((snapshot) => {
+        if (active) setPoolQuotas(snapshot);
+      }).catch(() => undefined).finally(() => {
+        if (active) setPoolQuotaLoading(false);
+      });
+    }
     const tasks: Array<() => Promise<void>> = [
       async () => {
         try {
@@ -102,6 +150,30 @@ export function useWorkbenchFeeds(options: {
           if (active) setWorkbenchSkillsSnapshot({ skills: [], roots: [], scannedAt: 0 });
         }
       },
+      async () => {
+        try {
+          const nextProviders = await window.sessionSearch.listSavedProviders?.();
+          if (active) setSavedProviders(nextProviders ?? []);
+        } catch {
+          if (active) setSavedProviders([]);
+        }
+      },
+      async () => {
+        try {
+          const discovered = await window.sessionSearch.listAgentModelImports?.();
+          if (active) setModelImports(discovered?.imports ?? []);
+        } catch {
+          if (active) setModelImports([]);
+        }
+      },
+      async () => {
+        try {
+          const cardStatus = await window.sessionSearch.getExperienceCardStatus?.();
+          if (active && cardStatus) setExperienceCardStatus(cardStatus);
+        } catch {
+          if (active) setExperienceCardStatus(null);
+        }
+      },
     ];
     const frameId = window.requestAnimationFrame(() => {
       tasks.forEach((task, index) => {
@@ -113,6 +185,7 @@ export function useWorkbenchFeeds(options: {
     return () => {
       active = false;
       offIsland();
+      offPoolQuota();
       window.cancelAnimationFrame(frameId);
       for (const timer of timers) window.clearTimeout(timer);
     };
@@ -163,6 +236,12 @@ export function useWorkbenchFeeds(options: {
     workbenchMcpServers,
     workbenchSkills,
     workbenchSkillsSnapshot,
+    savedProviders,
+    modelImports,
+    poolQuotas,
+    poolQuotaLoading,
+    refreshPoolQuotas,
+    experienceCardStatus,
     evalFindingCounts,
   };
 }

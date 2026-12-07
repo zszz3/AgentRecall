@@ -21,6 +21,7 @@ import {
 } from "./agent-model-config";
 import { loadClaudeApiConfigDefaults } from "./claude-profile";
 import { loadCodexConfigSnapshot, resolveCodexProviderCredential } from "./codex-profile";
+import type { CcSwitchUsageAuth } from "./pool-account-quota";
 
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as { DatabaseSync: typeof DatabaseSyncType };
 
@@ -36,6 +37,11 @@ const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as { Data
 export interface ScannedAgentModelImport {
   service: AgentModelImport;
   apiKey: string;
+  origin?: string;
+  rawBaseUrls?: string[];
+  ccSwitchUsage?: CcSwitchUsageAuth;
+  localLastUsedAt?: number;
+  activeSources?: string[];
 }
 
 export interface ScannedAgentModelImports {
@@ -52,6 +58,9 @@ interface DeclaredService {
   api: AgentModelApi;
   baseUrl: string;
   models: string[];
+  ccSwitchUsage?: CcSwitchUsageAuth;
+  lastUsedAt?: number;
+  activeSourceTag?: string;
 }
 
 interface ScanContext {
@@ -146,6 +155,7 @@ async function readZcode({ home, problem }: ScanContext): Promise<DeclaredServic
       .map((rule) => `${str(rule.providerId)}\n${str(rule.modelId)}`),
   );
   let templates: Map<string, Record<string, unknown>> | undefined;
+  const providerLastUsed = await readZcodeProviderLastUsed(home);
   const services: DeclaredService[] = [];
   for (const rule of list(record(config.providerConfigRules).providerRules).map(record)) {
     const settings = record(rule.config);
@@ -178,6 +188,7 @@ async function readZcode({ home, problem }: ScanContext): Promise<DeclaredServic
     const models = (ordered.length > 0 ? ordered : [...list(settings.personalModelIds), ...list(templateSettings.builtinModelIds)].map(str))
       .filter((model) => model && !disabledModels.has(`${providerId}\n${model}`));
     const baseUrl = str(endpoint.baseUrl).replace(/\/+$/, "");
+    const lastUsedAt = providerLastUsed.get(providerId) ?? (templateId ? providerLastUsed.get(templateId) : undefined);
     services.push({
       source: "zcode",
       name,
@@ -187,9 +198,80 @@ async function readZcode({ home, problem }: ScanContext): Promise<DeclaredServic
       // ZCode adds a missing `/v1` before `/messages`, while pi-ai's Anthropic client always appends `/v1/messages`.
       baseUrl: api === "anthropic-messages" ? baseUrl.replace(/\/v1$/i, "") : baseUrl,
       models: unique(models),
+      ...(lastUsedAt ? { lastUsedAt } : {}),
     });
   }
   return services;
+}
+
+function normalizeEpochMs(raw: unknown): number {
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+    return raw < 10_000_000_000 ? Math.round(raw * 1_000) : Math.round(raw);
+  }
+  if (typeof raw === "string" && raw.trim()) {
+    const num = Number(raw.trim());
+    if (Number.isFinite(num) && num > 0) {
+      return num < 10_000_000_000 ? Math.round(num * 1_000) : Math.round(num);
+    }
+    const parsed = Date.parse(raw.trim());
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return 0;
+}
+
+async function readZcodeProviderLastUsed(home: string): Promise<Map<string, number>> {
+  const result = new Map<string, number>();
+  const dbPath = path.join(home, ".zcode", "cli", "db", "db.sqlite");
+  if ((await modifiedTime(dbPath)) === null) return result;
+  let db: DatabaseSyncType | undefined;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    const tables = new Set(
+      (db.prepare("select name from sqlite_master where type in ('table', 'view')").all() as Array<Record<string, unknown>>).map((r) => str(r.name)),
+    );
+    if (tables.has("model_usage")) {
+      const cols = new Set((db.prepare("pragma table_info(model_usage)").all() as Array<Record<string, unknown>>).map((c) => str(c.name)));
+      const providerCol = cols.has("provider_id") ? "provider_id" : cols.has("provider") ? "provider" : "";
+      const timeExpr = cols.has("completed_at") && cols.has("started_at")
+        ? "coalesce(completed_at, started_at)"
+        : cols.has("completed_at")
+          ? "completed_at"
+          : cols.has("started_at")
+            ? "started_at"
+            : "";
+      if (providerCol && timeExpr) {
+        const rows = db.prepare(`select ${providerCol} as pid, max(${timeExpr}) as ts from model_usage group by ${providerCol}`).all() as Array<Record<string, unknown>>;
+        for (const row of rows) {
+          const pid = str(row.pid);
+          const ts = normalizeEpochMs(row.ts);
+          if (pid && ts > (result.get(pid) ?? 0)) result.set(pid, ts);
+        }
+      }
+    }
+    if (tables.has("message")) {
+      const cols = new Set((db.prepare("pragma table_info(message)").all() as Array<Record<string, unknown>>).map((c) => str(c.name)));
+      if (cols.has("time_created") && cols.has("data")) {
+        const rows = db.prepare("select time_created, data from message order by time_created desc limit 400").all() as Array<Record<string, unknown>>;
+        for (const row of rows) {
+          const ts = normalizeEpochMs(row.time_created);
+          if (ts <= 0) continue;
+          let payload: Record<string, unknown>;
+          try {
+            payload = record(JSON.parse(str(row.data)));
+          } catch {
+            continue;
+          }
+          const pid = str(payload.providerID) || str(payload.providerId) || str(record(payload.model).providerID);
+          if (pid && ts > (result.get(pid) ?? 0)) result.set(pid, ts);
+        }
+      }
+    }
+  } catch {
+    // Optional telemetry hint; never fail provider scanning when ZCode's CLI DB is busy or absent.
+  } finally {
+    db?.close();
+  }
+  return result;
 }
 
 /** ZCode caches its built-in provider templates per app version; the newest file belongs to the running version. */
@@ -276,6 +358,7 @@ async function readCodex({ home, env, problem }: ScanContext): Promise<DeclaredS
   const snapshot = await loadCodexConfigSnapshot(codexHome);
   const model = snapshot.activeModel;
   if (!model) return [];
+  const configMtime = (await modifiedTime(snapshot.configPath)) ?? undefined;
   const provider = snapshot.activeProvider;
   if (!provider) {
     // The official route has no provider section; an API-key login keeps its key in auth.json.
@@ -283,7 +366,17 @@ async function readCodex({ home, env, problem }: ScanContext): Promise<DeclaredS
     const auth = await readOptionalText(path.join(codexHome, "auth.json"));
     const apiKey = str(env.OPENAI_API_KEY) || str(record(auth === null ? {} : parse("JSON", auth, "Codex auth.json")).OPENAI_API_KEY);
     return apiKey
-      ? [{ source: "codex", name: "OpenAI", apiKey, provider: "openai", api: defaultAgentModelConfig.api, baseUrl: "", models: [model] }]
+      ? [{
+          source: "codex",
+          name: "OpenAI",
+          apiKey,
+          provider: "openai",
+          api: defaultAgentModelConfig.api,
+          baseUrl: "",
+          models: [model],
+          activeSourceTag: "codex",
+          ...(configMtime ? { lastUsedAt: configMtime } : {}),
+        }]
       : [];
   }
   if (!provider.baseUrl) return [];
@@ -310,6 +403,8 @@ async function readCodex({ home, env, problem }: ScanContext): Promise<DeclaredS
     api: provider.wireApi === "chat" ? "openai-completions" : "openai-responses",
     baseUrl: provider.baseUrl,
     models: [model],
+    activeSourceTag: "codex",
+    ...(configMtime ? { lastUsedAt: configMtime } : {}),
   }];
 }
 
@@ -321,10 +416,15 @@ async function readClaudeCode({ home, env }: ScanContext): Promise<DeclaredServi
   if (route.activeProvider !== "custom" || !apiKey) return [];
   const models = unique([route.customModel, route.customOpusModel, route.customSonnetModel, route.customHaikuModel].map(str));
   const baseUrl = route.customBaseUrl?.trim() ?? "";
+  const settingsMtime = (await modifiedTime(path.join(claudeHome, "settings.json"))) ?? undefined;
+  const activity = {
+    activeSourceTag: "claude-code",
+    ...(settingsMtime ? { lastUsedAt: settingsMtime } : {}),
+  };
   // Claude Code always speaks Anthropic Messages, whichever preset AgentRecall matched to its URL.
   return [baseUrl
-    ? { source: "claude-code", name: route.customProviderName || baseUrl, apiKey, provider: AGENT_MODEL_CUSTOM_PROVIDER, api: "anthropic-messages", baseUrl, models }
-    : { source: "claude-code", name: "Anthropic", apiKey, provider: "anthropic", api: defaultAgentModelConfig.api, baseUrl: "", models }];
+    ? { source: "claude-code", name: route.customProviderName || baseUrl, apiKey, provider: AGENT_MODEL_CUSTOM_PROVIDER, api: "anthropic-messages", baseUrl, models, ...activity }
+    : { source: "claude-code", name: "Anthropic", apiKey, provider: "anthropic", api: defaultAgentModelConfig.api, baseUrl: "", models, ...activity }];
 }
 
 /** A Codex `[model_providers.*]` section whose requests carry headers or query parameters beyond the key. */
@@ -342,10 +442,19 @@ async function readCcSwitch({ home, problem }: ScanContext): Promise<DeclaredSer
   const file = path.join(home, ".cc-switch", "cc-switch.db");
   if (await modifiedTime(file) === null) return [];
   let rows: Array<Record<string, unknown>>;
+  let hasIsCurrent = false;
   let db: DatabaseSyncType | undefined;
   try {
     db = new DatabaseSync(file, { readOnly: true });
-    rows = db.prepare("select app_type, name, settings_config from providers order by app_type, coalesce(sort_index, 0), created_at").all();
+    const columns = db.prepare("pragma table_info(providers)").all() as Array<Record<string, unknown>>;
+    const colNames = new Set(columns.map((col) => str(col.name)));
+    hasIsCurrent = colNames.has("is_current");
+    const selectCols = ["app_type", "name", "settings_config"];
+    for (const extra of ["meta", "is_current", "updated_at", "created_at"]) {
+      if (colNames.has(extra)) selectCols.push(extra);
+    }
+    const sql = `select ${selectCols.join(", ")} from providers order by app_type, coalesce(sort_index, 0), created_at`;
+    rows = db.prepare(sql).all();
   } catch (error) {
     throw new Error(`Could not read CC Switch cc-switch.db: ${error instanceof Error ? error.message : String(error)}`);
   } finally {
@@ -362,10 +471,60 @@ async function readCcSwitch({ home, problem }: ScanContext): Promise<DeclaredSer
       problem(`The CC Switch settings of "${name}" are not valid JSON.`);
       continue;
     }
-    const service = ccSwitchService(str(row.app_type), name, settings, problem);
-    if (service) services.push(service);
+    const appType = str(row.app_type);
+    const service = ccSwitchService(appType, name, settings, problem);
+    if (service) {
+      const ccSwitchUsage = parseCcSwitchUsageMeta(str(row.meta));
+      const isActive = hasIsCurrent
+        ? row.is_current === 1 || row.is_current === true || str(row.is_current) === "1"
+        : name === "default";
+      const activeSourceTag = isActive
+        ? appType === "claude" || appType === "claude-desktop"
+          ? "claude-code"
+          : appType === "codex"
+            ? "codex"
+            : appType === "opencode"
+              ? "opencode"
+              : appType === "pi"
+                ? "pi"
+                : undefined
+        : undefined;
+      const rowTs = isActive ? normalizeEpochMs(row.updated_at ?? row.created_at) : 0;
+      services.push({
+        ...service,
+        ...(ccSwitchUsage ? { ccSwitchUsage } : {}),
+        ...(activeSourceTag ? { activeSourceTag } : {}),
+        ...(rowTs > 0 ? { lastUsedAt: rowTs } : {}),
+      });
+    }
   }
   return services;
+}
+
+function parseCcSwitchUsageMeta(rawMeta: string): CcSwitchUsageAuth | undefined {
+  if (!rawMeta) return undefined;
+  try {
+    const meta = record(JSON.parse(rawMeta));
+    const script = record(meta.usage_script);
+    if (script.enabled === false) return undefined;
+    const accessToken = str(script.accessToken) || str(script.apiKey);
+    const userId = str(script.userId) || (typeof script.userId === "number" ? String(script.userId) : "");
+    const baseUrl = str(script.baseUrl);
+    const code = str(script.code);
+    const urlMatch = code.match(/url\s*:\s*["'`]([^"'`]+)["'`]/);
+    const customUrlTemplate = urlMatch?.[1]?.trim() ?? "";
+    if ((!accessToken || !userId) && !customUrlTemplate) return undefined;
+    const unit: "USD" | "CNY" = code.includes('"CNY"') || code.includes("'CNY'") || code.includes("¥") ? "CNY" : "USD";
+    return {
+      ...(accessToken ? { accessToken } : {}),
+      ...(userId ? { userId } : {}),
+      ...(baseUrl ? { baseUrl } : {}),
+      ...(customUrlTemplate ? { customUrlTemplate } : {}),
+      unit,
+    };
+  } catch {
+    return undefined;
+  }
 }
 
 /** One CC Switch provider; its settings are the configuration CC Switch writes into that app. */
@@ -517,12 +676,39 @@ function firstText(...values: unknown[]): string {
  * knows its limits.
  */
 function mergeServices(declared: DeclaredService[]): ScannedAgentModelImport[] {
-  const accounts = new Map<string, { apiKey: string; host: string; name: string; sources: AgentModelImportSource[]; configs: AgentModelConfig[] }>();
+  const accounts = new Map<string, {
+    apiKey: string;
+    origin: string;
+    host: string;
+    name: string;
+    sources: AgentModelImportSource[];
+    configs: AgentModelConfig[];
+    rawBaseUrls: string[];
+    ccSwitchUsage?: CcSwitchUsageAuth;
+    localLastUsedAt: number;
+    activeSources: string[];
+  }>();
   for (const service of declared) {
     const offered = configsOf(service);
     if (!offered) continue;
     const key = `${offered.origin}\n${service.apiKey}`;
-    const account = accounts.get(key) ?? { apiKey: service.apiKey, host: new URL(offered.origin).host, name: service.name, sources: [], configs: [] };
+    const account = accounts.get(key) ?? {
+      apiKey: service.apiKey,
+      origin: offered.origin,
+      host: new URL(offered.origin).host,
+      name: service.name,
+      sources: [],
+      configs: [],
+      rawBaseUrls: [],
+      localLastUsedAt: 0,
+      activeSources: [],
+    };
+    if (service.ccSwitchUsage && !account.ccSwitchUsage) account.ccSwitchUsage = service.ccSwitchUsage;
+    if (service.baseUrl && !account.rawBaseUrls.includes(service.baseUrl)) account.rawBaseUrls.push(service.baseUrl);
+    if (service.lastUsedAt && service.lastUsedAt > account.localLastUsedAt) account.localLastUsedAt = service.lastUsedAt;
+    if (service.activeSourceTag && !account.activeSources.includes(service.activeSourceTag)) {
+      account.activeSources.push(service.activeSourceTag);
+    }
     accounts.set(key, account);
     if (!account.sources.includes(service.source)) account.sources.push(service.source);
     for (const config of offered.configs) {
@@ -535,6 +721,11 @@ function mergeServices(declared: DeclaredService[]): ScannedAgentModelImport[] {
       const configs = account.configs.filter((config) => config.provider !== AGENT_MODEL_CUSTOM_PROVIDER || !listedModels.has(config.model));
       return {
         apiKey: account.apiKey,
+        origin: account.origin,
+        rawBaseUrls: account.rawBaseUrls,
+        ...(account.ccSwitchUsage ? { ccSwitchUsage: account.ccSwitchUsage } : {}),
+        ...(account.localLastUsedAt > 0 ? { localLastUsedAt: account.localLastUsedAt } : {}),
+        ...(account.activeSources.length > 0 ? { activeSources: account.activeSources } : {}),
         service: {
           id: createHash("sha256").update(ID_SALT).update(key).digest("hex").slice(0, 16),
           name: account.name,

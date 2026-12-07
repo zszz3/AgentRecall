@@ -1,0 +1,505 @@
+// @vitest-environment happy-dom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { SessionStats, UsageQuotaSnapshot } from "../../../../core/types";
+import type { GatewaySnapshot } from "../../../../shared/ipc/model-gateway";
+import type { SavedProvider } from "../../../../shared/ipc/providers";
+import {
+  buildQuotaPoolRows,
+  computeWorkbenchEconomics,
+  estimateSessionContextPercent,
+} from "./workbench-economics";
+import { WorkbenchPage } from "./workbench-page";
+
+const sampleStats: SessionStats = {
+  total: {
+    sessionCount: 10,
+    messageCount: 120,
+    inputTokens: 5_000_000,
+    outputTokens: 1_000_000,
+    cachedInputTokens: 20_000_000,
+    cacheCreationInputTokens: 1_000_000,
+    reasoningOutputTokens: 0,
+    totalTokens: 27_000_000,
+  },
+  bySource: [
+    {
+      source: "claude-cli",
+      sessionCount: 6,
+      messageCount: 80,
+      inputTokens: 3_000_000,
+      outputTokens: 600_000,
+      cachedInputTokens: 15_000_000,
+      cacheCreationInputTokens: 1_000_000,
+      reasoningOutputTokens: 0,
+      totalTokens: 19_600_000,
+    },
+    {
+      source: "codex-cli",
+      sessionCount: 4,
+      messageCount: 40,
+      inputTokens: 2_000_000,
+      outputTokens: 400_000,
+      cachedInputTokens: 5_000_000,
+      reasoningOutputTokens: 0,
+      totalTokens: 7_400_000,
+    },
+  ],
+  dailyTokenUsage: [],
+  previousTotal: null,
+  range: { period: "today", since: 0, until: 1000 },
+};
+
+describe("workbench economics and multi-account quota pool", () => {
+  let host: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  });
+
+  it("computes real USD cost, cache savings, and per-turn context fill percentage", () => {
+    const econ = computeWorkbenchEconomics(sampleStats);
+    expect(econ.costUsd).toBeGreaterThan(30);
+    expect(econ.cacheSavedUsd).toBeGreaterThan(50);
+
+    const bloatedPct = estimateSessionContextPercent({
+      messageCount: 4,
+      tokenUsage: {
+        inputTokens: 40_000,
+        cachedInputTokens: 300_000,
+        outputTokens: 4_000,
+        reasoningOutputTokens: 0,
+        totalTokens: 344_000,
+      },
+    });
+    expect(bloatedPct).toBe(85);
+  });
+
+  it("aggregates 6+ accounts into a scrollable pool and filters by provider group", async () => {
+    const quotas: UsageQuotaSnapshot = {
+      generatedAt: new Date().toISOString(),
+      providers: [
+        {
+          provider: "claude-code",
+          displayName: "Claude Code",
+          status: "supported",
+          plan: "Max",
+          quotas: [
+            { key: "five_hour", label: "5h", remainingPercent: 18, usedPercent: 82, remainingDisplay: "18%", usedDisplay: "82%" },
+            { key: "seven_day", label: "7d", remainingPercent: 54, usedPercent: 46, remainingDisplay: "54%", usedDisplay: "46%" },
+          ],
+        },
+        {
+          provider: "codex",
+          displayName: "Codex",
+          status: "supported",
+          plan: "Pro",
+          quotas: [
+            { key: "five_hour", label: "5h", remainingPercent: 76, usedPercent: 24, remainingDisplay: "76%", usedDisplay: "24%" },
+          ],
+        },
+      ],
+    };
+
+    const gatewaySnapshot: GatewaySnapshot = {
+      status: { running: true, host: "127.0.0.1", port: 4325, baseUrl: "http://127.0.0.1:4325/v1", localToken: "t", error: null, startedAt: 1, totalRequests: 12, activeRequests: 0 },
+      config: {
+        enabled: true,
+        port: 4325,
+        primary: { providerId: "gw-1", model: "claude-opus-4-6" },
+        fallbacks: [{ providerId: "gw-2", model: "gpt-5.4" }],
+        agentModels: {},
+        providers: [
+          { id: "gw-1", name: "Claude Max #2", protocol: "anthropic", baseUrl: "https://api.anthropic.com", defaultModel: "claude-opus-4-6", models: ["claude-opus-4-6"], enabled: true, hasApiKey: true },
+          { id: "gw-2", name: "Codex Team #2", protocol: "openai_responses", baseUrl: "https://api.openai.com/v1", defaultModel: "gpt-5.4", models: ["gpt-5.4"], enabled: true, hasApiKey: true },
+          { id: "gw-3", name: "DeepSeek Fallback", protocol: "openai_chat", baseUrl: "https://api.deepseek.com/v1", defaultModel: "deepseek-chat", models: ["deepseek-chat"], enabled: true, hasApiKey: true },
+        ],
+      },
+      agents: [],
+      requests: [],
+    };
+
+    const savedProviders: SavedProvider[] = [
+      {
+        id: "11111111-1111-4111-8111-111111111111",
+        name: "Claude Backup #3",
+        target: "claude",
+        config: {
+          activeProvider: "custom",
+          customProviderId: "custom",
+          customConfigDir: "",
+          customProviderName: "Claude Backup #3",
+          customBaseUrl: "https://proxy.example.com",
+          customApiKey: "",
+          customModel: "claude-sonnet-4-6",
+          customHaikuModel: "",
+          customSonnetModel: "",
+          customOpusModel: "",
+          customApiFormat: "anthropic",
+          customApiKeyField: "ANTHROPIC_AUTH_TOKEN",
+        },
+      },
+    ];
+
+    const poolQuotas = {
+      generatedAt: new Date().toISOString(),
+      entries: {
+        "gateway:gw-3": {
+          key: "gateway:gw-3",
+          kind: "balance" as const,
+          currency: "CNY" as const,
+          remaining: 86.42,
+        },
+        "saved:11111111-1111-4111-8111-111111111111": {
+          key: "saved:11111111-1111-4111-8111-111111111111",
+          kind: "quota" as const,
+          currency: "USD" as const,
+          remaining: 38.5,
+          used: 11.5,
+          total: 50,
+          remainingPercent: 77,
+        },
+      },
+    };
+
+    const built = buildQuotaPoolRows({ quotas, gatewaySnapshot, savedProviders, poolQuotas, language: "zh" });
+    expect(built).toHaveLength(6);
+    // Low-quota account (18%) sorts to the very top for immediate attention
+    expect(built[0]?.name).toContain("Claude Code");
+    expect(built.find((r) => r.id === "gateway:gw-3")?.fiveHourLabel).toContain("¥86.42");
+    expect(built.find((r) => r.id === "saved:11111111-1111-4111-8111-111111111111")?.fiveHourLabel).toBe("$38.50");
+
+    await act(async () => {
+      root.render(
+        <WorkbenchPage
+          stats={sampleStats}
+          statsPeriod="today"
+          statsRefreshing={false}
+          statsFeedback={null}
+          quotas={quotas}
+          quotaLoading={false}
+          quotaFeedback={null}
+          sessions={[]}
+          sessionQuery=""
+          liveSessionKeys={new Set()}
+          liveDetectionFailed={false}
+          platform="darwin"
+          language="zh"
+          onStatsPeriodChange={vi.fn()}
+          onRefreshStats={vi.fn()}
+          onRefreshQuotas={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onSearchSessions={vi.fn()}
+          onOpenSession={vi.fn()}
+          onResumeSession={vi.fn()}
+          onShowSessions={vi.fn()}
+          onSelectTrendDay={vi.fn()}
+          mcpServers={[
+            {
+              id: "mcp-1",
+              name: "agent-recall-hub",
+              transport: "stdio",
+              command: "node",
+              args: [],
+              env: {},
+              enabled: true,
+              status: "connected",
+              createdAt: 1,
+              updatedAt: 1,
+              tools: [
+                { name: "search_sessions", description: "Search", inputSchema: {} },
+                { name: "get_session", description: "Read", inputSchema: {} },
+              ],
+            },
+          ]}
+          skills={[]}
+          skillsLoading={false}
+          onShowMcp={vi.fn()}
+          onShowSkills={vi.fn()}
+          gatewaySnapshot={gatewaySnapshot}
+          savedProviders={savedProviders}
+        />,
+      );
+    });
+
+    const scrollContainer = host.querySelector(".workbench-pool-scroll");
+    expect(scrollContainer?.classList.contains("is-scrollable")).toBe(true);
+    expect(host.querySelectorAll(".workbench-pool-scroll .workbench-pool-row")).toHaveLength(6);
+
+    const claudeTab = [...host.querySelectorAll<HTMLButtonElement>(".workbench-pool-tabs button")]
+      .find((btn) => btn.textContent?.includes("Claude"));
+    expect(claudeTab).toBeTruthy();
+
+    await act(async () => {
+      claudeTab?.click();
+    });
+    expect(host.querySelectorAll(".workbench-pool-scroll .workbench-pool-row")).toHaveLength(3);
+  });
+
+  it("deduplicates accounts sharing the same API key fingerprint and picks the best display name", () => {
+    const emptyQuotas: UsageQuotaSnapshot = { generatedAt: new Date().toISOString(), providers: [] };
+    const saved: SavedProvider[] = [
+      {
+        id: "22222222-2222-4222-8222-222222222222",
+        name: "Custom Claude",
+        target: "claude",
+        config: {
+          activeProvider: "custom",
+          customProviderId: "custom",
+          customConfigDir: "",
+          customProviderName: "Custom Claude",
+          customBaseUrl: "http://203.0.113.10:3000",
+          customApiKey: "",
+          customModel: "claude-opus-5-5",
+          customHaikuModel: "",
+          customSonnetModel: "",
+          customOpusModel: "",
+          customApiFormat: "anthropic",
+          customApiKeyField: "ANTHROPIC_AUTH_TOKEN",
+        },
+      },
+    ];
+    const modelImports = [
+      {
+        id: "imp-ip",
+        name: "203.0.113.10:3000",
+        host: "203.0.113.10:3000",
+        sources: ["claude-code" as const],
+        choices: [{ label: "claude-opus-5-5", config: { provider: "custom", model: "claude-opus-5-5", baseUrl: "http://203.0.113.10:3000", api: "anthropic-messages" as const } }],
+      },
+      {
+        id: "imp-dsh",
+        name: "Team Claude Pool",
+        host: "relay-a.example.com",
+        sources: ["dsh" as const],
+        choices: [{ label: "claude-opus-5-5", config: { provider: "custom", model: "claude-opus-5-5", baseUrl: "https://relay-a.example.com/v1", api: "openai-completions" as const } }],
+      },
+      {
+        id: "imp-zcode",
+        name: "Team Claude Pool",
+        host: "relay-b.example.com",
+        sources: ["zcode" as const],
+        choices: [{ label: "claude-opus-5-5", config: { provider: "custom", model: "claude-opus-5-5", baseUrl: "https://relay-b.example.com", api: "anthropic-messages" as const } }],
+      },
+    ];
+    const poolQuotas = {
+      generatedAt: new Date().toISOString(),
+      entries: {
+        "saved:22222222-2222-4222-8222-222222222222": {
+          key: "saved:22222222-2222-4222-8222-222222222222",
+          accountKeyId: "same-key-fp",
+          kind: "quota" as const,
+          currency: "USD" as const,
+          remaining: 30,
+          used: 10,
+          total: 40,
+          remainingPercent: 75,
+        },
+        "import:imp-ip": {
+          key: "import:imp-ip",
+          accountKeyId: "same-key-fp",
+          kind: "quota" as const,
+          currency: "USD" as const,
+          remaining: 30,
+          used: 10,
+          total: 40,
+          remainingPercent: 75,
+        },
+        "import:imp-dsh": {
+          key: "import:imp-dsh",
+          accountKeyId: "same-key-fp",
+          kind: "quota" as const,
+          currency: "USD" as const,
+          remaining: 30,
+          used: 10,
+          total: 40,
+          remainingPercent: 75,
+        },
+        "import:imp-zcode": {
+          key: "import:imp-zcode",
+          accountKeyId: "same-key-fp",
+          kind: "quota" as const,
+          currency: "USD" as const,
+          remaining: 30,
+          used: 10,
+          total: 40,
+          remainingPercent: 75,
+        },
+      },
+    };
+
+    const rows = buildQuotaPoolRows({
+      quotas: emptyQuotas,
+      savedProviders: saved,
+      modelImports,
+      poolQuotas,
+      language: "zh",
+    });
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.name).toBe("Team Claude Pool");
+    expect(rows[0]?.fiveHourLabel).toBe("$30.00");
+    expect(rows[0]?.sevenDayLabel).toBe("$10.00");
+
+    // Verify local spend estimation when upstream API only returns wallet balance (e.g. DeepSeek CNY balance)
+    const dsRows = buildQuotaPoolRows({
+      quotas: emptyQuotas,
+      stats: {
+        ...sampleStats,
+        bySource: [
+          {
+            source: "deepseek-cli",
+            sessionCount: 5,
+            messageCount: 40,
+            inputTokens: 2_000_000,
+            outputTokens: 500_000,
+            cachedInputTokens: 8_000_000,
+            reasoningOutputTokens: 0,
+            totalTokens: 10_500_000,
+          },
+        ],
+      },
+      modelImports: [
+        {
+          id: "imp-ds",
+          name: "DeepSeek",
+          host: "api.deepseek.com",
+          sources: ["dsh"],
+          choices: [{ label: "deepseek-flash", config: { provider: "deepseek", model: "deepseek-flash", baseUrl: "", api: "openai-completions" } }],
+        },
+      ],
+      poolQuotas: {
+        generatedAt: new Date().toISOString(),
+        entries: {
+          "import:imp-ds": {
+            key: "import:imp-ds",
+            kind: "balance",
+            currency: "CNY",
+            remaining: 35.82,
+          },
+        },
+      },
+      language: "zh",
+    });
+
+    expect(dsRows[0]?.fiveHourLabel).toBe("余额 ¥35.82");
+    expect(dsRows[0]?.sevenDayLabel).toMatch(/^≈ ¥\d+\.\d{2}$/);
+  });
+
+  it("orders pool rows by most recently used timestamp descending, keeping unused and disabled rows at the bottom", () => {
+    const emptyQuotas: UsageQuotaSnapshot = { generatedAt: new Date().toISOString(), providers: [] };
+    const rows = buildQuotaPoolRows({
+      quotas: emptyQuotas,
+      sessions: [
+        { source: "claude-cli", lastActivityAt: 5_000 },
+        { source: "deepseek-cli", lastActivityAt: 2_000 },
+      ],
+      gatewaySnapshot: {
+        status: { running: true, host: "127.0.0.1", port: 4325, baseUrl: "http://127.0.0.1:4325/v1", localToken: "t", error: null, startedAt: 1, totalRequests: 1, activeRequests: 0 },
+        config: {
+          enabled: true,
+          port: 4325,
+          primary: { providerId: "gw-old", model: "deepseek-chat" },
+          fallbacks: [],
+          agentModels: {},
+          providers: [
+            { id: "gw-old", name: "Old Primary", protocol: "openai_chat", baseUrl: "https://old.example.com", defaultModel: "deepseek-chat", models: ["deepseek-chat"], enabled: true, hasApiKey: true },
+            { id: "gw-disabled", name: "Disabled Relay", protocol: "openai_chat", baseUrl: "https://off.example.com", defaultModel: "gpt-5", models: ["gpt-5"], enabled: false, hasApiKey: true },
+          ],
+        },
+        agents: [],
+        requests: [
+          {
+            id: "r1",
+            timestamp: 1_000,
+            agentId: "external",
+            sessionId: null,
+            incomingFormat: "openai_chat",
+            requestedModel: "deepseek-chat",
+            upstreamProviderName: "Old Primary",
+            upstreamModel: "deepseek-chat",
+            fallbackUsed: false,
+            statusCode: 200,
+            ttftMs: 10,
+            durationMs: 50,
+            inputTokens: 10,
+            cachedInputTokens: 0,
+            outputTokens: 10,
+            stopReason: "end_turn",
+            error: null,
+          },
+        ],
+      },
+      modelImports: [
+        {
+          id: "imp-unused",
+          name: "Never Used Backup",
+          host: "unused.example.com",
+          sources: ["cc-switch"],
+          choices: [{ label: "claude-opus-5-5", config: { provider: "custom", model: "claude-opus-5-5", baseUrl: "https://unused.example.com", api: "anthropic-messages" } }],
+        },
+        {
+          id: "imp-dsh",
+          name: "DeepSeek DSH",
+          host: "api.deepseek.com",
+          sources: ["dsh"],
+          choices: [{ label: "deepseek-flash", config: { provider: "deepseek", model: "deepseek-flash", baseUrl: "", api: "openai-completions" } }],
+        },
+        {
+          id: "imp-active-claude",
+          name: "sub2api.example.com",
+          host: "sub2api.example.com",
+          sources: ["claude-code"],
+          choices: [{ label: "claude-opus-5-5", config: { provider: "custom", model: "claude-opus-5-5", baseUrl: "https://sub2api.example.com", api: "anthropic-messages" } }],
+        },
+        {
+          id: "imp-zcode-recent",
+          name: "Astra Relay",
+          host: "astra.example.com",
+          sources: ["zcode"],
+          choices: [{ label: "gpt-6-astra", config: { provider: "custom", model: "gpt-6-astra", baseUrl: "https://astra.example.com", api: "openai-completions" } }],
+        },
+      ],
+      poolQuotas: {
+        generatedAt: new Date().toISOString(),
+        entries: {
+          "import:imp-zcode-recent": {
+            key: "import:imp-zcode-recent",
+            kind: "balance",
+            currency: "USD",
+            remaining: 25,
+            lastActiveAt: 9_000,
+          },
+          "import:imp-active-claude": {
+            key: "import:imp-active-claude",
+            kind: "quota",
+            currency: "USD",
+            remaining: 40,
+            total: 50,
+            remainingPercent: 80,
+          },
+        },
+      },
+      language: "zh",
+    });
+
+    expect(rows.map((r) => r.name)).toEqual([
+      "Astra Relay",
+      "sub2api.example.com",
+      "DeepSeek DSH",
+      "Old Primary",
+      "Never Used Backup",
+      "Disabled Relay",
+    ]);
+  });
+});

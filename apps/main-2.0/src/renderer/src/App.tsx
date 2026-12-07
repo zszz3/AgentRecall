@@ -1,22 +1,8 @@
 import type { TeamPushDraft } from "../../shared/team-push";
-import {
-  Suspense,
-  lazy,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent, ReactElement } from "react";
 import { OPTIONAL_SESSION_SOURCE_DESCRIPTORS } from "../../core/session-sources";
-import type {
-  ProjectSummary,
-  ProjectTagEntry,
-  SessionEnvironment,
-  SessionMatchHit,
-  SessionSearchResult,
-} from "../../core/types";
+import type { ProjectSummary, ProjectTagEntry, SessionEnvironment, SessionMatchHit, SessionSearchResult } from "../../core/types";
 import { localize } from "./language";
 import { useAppIpcSubscriptions } from "./features/app/use-app-ipc-subscriptions";
 import { useAppPreferences } from "./features/app/use-app-preferences";
@@ -80,16 +66,7 @@ const OPTIONAL_SOURCE_SETTINGS = OPTIONAL_SESSION_SOURCE_DESCRIPTORS.map((descri
 
 export function App(): ReactElement {
   const automation = useAutomation();
-  const {
-    theme,
-    resolvedTheme,
-    setTheme,
-    language,
-    setLanguage,
-    messageFontSize,
-    setMessageFontSize,
-    t,
-  } = useAppPreferences();
+  const { theme, resolvedTheme, setTheme, language, setLanguage, messageFontSize, setMessageFontSize, t } = useAppPreferences();
 
   const skills = useSkillsController(language);
   const remoteSessions = useRemoteSessionsCache();
@@ -515,10 +492,17 @@ export function App(): ReactElement {
         settingsOpen={settingsOpen}
         signalUpdate={appUpdate.signal}
         language={language}
+        platform={RUNTIME_PLATFORM}
+        resolvedTheme={resolvedTheme}
+        liveSessionCount={catalog.liveSessionKeys.size}
+        gatewayRunning={Boolean(feeds.gatewaySnapshot?.status.running)}
         onNavigate={(page) => void navigateToPage(page)}
-        onOpenSettings={() => {
-          setSettingsInitialSection(appUpdate.signal ? "about" : "terminal");
-          setSettingsOpen(true);
+        onOpenSettings={() => { setSettingsInitialSection(appUpdate.signal ? "about" : "terminal"); setSettingsOpen(true); }}
+        onSelectTheme={setTheme}
+        onQuickSearch={() => {
+          void navigateToPage("sessions").then((navigated) => {
+            if (navigated) window.requestAnimationFrame(() => catalog.searchRef.current?.focus());
+          });
         }}
       />
 
@@ -532,9 +516,10 @@ export function App(): ReactElement {
                 statsRefreshing={workbench.statsRefreshing}
                 statsFeedback={workbench.statsFeedback}
                 quotas={workbench.quotas}
-                quotaLoading={workbench.quotaLoading}
+                quotaLoading={workbench.quotaLoading || feeds.poolQuotaLoading}
                 quotaFeedback={workbench.quotaFeedback}
                 sessions={workbench.sessions}
+                totalSessionCount={catalog.sessionTotalCount}
                 sessionQuery={workbench.query}
                 liveSessionKeys={catalog.liveSessionKeys}
                 liveDetectionFailed={catalog.liveDetectionFailed}
@@ -542,7 +527,7 @@ export function App(): ReactElement {
                 language={language}
                 onStatsPeriodChange={workbench.setStatsPeriod}
                 onRefreshStats={() => void workbench.refreshStats()}
-                onRefreshQuotas={() => void workbench.loadQuotas("manual")}
+                onRefreshQuotas={() => { void workbench.loadQuotas("manual"); void feeds.refreshPoolQuotas(); }}
                 onOpenSettings={() => { setSettingsInitialSection("usage"); setSettingsOpen(true); }}
                 onSearchSessions={workbench.setQuery}
                 onOpenSession={(session) => void sessionDetail.openLocal(session)}
@@ -569,6 +554,12 @@ export function App(): ReactElement {
                 skillsLoading={feeds.workbenchSkills === null}
                 onShowMcp={() => void navigateToPage("mcp")}
                 onShowSkills={() => void navigateToPage("skills")}
+                onShowMemories={() => void navigateToPage("memories")}
+                savedProviders={feeds.savedProviders}
+                modelImports={feeds.modelImports}
+                poolQuotas={feeds.poolQuotas}
+                poolQuotaLoading={feeds.poolQuotaLoading}
+                experienceCardStatus={feeds.experienceCardStatus}
                 islandSnapshot={feeds.islandSnapshot}
                 gatewaySnapshot={feeds.gatewaySnapshot}
                 onShowGateway={() => void navigateToPage("providers")}
