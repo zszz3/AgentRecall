@@ -21,6 +21,7 @@ interface TokenTrendChartProps {
   sourceRows?: UsageStatsDisplayRow[];
   language: LanguageMode;
   onSelectDay: (day: SessionDailyTokenUsage) => void;
+  headerAction?: ReactElement;
 }
 
 interface HeatmapCell {
@@ -86,7 +87,7 @@ function computeCurrentStreak(history: readonly SessionDailyTokenUsage[]): numbe
   return streak;
 }
 
-export function TokenTrendChart({ points: history = [], sourceRows = [], language, onSelectDay }: TokenTrendChartProps): ReactElement {
+export function TokenTrendChart({ points: history = [], sourceRows = [], language, onSelectDay, headerAction }: TokenTrendChartProps): ReactElement {
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const [layout, setLayout] = useState({ cellSize: DEFAULT_CELL_SIZE, visibleWeeks: DEFAULT_WEEKS });
   const [selectedDayStart, setSelectedDayStart] = useState<number | null>(null);
@@ -276,7 +277,10 @@ export function TokenTrendChart({ points: history = [], sourceRows = [], languag
                 : l(`${activeDays}/${rangeDays}d active`, `近 ${rangeDays} 天 · 活跃 ${activeDays} 天`)}
           </span>
         </div>
-        <span><b>{formatTokenCount(activeCell ? activeCell.day.totalTokens : total)}</b> Token</span>
+        <div className="workbench-token-trend-actions">
+          <span><b>{formatTokenCount(activeCell ? activeCell.day.totalTokens : total)}</b> Token</span>
+          {headerAction}
+        </div>
       </header>
 
       <div ref={bodyRef} className="workbench-heatmap-body">

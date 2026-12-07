@@ -286,6 +286,77 @@ describe("workbench economics and multi-account quota pool", () => {
       claudeTab?.click();
     });
     expect(host.querySelectorAll(".workbench-pool-scroll .workbench-pool-row")).toHaveLength(3);
+
+    // Renders the global per-model spend overview when stats.byModel is populated and routes clicks to Session filter
+    const onShowSessions = vi.fn();
+    await act(async () => {
+      root.render(
+        <WorkbenchPage
+          stats={{
+            ...sampleStats,
+            byModel: [
+              {
+                model: "claude-opus-5-5",
+                sessionCount: 6,
+                callCount: 140,
+                inputTokens: 3_000_000,
+                outputTokens: 600_000,
+                cachedInputTokens: 15_000_000,
+                cacheCreationInputTokens: 1_000_000,
+                reasoningOutputTokens: 0,
+                totalTokens: 19_600_000,
+                estimatedCostUsd: 32.0,
+                cacheSavingsUsd: 57.0,
+              },
+              {
+                model: "gpt-5.4",
+                sessionCount: 4,
+                callCount: 45,
+                inputTokens: 2_000_000,
+                outputTokens: 400_000,
+                cachedInputTokens: 5_000_000,
+                reasoningOutputTokens: 0,
+                totalTokens: 7_400_000,
+                estimatedCostUsd: 12.25,
+                cacheSavingsUsd: 11.25,
+              },
+            ],
+          }}
+          statsPeriod="today"
+          statsRefreshing={false}
+          statsFeedback={null}
+          quotas={quotas}
+          quotaLoading={false}
+          quotaFeedback={null}
+          sessions={[]}
+          sessionQuery=""
+          liveSessionKeys={new Set()}
+          liveDetectionFailed={false}
+          platform="darwin"
+          language="zh"
+          onStatsPeriodChange={vi.fn()}
+          onRefreshStats={vi.fn()}
+          onRefreshQuotas={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onSearchSessions={vi.fn()}
+          onOpenSession={vi.fn()}
+          onResumeSession={vi.fn()}
+          onShowSessions={onShowSessions}
+          onSelectTrendDay={vi.fn()}
+          mcpServers={[]}
+          skills={[]}
+          skillsLoading={false}
+          onShowMcp={vi.fn()}
+          onShowSkills={vi.fn()}
+        />,
+      );
+    });
+    const modelRows = [...host.querySelectorAll<HTMLButtonElement>(".workbench-model-row.is-interactive")];
+    expect(modelRows).toHaveLength(2);
+    expect(modelRows[0]?.textContent).toContain("claude-opus-5-5");
+    expect(modelRows[0]?.textContent).toContain("$32.00");
+    await act(async () => modelRows[0]?.click());
+    expect(onShowSessions).toHaveBeenCalledWith("claude-opus-5-5");
   });
 
   it("deduplicates accounts sharing the same API key fingerprint and picks the best display name", () => {

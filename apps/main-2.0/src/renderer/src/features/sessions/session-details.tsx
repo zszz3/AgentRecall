@@ -75,6 +75,7 @@ export function SessionDetails({
   showItermAction,
   summarizing,
   familyRefreshVersion,
+  docked = false,
   actions,
 }: {
   detail: SessionSearchResult | null;
@@ -91,6 +92,7 @@ export function SessionDetails({
   showItermAction: boolean;
   summarizing: boolean;
   familyRefreshVersion: number;
+  docked?: boolean;
   actions: SessionDetailsActions;
 }): ReactElement | null {
   const l = (en: string, zh: string): string => language === "zh" ? zh : en;
@@ -158,6 +160,7 @@ export function SessionDetails({
     return (
       <DetailPanel
         session={detail}
+        docked={docked}
         sessionFamily={sessionFamily}
         turns={turns}
         turnsLoading={turnsLoading}

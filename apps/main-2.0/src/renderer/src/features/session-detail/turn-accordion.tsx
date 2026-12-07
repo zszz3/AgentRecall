@@ -393,9 +393,9 @@ export function TurnAccordion({
         const elapsed = durationLabel(turn.durationMs ?? durationMs(turn.startedAt, turn.endedAt));
         const firstToken = durationLabel(turn.timeToFirstTokenMs ?? null);
         const turnCost = formatApproxCost(turn.estimatedCostUsd, language);
-        const turnModels = turn.models ?? [];
+        const turnModels = [...new Set((turn.models ?? []).map((item) => formatModelDisplayName(item)).filter(Boolean))];
         const turnModelLabel = turnModels.length > 0
-          ? `${formatModelDisplayName(turnModels[0])}${turnModels.length > 1 ? ` +${turnModels.length - 1}` : ""}`
+          ? `${turnModels[0]}${turnModels.length > 1 ? ` +${turnModels.length - 1}` : ""}`
           : null;
         const turnCostTooltip = formatCostBreakdownTooltip({
           estimatedCostUsd: turn.estimatedCostUsd,
@@ -431,7 +431,7 @@ export function TurnAccordion({
             role="listitem" aria-posinset={turnListIndex + 1} aria-setsize={turns.length}
             ref={virtualized ? virtualizer.measureElement : undefined}
             className="turn-list-row"
-            style={virtualized ? { position: "absolute", top: 0, left: 0, width: "100%", transform: `translateY(${row.start}px)`, paddingBottom: 7 } : undefined}>
+            style={virtualized ? { position: "absolute", top: 0, left: 0, width: "100%", transform: `translateY(${row.start}px)` } : undefined}>
             {turnListIndex === 0 && forkedTurnCount > 0 ? (
               <div className="turn-phase-divider inherited">
                 <GitFork size={15} />

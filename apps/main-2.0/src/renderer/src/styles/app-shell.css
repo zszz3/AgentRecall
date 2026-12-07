@@ -147,7 +147,24 @@
   min-height: 0;
 }
 
-.sessions-layout { flex: 1; }
+.sessions-layout { flex: 1; min-height: 0; }
+.sessions-layout.is-sidebar-collapsed { display: flex; flex: 1; min-width: 0; min-height: 0; }
+.sessions-layout.is-sidebar-collapsed > .content { flex: 1; width: 100%; }
+
+.sessions-reader-split {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.sessions-docked-detail-host {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--panel-bg);
+}
 
 .sessions-page-head {
   display: flex;
@@ -155,28 +172,68 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-4);
-  padding-block: var(--space-4) var(--space-3);
+  padding-block: var(--space-3);
   border-bottom: 1px solid var(--line-subtle);
 }
 
+.sessions-page-head > div.sessions-head-title {
+  display: flex;
+  width: auto;
+  min-width: 0;
+  flex: 1;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.sessions-page-head > div.sessions-head-title h2 {
+  font-size: var(--type-lg);
+  line-height: var(--leading-lg);
+  white-space: nowrap;
+}
+
+.sessions-page-head > div.sessions-head-title p {
+  overflow: hidden;
+  font-size: var(--type-sm);
+  line-height: var(--leading-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sessions-head-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--space-2);
+  -webkit-app-region: no-drag;
+}
+
+.sessions-scope-toggle,
 .sessions-page-refresh {
   display: inline-flex;
   height: 28px;
   flex: 0 0 auto;
   align-items: center;
   gap: var(--space-1);
-  padding: 0 var(--space-3);
+  padding: 0 10px;
   border: 1px solid var(--line);
   border-radius: var(--corner-sm);
   background: var(--surface);
   color: var(--ink-2);
-  font-size: var(--type-sm);
+  font-size: var(--type-xs);
   font-weight: 500;
+  cursor: pointer;
 }
 
+.sessions-scope-toggle:hover,
 .sessions-page-refresh:hover:not(:disabled) {
   background: var(--hover);
   color: var(--ink);
+}
+
+.sessions-scope-toggle.is-active {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-bright);
 }
 
 .sessions-page-refresh:disabled {
@@ -201,6 +258,12 @@
   height: 100%;
   min-height: 0;
   padding: var(--space-3) var(--space-4);
+}
+
+.sessions-page .content.is-split-list {
+  padding: 10px 10px 8px;
+  border-right: 1px solid var(--line-subtle);
+  background: var(--surface);
 }
 
 .session-sidebar-title {

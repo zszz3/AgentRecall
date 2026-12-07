@@ -264,6 +264,56 @@ export function sumEstimatedCostUsd(
 }
 
 /**
+ * Normalizes a raw model identifier into a canonical display and grouping key so
+ * relay/provider variants (such as `claude-opus-5.5`, `claude-opus-5-5`, and
+ * `anthropic/claude-opus-5-5-20260101`) merge into a single model row.
+ */
+export function canonicalModelName(raw: string | null | undefined): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.toLowerCase().endsWith(":free")) {
+    const base = normalizeModelIdentifier(trimmed.slice(0, -5));
+    return base ? `${base}:free` : trimmed.toLowerCase();
+  }
+  return normalizeModelIdentifier(trimmed) ?? trimmed.toLowerCase();
+}
+
+/**
+ * Merges session model usage entries that resolve to the same canonical model key.
+ */
+export function mergeSessionModelUsages(
+  models: readonly SessionModelUsage[] | null | undefined,
+): SessionModelUsage[] {
+  if (!models || models.length === 0) return [];
+  const byModel = new Map<string, { calls: number; totalTokens: number; costSum: number; hasCost: boolean }>();
+  for (const item of models) {
+    const model = canonicalModelName(item.model);
+    if (!model) continue;
+    const entry = byModel.get(model) ?? { calls: 0, totalTokens: 0, costSum: 0, hasCost: false };
+    entry.calls += clampTokens(item.calls);
+    entry.totalTokens += clampTokens(item.totalTokens);
+    if (typeof item.estimatedCostUsd === "number" && Number.isFinite(item.estimatedCostUsd) && item.estimatedCostUsd >= 0) {
+      entry.costSum += item.estimatedCostUsd;
+      entry.hasCost = true;
+    }
+    byModel.set(model, entry);
+  }
+  return [...byModel.entries()]
+    .map(([model, entry]) => ({
+      model,
+      calls: entry.calls,
+      totalTokens: entry.totalTokens,
+      estimatedCostUsd: entry.hasCost ? roundUsd(entry.costSum) : null,
+    }))
+    .sort((left, right) =>
+      right.totalTokens - left.totalTokens
+      || right.calls - left.calls
+      || left.model.localeCompare(right.model),
+    );
+}
+
+/**
  * Aggregates per-model call counts, total tokens, and estimated USD cost for a
  * sequence of token events, ordered by token volume descending.
  */
@@ -272,7 +322,7 @@ export function summarizeModelUsage(
 ): SessionModelUsage[] {
   const byModel = new Map<string, { calls: number; totalTokens: number; costSum: number; hasCost: boolean }>();
   for (const event of events) {
-    const model = event.model?.trim();
+    const model = canonicalModelName(event.model);
     if (!model) continue;
     const entry = byModel.get(model) ?? { calls: 0, totalTokens: 0, costSum: 0, hasCost: false };
     entry.calls += 1;

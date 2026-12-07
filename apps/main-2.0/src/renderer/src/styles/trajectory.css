@@ -1,13 +1,5 @@
 /* Session trajectory: a time strip over a dense, virtualized ledger with an inspector beside it. */
 
-.detail-view-switch {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  padding: var(--space-2) var(--space-4);
-  border-bottom: 1px solid var(--line-subtle);
-}
-
 /* The ledger owns its viewport, so the panel body stops scrolling and the metadata above stays bounded. */
 .detail-body:has(.trajectory-conversation) {
   display: flex;
@@ -510,25 +502,212 @@
 }
 
 .context-stats {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2) var(--space-6);
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
   margin: 0;
 }
 
-.context-stats div {
-  display: grid;
-  gap: 2px;
+.context-kpi-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--corner-md);
+  background: var(--surface);
 }
 
 .context-stats dt {
   color: var(--ink-muted);
   font-size: var(--type-xs);
+  font-weight: 500;
 }
 
 .context-stats dd {
   margin: 0;
-  font-size: var(--type-lg);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: var(--type-xl);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.context-kpi-sub {
+  color: var(--ink-muted);
+  font-size: var(--type-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.context-kpi-sub.is-emerald {
+  color: var(--success-text);
+  font-weight: 500;
+}
+
+.context-model-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--corner-md);
+  background: var(--surface);
+}
+
+.context-model-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.context-model-head > strong {
+  color: var(--ink);
+  font-size: var(--type-sm);
+  font-weight: 600;
+}
+
+.context-model-head > span {
+  color: var(--ink-faint);
+  font-size: var(--type-xs);
+}
+
+.context-model-stack-bar {
+  display: flex;
+  height: 7px;
+  overflow: hidden;
+  gap: 2px;
+  border-radius: 999px;
+  background: var(--inset);
+}
+
+.context-model-stack-bar > i {
+  display: block;
+  height: 100%;
+  min-width: 4px;
+  border-radius: 2px;
+  background: var(--codebuddy);
+}
+
+.context-model-stack-bar > i[data-tone="opus"],
+.context-model-dot[data-tone="opus"],
+.context-model-share-track > i[data-tone="opus"] { background: var(--claude); }
+
+.context-model-stack-bar > i[data-tone="sonnet"],
+.context-model-dot[data-tone="sonnet"],
+.context-model-share-track > i[data-tone="sonnet"] { background: var(--accent-indigo); }
+
+.context-model-stack-bar > i[data-tone="gpt"],
+.context-model-dot[data-tone="gpt"],
+.context-model-share-track > i[data-tone="gpt"] { background: var(--codex); }
+
+.context-model-stack-bar > i[data-tone="deepseek"],
+.context-model-dot[data-tone="deepseek"],
+.context-model-share-track > i[data-tone="deepseek"] { background: var(--zcode); }
+
+.context-model-stack-bar > i[data-tone="gemini"],
+.context-model-dot[data-tone="gemini"],
+.context-model-share-track > i[data-tone="gemini"] { background: var(--warning); }
+
+.context-model-stack-bar > i[data-tone="other"],
+.context-model-dot[data-tone="other"],
+.context-model-share-track > i[data-tone="other"] { background: var(--codebuddy); }
+
+.context-model-table {
+  display: flex;
+  flex-direction: column;
+  overflow-x: auto;
+}
+
+.context-model-row {
+  display: grid;
+  min-width: 560px;
+  grid-template-columns: minmax(140px, 1.5fr) 68px 80px minmax(96px, 1.1fr) 72px minmax(92px, 1fr) 76px;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 0 4px;
+  border-top: 1px solid var(--line-subtle);
+  font-size: var(--type-xs);
+  white-space: nowrap;
+}
+
+.context-model-row.is-head {
+  min-height: 24px;
+  padding-bottom: 4px;
+  border-top: 0;
+  color: var(--ink-faint);
+  font-weight: 500;
+}
+
+.context-model-row .is-end {
+  text-align: right;
+}
+
+.context-model-name {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+}
+
+.context-model-name > code {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: var(--type-xs);
+  font-weight: 600;
+  text-overflow: ellipsis;
+}
+
+.context-model-dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 auto;
+  border-radius: 999px;
+  background: var(--codebuddy);
+}
+
+.context-model-cell {
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.context-model-cache {
+  color: var(--success-text);
+  font-style: normal;
+}
+
+.context-model-share {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.context-model-share-track {
+  flex: 1;
+  height: 5px;
+  min-width: 30px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--inset);
+}
+
+.context-model-share-track > i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+}
+
+.context-model-cost {
+  color: var(--ink);
+  font-family: var(--font-mono);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }

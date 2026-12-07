@@ -334,20 +334,22 @@ describe("DetailPanel", () => {
         },
       ],
     });
-    expect(container.querySelector(".detail-header p")?.textContent).toContain("120K tokens · ~$1.86");
     expect(container.querySelector(".detail-meta-cost")?.textContent).toBe("~$1.86");
     expect(container.querySelector(".detail-meta-cost")?.getAttribute("title")).toContain("claude-sonnet-4-6 $1.80 · deepseek-flash $0.06");
     expect([...container.querySelectorAll(".detail-model-chip")].map((node) => node.textContent)).toEqual([
-      "claude-sonnet-4-6 · 4 calls · 100K · ~$1.80",
-      "deepseek-flash · 1 call · 20K · ~$0.06",
+      "claude-sonnet-4-6 · 4 calls · 100K · $1.80 · 97%",
+      "deepseek-flash · 1 call · 20K · $0.06 · 3%",
     ]);
 
     await act(async () => viewTab("Turns").click());
     expect(container.querySelector(".turn-card-meta")?.textContent).toContain("claude-sonnet-4-6");
     expect(container.querySelector(".turn-card-cost")?.textContent).toBe("~$0.64");
 
-    await act(async () => viewTab("Context").click());
+    // Clicking a model pill jumps straight to the Context & Model Spend tab
+    await act(async () => container.querySelector<HTMLButtonElement>(".detail-model-chip")!.click());
+    expect(viewTab("Context").getAttribute("aria-selected")).toBe("true");
     expect(container.querySelector(".context-stats")?.textContent).toContain("Est. cost~$0.06");
+    expect(container.querySelector(".context-model-table")?.textContent).toContain("claude-sonnet-4-6");
     const svg = container.querySelector<SVGSVGElement>(".context-chart svg")!;
     svg.getBoundingClientRect = () => ({ left: 0, top: 0, right: 200, bottom: 300, width: 200, height: 300, x: 0, y: 0, toJSON: () => ({}) });
     await act(async () => {
@@ -355,7 +357,7 @@ describe("DetailPanel", () => {
     });
     expect(container.querySelector(".context-tip")?.textContent).toContain("claude-sonnet-4-6 · ~$0.06");
 
-    // Single-model sessions render inline on the badge row with cache savings breakdown in cost tooltip.
+    // Alias model IDs (e.g. claude-opus-5.5 and claude-opus-5-5) merge into one telemetry pill with cache savings.
     await renderPanel({
       session: {
         ...pricedSession,
@@ -368,16 +370,22 @@ describe("DetailPanel", () => {
           totalTokens: 1_170_000,
           estimatedCostUsd: 1.09,
         },
-        models: [{ model: "claude-sonnet-4-6", calls: 4, totalTokens: 1_170_000, estimatedCostUsd: 1.09 }],
+        models: [
+          { model: "anthropic/claude-sonnet-4.6", calls: 2, totalTokens: 600_000, estimatedCostUsd: 0.55 },
+          { model: "claude-sonnet-4-6", calls: 2, totalTokens: 570_000, estimatedCostUsd: 0.54 },
+        ],
       },
       turns: [pricedTurn],
     });
-    expect(container.querySelector(".detail-model-inline")?.textContent).toBe("claude-sonnet-4-6");
-    expect(container.querySelectorAll(".detail-model-chip")).toHaveLength(0);
+    expect([...container.querySelectorAll(".detail-model-chip")].map((node) => node.textContent)).toEqual([
+      "claude-sonnet-4-6 · 4 calls · 1.2M · $1.09",
+    ]);
+    expect(container.querySelector(".detail-telemetry-saved")?.textContent).toBe("Saved $2.70");
     expect(container.querySelector(".detail-meta-cost")?.getAttribute("title")).toContain("Est. cache savings: $2.70");
 
-    // Unpriced sessions render no cost marker anywhere in header.
+    // Unpriced sessions render no cost marker anywhere in header or telemetry strip.
     await renderPanel({ session, turns: [turn] });
-    expect(container.querySelector(".detail-header p")?.textContent).not.toContain("$");
+    expect(container.querySelector(".detail-header")?.textContent).not.toContain("$");
+    expect(container.querySelector(".detail-telemetry-strip")).toBeNull();
   });
 });

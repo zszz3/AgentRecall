@@ -483,6 +483,20 @@ export function App(): ReactElement {
   }, [catalog.setSelectedKey, sessionActions.setContextMenu]);
 
   const pageLoadingFallback = <div className="app-page-loading" role="status">{t("Loading feature...", "正在加载功能...")}</div>;
+  const sessionDocked = activePage === "sessions" && sessionDetail.detail !== null && sessionDetail.remoteDetail === null;
+  const sessionDetailNode = (
+    <SessionDetailHost
+      docked={sessionDocked}
+      sessionDetail={sessionDetail} sessionActions={sessionActions} query={catalog.query}
+      liveSessionKeys={catalog.liveSessionKeys} liveDetectionFailed={catalog.liveDetectionFailed}
+      language={language} revealLabel={FILE_MANAGER_LABEL} showItermAction={IS_MAC}
+      familyRefreshVersion={sessionFamilyRefreshVersion} t={t}
+      reportSessionDetailError={reportSessionDetailError} onMigrate={migration.begin}
+      onDeleteSession={sessionDelete.requestDelete} setTeamPushDrafts={setTeamPushDrafts}
+      setTeamUploadKeys={setTeamUploadKeys} navigateToPage={navigateToPage}
+      openPage={openPage} setActionStatus={sessionActions.setActionStatus}
+    />
+  );
 
   return (
     <main className="app" data-theme={resolvedTheme} data-platform={RUNTIME_PLATFORM} onClick={() => sessionActions.setContextMenu(null)}>
@@ -573,6 +587,7 @@ export function App(): ReactElement {
           {visitedPages.has("sessions") || activePage === "sessions" ? (
             <KeepAlivePane active={activePage === "sessions"}>
               <SessionsPage
+                detailPane={sessionDocked ? sessionDetailNode : null}
                 model={{
                   language,
                   indexStatus,
@@ -811,26 +826,7 @@ export function App(): ReactElement {
         </div>
       </section>
 
-      <SessionDetailHost
-        sessionDetail={sessionDetail}
-        sessionActions={sessionActions}
-        query={catalog.query}
-        liveSessionKeys={catalog.liveSessionKeys}
-        liveDetectionFailed={catalog.liveDetectionFailed}
-        language={language}
-        revealLabel={FILE_MANAGER_LABEL}
-        showItermAction={IS_MAC}
-        familyRefreshVersion={sessionFamilyRefreshVersion}
-        t={t}
-        reportSessionDetailError={reportSessionDetailError}
-        onMigrate={migration.begin}
-        onDeleteSession={sessionDelete.requestDelete}
-        setTeamPushDrafts={setTeamPushDrafts}
-        setTeamUploadKeys={setTeamUploadKeys}
-        navigateToPage={navigateToPage}
-        openPage={openPage}
-        setActionStatus={sessionActions.setActionStatus}
-      />
+      {sessionDocked ? null : sessionDetailNode}
 
       <SessionOverlaysHost
         platform={RUNTIME_PLATFORM}

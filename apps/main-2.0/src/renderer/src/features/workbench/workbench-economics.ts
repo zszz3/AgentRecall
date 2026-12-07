@@ -1,5 +1,7 @@
 import type { AgentModelImport, AgentModelImportSource } from "../../../../core/agent-model-config";
+import { canonicalModelName, mergeSessionModelUsages } from "../../../../core/model-pricing";
 import type {
+  SessionPeriodModelStats,
   SessionSearchResult,
   SessionSource,
   SessionSourceStats,
@@ -60,18 +62,37 @@ export interface WorkbenchEconomicsSummary {
 }
 
 export function computeWorkbenchEconomics(stats: SessionStats): WorkbenchEconomicsSummary {
-  let costUsd = 0;
-  let cacheSavedUsd = 0;
+  let fallbackCostUsd = 0;
+  let fallbackCacheSavedUsd = 0;
   if (stats.bySource.length > 0) {
     for (const row of stats.bySource as SessionSourceStats[]) {
       const part = estimateSummaryEconomics(row, row.source);
-      costUsd += part.costUsd;
-      cacheSavedUsd += part.cacheSavedUsd;
+      fallbackCostUsd += part.costUsd;
+      fallbackCacheSavedUsd += part.cacheSavedUsd;
     }
   } else {
     const total = estimateSummaryEconomics(stats.total);
-    costUsd = total.costUsd;
-    cacheSavedUsd = total.cacheSavedUsd;
+    fallbackCostUsd = total.costUsd;
+    fallbackCacheSavedUsd = total.cacheSavedUsd;
+  }
+
+  let costUsd = fallbackCostUsd;
+  let cacheSavedUsd = fallbackCacheSavedUsd;
+  if (stats.byModel && stats.byModel.length > 0) {
+    let modelCostSum = 0;
+    let modelSavedSum = 0;
+    let modelTokenSum = 0;
+    for (const item of stats.byModel) {
+      modelCostSum += Math.max(0, item.estimatedCostUsd);
+      modelSavedSum += Math.max(0, item.cacheSavingsUsd);
+      modelTokenSum += Math.max(0, item.totalTokens);
+    }
+    const totalTokens = Math.max(0, stats.total.totalTokens);
+    const unattributedRatio = totalTokens > modelTokenSum && totalTokens > 0
+      ? (totalTokens - modelTokenSum) / totalTokens
+      : 0;
+    costUsd = modelCostSum + fallbackCostUsd * unattributedRatio;
+    cacheSavedUsd = modelSavedSum + fallbackCacheSavedUsd * unattributedRatio;
   }
 
   let previousCostUsd: number | null = null;
@@ -80,6 +101,58 @@ export function computeWorkbenchEconomics(stats: SessionStats): WorkbenchEconomi
     previousCostUsd = estimateSummaryEconomics(prev).costUsd;
   }
   return { costUsd, cacheSavedUsd, previousCostUsd };
+}
+
+export type ModelSpendTone = "opus" | "sonnet" | "gpt" | "deepseek" | "gemini" | "other";
+
+export function classifyModelSpendTone(model: string): ModelSpendTone {
+  const lower = model.toLowerCase();
+  if (lower.includes("opus")) return "opus";
+  if (lower.includes("sonnet") || lower.includes("haiku") || lower.includes("claude")) return "sonnet";
+  if (lower.includes("gpt") || lower.includes("codex") || /^o\d/.test(lower)) return "gpt";
+  if (lower.includes("deepseek")) return "deepseek";
+  if (lower.includes("gemini")) return "gemini";
+  return "other";
+}
+
+export interface WorkbenchModelSpendRow extends SessionPeriodModelStats {
+  tone: ModelSpendTone;
+  costSharePercent: number;
+  cacheHitPercent: number | null;
+}
+
+export function buildWorkbenchModelSpendRows(
+  byModel: readonly SessionPeriodModelStats[] | undefined,
+): WorkbenchModelSpendRow[] {
+  if (!byModel || byModel.length === 0) return [];
+  const totalCost = byModel.reduce((sum, item) => sum + Math.max(0, item.estimatedCostUsd), 0);
+  const totalTokens = byModel.reduce((sum, item) => sum + Math.max(0, item.totalTokens), 0);
+  return [...byModel]
+    .sort((left, right) =>
+      right.estimatedCostUsd - left.estimatedCostUsd
+      || right.totalTokens - left.totalTokens
+      || left.model.localeCompare(right.model),
+    )
+    .map((item) => {
+      const shareRatio = totalCost > 0
+        ? Math.max(0, item.estimatedCostUsd) / totalCost
+        : totalTokens > 0
+          ? Math.max(0, item.totalTokens) / totalTokens
+          : 0;
+      const promptDenom = Math.max(
+        0,
+        item.inputTokens + item.cachedInputTokens + (item.cacheCreationInputTokens ?? 0),
+      );
+      const cacheHitPercent = promptDenom > 0
+        ? Math.round((Math.max(0, item.cachedInputTokens) / promptDenom) * 100)
+        : null;
+      return {
+        ...item,
+        tone: classifyModelSpendTone(item.model),
+        costSharePercent: Math.round(shareRatio * 1000) / 10,
+        cacheHitPercent,
+      };
+    });
 }
 
 export function formatUsd(amount: number): string {
@@ -97,28 +170,21 @@ export interface WorkbenchSessionModelEntry {
   estimatedCostUsd: number | null;
 }
 
-const MODEL_PROVIDER_PREFIX = /^(?:anthropic|openai|google|deepseek|openrouter|bedrock|vertex|azure|moonshot|qwen|zhipu|zai|minimax|x-ai|fireworks|together|groq|stepfun)\//i;
-
 export function stripModelProviderPrefix(raw: string): string {
-  let name = raw.trim();
-  while (MODEL_PROVIDER_PREFIX.test(name)) {
-    name = name.replace(MODEL_PROVIDER_PREFIX, "");
-  }
-  name = name.replace(/^(?:us|eu|ap|global)\.[a-z0-9-]+\./i, "");
-  name = name.replace(/-v\d+:\d+$/i, "");
-  return name || raw.trim();
+  return canonicalModelName(raw) ?? raw.trim();
 }
 
 export function formatWorkbenchSessionModel(
   models: readonly WorkbenchSessionModelEntry[] | undefined,
   language: LanguageMode,
 ): { label: string; extraCount: number; tooltip: string } | null {
-  if (!models || models.length === 0) return null;
-  const primary = models[0];
+  const merged = mergeSessionModelUsages(models);
+  if (merged.length === 0) return null;
+  const primary = merged[0];
   if (!primary || !primary.model.trim()) return null;
-  const label = stripModelProviderPrefix(primary.model);
-  const extraCount = Math.max(0, models.length - 1);
-  const tooltip = models
+  const label = primary.model;
+  const extraCount = Math.max(0, merged.length - 1);
+  const tooltip = merged
     .map((entry) => {
       const callsText = localize(
         language,

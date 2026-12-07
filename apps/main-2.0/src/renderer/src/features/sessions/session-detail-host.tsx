@@ -31,6 +31,7 @@ export interface SessionDetailHostProps {
   navigateToPage: (page: AppPage) => Promise<boolean>;
   openPage: (request: PageRequest) => Promise<boolean>;
   setActionStatus: Dispatch<SetStateAction<ActionStatus | null>>;
+  docked?: boolean;
 }
 
 export function SessionDetailHost(props: SessionDetailHostProps): ReactElement {
@@ -53,10 +54,12 @@ export function SessionDetailHost(props: SessionDetailHostProps): ReactElement {
     navigateToPage,
     openPage,
     setActionStatus,
+    docked = false,
   } = props;
 
   return (
     <SessionDetails
+      docked={docked}
       detail={sessionDetail.detail}
       remoteDetail={sessionDetail.remoteDetail}
       turns={sessionDetail.turns}

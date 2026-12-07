@@ -628,6 +628,14 @@ export interface SessionSourceStats extends SessionStatsSummary {
   source: SessionSource;
 }
 
+export interface SessionPeriodModelStats extends TokenUsage {
+  model: string;
+  sessionCount: number;
+  callCount: number;
+  estimatedCostUsd: number;
+  cacheSavingsUsd: number;
+}
+
 export interface SessionDailyTokenUsage extends TokenUsage {
   dayStart: number;
   dayEndExclusive: number;
@@ -660,6 +668,7 @@ export interface SessionStatsTrend {
 export interface SessionStats {
   total: SessionStatsSummary;
   bySource: SessionSourceStats[];
+  byModel?: SessionPeriodModelStats[];
   dailyTokenUsage: SessionDailyTokenUsage[];
   range: {
     period: SessionStatsPeriod;

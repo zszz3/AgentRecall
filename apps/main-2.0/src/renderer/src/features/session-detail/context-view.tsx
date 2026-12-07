@@ -1,14 +1,27 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ZoomIn, ZoomOut } from "lucide-react";
-import type { ReactElement } from "react";
+import type { CSSProperties, ReactElement } from "react";
 import { formatMessageTime } from "../../../../core/format-session";
-import type { SessionContextSample } from "../../../../core/types";
-import { formatApproxCost, formatTokenCount } from "../../format-count";
+import {
+  canonicalModelName,
+  estimateTokenCostBreakdown,
+  estimateTokenUsageCostUsd,
+} from "../../../../core/model-pricing";
+import type { SessionContextSample, SessionSearchResult } from "../../../../core/types";
+import {
+  formatApproxCost,
+  formatEstimatedCost,
+  formatModelDisplayName,
+  formatTokenCount,
+  mergeSessionModelUsages,
+} from "../../format-count";
 import { localize, type LanguageMode } from "../../language";
 import { ipcErrorText } from "../status/status-messages";
 import { sessionReadCache } from "../sessions/session-read-cache";
+import { classifyModelSpendTone, type ModelSpendTone } from "../workbench/workbench-economics";
 import { Button, IconButton, Notice } from "../../ui/primitives";
 import { contextCallWidth, contextChart, sampleContextIndices, type ContextPoint } from "./context-chart";
+import { SessionContextComponentsPanel } from "./session-context-components-panel";
 
 const ZOOM_STEP = 1.5;
 const MIN_ZOOM = 0.25;
@@ -42,7 +55,22 @@ function areaPath(
   return `M${top.join("L")}L${bottom.join("L")}Z`;
 }
 
+interface SessionModelLedgerRow {
+  model: string;
+  tone: ModelSpendTone;
+  calls: number;
+  inputTokens: number;
+  cachedInputTokens: number;
+  cacheCreationInputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  cacheHitPercent: number | null;
+  costSharePercent: number;
+  estimatedCostUsd: number | null;
+}
+
 export function ContextView({
+  session,
   sessionKey,
   version,
   language,
@@ -50,6 +78,7 @@ export function ContextView({
   onOpenTurn,
   loadContext,
 }: {
+  session?: SessionSearchResult;
   sessionKey: string;
   /** Changes when the Session's records change; the chart reloads in place. */
   version: string;
@@ -240,40 +269,273 @@ export function ContextView({
     let total = 0;
     let priced = false;
     for (const sample of samples ?? []) {
-      const cost = sample.estimatedCostUsd;
-      if (typeof cost !== "number" || !Number.isFinite(cost) || cost < 0) continue;
+      const cost = estimateTokenUsageCostUsd({
+        model: sample.model,
+        inputTokens: sample.inputTokens,
+        outputTokens: sample.outputTokens,
+        cachedInputTokens: sample.cachedInputTokens,
+        cacheCreationInputTokens: sample.cacheCreationInputTokens,
+        reasoningOutputTokens: 0,
+        estimatedCostUsd: sample.estimatedCostUsd,
+      });
+      if (cost === null) continue;
       total += cost;
       priced = true;
     }
-    return priced ? total : null;
+    if (priced) return total;
+    const sessionCost = session?.tokenUsage.estimatedCostUsd;
+    return typeof sessionCost === "number" && Number.isFinite(sessionCost) && sessionCost > 0 ? sessionCost : null;
+  }, [samples, session?.tokenUsage.estimatedCostUsd]);
+
+  const totalCacheSavingsUsd = useMemo(() => {
+    let saved = 0;
+    for (const sample of samples ?? []) {
+      if (!sample.model) continue;
+      const breakdown = estimateTokenCostBreakdown({
+        inputTokens: sample.inputTokens,
+        outputTokens: sample.outputTokens,
+        cachedInputTokens: sample.cachedInputTokens,
+        cacheCreationInputTokens: sample.cacheCreationInputTokens,
+        reasoningOutputTokens: 0,
+      }, sample.model);
+      if (breakdown) saved += breakdown.cacheSavingsUsd;
+    }
+    return saved >= 0.01 ? saved : null;
   }, [samples]);
+
+  const modelLedgerRows = useMemo<SessionModelLedgerRow[]>(() => {
+    const byModel = new Map<string, {
+      calls: number;
+      inputTokens: number;
+      cachedInputTokens: number;
+      cacheCreationInputTokens: number;
+      outputTokens: number;
+      totalTokens: number;
+      costSum: number;
+      hasCost: boolean;
+    }>();
+    for (const sample of samples ?? []) {
+      const model = canonicalModelName(sample.model);
+      if (!model) continue;
+      const bucket = byModel.get(model) ?? {
+        calls: 0,
+        inputTokens: 0,
+        cachedInputTokens: 0,
+        cacheCreationInputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        costSum: 0,
+        hasCost: false,
+      };
+      bucket.calls += 1;
+      bucket.inputTokens += Math.max(0, sample.inputTokens);
+      bucket.cachedInputTokens += Math.max(0, sample.cachedInputTokens);
+      bucket.cacheCreationInputTokens += Math.max(0, sample.cacheCreationInputTokens);
+      bucket.outputTokens += Math.max(0, sample.outputTokens);
+      bucket.totalTokens += Math.max(
+        0,
+        sample.inputTokens + sample.cachedInputTokens + sample.cacheCreationInputTokens + sample.outputTokens,
+      );
+      const cost = estimateTokenUsageCostUsd({
+        model,
+        inputTokens: sample.inputTokens,
+        outputTokens: sample.outputTokens,
+        cachedInputTokens: sample.cachedInputTokens,
+        cacheCreationInputTokens: sample.cacheCreationInputTokens,
+        reasoningOutputTokens: 0,
+        estimatedCostUsd: sample.estimatedCostUsd,
+      });
+      if (cost !== null) {
+        bucket.costSum += cost;
+        bucket.hasCost = true;
+      }
+      byModel.set(model, bucket);
+    }
+
+    if (byModel.size === 0 && session?.models && session.models.length > 0) {
+      const merged = mergeSessionModelUsages(session.models);
+      const fallbackCostTotal = merged.reduce((sum, item) => sum + Math.max(0, item.estimatedCostUsd ?? 0), 0);
+      const fallbackTokTotal = merged.reduce((sum, item) => sum + Math.max(0, item.totalTokens), 0);
+      return merged.map((item) => {
+        const share = fallbackCostTotal > 0
+          ? Math.max(0, item.estimatedCostUsd ?? 0) / fallbackCostTotal
+          : fallbackTokTotal > 0
+            ? Math.max(0, item.totalTokens) / fallbackTokTotal
+            : 0;
+        return {
+          model: item.model,
+          tone: classifyModelSpendTone(item.model),
+          calls: item.calls,
+          inputTokens: 0,
+          cachedInputTokens: 0,
+          cacheCreationInputTokens: 0,
+          outputTokens: 0,
+          totalTokens: item.totalTokens,
+          cacheHitPercent: null,
+          costSharePercent: Math.round(share * 1000) / 10,
+          estimatedCostUsd: item.estimatedCostUsd,
+        };
+      });
+    }
+
+    const totalCost = [...byModel.values()].reduce((sum, item) => sum + (item.hasCost ? item.costSum : 0), 0);
+    const totalTokens = [...byModel.values()].reduce((sum, item) => sum + item.totalTokens, 0);
+    return [...byModel.entries()]
+      .sort(([, left], [, right]) =>
+        right.costSum - left.costSum
+        || right.totalTokens - left.totalTokens
+        || right.calls - left.calls,
+      )
+      .map(([model, bucket]) => {
+        const promptDenom = bucket.inputTokens + bucket.cachedInputTokens + bucket.cacheCreationInputTokens;
+        const share = totalCost > 0
+          ? (bucket.hasCost ? bucket.costSum : 0) / totalCost
+          : totalTokens > 0
+            ? bucket.totalTokens / totalTokens
+            : 0;
+        return {
+          model,
+          tone: classifyModelSpendTone(model),
+          calls: bucket.calls,
+          inputTokens: bucket.inputTokens,
+          cachedInputTokens: bucket.cachedInputTokens,
+          cacheCreationInputTokens: bucket.cacheCreationInputTokens,
+          outputTokens: bucket.outputTokens,
+          totalTokens: bucket.totalTokens,
+          cacheHitPercent: promptDenom > 0 ? Math.round((bucket.cachedInputTokens / promptDenom) * 100) : null,
+          costSharePercent: Math.round(share * 1000) / 10,
+          estimatedCostUsd: bucket.hasCost ? bucket.costSum : null,
+        };
+      });
+  }, [samples, session?.models]);
+
   const totalCostText = formatApproxCost(totalEstimatedCostUsd, language);
+  const cacheSavingsText = formatEstimatedCost(totalCacheSavingsUsd);
   const pointCostText = formatApproxCost(point?.sample.estimatedCostUsd, language, { precise: true });
+  const pointModelText = point?.sample.model ? formatModelDisplayName(point.sample.model) : null;
 
   if (loadError) return <Notice kind="error">{l(`Could not load the context: ${loadError}`, `没能读取上下文记录：${loadError}`)}</Notice>;
   if (samples === null) return <div className="context-empty">{showLoading ? l("Loading the context…", "正在读取上下文记录…") : null}</div>;
-  if (chart.points.length === 0) {
+  if (chart.points.length === 0 && modelLedgerRows.length === 0) {
     return (
       <div className="context-empty">
         {l(
-          "This Session has no usage recorded per model call. DeepSeek Harness and ZCode record it.",
-          "这个会话没有逐次模型调用的用量记录。目前 DeepSeek Harness 和 ZCode 会记录这些数据。",
+          "This Session has no usage recorded per model call.",
+          "当前会话暂无逐次模型调用的用量记录。",
         )}
       </div>
     );
   }
 
   return (
-    <section className="context-view" aria-label={l("Context per model call", "每次模型调用的上下文")}>
-      <dl className="context-stats">
-        <div><dt>{l("Model calls", "模型调用")}</dt><dd>{summary.calls.toLocaleString()}</dd></div>
-        <div><dt>{l("Largest context", "最大上下文")}</dt><dd>{formatTokenCount(summary.peak)}</dd></div>
-        <div><dt>{l("Latest context", "最新上下文")}</dt><dd>{formatTokenCount(summary.last)}</dd></div>
-        <div><dt>{l("Read from cache", "缓存读取占比")}</dt><dd>{`${Math.round(summary.cacheShare * 100)}%`}</dd></div>
-        <div><dt>{l("Compactions", "压缩")}</dt><dd>{summary.compactions.toLocaleString()}</dd></div>
-        <div><dt>{l("Output", "输出")}</dt><dd>{formatTokenCount(summary.output)}</dd></div>
-        {totalCostText ? <div><dt>{l("Est. cost", "估算费用")}</dt><dd>{totalCostText}</dd></div> : null}
+    <section className="context-view" aria-label={l("Session model spend and context", "本会话分模型花费与上下文")}>
+      <dl className="context-stats context-kpi-grid">
+        {totalCostText ? (
+          <div className="context-kpi-card">
+            <dt>{l("Est. cost", "本会话估算花费")}</dt>
+            <dd>{totalCostText}</dd>
+            {cacheSavingsText ? (
+              <span className="context-kpi-sub is-emerald">
+                {l(`Prompt Cache saved ${cacheSavingsText}`, `缓存命中省 ${cacheSavingsText}`)}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+        <div className="context-kpi-card">
+          <dt>{l("Read from cache", "缓存读取占比")}</dt>
+          <dd>{`${Math.round(summary.cacheShare * 100)}%`}</dd>
+          <span className="context-kpi-sub">
+            {l(`${summary.calls.toLocaleString()} model calls`, `共 ${summary.calls.toLocaleString()} 次模型调用`)}
+          </span>
+        </div>
+        <div className="context-kpi-card">
+          <dt>{l("Largest context", "最大上下文水位")}</dt>
+          <dd>{formatTokenCount(summary.peak)}</dd>
+          <span className="context-kpi-sub">
+            {l(`Latest ${formatTokenCount(summary.last)} · ${summary.compactions} compactions`, `最新 ${formatTokenCount(summary.last)} · 压缩 ${summary.compactions} 次`)}
+          </span>
+        </div>
+        <div className="context-kpi-card">
+          <dt>{l("Output", "输出 Token")}</dt>
+          <dd>{formatTokenCount(summary.output)}</dd>
+          <span className="context-kpi-sub">
+            {modelLedgerRows.length > 0
+              ? l(`${modelLedgerRows.length} models used`, `使用 ${modelLedgerRows.length} 个模型`)
+              : l("Session total", "当前会话累计")}
+          </span>
+        </div>
       </dl>
+
+      {modelLedgerRows.length > 0 ? (
+        <section className="context-model-card" aria-label={l("Per-model spend in this session", "本会话分模型账单明细")}>
+          <header className="context-model-head">
+            <strong>{l("Per-model spend in this session", "本会话分模型账单明细")}</strong>
+            <span>
+              {l("Canonical merged model IDs", "已自动合并同模型不同渠道别名")}
+            </span>
+          </header>
+
+          <div className="context-model-stack-bar" aria-hidden="true">
+            {modelLedgerRows.map((row) => (
+              <i
+                key={row.model}
+                data-tone={row.tone}
+                style={{ width: `${Math.max(2, row.costSharePercent)}%` } as CSSProperties}
+              />
+            ))}
+          </div>
+
+          <div className="context-model-table">
+            <div className="context-model-row is-head" aria-hidden="true">
+              <span>{l("Model", "模型名称")}</span>
+              <span>{l("Calls", "调用次数")}</span>
+              <span>{l("Uncached In", "新增输入")}</span>
+              <span>{l("Cache Read", "缓存命中")}</span>
+              <span>{l("Output", "输出")}</span>
+              <span>{l("Share", "花费占比")}</span>
+              <span className="is-end">{l("Est. Cost", "估算花费")}</span>
+            </div>
+
+            {modelLedgerRows.map((row) => {
+              const rowCost = formatEstimatedCost(row.estimatedCostUsd);
+              return (
+                <div key={row.model} className="context-model-row">
+                  <span className="context-model-name">
+                    <i className="context-model-dot" data-tone={row.tone} aria-hidden="true" />
+                    <code>{row.model}</code>
+                  </span>
+                  <span className="context-model-cell">{row.calls.toLocaleString()}</span>
+                  <span className="context-model-cell">
+                    {row.inputTokens > 0 ? formatTokenCount(row.inputTokens) : "—"}
+                  </span>
+                  <span className="context-model-cell">
+                    {row.cachedInputTokens > 0 ? formatTokenCount(row.cachedInputTokens) : "—"}
+                    {row.cacheHitPercent !== null ? (
+                      <em className="context-model-cache">{` (${row.cacheHitPercent}%)`}</em>
+                    ) : null}
+                  </span>
+                  <span className="context-model-cell">
+                    {row.outputTokens > 0 ? formatTokenCount(row.outputTokens) : formatTokenCount(row.totalTokens)}
+                  </span>
+                  <span className="context-model-share">
+                    <span className="context-model-share-track" aria-hidden="true">
+                      <i
+                        data-tone={row.tone}
+                        style={{ width: `${Math.min(100, Math.max(2, row.costSharePercent))}%` } as CSSProperties}
+                      />
+                    </span>
+                    <span>{`${row.costSharePercent}%`}</span>
+                  </span>
+                  <strong className="context-model-cost is-end">{rowCost ?? "—"}</strong>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      ) : null}
+
+      {chart.points.length > 0 ? (
+      <>
       <div className="context-toolbar">
         <div className="context-legend" aria-hidden="true">
           <span data-layer="cached">{l("Read from cache", "缓存读取")}</span>
@@ -357,13 +619,17 @@ export function ContextView({
                 )}
               </span>
               <span>{l(`Output ${formatTokenCount(point.sample.outputTokens)}`, `输出 ${formatTokenCount(point.sample.outputTokens)}`)}</span>
-              {point.sample.model || pointCostText ? (
-                <span>{[point.sample.model, pointCostText].filter(Boolean).join(" · ")}</span>
+              {pointModelText || pointCostText ? (
+                <span>{[pointModelText, pointCostText].filter(Boolean).join(" · ")}</span>
               ) : null}
             </div>
           ) : null}
         </div>
       </div>
+      </>
+      ) : null}
+
+      {session ? <SessionContextComponentsPanel session={session} language={language} /> : null}
     </section>
   );
 }

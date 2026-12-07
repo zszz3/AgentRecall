@@ -1,6 +1,8 @@
 import type { SQLInputValue } from "node:sqlite";
+import { canonicalModelName, estimateTokenCostBreakdown } from "../model-pricing";
 import type {
   SessionDailyTokenUsage,
+  SessionPeriodModelStats,
   SessionSource,
   SessionStats,
   SessionStatsOptions,
@@ -223,6 +225,7 @@ export class SqliteSessionStatsRepository {
       ...tokenPredicates,
     ];
     const { total, bySource } = this.aggregateStatsForRange(range, sessionPredicates, tokenPredicates);
+    const byModel = this.aggregateModelStatsForRange(range, tokenPredicates);
     const tokenAnd = tokenPredicates.map((predicate) => `and ${predicate}`).join(" ");
 
     const historyDays = options.dailyHistoryDays === 30
@@ -257,7 +260,7 @@ export class SqliteSessionStatsRepository {
       ? this.aggregateStatsForRange(previousRange, sessionPredicates, tokenPredicates).total
       : null;
 
-    return { total, bySource, dailyTokenUsage, range, previousTotal };
+    return { total, bySource, byModel, dailyTokenUsage, range, previousTotal };
   }
 
   private queryDailyUsageRows(
@@ -767,6 +770,175 @@ export class SqliteSessionStatsRepository {
       emptyStatsSummary(),
     );
     return { total, bySource };
+  }
+
+  private aggregateModelStatsForRange(
+    range: StatsRange,
+    tokenPredicates: readonly string[],
+  ): SessionPeriodModelStats[] {
+    const since = range.since === null ? null : Math.trunc(range.since);
+    const until = Math.trunc(range.until);
+    const whereClauses = [
+      "events.model is not null",
+      "trim(events.model) <> ''",
+      ...(since === null ? [] : ["events.occurred_at >= ? and events.occurred_at <= ?"]),
+      ...tokenPredicates,
+    ];
+    const params: SQLInputValue[] = since === null ? [] : [since, until];
+    const rows = this.database.all<{
+      model: string;
+      session_key: string;
+      call_count: number | string;
+      input_tokens: number | string;
+      output_tokens: number | string;
+      cached_input_tokens: number | string;
+      cache_creation_input_tokens: number | string;
+      reasoning_output_tokens: number | string;
+      total_tokens: number | string;
+      reported_cost_usd: number | string;
+      unpriced_input_tokens: number | string;
+      unpriced_output_tokens: number | string;
+      unpriced_cached_input_tokens: number | string;
+      unpriced_cache_creation_input_tokens: number | string;
+      unpriced_reasoning_output_tokens: number | string;
+    }>(
+      `
+        with ranked as (
+          select
+            events.model,
+            events.session_key,
+            events.input_tokens,
+            events.output_tokens,
+            events.cached_input_tokens,
+            events.cache_creation_input_tokens,
+            events.reasoning_output_tokens,
+            events.total_tokens,
+            events.estimated_cost_usd,
+            row_number() over (
+              partition by events.dedupe_key
+              order by ${TOKEN_DEDUPE_ORDER_SQL}
+            ) as row_rank
+          from token_events events
+          join local_sessions sessions on sessions.session_key = events.session_key
+          where ${whereClauses.join(" and ")}
+        )
+        select
+          model,
+          session_key,
+          count(*) as call_count,
+          coalesce(sum(input_tokens), 0) as input_tokens,
+          coalesce(sum(output_tokens), 0) as output_tokens,
+          coalesce(sum(cached_input_tokens), 0) as cached_input_tokens,
+          coalesce(sum(max(cache_creation_input_tokens, 0)), 0) as cache_creation_input_tokens,
+          coalesce(sum(reasoning_output_tokens), 0) as reasoning_output_tokens,
+          coalesce(sum(total_tokens), 0) as total_tokens,
+          coalesce(sum(case when estimated_cost_usd is not null then estimated_cost_usd else 0 end), 0) as reported_cost_usd,
+          coalesce(sum(case when estimated_cost_usd is null then input_tokens else 0 end), 0) as unpriced_input_tokens,
+          coalesce(sum(case when estimated_cost_usd is null then output_tokens else 0 end), 0) as unpriced_output_tokens,
+          coalesce(sum(case when estimated_cost_usd is null then cached_input_tokens else 0 end), 0) as unpriced_cached_input_tokens,
+          coalesce(sum(case when estimated_cost_usd is null then max(cache_creation_input_tokens, 0) else 0 end), 0) as unpriced_cache_creation_input_tokens,
+          coalesce(sum(case when estimated_cost_usd is null then reasoning_output_tokens else 0 end), 0) as unpriced_reasoning_output_tokens
+        from ranked
+        where row_rank = 1
+        group by model, session_key
+      `,
+      ...params,
+    );
+
+    const grouped = new Map<string, {
+      sessions: Set<string>;
+      callCount: number;
+      inputTokens: number;
+      outputTokens: number;
+      cachedInputTokens: number;
+      cacheCreationInputTokens: number;
+      reasoningOutputTokens: number;
+      totalTokens: number;
+      reportedCostUsd: number;
+      unpricedInputTokens: number;
+      unpricedOutputTokens: number;
+      unpricedCachedInputTokens: number;
+      unpricedCacheCreationInputTokens: number;
+      unpricedReasoningOutputTokens: number;
+    }>();
+
+    for (const row of rows) {
+      const model = canonicalModelName(row.model);
+      if (!model) continue;
+      let bucket = grouped.get(model);
+      if (!bucket) {
+        bucket = {
+          sessions: new Set<string>(),
+          callCount: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          cachedInputTokens: 0,
+          cacheCreationInputTokens: 0,
+          reasoningOutputTokens: 0,
+          totalTokens: 0,
+          reportedCostUsd: 0,
+          unpricedInputTokens: 0,
+          unpricedOutputTokens: 0,
+          unpricedCachedInputTokens: 0,
+          unpricedCacheCreationInputTokens: 0,
+          unpricedReasoningOutputTokens: 0,
+        };
+        grouped.set(model, bucket);
+      }
+      bucket.sessions.add(row.session_key);
+      bucket.callCount += numberValue(row.call_count);
+      bucket.inputTokens += numberValue(row.input_tokens);
+      bucket.outputTokens += numberValue(row.output_tokens);
+      bucket.cachedInputTokens += numberValue(row.cached_input_tokens);
+      bucket.cacheCreationInputTokens += numberValue(row.cache_creation_input_tokens);
+      bucket.reasoningOutputTokens += numberValue(row.reasoning_output_tokens);
+      bucket.totalTokens += numberValue(row.total_tokens);
+      bucket.reportedCostUsd += numberValue(row.reported_cost_usd);
+      bucket.unpricedInputTokens += numberValue(row.unpriced_input_tokens);
+      bucket.unpricedOutputTokens += numberValue(row.unpriced_output_tokens);
+      bucket.unpricedCachedInputTokens += numberValue(row.unpriced_cached_input_tokens);
+      bucket.unpricedCacheCreationInputTokens += numberValue(row.unpriced_cache_creation_input_tokens);
+      bucket.unpricedReasoningOutputTokens += numberValue(row.unpriced_reasoning_output_tokens);
+    }
+
+    const roundUsd = (val: number) => Math.round(val * 1_000_000) / 1_000_000;
+    return [...grouped.entries()]
+      .map(([model, bucket]): SessionPeriodModelStats => {
+        const unpricedBreakdown = estimateTokenCostBreakdown({
+          inputTokens: bucket.unpricedInputTokens,
+          outputTokens: bucket.unpricedOutputTokens,
+          cachedInputTokens: bucket.unpricedCachedInputTokens,
+          cacheCreationInputTokens: bucket.unpricedCacheCreationInputTokens,
+          reasoningOutputTokens: bucket.unpricedReasoningOutputTokens,
+        }, model);
+        const totalBreakdown = estimateTokenCostBreakdown({
+          inputTokens: bucket.inputTokens,
+          outputTokens: bucket.outputTokens,
+          cachedInputTokens: bucket.cachedInputTokens,
+          cacheCreationInputTokens: bucket.cacheCreationInputTokens,
+          reasoningOutputTokens: bucket.reasoningOutputTokens,
+        }, model);
+        const estimatedCostUsd = roundUsd(bucket.reportedCostUsd + (unpricedBreakdown?.totalUsd ?? 0));
+        const cacheSavingsUsd = roundUsd(totalBreakdown?.cacheSavingsUsd ?? 0);
+        return {
+          model,
+          sessionCount: bucket.sessions.size,
+          callCount: bucket.callCount,
+          inputTokens: bucket.inputTokens,
+          outputTokens: bucket.outputTokens,
+          cachedInputTokens: bucket.cachedInputTokens,
+          ...(bucket.cacheCreationInputTokens > 0 ? { cacheCreationInputTokens: bucket.cacheCreationInputTokens } : {}),
+          reasoningOutputTokens: bucket.reasoningOutputTokens,
+          totalTokens: bucket.totalTokens,
+          estimatedCostUsd,
+          cacheSavingsUsd,
+        };
+      })
+      .sort((left, right) =>
+        right.estimatedCostUsd - left.estimatedCostUsd
+        || right.totalTokens - left.totalTokens
+        || left.model.localeCompare(right.model),
+      );
   }
 
   async getStatsTrend(

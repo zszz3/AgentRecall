@@ -323,7 +323,7 @@ describe("TrajectoryView", () => {
       index === 0 ? { ...turn, estimatedCostUsd: 0.64, models: ["claude-opus-5.5"] } : turn
     ));
     const { host: element } = await render({ loadTrajectory: async () => pricedTurns });
-    expect(rowTexts(element)[0]).toMatch(/^Turn 1 .*claude-opus-5\.5 12K tokens ~\$0\.64$/);
+    expect(rowTexts(element)[0]).toMatch(/^Turn 1 .*claude-opus-5-5 12K tokens ~\$0\.64$/);
     expect(element.querySelector(".trajectory-turn-cost")?.textContent).toBe("~$0.64");
     expect(rowTexts(element)[5]).not.toContain("$");
   });

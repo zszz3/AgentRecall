@@ -365,7 +365,8 @@ describe("SessionsPage search tools", () => {
         ...session("priced", false),
         tokenUsage: { inputTokens: 100_000, outputTokens: 20_000, cachedInputTokens: 0, reasoningOutputTokens: 0, totalTokens: 120_000, estimatedCostUsd: 1.86 },
         models: [
-          { model: "anthropic/claude-opus-5.5", calls: 12, totalTokens: 100_000, estimatedCostUsd: 1.8 },
+          { model: "anthropic/claude-opus-5.5", calls: 7, totalTokens: 60_000, estimatedCostUsd: 1.0 },
+          { model: "claude-opus-5-5", calls: 5, totalTokens: 40_000, estimatedCostUsd: 0.8 },
           { model: "deepseek-flash", calls: 3, totalTokens: 20_000, estimatedCostUsd: 0.06 },
         ],
       },
@@ -384,7 +385,7 @@ describe("SessionsPage search tools", () => {
     expect(costs).toEqual([
       {
         text: "$1.86",
-        title: "Estimated API cost: $1.86 (standard list pricing)\nclaude-opus-5.5 $1.80 · deepseek-flash $0.06",
+        title: "Estimated API cost: $1.86 (standard list pricing)\nclaude-opus-5-5 $1.80 · deepseek-flash $0.06",
       },
       { text: "<$0.01", title: "Estimated API cost: $0.0024 (standard list pricing)" },
       { text: "", title: null },
@@ -395,8 +396,8 @@ describe("SessionsPage search tools", () => {
     }));
     expect(modelBadges).toEqual([
       {
-        text: "claude-opus-5.5+1",
-        title: "anthropic/claude-opus-5.5 · 12 calls · 100K tokens · ~$1.80\ndeepseek-flash · 3 calls · 20K tokens · ~$0.06",
+        text: "claude-opus-5-5+1",
+        title: "claude-opus-5-5 · 12 calls · 100K tokens · ~$1.80\ndeepseek-flash · 3 calls · 20K tokens · ~$0.06",
       },
     ]);
   });
