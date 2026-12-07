@@ -189,7 +189,48 @@ describe("workbench economics and multi-account quota pool", () => {
           quotas={quotas}
           quotaLoading={false}
           quotaFeedback={null}
-          sessions={[]}
+          sessions={[
+            {
+              sessionKey: "claude:1",
+              rawId: "1",
+              source: "claude-cli",
+              projectPath: "/workspace/agentrecall",
+              filePath: "/tmp/1.jsonl",
+              originalTitle: "Refactor workbench",
+              customTitle: null,
+              displayTitle: "Refactor workbench",
+              firstQuestion: "Refactor workbench",
+              messageCount: 8,
+              timestamp: 1_000,
+              lastActivityAt: 2_000,
+              fileMtimeMs: 2_000,
+              fileSize: 512,
+              prUrl: null,
+              prNumber: null,
+              environmentId: "local",
+              environmentKind: "local",
+              environmentLabel: "Local",
+              tokenUsage: {
+                inputTokens: 12_000,
+                outputTokens: 3_000,
+                cachedInputTokens: 40_000,
+                reasoningOutputTokens: 0,
+                totalTokens: 55_000,
+              },
+              models: [
+                { model: "anthropic/claude-opus-4-6", calls: 4, totalTokens: 45_000, estimatedCostUsd: 0.42 },
+                { model: "claude-haiku-4-5", calls: 2, totalTokens: 10_000, estimatedCostUsd: 0.02 },
+              ],
+              favorited: false,
+              hidden: false,
+              tags: [],
+              matchSnippet: null,
+              lastOpenedAt: null,
+              lastResumedAt: null,
+              aiSummary: null,
+              aiSummaryStale: false,
+            },
+          ]}
           sessionQuery=""
           liveSessionKeys={new Set()}
           liveDetectionFailed={false}
@@ -235,6 +276,7 @@ describe("workbench economics and multi-account quota pool", () => {
     const scrollContainer = host.querySelector(".workbench-pool-scroll");
     expect(scrollContainer?.classList.contains("is-scrollable")).toBe(true);
     expect(host.querySelectorAll(".workbench-pool-scroll .workbench-pool-row")).toHaveLength(6);
+    expect(host.querySelector(".workbench-session-model")?.textContent).toBe("claude-opus-4-6 +1");
 
     const claudeTab = [...host.querySelectorAll<HTMLButtonElement>(".workbench-pool-tabs button")]
       .find((btn) => btn.textContent?.includes("Claude"));

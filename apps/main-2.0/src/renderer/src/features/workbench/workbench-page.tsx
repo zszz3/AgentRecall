@@ -52,7 +52,9 @@ import {
   estimateSessionContextPercent,
   estimateSessionCostUsd,
   formatUsd,
+  formatWorkbenchSessionModel,
   type QuotaPoolGroup,
+  type WorkbenchSessionModelEntry,
 } from "./workbench-economics";
 
 // Rendered while usage is being collected, or while it belongs to a previous period.
@@ -732,6 +734,8 @@ export function WorkbenchPage({
                 const live = liveState === "open";
                 const branchTag = session.tags.find(isBranchTag);
                 const branchName = branchTag ? displayTagName(branchTag) : null;
+                const sessionModels = (session as { models?: readonly WorkbenchSessionModelEntry[] }).models;
+                const modelBadge = formatWorkbenchSessionModel(sessionModels, language);
                 const ctxPercent = estimateSessionContextPercent(session);
                 const sessionCost = estimateSessionCostUsd(session);
                 const ctxTone = ctxPercent === null
@@ -756,6 +760,12 @@ export function WorkbenchPage({
                         <span className="workbench-session-meta-text">
                           {SOURCE_LABEL[session.source] ?? session.source} · {projectName(session.projectPath)}
                         </span>
+                        {modelBadge ? (
+                          <code className="workbench-session-model" title={modelBadge.tooltip}>
+                            {modelBadge.label}
+                            {modelBadge.extraCount > 0 ? ` +${modelBadge.extraCount}` : ""}
+                          </code>
+                        ) : null}
                         {branchName ? <code className="workbench-session-branch">{branchName}</code> : null}
                         <span>· {formatRelativeTime(session.lastActivityAt, language)}</span>
                         {live ? (

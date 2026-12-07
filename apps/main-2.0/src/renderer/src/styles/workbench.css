@@ -1195,6 +1195,23 @@
   white-space: nowrap;
 }
 
+.workbench-session-model {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 176px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--corner-xs);
+  background: color-mix(in oklab, var(--ink) 5%, transparent);
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: var(--type-xs);
+  line-height: 18px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .workbench-session-branch {
   flex: 0 0 auto;
   color: var(--branch-icon);

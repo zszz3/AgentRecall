@@ -90,8 +90,67 @@ export function formatUsd(amount: number): string {
   return `$${(amount / 1_000).toFixed(1)}k`;
 }
 
-export function estimateSessionCostUsd(session: Pick<SessionSearchResult, "tokenUsage" | "source">): number {
+export interface WorkbenchSessionModelEntry {
+  model: string;
+  calls: number;
+  totalTokens: number;
+  estimatedCostUsd: number | null;
+}
+
+const MODEL_PROVIDER_PREFIX = /^(?:anthropic|openai|google|deepseek|openrouter|bedrock|vertex|azure|moonshot|qwen|zhipu|zai|minimax|x-ai|fireworks|together|groq|stepfun)\//i;
+
+export function stripModelProviderPrefix(raw: string): string {
+  let name = raw.trim();
+  while (MODEL_PROVIDER_PREFIX.test(name)) {
+    name = name.replace(MODEL_PROVIDER_PREFIX, "");
+  }
+  name = name.replace(/^(?:us|eu|ap|global)\.[a-z0-9-]+\./i, "");
+  name = name.replace(/-v\d+:\d+$/i, "");
+  return name || raw.trim();
+}
+
+export function formatWorkbenchSessionModel(
+  models: readonly WorkbenchSessionModelEntry[] | undefined,
+  language: LanguageMode,
+): { label: string; extraCount: number; tooltip: string } | null {
+  if (!models || models.length === 0) return null;
+  const primary = models[0];
+  if (!primary || !primary.model.trim()) return null;
+  const label = stripModelProviderPrefix(primary.model);
+  const extraCount = Math.max(0, models.length - 1);
+  const tooltip = models
+    .map((entry) => {
+      const callsText = localize(
+        language,
+        entry.calls === 1 ? "1 call" : `${entry.calls} calls`,
+        `${entry.calls} 次`,
+      );
+      const parts = [entry.model, callsText];
+      if (entry.totalTokens > 0) {
+        const tok = entry.totalTokens >= 1_000_000
+          ? `${(entry.totalTokens / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`
+          : entry.totalTokens >= 1_000
+            ? `${Math.round(entry.totalTokens / 1_000)}K`
+            : String(entry.totalTokens);
+        parts.push(localize(language, `${tok} tokens`, `${tok} token`));
+      }
+      if (typeof entry.estimatedCostUsd === "number" && entry.estimatedCostUsd > 0) {
+        parts.push(formatUsd(entry.estimatedCostUsd));
+      }
+      return parts.join(" · ");
+    })
+    .join("\n");
+  return { label, extraCount, tooltip };
+}
+
+export function estimateSessionCostUsd(
+  session: Pick<SessionSearchResult, "tokenUsage" | "source">,
+): number {
   if (!session.tokenUsage) return 0;
+  const exact = (session.tokenUsage as { estimatedCostUsd?: number | null }).estimatedCostUsd;
+  if (typeof exact === "number" && Number.isFinite(exact) && exact >= 0) {
+    return exact;
+  }
   return estimateSummaryEconomics(session.tokenUsage, session.source).costUsd;
 }
 
