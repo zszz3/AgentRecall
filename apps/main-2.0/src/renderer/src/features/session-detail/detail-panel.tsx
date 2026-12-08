@@ -687,6 +687,7 @@ export function DetailPanel({
               matchedTurnId={matchedTurnId}
               onOpenTurn={openTurnInTrajectory}
               loadContext={onLoadContext}
+              loadTrajectory={onLoadTrajectory}
             />
           </section>
         ) : turns !== null ? (

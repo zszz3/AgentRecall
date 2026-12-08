@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ZoomIn, ZoomOut } from "lucide-react";
+import { AlertTriangle, ArrowUpRight, Flame, Radio, ZoomIn, ZoomOut } from "lucide-react";
 import type { CSSProperties, ReactElement } from "react";
 import { formatMessageTime } from "../../../../core/format-session";
 import {
@@ -7,7 +7,20 @@ import {
   estimateTokenCostBreakdown,
   estimateTokenUsageCostUsd,
 } from "../../../../core/model-pricing";
-import type { SessionContextSample, SessionSearchResult } from "../../../../core/types";
+import type { SessionContextComponents } from "../../../../core/session-context-components";
+import {
+  analyzeCacheBustEvents,
+  analyzeContextAttribution,
+  type CacheBustEvent,
+  type CacheBustReason,
+  type ContextAttributionBucketId,
+} from "../../../../core/session-observability";
+import type {
+  SessionContextSample,
+  SessionSearchResult,
+  SessionTurnDetail,
+} from "../../../../core/types";
+import type { GatewayRequestRecord } from "../../../../shared/ipc/model-gateway";
 import {
   formatApproxCost,
   formatEstimatedCost,
@@ -22,6 +35,7 @@ import { classifyModelSpendTone, type ModelSpendTone } from "../workbench/workbe
 import { Button, IconButton, Notice } from "../../ui/primitives";
 import { contextCallWidth, contextChart, sampleContextIndices, type ContextPoint } from "./context-chart";
 import { SessionContextComponentsPanel } from "./session-context-components-panel";
+import { durationLabel } from "./turn-timeline";
 
 const ZOOM_STEP = 1.5;
 const MIN_ZOOM = 0.25;
@@ -55,6 +69,64 @@ function areaPath(
   return `M${top.join("L")}L${bottom.join("L")}Z`;
 }
 
+function bucketTitle(id: ContextAttributionBucketId, language: LanguageMode): string {
+  switch (id) {
+    case "tool_outputs":
+      return localize(language, "Tool outputs (Read / Bash / MCP)", "工具执行输出 (Read / Bash / MCP)");
+    case "dialogue_and_reasoning":
+      return localize(language, "Dialogue & reasoning", "对话与思考推理");
+    case "tool_and_mcp_schemas":
+      return localize(language, "Tool & MCP schemas", "工具与 MCP 定义");
+    case "system_and_instructions":
+      return localize(language, "System & instructions", "系统与规范提示词");
+  }
+}
+
+function cacheBustBadgeLabel(reason: CacheBustReason, language: LanguageMode): string {
+  switch (reason) {
+    case "ttl_expired":
+      return localize(language, "5m TTL expired", "超 5m 缓存过期");
+    case "model_switch":
+      return localize(language, "Model switch", "中途切换模型");
+    case "prefix_mutation":
+      return localize(language, "Prefix mutated", "前缀指令变动");
+    case "compaction_rebuild":
+      return localize(language, "Compaction rebuild", "压缩后重建");
+  }
+}
+
+function cacheBustDetailText(event: CacheBustEvent, language: LanguageMode): string {
+  const rebuilt = formatTokenCount(event.rebuiltTokens);
+  switch (event.reason) {
+    case "ttl_expired": {
+      const gap = durationLabel(event.idleGapMs) ?? "5m+";
+      return localize(
+        language,
+        `Idle ${gap} exceeded prompt cache TTL · rewrote ${rebuilt}`,
+        `距上次调用间隔 ${gap} 超过缓存 TTL，重新写入 ${rebuilt}`,
+      );
+    }
+    case "model_switch":
+      return localize(
+        language,
+        `Switched ${event.fromModel ?? "model"} → ${event.toModel ?? "model"} · rebuilt ${rebuilt}`,
+        `从 ${event.fromModel ?? "原模型"} 切至 ${event.toModel ?? "新模型"}，前缀不互通重写 ${rebuilt}`,
+      );
+    case "prefix_mutation":
+      return localize(
+        language,
+        `Early prompt prefix changed within TTL · rewrote ${rebuilt}`,
+        `短间隔同模型下前序提示词/工具定义变动，重写 ${rebuilt}`,
+      );
+    case "compaction_rebuild":
+      return localize(
+        language,
+        `Context compacted and rebuilt fresh ${rebuilt} prefix`,
+        `上下文压缩截断后重建新缓存前缀 ${rebuilt}`,
+      );
+  }
+}
+
 interface SessionModelLedgerRow {
   model: string;
   tone: ModelSpendTone;
@@ -77,6 +149,8 @@ export function ContextView({
   matchedTurnId,
   onOpenTurn,
   loadContext,
+  loadTrajectory,
+  loadGatewayRequests,
 }: {
   session?: SessionSearchResult;
   sessionKey: string;
@@ -86,18 +160,33 @@ export function ContextView({
   matchedTurnId: string | null;
   onOpenTurn(turnId: string): void;
   loadContext?: (sessionKey: string) => Promise<SessionContextSample[]>;
+  loadTrajectory?: (sessionKey: string) => Promise<SessionTurnDetail[]>;
+  loadGatewayRequests?: () => Promise<GatewayRequestRecord[]>;
 }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
   const cacheKey = JSON.stringify([sessionKey, version]);
   const contextCache = !loadContext && window.sessionSearch
     ? sessionReadCache(window.sessionSearch).contexts
     : null;
+  const trajectoryCache = !loadTrajectory && window.sessionSearch
+    ? sessionReadCache(window.sessionSearch).trajectories
+    : null;
   const cachedSamples = contextCache?.peek(cacheKey);
+  const cachedTrajectory = trajectoryCache?.peek(cacheKey);
 
   const [samplesState, setSamplesState] = useState<{
     sessionKey: string;
     samples: SessionContextSample[] | null;
   }>(() => ({ sessionKey, samples: cachedSamples ?? null }));
+  const [trajectoryState, setTrajectoryState] = useState<{
+    sessionKey: string;
+    turns: SessionTurnDetail[];
+  }>(() => ({ sessionKey, turns: cachedTrajectory ?? [] }));
+  const [componentsState, setComponentsState] = useState<{
+    sessionKey: string;
+    payload: SessionContextComponents | null;
+  }>({ sessionKey, payload: null });
+  const [gatewayRequests, setGatewayRequests] = useState<GatewayRequestRecord[]>([]);
   const [loadErrorState, setLoadErrorState] = useState<{
     sessionKey: string;
     message: string;
@@ -117,6 +206,12 @@ export function ContextView({
   const samples = samplesState.sessionKey === sessionKey
     ? samplesState.samples
     : (cachedSamples ?? null);
+  const trajectory = trajectoryState.sessionKey === sessionKey
+    ? trajectoryState.turns
+    : (cachedTrajectory ?? []);
+  const contextComponents = componentsState.sessionKey === sessionKey
+    ? componentsState.payload
+    : null;
   const loadError = loadErrorState?.sessionKey === sessionKey ? loadErrorState.message : null;
 
   useEffect(() => {
@@ -154,7 +249,66 @@ export function ContextView({
     return () => { active = false; };
   }, [cacheKey, contextCache, loadContext, sessionKey]);
 
+  // Load trajectory, context components, and live gateway records in the background for deep attribution.
+  useEffect(() => {
+    let active = true;
+    if (trajectoryCache) {
+      const hit = trajectoryCache.peek(cacheKey);
+      if (hit !== undefined) {
+        setTrajectoryState({ sessionKey, turns: hit });
+        return;
+      }
+    }
+    const getter = loadTrajectory ?? window.sessionSearch?.getSessionTrajectory;
+    if (!getter) return;
+    const req = trajectoryCache
+      ? trajectoryCache.read(cacheKey, () => window.sessionSearch.getSessionTrajectory(sessionKey))
+      : getter(sessionKey);
+    req.then(
+      (loaded) => { if (active) setTrajectoryState({ sessionKey, turns: loaded }); },
+      () => { if (active) setTrajectoryState({ sessionKey, turns: [] }); },
+    );
+    return () => { active = false; };
+  }, [cacheKey, loadTrajectory, sessionKey, trajectoryCache]);
+
+  useEffect(() => {
+    let active = true;
+    const getComp = window.sessionSearch?.getSessionContextComponents;
+    if (getComp) {
+      void getComp(sessionKey)
+        .then((payload) => { if (active) setComponentsState({ sessionKey, payload }); })
+        .catch(() => undefined);
+    }
+    if (loadGatewayRequests) {
+      void loadGatewayRequests()
+        .then((reqs) => { if (active) setGatewayRequests(reqs); })
+        .catch(() => undefined);
+    } else if (window.sessionSearch?.getGatewaySnapshot) {
+      void window.sessionSearch.getGatewaySnapshot()
+        .then((snap) => { if (active) setGatewayRequests(snap.requests); })
+        .catch(() => undefined);
+    }
+    return () => { active = false; };
+  }, [loadGatewayRequests, sessionKey]);
+
   const chart = useMemo(() => contextChart(samples ?? []), [samples]);
+  const cacheBusts = useMemo(() => analyzeCacheBustEvents(samples ?? []), [samples]);
+  const cacheBustByIndex = useMemo(
+    () => new Map<number, CacheBustEvent>(cacheBusts.map((ev) => [ev.sampleIndex, ev])),
+    [cacheBusts],
+  );
+  const attribution = useMemo(
+    () => analyzeContextAttribution({
+      turns: trajectory,
+      samples: samples ?? [],
+      components: contextComponents,
+      gatewayRequests,
+      sessionRawId: session?.rawId ?? null,
+      sessionKey,
+    }),
+    [contextComponents, gatewayRequests, samples, session?.rawId, sessionKey, trajectory],
+  );
+
   const hasPoints = chart.points.length > 0;
   const callWidth = contextCallWidth({ calls: chart.points.length, turns: chart.turns.length, viewport, zoom });
   const width = chart.points.length * callWidth;
@@ -196,8 +350,6 @@ export function ContextView({
     scroller.scrollLeft = anchor.fraction * width - anchor.offset;
   }, [width]);
 
-  // A plain mouse wheel only scrolls vertically, so it moves along the calls; with Ctrl or ⌘ (and a
-  // trackpad pinch, which arrives the same way) it zooms around the pointer.
   useEffect(() => {
     const scroller = scrollRef.current;
     if (!scroller) return;
@@ -215,7 +367,6 @@ export function ContextView({
     return () => scroller.removeEventListener("wheel", onWheel);
   }, [hasPoints, zoomBy]);
 
-  // Open at the Turn the reader came for, otherwise at the newest calls.
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
     if (positionedSessionRef.current === sessionKey || !scroller || chart.points.length === 0 || viewport === 0) return;
@@ -264,7 +415,9 @@ export function ContextView({
   }, [callWidth, chart.compactionIndices, chart.points, layers, scale, width]);
 
   const point: ContextPoint | null = hovered === null ? null : chart.points[hovered] ?? null;
+  const hoveredBust = hovered === null ? undefined : cacheBustByIndex.get(hovered);
   const { summary } = chart;
+
   const totalEstimatedCostUsd = useMemo(() => {
     let total = 0;
     let priced = false;
@@ -302,6 +455,13 @@ export function ContextView({
     }
     return saved >= 0.01 ? saved : null;
   }, [samples]);
+
+  const totalCacheBustPenaltyUsd = useMemo(() => {
+    const sum = cacheBusts
+      .filter((ev) => ev.reason !== "compaction_rebuild")
+      .reduce((acc, ev) => acc + (ev.extraCostUsd ?? 0), 0);
+    return sum >= 0.01 ? sum : null;
+  }, [cacheBusts]);
 
   const modelLedgerRows = useMemo<SessionModelLedgerRow[]>(() => {
     const byModel = new Map<string, {
@@ -414,8 +574,14 @@ export function ContextView({
 
   const totalCostText = formatApproxCost(totalEstimatedCostUsd, language);
   const cacheSavingsText = formatEstimatedCost(totalCacheSavingsUsd);
+  const bustPenaltyText = formatEstimatedCost(totalCacheBustPenaltyUsd);
   const pointCostText = formatApproxCost(point?.sample.estimatedCostUsd, language, { precise: true });
   const pointModelText = point?.sample.model ? formatModelDisplayName(point.sample.model) : null;
+  const nonZeroBuckets = attribution.buckets.filter((b) => b.estimatedTokens > 0 || b.sharePercent > 0);
+  const nonCompactionBusts = useMemo(
+    () => cacheBusts.filter((ev) => ev.reason !== "compaction_rebuild"),
+    [cacheBusts],
+  );
 
   if (loadError) return <Notice kind="error">{l(`Could not load the context: ${loadError}`, `没能读取上下文记录：${loadError}`)}</Notice>;
   if (samples === null) return <div className="context-empty">{showLoading ? l("Loading the context…", "正在读取上下文记录…") : null}</div>;
@@ -447,8 +613,13 @@ export function ContextView({
         <div className="context-kpi-card">
           <dt>{l("Read from cache", "缓存读取占比")}</dt>
           <dd>{`${Math.round(summary.cacheShare * 100)}%`}</dd>
-          <span className="context-kpi-sub">
-            {l(`${summary.calls.toLocaleString()} model calls`, `共 ${summary.calls.toLocaleString()} 次模型调用`)}
+          <span className={`context-kpi-sub${nonCompactionBusts.length > 0 ? " is-amber" : ""}`}>
+            {nonCompactionBusts.length > 0
+              ? l(
+                  `${summary.calls.toLocaleString()} calls · ${nonCompactionBusts.length} cache busts`,
+                  `共 ${summary.calls.toLocaleString()} 次调用 · ${nonCompactionBusts.length} 次意外失效`,
+                )
+              : l(`${summary.calls.toLocaleString()} model calls`, `共 ${summary.calls.toLocaleString()} 次模型调用`)}
           </span>
         </div>
         <div className="context-kpi-card">
@@ -462,12 +633,173 @@ export function ContextView({
           <dt>{l("Output", "输出 Token")}</dt>
           <dd>{formatTokenCount(summary.output)}</dd>
           <span className="context-kpi-sub">
-            {modelLedgerRows.length > 0
-              ? l(`${modelLedgerRows.length} models used`, `使用 ${modelLedgerRows.length} 个模型`)
-              : l("Session total", "当前会话累计")}
+            {attribution.gateway?.avgTokensPerSec
+              ? l(
+                  `Gateway ${attribution.gateway.avgTokensPerSec} tok/s`,
+                  `网关实测 ${attribution.gateway.avgTokensPerSec} tok/s`,
+                )
+              : modelLedgerRows.length > 0
+                ? l(`${modelLedgerRows.length} models used`, `使用 ${modelLedgerRows.length} 个模型`)
+                : l("Session total", "当前会话累计")}
           </span>
         </div>
       </dl>
+
+      {attribution.gateway ? (
+        <div className="context-gateway-strip" aria-label={l("Correlated local gateway wire telemetry", "关联本地网关实测遥测")}>
+          <span className="context-gateway-title">
+            <Radio size={13} aria-hidden="true" />
+            <strong>{l("Wire Telemetry", "网关报文级实测")}</strong>
+            <span>{l(`${attribution.gateway.matchedRequests} calls`, `匹配 ${attribution.gateway.matchedRequests} 次请求`)}</span>
+          </span>
+          <div className="context-gateway-metrics">
+            {attribution.gateway.p50TtftMs !== null ? (
+              <span>
+                {`TTFT P50 ${attribution.gateway.p50TtftMs}ms`}
+                {attribution.gateway.p95TtftMs !== null ? ` / P95 ${attribution.gateway.p95TtftMs}ms` : ""}
+              </span>
+            ) : null}
+            {attribution.gateway.avgTokensPerSec !== null ? (
+              <span className="is-emerald">{`${attribution.gateway.avgTokensPerSec} tok/s`}</span>
+            ) : null}
+            {attribution.gateway.fallbackCount > 0 ? (
+              <span className="is-amber">
+                {l(`${attribution.gateway.fallbackCount} fallback rescues`, `自动切备 ${attribution.gateway.fallbackCount} 次`)}
+              </span>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
+      {nonZeroBuckets.length > 0 && attribution.referencePromptTokens > 0 ? (
+        <section className="context-model-card context-attribution-card" aria-label={l("Context token attribution", "上下文空间构成归因")}>
+          <header className="context-model-head">
+            <strong>{l("Context space attribution", "上下文空间构成归因")}</strong>
+            <span className="context-precision-badge" data-precision={attribution.precision}>
+              {attribution.precision === "wire"
+                ? l("Gateway wire-exact", "网关报文字节实测")
+                : l(`Calibrated to ${formatTokenCount(attribution.referencePromptTokens)} peak`, `按峰值 ${formatTokenCount(attribution.referencePromptTokens)} 载荷归因`)}
+            </span>
+          </header>
+
+          <div className="context-attr-bar" aria-hidden="true">
+            {nonZeroBuckets.map((bucket) => (
+              <i
+                key={bucket.id}
+                data-bucket={bucket.id}
+                style={{ width: `${Math.max(2, bucket.sharePercent)}%` } as CSSProperties}
+                title={`${bucketTitle(bucket.id, language)} · ~${formatTokenCount(bucket.estimatedTokens)} (${bucket.sharePercent}%)`}
+              />
+            ))}
+          </div>
+
+          <div className="context-attr-grid">
+            {attribution.buckets.map((bucket) => (
+              <div key={bucket.id} className="context-attr-item">
+                <span className="context-attr-label">
+                  <i className="context-attr-dot" data-bucket={bucket.id} aria-hidden="true" />
+                  <span>{bucketTitle(bucket.id, language)}</span>
+                </span>
+                <span className="context-attr-val">
+                  <strong>{`~${formatTokenCount(bucket.estimatedTokens)}`}</strong>
+                  <em>{`${bucket.sharePercent}%`}</em>
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
+
+      {attribution.topOffenders.length > 0 || cacheBusts.length > 0 ? (
+        <div className="context-diagnostics-grid">
+          {attribution.topOffenders.length > 0 ? (
+            <section className="context-model-card context-offenders-card" aria-label={l("Top context offenders", "Top 上下文吞金操作")}>
+              <header className="context-model-head">
+                <strong>
+                  <Flame size={13} aria-hidden="true" />
+                  {" "}
+                  {l("Top context offenders", "Top 上下文吞金操作")}
+                </strong>
+                <span>{l("Click to open Turn", "点击跳转对应轮次")}</span>
+              </header>
+              <div className="context-offender-list" role="list">
+                {attribution.topOffenders.slice(0, 5).map((item, idx) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="listitem"
+                    className="context-offender-row"
+                    onClick={() => onOpenTurn(item.turnId)}
+                  >
+                    <span className="context-offender-rank">{`#${idx + 1}`}</span>
+                    <span className="context-offender-main">
+                      <code>{item.toolName}</code>
+                      {item.targetLabel ? <span>{item.targetLabel}</span> : null}
+                    </span>
+                    <span className="context-offender-turn">
+                      {l(`Turn ${item.turnIndex + 1}`, `第 ${item.turnIndex + 1} 轮`)}
+                    </span>
+                    <strong className="context-offender-tok">
+                      {`~${formatTokenCount(item.estimatedTokens)}`}
+                    </strong>
+                    <ArrowUpRight size={12} className="context-offender-go" aria-hidden="true" />
+                  </button>
+                ))}
+              </div>
+            </section>
+          ) : null}
+
+          {cacheBusts.length > 0 ? (
+            <section className="context-model-card context-busts-card" aria-label={l("Cache bust root-cause diagnostics", "缓存失效根因诊断")}>
+              <header className="context-model-head">
+                <strong>
+                  <AlertTriangle size={13} aria-hidden="true" />
+                  {" "}
+                  {l("Cache invalidation diagnostics", "缓存失效根因诊断")}
+                </strong>
+                {bustPenaltyText ? (
+                  <span className="context-bust-penalty">
+                    {l(`Extra rebuild cost +${bustPenaltyText}`, `重写多耗费 +${bustPenaltyText}`)}
+                  </span>
+                ) : (
+                  <span>{l(`${cacheBusts.length} events`, `${cacheBusts.length} 次重建`)}</span>
+                )}
+              </header>
+              <div className="context-bust-list" role="list">
+                {cacheBusts.slice(0, 5).map((ev) => {
+                  const extraText = formatEstimatedCost(ev.extraCostUsd);
+                  const clickable = Boolean(ev.turnId);
+                  return (
+                    <button
+                      key={`bust-${ev.sampleIndex}`}
+                      type="button"
+                      role="listitem"
+                      className="context-bust-row"
+                      disabled={!clickable}
+                      onClick={() => { if (ev.turnId) onOpenTurn(ev.turnId); }}
+                    >
+                      <span className="context-bust-badge" data-reason={ev.reason}>
+                        {cacheBustBadgeLabel(ev.reason, language)}
+                      </span>
+                      <span className="context-bust-detail">
+                        {cacheBustDetailText(ev, language)}
+                      </span>
+                      {extraText && ev.reason !== "compaction_rebuild" ? (
+                        <strong className="context-bust-cost">{`+${extraText}`}</strong>
+                      ) : null}
+                      {ev.turnIndex !== null ? (
+                        <span className="context-offender-turn">
+                          {l(`T${ev.turnIndex + 1}`, `第 ${ev.turnIndex + 1} 轮`)}
+                        </span>
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          ) : null}
+        </div>
+      ) : null}
 
       {modelLedgerRows.length > 0 ? (
         <section className="context-model-card" aria-label={l("Per-model spend in this session", "本会话分模型账单明细")}>
@@ -545,6 +877,9 @@ export function ContextView({
           <span data-layer="created">{l("Written to cache", "本次新写入缓存")}</span>
           <span data-layer="input">{l("Not cached", "未缓存")}</span>
           <span data-layer="compaction">{l("Compaction", "压缩")}</span>
+          {nonCompactionBusts.length > 0 ? (
+            <span data-layer="bust">{l("Cache bust", "缓存失效点")}</span>
+          ) : null}
         </div>
         <div className="context-zoom" role="group" aria-label={l("Zoom", "缩放")}>
           <IconButton size="sm" label={l("Show more Turns", "显示更多轮次")} icon={<ZoomOut size={14} />} disabled={zoom <= MIN_ZOOM} onClick={() => zoomBy(1 / ZOOM_STEP)} />
@@ -593,6 +928,19 @@ export function ContextView({
             {svgGeometry.compactionIndices.map((index) => (
               <line key={`compaction-${index}`} className="context-compaction" x1={index * callWidth} x2={index * callWidth} y1={TOP_GAP} y2={CHART_HEIGHT} />
             ))}
+            {nonCompactionBusts.map((bust) => {
+              const pt = chart.points[bust.sampleIndex];
+              if (!pt) return null;
+              return (
+                <circle
+                  key={`bust-dot-${bust.sampleIndex}`}
+                  className="context-bust-marker"
+                  cx={bust.sampleIndex * callWidth + callWidth / 2}
+                  cy={scale(pt.total)}
+                  r={4}
+                />
+              );
+            })}
             {labelledTurns.map((turn) => (
               <text key={`label-${turn.index}`} className="context-turn-label" x={turn.index * callWidth + 2} y={CHART_HEIGHT + 15}>
                 {turn.turnIndex === null ? "" : l(`Turn ${turn.turnIndex + 1}`, `第 ${turn.turnIndex + 1} 轮`)}
@@ -621,6 +969,11 @@ export function ContextView({
                   `缓存 ${formatTokenCount(point.sample.cachedInputTokens)} · 新写入 ${formatTokenCount(point.sample.cacheCreationInputTokens)} · 未缓存 ${formatTokenCount(point.sample.inputTokens)}`,
                 )}
               </span>
+              {hoveredBust ? (
+                <span className="context-tip-bust">
+                  {`${cacheBustBadgeLabel(hoveredBust.reason, language)} · ${cacheBustDetailText(hoveredBust, language)}`}
+                </span>
+              ) : null}
               <span>{l(`Output ${formatTokenCount(point.sample.outputTokens)}`, `输出 ${formatTokenCount(point.sample.outputTokens)}`)}</span>
               {pointModelText || pointCostText ? (
                 <span>{[pointModelText, pointCostText].filter(Boolean).join(" · ")}</span>

@@ -771,6 +771,10 @@
   white-space: nowrap;
 }
 
+.workbench-model-row.is-efficiency {
+  grid-template-columns: minmax(136px, 1.45fr) minmax(74px, 0.85fr) minmax(74px, 0.85fr) minmax(92px, 1fr) minmax(82px, 0.95fr);
+}
+
 .workbench-model-scroll > .workbench-model-row:first-child {
   border-top: 0;
 }
@@ -863,6 +867,44 @@
   height: 100%;
   border-radius: inherit;
   background: var(--codebuddy);
+}
+
+.workbench-model-health {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.workbench-model-health > strong {
+  font-weight: 600;
+}
+
+.workbench-model-health[data-health="emerald"] > strong {
+  color: var(--success);
+}
+
+.workbench-model-health[data-health="amber"] > strong {
+  color: var(--warning);
+}
+
+.workbench-model-health[data-health="danger"] > strong {
+  color: var(--danger);
+}
+
+.workbench-health-fill[data-health="emerald"] {
+  background: var(--success);
+}
+
+.workbench-health-fill[data-health="amber"] {
+  background: var(--warning);
+}
+
+.workbench-health-fill[data-health="danger"] {
+  background: var(--danger);
 }
 
 .workbench-model-cost {

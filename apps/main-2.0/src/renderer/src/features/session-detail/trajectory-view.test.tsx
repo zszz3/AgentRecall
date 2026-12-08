@@ -345,4 +345,63 @@ describe("TrajectoryView", () => {
     expect(sampled).toContain(2500);
     expect(sampled.length).toBeLessThanOrEqual(410);
   });
+
+  it("switches to the execution waterfall flamegraph, flags doom loops, and opens bottleneck spans in the inspector", async () => {
+    const thrashTurn: SessionTurnDetail = turn(
+      "t-thrash",
+      0,
+      [
+        message(0, "user", "Fix parser", "2026-01-01T00:00:00Z"),
+        message(1, "assistant", "Still debugging", "2026-01-01T00:00:20Z"),
+      ],
+      [
+        call("b1", 0, {
+          name: "Bash",
+          status: "failed",
+          startedAt: "2026-01-01T00:00:02Z",
+          endedAt: "2026-01-01T00:00:05Z",
+          input: { command: "npm test" },
+          error: "FAIL 1",
+        }),
+        call("b2", 1, {
+          name: "Bash",
+          status: "failed",
+          startedAt: "2026-01-01T00:00:06Z",
+          endedAt: "2026-01-01T00:00:09Z",
+          input: { command: "npm test" },
+          error: "FAIL 2",
+        }),
+        call("b3", 2, {
+          name: "Bash",
+          status: "failed",
+          startedAt: "2026-01-01T00:00:10Z",
+          endedAt: "2026-01-01T00:00:16Z",
+          input: { command: "npm test" },
+          error: "FAIL 3",
+        }),
+      ],
+    );
+
+    const { host: element, onLoadTurn } = await render({
+      loadTrajectory: async () => [thrashTurn],
+      onLoadTurn: vi.fn(async () => thrashTurn),
+    });
+
+    const diag = element.querySelector<HTMLElement>(".trajectory-diagnostics")!;
+    expect(diag).not.toBeNull();
+    expect(diag.textContent).toContain("Doom loop");
+    expect(diag.textContent).toContain("Bottleneck");
+
+    // Switch to Flamegraph view and click the bottleneck span bar.
+    await act(async () => button(element, "Flamegraph").click());
+    expect(element.querySelector(".trajectory-waterfall")).not.toBeNull();
+    const bottleneckBar = element.querySelector<HTMLButtonElement>(".trajectory-wf-bar[data-bottleneck='true']")!;
+    expect(bottleneckBar).not.toBeNull();
+    await act(async () => bottleneckBar.click());
+
+    expect(onLoadTurn).toHaveBeenCalledWith("t-thrash");
+    const inspector = element.querySelector<HTMLElement>(".trajectory-inspector")!;
+    expect(inspector.textContent).toContain("Doom loop");
+    expect(inspector.textContent).toContain("FAIL 3");
+  });
 });

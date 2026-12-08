@@ -216,15 +216,40 @@ export function GatewayPanel({
   };
 
   if (view === "gateway-requests") {
+    const okRequests = snapshot.requests.filter((r) => r.statusCode < 400);
+    const sortedTtfts = okRequests
+      .map((r) => r.ttftMs)
+      .filter((v): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0)
+      .sort((a, b) => a - b);
+    const p50Ttft = sortedTtfts.length > 0
+      ? sortedTtfts[Math.max(0, Math.ceil(sortedTtfts.length * 0.5) - 1)]!
+      : null;
+    const p95Ttft = sortedTtfts.length > 0
+      ? sortedTtfts[Math.max(0, Math.ceil(sortedTtfts.length * 0.95) - 1)]!
+      : null;
+    const speeds = okRequests
+      .map((r) => r.outputTokensPerSec)
+      .filter((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0);
+    const avgTokPerSec = speeds.length > 0
+      ? Math.round((speeds.reduce((sum, v) => sum + v, 0) / speeds.length) * 10) / 10
+      : null;
+    const totalPromptTok = okRequests.reduce(
+      (sum, r) => sum + r.inputTokens + r.cachedInputTokens + (r.cacheCreationInputTokens ?? 0),
+      0,
+    );
+    const totalCachedTok = okRequests.reduce((sum, r) => sum + r.cachedInputTokens, 0);
+    const cacheHitPct = totalPromptTok > 0 ? Math.round((totalCachedTok / totalPromptTok) * 100) : null;
+    const fallbackCount = snapshot.requests.filter((r) => r.fallbackUsed).length;
+
     return (
       <div className="gateway-flow">
         <header className="gateway-section-banner">
           <div>
-            <h3>{l("Gateway Request Log", "实时请求日志")}</h3>
+            <h3>{l("Gateway Request Log & Wire Profiler", "实时请求日志与报文剖析")}</h3>
             <p className="gateway-card-hint">
               {l(
-                "Recent model calls routed through the local gateway. Keys are never logged.",
-                "经本机网关转发的最近模型调用（最多保留 100 条，绝不记录密钥）。",
+                "Wire-level TTFT, streaming tok/s, fallback rescues, and structural prompt breakdown. Raw prompts and keys are never stored.",
+                "实时统计网关首字延迟（TTFT）、生成速率（tok/s）、故障切换与上下文报文构成（绝不落盘原始提示词与密钥）。",
               )}
             </p>
           </div>
@@ -248,33 +273,87 @@ export function GatewayPanel({
             </p>
           </section>
         ) : (
-          <div className="gateway-request-list">
-            {snapshot.requests.map((req) => (
-              <div key={req.id} className="gateway-request-row">
-                <div className="gateway-request-top">
-                  <Badge tone={req.statusCode >= 400 ? "danger" : "success"}>HTTP {req.statusCode}</Badge>
-                  <strong>{req.agentId}</strong>
-                  <span className="gateway-request-route">
-                    {req.upstreamProviderName} / {req.upstreamModel}
-                  </span>
-                  {req.fallbackUsed ? <Badge tone="warning">{l("Fallback", "已切备用")}</Badge> : null}
-                  <span className="gateway-request-time">
-                    {new Date(req.timestamp).toLocaleTimeString()}
-                  </span>
-                </div>
-                <div className="gateway-request-metrics">
-                  <span>{l("Duration", "耗时")} {req.durationMs}ms</span>
-                  {req.ttftMs !== null ? <span>TTFT {req.ttftMs}ms</span> : null}
-                  <span>
-                    {l("Tokens", "用量")} {req.inputTokens + req.cachedInputTokens} in
-                    {req.cachedInputTokens > 0 ? ` (${req.cachedInputTokens} cached)` : ""} / {req.outputTokens} out
-                  </span>
-                  {req.stopReason ? <span>{req.stopReason}</span> : null}
-                </div>
-                {req.error ? <p className="gateway-request-error">{req.error}</p> : null}
+          <>
+            <div className="gateway-telemetry-kpis" aria-label={l("Wire telemetry summary", "网关实时遥测概览")}>
+              <div className="gateway-telemetry-kpi">
+                <span>{l("TTFT (P50 / P95)", "首字延迟 P50 / P95")}</span>
+                <strong>
+                  {p50Ttft !== null
+                    ? `${p50Ttft}ms / ${p95Ttft ?? p50Ttft}ms`
+                    : "—"}
+                </strong>
               </div>
-            ))}
-          </div>
+              <div className="gateway-telemetry-kpi">
+                <span>{l("Avg Throughput", "平均流式吐字")}</span>
+                <strong>{avgTokPerSec !== null ? `${avgTokPerSec} tok/s` : "—"}</strong>
+              </div>
+              <div className="gateway-telemetry-kpi">
+                <span>{l("Prompt Cache Hit", "前缀缓存命中")}</span>
+                <strong>{cacheHitPct !== null ? `${cacheHitPct}%` : "—"}</strong>
+              </div>
+              <div className="gateway-telemetry-kpi">
+                <span>{l("Calls / Fallbacks", "总调用 / 故障切备")}</span>
+                <strong>{`${snapshot.requests.length} / ${fallbackCount}`}</strong>
+              </div>
+            </div>
+
+            <div className="gateway-request-list">
+              {snapshot.requests.map((req) => {
+                const wp = req.wirePrompt;
+                const wpTotal = wp
+                  ? wp.systemChars + wp.toolSchemaChars + wp.dialogueChars + wp.toolResultChars
+                  : 0;
+                const schemaPct = wp && wpTotal > 0 ? Math.round((wp.toolSchemaChars / wpTotal) * 100) : null;
+                const toolOutPct = wp && wpTotal > 0 ? Math.round((wp.toolResultChars / wpTotal) * 100) : null;
+                const sysPct = wp && wpTotal > 0 ? Math.round((wp.systemChars / wpTotal) * 100) : null;
+                const cacheWrite = req.cacheCreationInputTokens ?? 0;
+
+                return (
+                  <div key={req.id} className="gateway-request-row">
+                    <div className="gateway-request-top">
+                      <Badge tone={req.statusCode >= 400 ? "danger" : "success"}>HTTP {req.statusCode}</Badge>
+                      <strong>{req.agentId}</strong>
+                      <span className="gateway-request-route">
+                        {req.upstreamProviderName} / {req.upstreamModel}
+                      </span>
+                      {req.fallbackUsed ? (
+                        <Badge tone="warning">
+                          {req.attemptCount && req.attemptCount > 1
+                            ? l(`Fallback #${req.attemptCount}`, `第 ${req.attemptCount} 路切备`)
+                            : l("Fallback", "已切备用")}
+                        </Badge>
+                      ) : null}
+                      <span className="gateway-request-time">
+                        {new Date(req.timestamp).toLocaleTimeString()}
+                      </span>
+                    </div>
+                    <div className="gateway-request-metrics">
+                      <span>{l("Duration", "总耗时")} {req.durationMs}ms</span>
+                      {req.ttftMs !== null ? <span>TTFT {req.ttftMs}ms</span> : null}
+                      {req.outputTokensPerSec ? (
+                        <span className="gateway-request-speed">{req.outputTokensPerSec} tok/s</span>
+                      ) : null}
+                      <span>
+                        {l("Tokens", "用量")} {req.inputTokens + req.cachedInputTokens + cacheWrite} in
+                        {req.cachedInputTokens > 0 ? ` (${req.cachedInputTokens} cached)` : ""}
+                        {cacheWrite > 0 ? ` (+${cacheWrite} write)` : ""} / {req.outputTokens} out
+                      </span>
+                      {wp && wpTotal > 0 ? (
+                        <span className="gateway-request-wire">
+                          {l(
+                            `Wire: Sys ${sysPct}% · Tools ${schemaPct}% (${wp.toolCount}) · Outputs ${toolOutPct}%`,
+                            `报文: 系统 ${sysPct}% · 工具定义 ${schemaPct}% (${wp.toolCount}个) · 工具输出 ${toolOutPct}%`,
+                          )}
+                        </span>
+                      ) : null}
+                      {req.stopReason ? <span>{req.stopReason}</span> : null}
+                    </div>
+                    {req.error ? <p className="gateway-request-error">{req.error}</p> : null}
+                  </div>
+                );
+              })}
+            </div>
+          </>
         )}
       </div>
     );

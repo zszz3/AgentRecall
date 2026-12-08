@@ -850,8 +850,16 @@ export class SqliteSessionStatsRepository {
 
     if (rows.length === 0) return [];
 
-    // Count real user prompts (`session_turns` with `synthetic = 0` on non-subagent sessions) per canonical model.
+    // Count real user prompts (`session_turns` with `synthetic = 0` on non-subagent sessions)
+    // and aggregate behavioral engineering efficiency metrics per canonical model.
     const promptCountByModel = new Map<string, number>();
+    const turnHealthByModel = new Map<string, {
+      evaluatedTurns: number;
+      cleanTurns: number;
+      toolCalls: number;
+      durationSumMs: number;
+      durationCount: number;
+    }>();
     const sessionsWithTurnModels = new Set<string>();
     const turnWhere = [
       "turns.synthetic = 0",
@@ -867,11 +875,28 @@ export class SqliteSessionStatsRepository {
     const turnRows = this.database.all<{
       session_key: string;
       models_json: string;
+      status: string;
+      error_count: number | string;
+      resolved_duration_ms: number | string | null;
+      tool_span_count: number | string;
     }>(
       `
         select
           turns.session_key as session_key,
-          turns.models as models_json
+          turns.models as models_json,
+          turns.status as status,
+          turns.error_count as error_count,
+          case
+            when turns.duration_ms is not null and turns.duration_ms > 0 then turns.duration_ms
+            when turns.started_at is not null and turns.ended_at is not null and turns.ended_at > turns.started_at
+              then (turns.ended_at - turns.started_at)
+            else null
+          end as resolved_duration_ms,
+          (
+            select count(*)
+            from trace_spans spans
+            where spans.turn_id = turns.id and spans.kind = 'tool'
+          ) as tool_span_count
         from session_turns turns
         join local_sessions sessions on sessions.session_key = turns.session_key
         where ${turnWhere.join(" and ")}
@@ -892,8 +917,28 @@ export class SqliteSessionStatsRepository {
         const canonical = typeof rawModel === "string" ? canonicalModelName(rawModel) : null;
         if (canonical) canonicalInTurn.add(canonical);
       }
+      const isCleanTurn = turnRow.status !== "failed" && numberValue(turnRow.error_count) === 0;
+      const toolSpans = numberValue(turnRow.tool_span_count);
+      const rawDur = turnRow.resolved_duration_ms === null ? 0 : numberValue(turnRow.resolved_duration_ms);
+      const validDurMs = rawDur > 0 && rawDur <= 3_600_000 ? rawDur : 0;
+
       for (const model of canonicalInTurn) {
         promptCountByModel.set(model, (promptCountByModel.get(model) ?? 0) + 1);
+        const health = turnHealthByModel.get(model) ?? {
+          evaluatedTurns: 0,
+          cleanTurns: 0,
+          toolCalls: 0,
+          durationSumMs: 0,
+          durationCount: 0,
+        };
+        health.evaluatedTurns += 1;
+        if (isCleanTurn) health.cleanTurns += 1;
+        health.toolCalls += toolSpans;
+        if (validDurMs > 0) {
+          health.durationSumMs += validDurMs;
+          health.durationCount += 1;
+        }
+        turnHealthByModel.set(model, health);
       }
     }
 
@@ -1091,6 +1136,7 @@ export class SqliteSessionStatsRepository {
         const estimatedCostUsd = roundUsd(bucket.reportedCostUsd + (unpricedBreakdown?.totalUsd ?? 0));
         const cacheSavingsUsd = roundUsd(totalBreakdown?.cacheSavingsUsd ?? 0);
         const promptCount = promptCountByModel.get(model) ?? (bucket.userSessions.size > 0 ? bucket.userSessions.size : 0);
+        const health = turnHealthByModel.get(model);
         return {
           model,
           sessionCount: bucket.userSessions.size > 0 ? bucket.userSessions.size : bucket.allSessions.size,
@@ -1103,6 +1149,16 @@ export class SqliteSessionStatsRepository {
           totalTokens: bucket.totalTokens,
           estimatedCostUsd,
           cacheSavingsUsd,
+          ...(health
+            ? {
+                toolCallCount: health.toolCalls,
+                cleanTurnCount: health.cleanTurns,
+                evaluatedTurnCount: health.evaluatedTurns,
+                avgTurnDurationMs: health.durationCount > 0
+                  ? Math.round(health.durationSumMs / health.durationCount)
+                  : null,
+              }
+            : {}),
         };
       })
       .sort((left, right) =>

@@ -1,8 +1,25 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ReactElement } from "react";
+import type { CSSProperties, ReactElement } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Clock3, CornerDownRight, Rows3, Search, Wrench, X } from "lucide-react";
+import {
+  Activity,
+  AlertTriangle,
+  BarChart3,
+  Clock3,
+  CornerDownRight,
+  Flame,
+  List,
+  Rows3,
+  Search,
+  Wrench,
+  X,
+} from "lucide-react";
 import { formatMessageTime } from "../../../../core/format-session";
+import {
+  analyzeSessionAnomalies,
+  buildTrajectoryWaterfall,
+  type SessionAnomaly,
+} from "../../../../core/session-observability";
 import type { SessionContextSample, SessionTraceSpan, SessionTurnDetail, SessionTurnMessage } from "../../../../core/types";
 import {
   formatApproxCost,
@@ -19,7 +36,10 @@ import { IconButton, Notice } from "../../ui/primitives";
 import { contextChart } from "./context-chart";
 import { ContextLine } from "./context-line";
 import { trajectoryRows, type TrajectoryOptions, type TrajectoryRow } from "./trajectory-rows";
+import { TrajectoryWaterfall, anomalyKindShortLabel } from "./trajectory-waterfall";
 import { durationLabel, durationMs, payloadText, spanDisplayName, spanStatusLabel, turnStatusLabel } from "./turn-timeline";
+
+type TrajectoryMode = "ledger" | "waterfall";
 
 type Selection =
   | { key: string; turnId: string; kind: "message"; messageIndex: number }
@@ -52,9 +72,9 @@ function selectionOf(row: TrajectoryRow): Selection | null {
 }
 
 /**
- * The Session as a run trajectory: a strip of every Turn on one time axis above a ledger with one
- * line per message and call. Lines show previews; selecting one loads its Turn and shows the full
- * record beside the ledger.
+ * The Session as a run trajectory: an interactive profiler supporting both a virtualized
+ * call ledger and a multi-lane execution waterfall flamegraph with critical-path bottleneck
+ * focus and behavioral anomaly diagnostics.
  */
 export function TrajectoryView({
   sessionKey,
@@ -103,6 +123,7 @@ export function TrajectoryView({
     message: string;
   } | null>(null);
   const [showLoading, setShowLoading] = useState(false);
+  const [mode, setMode] = useState<TrajectoryMode>("ledger");
   const [options, setOptions] = useState<TrajectoryOptions>({ turns: true, calls: true, subcalls: true, query: "" });
   const [showDuration, setShowDuration] = useState(true);
   const [selectionState, setSelectionState] = useState<{
@@ -111,6 +132,7 @@ export function TrajectoryView({
   } | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const ledgerRef = useRef<HTMLDivElement>(null);
+  const waterfallWrapRef = useRef<HTMLDivElement>(null);
   const positionedSessionRef = useRef<string | null>(null);
 
   const trajectory = trajectoryState.sessionKey === sessionKey
@@ -187,10 +209,19 @@ export function TrajectoryView({
 
   const rows = useMemo(() => (trajectory ? trajectoryRows(trajectory, options) : []), [options, trajectory]);
   const chart = useMemo(() => (context.length > 0 ? contextChart(context) : null), [context]);
+  const anomalyReport = useMemo(
+    () => (trajectory ? analyzeSessionAnomalies(trajectory) : null),
+    [trajectory],
+  );
+  const waterfall = useMemo(
+    () => (trajectory && anomalyReport ? buildTrajectoryWaterfall(trajectory, anomalyReport) : null),
+    [anomalyReport, trajectory],
+  );
   const callCount = useMemo(
     () => trajectory?.reduce((total, turn) => total + turn.spans.filter((span) => span.kind === "tool").length, 0) ?? 0,
     [trajectory],
   );
+  const maxSpanDurationMs = waterfall?.slowestBar?.durationMs ?? 0;
 
   const virtualizer = useVirtualizer({
     count: rows.length,
@@ -202,16 +233,31 @@ export function TrajectoryView({
 
   // Open at the Turn the reader came for, otherwise at the newest records, like a log.
   useLayoutEffect(() => {
-    if (positionedSessionRef.current === sessionKey || rows.length === 0) return;
+    if (mode !== "ledger" || positionedSessionRef.current === sessionKey || rows.length === 0) return;
     positionedSessionRef.current = sessionKey;
     const target = matchedTurnId === null ? -1 : rows.findIndex((row) => row.kind === "turn" && row.turn.id === matchedTurnId);
     virtualizer.scrollToIndex(target >= 0 ? target : rows.length - 1, { align: target >= 0 ? "start" : "end" });
-  }, [matchedTurnId, rows, sessionKey, virtualizer]);
+  }, [matchedTurnId, mode, rows, sessionKey, virtualizer]);
 
   const jumpToTurn = useCallback((turnId: string) => {
+    if (mode === "waterfall") {
+      const targetEl = waterfallWrapRef.current?.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(turnId)}"]`);
+      targetEl?.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
     const index = rows.findIndex((row) => rowTurnId(row) === turnId);
     if (index >= 0) virtualizer.scrollToIndex(index, { align: "start" });
-  }, [rows, virtualizer]);
+  }, [mode, rows, virtualizer]);
+
+  const focusSpan = useCallback((turnId: string, spanId: string | null) => {
+    jumpToTurn(turnId);
+    if (spanId) {
+      setSelectionState({
+        sessionKey,
+        selection: { key: `span:${spanId}`, turnId, kind: "span", spanId },
+      });
+    }
+  }, [jumpToTurn, sessionKey]);
 
   const scrollOffset = virtualizer.scrollOffset ?? 0;
   const viewport = virtualizer.scrollRect?.height ?? 0;
@@ -235,17 +281,59 @@ export function TrajectoryView({
     { label: l("Subcalls", "子调用"), icon: <CornerDownRight size={13} />, pressed: options.subcalls, onClick: () => toggle("subcalls") },
   ];
 
+  const selectedAnomalies = useMemo(() => {
+    if (!selection || !anomalyReport) return undefined;
+    if (selection.kind === "span") return anomalyReport.bySpanId.get(selection.spanId);
+    return anomalyReport.byTurnId.get(selection.turnId);
+  }, [anomalyReport, selection]);
+
+  const showDiagnosticsStrip = Boolean(
+    waterfall
+    && trajectory
+    && trajectory.length > 0
+    && (
+      waterfall.totalWallDurationMs > 0
+      || (anomalyReport && anomalyReport.anomalies.length > 0)
+    ),
+  );
+
   return (
     <section className="trajectory" aria-label={l("Run trajectory", "运行轨迹")} data-duration={showDuration ? "shown" : "hidden"}>
       <div className="trajectory-toolbar">
-        <div className="trajectory-toggles" role="group" aria-label={l("Show in the ledger", "显示内容")}>
-          {toggles.map((item) => (
-            <button key={item.label} type="button" aria-pressed={item.pressed} onClick={item.onClick}>
-              {item.icon}
-              <span>{item.label}</span>
-            </button>
-          ))}
+        <div className="trajectory-mode-switch" role="tablist" aria-label={l("Trajectory display mode", "轨迹展示模式")}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "ledger"}
+            className={mode === "ledger" ? "is-active" : ""}
+            onClick={() => setMode("ledger")}
+          >
+            <List size={13} aria-hidden="true" />
+            <span>{l("Ledger", "轨迹列表")}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "waterfall"}
+            className={mode === "waterfall" ? "is-active" : ""}
+            onClick={() => setMode("waterfall")}
+          >
+            <BarChart3 size={13} aria-hidden="true" />
+            <span>{l("Flamegraph", "瀑布火焰图")}</span>
+          </button>
         </div>
+
+        {mode === "ledger" ? (
+          <div className="trajectory-toggles" role="group" aria-label={l("Show in the ledger", "显示内容")}>
+            {toggles.map((item) => (
+              <button key={item.label} type="button" aria-pressed={item.pressed} onClick={item.onClick}>
+                {item.icon}
+                <span>{item.label}</span>
+              </button>
+            ))}
+          </div>
+        ) : null}
+
         {trajectory ? (
           <span className="trajectory-count">
             {l(`${trajectory.length} Turns · ${callCount.toLocaleString()} calls`, `${trajectory.length} 轮 · ${callCount.toLocaleString()} 次调用`)}
@@ -266,6 +354,92 @@ export function TrajectoryView({
           />
         </label>
       </div>
+
+      {showDiagnosticsStrip && waterfall && anomalyReport ? (
+        <div className="trajectory-diagnostics" aria-label={l("Execution diagnostics", "执行耗时与异常诊断")}>
+          <div className="trajectory-diag-metrics">
+            <span
+              className="trajectory-health-pill"
+              data-tone={
+                anomalyReport.healthScore >= 85
+                  ? "emerald"
+                  : anomalyReport.healthScore >= 60
+                    ? "amber"
+                    : "danger"
+              }
+              title={l("Behavioral execution health score", "会话执行健康度评分")}
+            >
+              <Activity size={12} aria-hidden="true" />
+              {l(`Health ${anomalyReport.healthScore}`, `健康度 ${anomalyReport.healthScore}`)}
+            </span>
+
+            {waterfall.llmSharePercent !== null && waterfall.toolSharePercent !== null ? (
+              <span className="trajectory-diag-split" title={l("Share of active turn wall time", "轮次活跃耗时占比")}>
+                <span className="trajectory-diag-bar" aria-hidden="true">
+                  <i style={{ width: `${Math.max(4, waterfall.llmSharePercent)}%` } as CSSProperties} />
+                </span>
+                <span>
+                  {l(
+                    `Think ${waterfall.llmSharePercent}% · Tools ${waterfall.toolSharePercent}%`,
+                    `推理 ${waterfall.llmSharePercent}% · 工具 ${waterfall.toolSharePercent}%`,
+                  )}
+                </span>
+              </span>
+            ) : null}
+
+            {waterfall.totalParallelSavedMs >= 500 ? (
+              <span className="trajectory-diag-saved">
+                {l(
+                  `Parallel saved ${durationLabel(waterfall.totalParallelSavedMs)}`,
+                  `并行省时 ${durationLabel(waterfall.totalParallelSavedMs)}`,
+                )}
+              </span>
+            ) : null}
+
+            {waterfall.slowestBar && waterfall.slowestBar.durationMs >= 500 ? (
+              <button
+                type="button"
+                className="trajectory-bottleneck-btn"
+                onClick={() => focusSpan(waterfall.slowestBar!.turnId, waterfall.slowestBar!.spanId)}
+                title={l("Click to inspect slowest bottleneck span", "点击定位全会话最慢瓶颈调用")}
+              >
+                <Flame size={12} aria-hidden="true" />
+                <span>
+                  {l(
+                    `Bottleneck: ${waterfall.slowestBar.label} (${durationLabel(waterfall.slowestBar.durationMs)})`,
+                    `最慢瓶颈: ${waterfall.slowestBar.label} (${durationLabel(waterfall.slowestBar.durationMs)})`,
+                  )}
+                </span>
+              </button>
+            ) : null}
+          </div>
+
+          {anomalyReport.anomalies.length > 0 ? (
+            <div className="trajectory-anomaly-list" role="list" aria-label={l("Detected anomalies", "检测到的异常行为")}>
+              {anomalyReport.anomalies.slice(0, 4).map((anomaly) => (
+                <button
+                  key={anomaly.id}
+                  type="button"
+                  role="listitem"
+                  className="trajectory-anomaly-chip"
+                  data-severity={anomaly.severity}
+                  title={anomaly.detail}
+                  onClick={() => focusSpan(anomaly.primaryTurnId, anomaly.primarySpanId)}
+                >
+                  <AlertTriangle size={11} aria-hidden="true" />
+                  <strong>{anomalyKindShortLabel(anomaly.kind, language)}</strong>
+                  <span>
+                    {anomaly.kind === "context_pollution"
+                      ? `${anomaly.targetLabel} (~${formatTokenCount(anomaly.estimatedTokens)})`
+                      : `${anomaly.targetLabel} (×${anomaly.count})`}
+                  </span>
+                </button>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
       {chart ? (
         <ContextLine
           chart={chart}
@@ -278,35 +452,80 @@ export function TrajectoryView({
       ) : null}
       {loadError ? <Notice kind="error">{l(`Could not load the trajectory: ${loadError}`, `没能读取运行轨迹：${loadError}`)}</Notice> : null}
       <div className="trajectory-body" data-inspecting={selection ? "true" : "false"}>
-        <div className="trajectory-ledger" ref={ledgerRef} role="list" aria-label={l("Trajectory records", "轨迹记录")}>
-          {trajectory === null && !loadError && showLoading ? <div className="trajectory-empty">{l("Loading the trajectory…", "正在读取运行轨迹…")}</div> : null}
-          {trajectory !== null && rows.length === 0 ? (
-            <div className="trajectory-empty">{options.query ? l("Nothing matches.", "没有匹配的记录。") : l("No records in this Session.", "这个会话没有记录。")}</div>
-          ) : null}
-          <div className="trajectory-rows" style={{ height: virtualizer.getTotalSize() }}>
-            {items.map((item) => {
-              const row = rows[item.index];
-              if (!row) return null;
-              return (
-                <div key={item.key} className="trajectory-slot" style={{ height: item.size, transform: `translateY(${item.start}px)` }}>
-                  <LedgerRow
-                    row={row}
-                    language={language}
-                    selected={selection?.key === row.key}
-                    onSelect={() => {
-                      const next = selectionOf(row);
-                      setSelectionState(next ? { sessionKey, selection: next } : null);
-                    }}
-                  />
-                </div>
-              );
-            })}
+        {mode === "waterfall" ? (
+          <div className="trajectory-ledger" ref={waterfallWrapRef}>
+            {trajectory === null && !loadError && showLoading ? (
+              <div className="trajectory-empty">{l("Loading the trajectory…", "正在读取运行轨迹…")}</div>
+            ) : null}
+            {waterfall ? (
+              <TrajectoryWaterfall
+                waterfall={waterfall}
+                query={options.query}
+                language={language}
+                selectedSpanId={selection?.kind === "span" ? selection.spanId : null}
+                selectedTurnId={selection?.turnId ?? null}
+                onSelectSpan={(turnId, spanId) => {
+                  setSelectionState({
+                    sessionKey,
+                    selection: { key: `span:${spanId}`, turnId, kind: "span", spanId },
+                  });
+                }}
+                onSelectTurnAssistant={(turn) => {
+                  const assistantMsg = [...turn.messages].reverse().find((m) => m.role === "assistant") ?? turn.messages[0];
+                  if (assistantMsg) {
+                    setSelectionState({
+                      sessionKey,
+                      selection: {
+                        key: `message:${turn.id}:${assistantMsg.messageIndex}`,
+                        turnId: turn.id,
+                        kind: "message",
+                        messageIndex: assistantMsg.messageIndex,
+                      },
+                    });
+                  }
+                }}
+              />
+            ) : null}
           </div>
-        </div>
+        ) : (
+          <div className="trajectory-ledger" ref={ledgerRef} role="list" aria-label={l("Trajectory records", "轨迹记录")}>
+            {trajectory === null && !loadError && showLoading ? <div className="trajectory-empty">{l("Loading the trajectory…", "正在读取运行轨迹…")}</div> : null}
+            {trajectory !== null && rows.length === 0 ? (
+              <div className="trajectory-empty">{options.query ? l("Nothing matches.", "没有匹配的记录。") : l("No records in this Session.", "这个会话没有记录。")}</div>
+            ) : null}
+            <div className="trajectory-rows" style={{ height: virtualizer.getTotalSize() }}>
+              {items.map((item) => {
+                const row = rows[item.index];
+                if (!row) return null;
+                const rowAnomalies = row.kind === "turn"
+                  ? anomalyReport?.byTurnId.get(row.turn.id)
+                  : row.kind === "span"
+                    ? anomalyReport?.bySpanId.get(row.span.id)
+                    : undefined;
+                return (
+                  <div key={item.key} className="trajectory-slot" style={{ height: item.size, transform: `translateY(${item.start}px)` }}>
+                    <LedgerRow
+                      row={row}
+                      language={language}
+                      selected={selection?.key === row.key}
+                      anomalies={rowAnomalies}
+                      maxSpanDurationMs={maxSpanDurationMs}
+                      onSelect={() => {
+                        const next = selectionOf(row);
+                        setSelectionState(next ? { sessionKey, selection: next } : null);
+                      }}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
         {selection ? (
           <Inspector
             key={selection.key}
             selection={selection}
+            anomalies={selectedAnomalies}
             language={language}
             onLoadTurn={onLoadTurn}
             onClose={() => setSelectionState(null)}
@@ -317,13 +536,23 @@ export function TrajectoryView({
   );
 }
 
-function LedgerRow({ row, language, selected, onSelect }: {
+function LedgerRow({
+  row,
+  language,
+  selected,
+  anomalies,
+  maxSpanDurationMs,
+  onSelect,
+}: {
   row: TrajectoryRow;
   language: LanguageMode;
   selected: boolean;
+  anomalies?: readonly SessionAnomaly[];
+  maxSpanDurationMs: number;
   onSelect(): void;
 }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
+  const topAnomaly = anomalies?.[0];
   if (row.kind === "turn") {
     const { turn } = row;
     const duration = durationLabel(durationMs(turn.startedAt, turn.endedAt));
@@ -346,6 +575,11 @@ function LedgerRow({ row, language, selected, onSelect }: {
         {turnModelLabel ? <span className="trajectory-turn-model" title={turnModels.join(", ")}>{turnModelLabel}</span> : null}
         {turn.totalTokens > 0 ? <span>{l(`${formatTokenCount(turn.totalTokens)} tokens`, `${formatTokenCount(turn.totalTokens)} token`)}</span> : null}
         {turnCost ? <strong className="trajectory-turn-cost" title={turnCostTooltip}>{turnCost}</strong> : null}
+        {topAnomaly ? (
+          <span className="trajectory-anomaly-tag" data-severity={topAnomaly.severity} title={topAnomaly.detail}>
+            {anomalyKindShortLabel(topAnomaly.kind, language)}
+          </span>
+        ) : null}
         {turn.status === "failed" || turn.status === "running" || turn.status === "aborted" ? (
           <span className="trajectory-status" data-status={turn.status}>{turnStatusLabel(turn.status, language)}</span>
         ) : null}
@@ -373,7 +607,11 @@ function LedgerRow({ row, language, selected, onSelect }: {
     );
   }
   const { span } = row;
-  const duration = durationLabel(durationMs(span.startedAt, span.endedAt));
+  const rawDurMs = durationMs(span.startedAt, span.endedAt);
+  const duration = durationLabel(rawDurMs);
+  const durFillPct = rawDurMs && maxSpanDurationMs > 0
+    ? Math.min(100, Math.max(8, Math.round((rawDurMs / maxSpanDurationMs) * 100)))
+    : 0;
   const attention = span.status === "failed" || span.status === "running" || span.status === "aborted";
   return (
     <button
@@ -392,15 +630,34 @@ function LedgerRow({ row, language, selected, onSelect }: {
         {row.input}
         {row.output ? <span className="trajectory-output">{` → ${row.output}`}</span> : null}
       </span>
+      {topAnomaly ? (
+        <span className="trajectory-anomaly-tag" data-severity={topAnomaly.severity} title={topAnomaly.detail}>
+          {anomalyKindShortLabel(topAnomaly.kind, language)}
+        </span>
+      ) : null}
       {attention ? <span className="trajectory-status" data-status={span.status}>{spanStatusLabel(span, language)}</span> : null}
       {row.foldedSubcalls > 0 ? <span className="trajectory-folded" title={l(`${row.foldedSubcalls} subcalls folded`, `折叠了 ${row.foldedSubcalls} 个子调用`)}>+{row.foldedSubcalls}</span> : null}
-      {duration ? <span className="trajectory-duration">{duration}</span> : null}
+      {duration ? (
+        <span
+          className="trajectory-duration"
+          style={durFillPct > 0 ? ({ "--dur-fill": `${durFillPct}%` } as CSSProperties) : undefined}
+        >
+          {duration}
+        </span>
+      ) : null}
     </button>
   );
 }
 
-function Inspector({ selection, language, onLoadTurn, onClose }: {
+function Inspector({
+  selection,
+  anomalies,
+  language,
+  onLoadTurn,
+  onClose,
+}: {
   selection: Selection;
+  anomalies?: readonly SessionAnomaly[];
   language: LanguageMode;
   onLoadTurn: (turnId: string) => Promise<SessionTurnDetail | null>;
   onClose(): void;
@@ -440,6 +697,19 @@ function Inspector({ selection, language, onLoadTurn, onClose }: {
         </div>
         <IconButton label={l("Close", "关闭")} icon={<X size={15} />} onClick={onClose} />
       </header>
+      {anomalies && anomalies.length > 0 ? (
+        <div className="trajectory-inspector-anomalies">
+          {anomalies.map((anomaly) => (
+            <div key={anomaly.id} className="trajectory-inspector-anomaly" data-severity={anomaly.severity}>
+              <strong>
+                <AlertTriangle size={12} aria-hidden="true" />
+                {anomalyKindShortLabel(anomaly.kind, language)}
+              </strong>
+              <span>{anomaly.detail}</span>
+            </div>
+          ))}
+        </div>
+      ) : null}
       {error ? <Notice kind="error">{error}</Notice> : null}
       {!turn && !error ? <p className="trajectory-empty">{l("Loading…", "正在读取…")}</p> : null}
       {message ? (

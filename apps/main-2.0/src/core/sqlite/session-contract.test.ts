@@ -1177,6 +1177,8 @@ describe("SQLite incremental indexing write avoidance", () => {
           totalTokens: 3_250_000,
           estimatedCostUsd: 21.2,
           cacheSavingsUsd: 3.8,
+          evaluatedTurnCount: 1,
+          cleanTurnCount: 1,
         }),
         expect.objectContaining({
           model: "claude-sonnet-4-6",

@@ -319,6 +319,37 @@
   gap: 0;
 }
 
+.gateway-telemetry-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 10px;
+}
+
+.gateway-telemetry-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--corner-card);
+  background: var(--surface);
+  box-shadow: var(--card-shadow);
+}
+
+.gateway-telemetry-kpi > span {
+  color: var(--ink-muted);
+  font-size: var(--type-xs);
+  font-weight: 500;
+}
+
+.gateway-telemetry-kpi > strong {
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: var(--type-md);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
 .gateway-request-list {
   display: flex;
   flex-direction: column;
@@ -549,6 +580,15 @@
   font-family: var(--font-mono);
   font-size: var(--type-xs);
   color: var(--ink-muted);
+}
+
+.gateway-request-speed {
+  color: var(--success-text);
+  font-weight: 500;
+}
+
+.gateway-request-wire {
+  color: var(--ink-2);
 }
 
 .gateway-request-error {

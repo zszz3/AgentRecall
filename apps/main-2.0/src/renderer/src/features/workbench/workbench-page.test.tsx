@@ -311,6 +311,10 @@ describe("workbench economics and multi-account quota pool", () => {
                 totalTokens: 19_600_000,
                 estimatedCostUsd: 32.0,
                 cacheSavingsUsd: 57.0,
+                toolCallCount: 560,
+                cleanTurnCount: 133,
+                evaluatedTurnCount: 140,
+                avgTurnDurationMs: 14_500,
               },
               {
                 model: "gpt-5.4",
@@ -323,6 +327,10 @@ describe("workbench economics and multi-account quota pool", () => {
                 totalTokens: 7_400_000,
                 estimatedCostUsd: 12.25,
                 cacheSavingsUsd: 11.25,
+                toolCallCount: 180,
+                cleanTurnCount: 36,
+                evaluatedTurnCount: 45,
+                avgTurnDurationMs: 22_000,
               },
             ],
           }}
@@ -361,6 +369,17 @@ describe("workbench economics and multi-account quota pool", () => {
     expect(modelRows[0]?.textContent).toContain("$32.00");
     await act(async () => modelRows[0]?.click());
     expect(onShowSessions).toHaveBeenCalledWith("claude-opus-5-5");
+
+    // Switches to the cross-model engineering efficiency benchmark tab
+    const efficiencyTab = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+      .find((tab) => tab.textContent?.includes("效能评测"));
+    expect(efficiencyTab).toBeDefined();
+    await act(async () => efficiencyTab?.click());
+    expect(host.textContent).toContain("模型工程效能评测");
+    expect(host.textContent).toContain("$0.23/问");
+    expect(host.textContent).toContain("4 步");
+    expect(host.textContent).toContain("95%");
+    expect(host.textContent).toContain("15s");
   });
 
   it("deduplicates accounts sharing the same API key fingerprint and picks the best display name", () => {

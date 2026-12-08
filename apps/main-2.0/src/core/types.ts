@@ -634,6 +634,14 @@ export interface SessionPeriodModelStats extends TokenUsage {
   callCount: number;
   estimatedCostUsd: number;
   cacheSavingsUsd: number;
+  /** Total tool execution spans across prompt turns attributed to this model in the period. */
+  toolCallCount?: number;
+  /** Number of prompt turns that finished cleanly without failed status or tool errors. */
+  cleanTurnCount?: number;
+  /** Number of prompt turns evaluated for behavioral health metrics. */
+  evaluatedTurnCount?: number;
+  /** Average active Turn duration in milliseconds across measured turns for this model. */
+  avgTurnDurationMs?: number | null;
 }
 
 export interface SessionDailyTokenUsage extends TokenUsage {
