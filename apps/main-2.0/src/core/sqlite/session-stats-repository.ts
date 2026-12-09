@@ -1,6 +1,12 @@
 import type { SQLInputValue } from "node:sqlite";
+import {
+  analyzeHarnessObservability,
+  type RawHarnessCallRecord,
+  type RawHarnessTurnHealthRecord,
+} from "../harness-observability";
 import { canonicalModelName, estimateTokenCostBreakdown } from "../model-pricing";
 import type {
+  HarnessObservabilityCard,
   SessionDailyTokenUsage,
   SessionPeriodModelStats,
   SessionSource,
@@ -31,6 +37,14 @@ const TOKEN_DEDUPE_ORDER_SQL = `
   end,
   events.occurred_at
 `;
+
+const MAX_HARNESS_OBSERVABILITY_EVENTS = 10_000;
+
+function tokenSourceDedupePriority(source: SessionSource): number {
+  if (source === "codex-cli" || source === "claude-cli") return 1;
+  if (source === "codex-app" || source === "claude-app") return 2;
+  return 9;
+}
 
 interface StatsRange {
   period: SessionStatsPeriod;
@@ -226,6 +240,7 @@ export class SqliteSessionStatsRepository {
     ];
     const { total, bySource } = this.aggregateStatsForRange(range, sessionPredicates, tokenPredicates);
     const byModel = this.aggregateModelStatsForRange(range, tokenPredicates);
+    const byHarness = this.aggregateHarnessStatsForRange(range, tokenPredicates);
     const tokenAnd = tokenPredicates.map((predicate) => `and ${predicate}`).join(" ");
 
     const historyDays = options.dailyHistoryDays === 30
@@ -260,7 +275,7 @@ export class SqliteSessionStatsRepository {
       ? this.aggregateStatsForRange(previousRange, sessionPredicates, tokenPredicates).total
       : null;
 
-    return { total, bySource, byModel, dailyTokenUsage, range, previousTotal };
+    return { total, bySource, byModel, byHarness, dailyTokenUsage, range, previousTotal };
   }
 
   private queryDailyUsageRows(
@@ -1169,6 +1184,133 @@ export class SqliteSessionStatsRepository {
         || right.totalTokens - left.totalTokens
         || left.model.localeCompare(right.model),
       );
+  }
+
+  private aggregateHarnessStatsForRange(
+    range: StatsRange,
+    tokenPredicates: readonly string[],
+  ): HarnessObservabilityCard[] {
+    const since = range.since === null ? null : Math.trunc(range.since);
+    const until = Math.trunc(range.until);
+    const whereClauses = [
+      ...(since === null ? [] : ["events.occurred_at >= ? and events.occurred_at <= ?"]),
+      ...tokenPredicates,
+    ];
+    const params: SQLInputValue[] = since === null ? [] : [since, until];
+
+    const rawRows = this.database.all<{
+      source: SessionSource;
+      session_key: string;
+      dedupe_key: string | null;
+      occurred_at: number | string;
+      model: string | null;
+      input_tokens: number | string;
+      cached_input_tokens: number | string;
+      cache_creation_input_tokens: number | string;
+      output_tokens: number | string;
+      total_tokens: number | string;
+      is_subagent: number | boolean;
+    }>(
+      `
+        select
+          sessions.source as source,
+          events.session_key as session_key,
+          events.dedupe_key as dedupe_key,
+          events.occurred_at as occurred_at,
+          events.model as model,
+          events.input_tokens as input_tokens,
+          events.cached_input_tokens as cached_input_tokens,
+          max(events.cache_creation_input_tokens, 0) as cache_creation_input_tokens,
+          events.output_tokens as output_tokens,
+          events.total_tokens as total_tokens,
+          sessions.is_subagent as is_subagent
+        from token_events events
+        join local_sessions sessions on sessions.session_key = events.session_key
+        ${whereClauses.length > 0 ? `where ${whereClauses.join(" and ")}` : ""}
+        order by events.occurred_at desc
+        limit ${MAX_HARNESS_OBSERVABILITY_EVENTS}
+      `,
+      ...params,
+    );
+    if (rawRows.length === 0) return [];
+
+    const deduped = new Map<
+      string,
+      {
+        record: RawHarnessCallRecord;
+        totalTokens: number;
+        priority: number;
+      }
+    >();
+
+    for (let index = 0; index < rawRows.length; index += 1) {
+      const row = rawRows[index]!;
+      const key = row.dedupe_key && row.dedupe_key.length > 0 ? row.dedupe_key : `__row_${index}`;
+      const occurredAtMs = timeValue(row.occurred_at);
+      const totalTokens = numberValue(row.total_tokens);
+      const priority = tokenSourceDedupePriority(row.source);
+      const existing = deduped.get(key);
+      if (existing) {
+        const beatsExisting =
+          totalTokens > existing.totalTokens
+          || (totalTokens === existing.totalTokens
+            && (priority < existing.priority
+              || (priority === existing.priority && occurredAtMs < existing.record.occurredAtMs)));
+        if (!beatsExisting) continue;
+      }
+      deduped.set(key, {
+        record: {
+          source: row.source,
+          sessionKey: row.session_key,
+          occurredAtMs,
+          model: row.model,
+          inputTokens: numberValue(row.input_tokens),
+          cachedInputTokens: numberValue(row.cached_input_tokens),
+          cacheCreationInputTokens: numberValue(row.cache_creation_input_tokens),
+          outputTokens: numberValue(row.output_tokens),
+          isSubagent: row.is_subagent === true || numberValue(row.is_subagent) === 1,
+        },
+        totalTokens,
+        priority,
+      });
+    }
+
+    const turnWhere = [
+      "turns.synthetic = 0",
+      "sessions.is_subagent = 0",
+      ...(since === null
+        ? []
+        : [
+            "coalesce(turns.started_at, turns.ended_at, sessions.started_at) >= ? and coalesce(turns.started_at, turns.ended_at, sessions.started_at) <= ?",
+          ]),
+      ...tokenPredicates,
+    ];
+    const turnHealthRows = this.database.all<{
+      source: SessionSource;
+      evaluated_turns: number | string;
+      failed_turns: number | string;
+    }>(
+      `
+        select
+          sessions.source as source,
+          count(*) as evaluated_turns,
+          coalesce(sum(case when turns.status = 'failed' or coalesce(turns.error_count, 0) > 0 then 1 else 0 end), 0) as failed_turns
+        from session_turns turns
+        join local_sessions sessions on sessions.session_key = turns.session_key
+        where ${turnWhere.join(" and ")}
+        group by sessions.source
+      `,
+      ...params,
+    );
+
+    const turnHealthRecords: RawHarnessTurnHealthRecord[] = turnHealthRows.map((row) => ({
+      source: row.source,
+      evaluatedTurns: numberValue(row.evaluated_turns),
+      failedOrErroredTurns: numberValue(row.failed_turns),
+    }));
+
+    const calls = [...deduped.values()].map((entry) => entry.record);
+    return analyzeHarnessObservability(calls, turnHealthRecords);
   }
 
   async getStatsTrend(

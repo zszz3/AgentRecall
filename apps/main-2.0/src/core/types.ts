@@ -673,10 +673,86 @@ export interface SessionStatsTrend {
   buckets: SessionStatsTrendBucket[];
 }
 
+export interface HarnessScorePart {
+  key: "cache" | "lean" | "pace" | "reliable";
+  points: number;
+  maxPoints: number;
+}
+
+export interface HarnessDiagnosticTag {
+  key:
+    | "cache-friendly"
+    | "cache-misses"
+    | "lean-start"
+    | "heavy-baseline"
+    | "fast-bloat"
+    | "pause-5m-window"
+    | "frequent-compact";
+  tone: "good" | "warn" | "info";
+  value: number;
+}
+
+export interface HarnessCompactionTune {
+  currentThresholdTokens: number;
+  recommendedThresholdTokens: number;
+  windowTokens: number;
+  estimatedSavingsPercent: number;
+  estimatedSavingsUsd: number;
+  currentCompactions: number;
+  recommendedCompactions: number;
+  configSnippet: string | null;
+  curve: Array<{
+    thresholdTokens: number;
+    estimatedCostUsd: number;
+    compactions: number;
+  }>;
+}
+
+export interface HarnessCacheTtlTune {
+  recommendedTtl: "5m" | "1h";
+  cost5mUsd: number;
+  cost1hUsd: number;
+  estimatedSavingsUsd: number;
+  estimatedSavingsPercent: number;
+}
+
+export interface HarnessObservabilityCard {
+  harnessId: string;
+  label: string;
+  iconSource: SessionSource;
+  sessionCount: number;
+  callCount: number;
+  topModels: string[];
+  windowTokens: number;
+  /** Turn-1 cold-start prompt footprint (system prompt + rules + built-in & MCP tool schemas). */
+  baselineTokens: number;
+  medianPromptTokens: number;
+  p90PromptTokens: number;
+  peakPromptTokens: number;
+  peakFillPercent: number;
+  /** Median positive token delta added per model call within a session. */
+  medianGrowthTokens: number;
+  compactionCount: number;
+  cacheHitPercent: number | null;
+  cleanTurnPercent: number | null;
+  pauseProfile: {
+    quickUnder5mPercent: number;
+    pause5mTo1hPercent: number;
+    awayOver1hPercent: number;
+  } | null;
+  /** Composite 0–100 Harness context & loop architecture score. */
+  score: number;
+  subScores: HarnessScorePart[];
+  tags: HarnessDiagnosticTag[];
+  compactionTune: HarnessCompactionTune | null;
+  cacheTtlTune: HarnessCacheTtlTune | null;
+}
+
 export interface SessionStats {
   total: SessionStatsSummary;
   bySource: SessionSourceStats[];
   byModel?: SessionPeriodModelStats[];
+  byHarness?: HarnessObservabilityCard[];
   dailyTokenUsage: SessionDailyTokenUsage[];
   range: {
     period: SessionStatsPeriod;

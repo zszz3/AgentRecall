@@ -1,0 +1,152 @@
+import { describe, expect, it } from "vitest";
+import {
+  analyzeHarnessObservability,
+  buildSessionContextWaffle,
+  type RawHarnessCallRecord,
+} from "./harness-observability";
+
+describe("harness-observability", () => {
+  it("computes 100-pt Harness scorecards, ignores auxiliary side micro-calls, and replays compaction + 5m/1h cache TTL tuning", () => {
+    const baseTs = Date.parse("2026-12-08T09:00:00.000Z");
+    const claudeCalls: RawHarnessCallRecord[] = [];
+    // Simulate a bloated Claude Code harness (42K baseline due to heavy MCPs) growing 8K per call
+    // with 12-minute pauses between calls (so 5m TTL repeatedly busts, making 1h TTL cheaper!).
+    for (let step = 0; step < 16; step += 1) {
+      const prompt = 42_000 + step * 8_000;
+      claudeCalls.push({
+        source: "claude-cli",
+        sessionKey: "claude:s1",
+        occurredAtMs: baseTs + step * 12 * 60_000,
+        model: "claude-opus-4-6",
+        inputTokens: 1_000,
+        cachedInputTokens: step === 0 ? 0 : Math.round(prompt * 0.25),
+        cacheCreationInputTokens: step === 0 ? prompt - 1_000 : Math.round(prompt * 0.7),
+        outputTokens: 900,
+        isSubagent: false,
+      });
+      // Inject a Haiku title side-call at step 5 (2K prompt) that immediately rebounds at step 6 -> must NOT count as compaction!
+      if (step === 5) {
+        claudeCalls.push({
+          source: "claude-cli",
+          sessionKey: "claude:s1",
+          occurredAtMs: baseTs + step * 12 * 60_000 + 2_000,
+          model: "claude-haiku-4-5",
+          inputTokens: 1_800,
+          cachedInputTokens: 0,
+          cacheCreationInputTokens: 0,
+          outputTokens: 30,
+          isSubagent: false,
+        });
+      }
+    }
+
+    // Simulate a lean Codex harness (10K baseline, 2K growth, 90% cache hit, fast 30s turns)
+    const codexCalls: RawHarnessCallRecord[] = Array.from({ length: 12 }, (_, step) => {
+      const prompt = 10_000 + step * 2_000;
+      return {
+        source: "codex-cli",
+        sessionKey: "codex:c1",
+        occurredAtMs: baseTs + step * 30_000,
+        model: "gpt-5.4",
+        inputTokens: step === 0 ? prompt : 2_000,
+        cachedInputTokens: step === 0 ? 0 : prompt - 2_000,
+        cacheCreationInputTokens: 0,
+        outputTokens: 500,
+        isSubagent: false,
+      };
+    });
+
+    const cards = analyzeHarnessObservability(
+      [...claudeCalls, ...codexCalls],
+      [
+        { source: "claude-cli", evaluatedTurns: 16, failedOrErroredTurns: 1 },
+        { source: "codex-cli", evaluatedTurns: 12, failedOrErroredTurns: 0 },
+      ],
+    );
+
+    expect(cards).toHaveLength(2);
+    const claude = cards.find((c) => c.harnessId === "claude-code")!;
+    const codex = cards.find((c) => c.harnessId === "codex")!;
+
+    expect(claude.compactionCount).toBe(0);
+    expect(claude.baselineTokens).toBe(42_000);
+    expect(claude.tags.some((t) => t.key === "heavy-baseline")).toBe(true);
+    expect(claude.tags.some((t) => t.key === "pause-5m-window")).toBe(true);
+    expect(claude.cacheTtlTune?.recommendedTtl).toBe("1h");
+    expect(claude.cacheTtlTune?.estimatedSavingsUsd).toBeGreaterThan(0);
+    expect(claude.compactionTune).not.toBeNull();
+    expect(claude.compactionTune!.curve.length).toBeGreaterThanOrEqual(3);
+
+    expect(codex.baselineTokens).toBe(10_000);
+    expect(codex.tags.some((t) => t.key === "lean-start")).toBe(true);
+    expect(codex.score).toBeGreaterThan(claude.score);
+  });
+
+  it("maps a session context window onto 100 proportional waffle cells and predicts remaining calls before compaction", () => {
+    const waffle = buildSessionContextWaffle({
+      samples: [
+        {
+          turnId: "t1",
+          turnIndex: 0,
+          occurredAt: "2026-12-08T10:00:00.000Z",
+          inputTokens: 4_000,
+          cachedInputTokens: 36_000,
+          cacheCreationInputTokens: 0,
+          outputTokens: 500,
+          model: "claude-opus-5-5",
+        },
+        {
+          turnId: "t2",
+          turnIndex: 1,
+          occurredAt: "2026-12-08T10:01:00.000Z",
+          inputTokens: 10_000,
+          cachedInputTokens: 40_000,
+          cacheCreationInputTokens: 0,
+          outputTokens: 600,
+          model: "claude-opus-5-5",
+        },
+        {
+          turnId: "t3",
+          turnIndex: 2,
+          occurredAt: "2026-12-08T10:02:00.000Z",
+          inputTokens: 10_000,
+          cachedInputTokens: 50_000,
+          cacheCreationInputTokens: 0,
+          outputTokens: 700,
+          model: "claude-opus-5-5",
+        },
+      ],
+      attribution: {
+        referencePromptTokens: 60_000,
+        buckets: [
+          { id: "tool_outputs", estimatedTokens: 24_000, sharePercent: 40, itemCount: 5 },
+          { id: "dialogue_and_reasoning", estimatedTokens: 12_000, sharePercent: 20, itemCount: 6 },
+          { id: "tool_and_mcp_schemas", estimatedTokens: 14_000, sharePercent: 23.3, itemCount: 20 },
+          { id: "system_and_instructions", estimatedTokens: 10_000, sharePercent: 16.7, itemCount: 3 },
+        ],
+      },
+      components: {
+        status: "ok",
+        source: "claude-cli",
+        format: "claude",
+        components: [
+          { kind: "system_instructions", title: "System prompt", fidelity: "full", text: "S".repeat(6_000) },
+          { kind: "developer_instructions", title: "CLAUDE.md", fidelity: "full", text: "C".repeat(4_000) },
+          { kind: "tool_inventory", title: "Tools", fidelity: "listing", items: ["Read", "Edit", "Bash", "mcp__github__search", "mcp__slack__post"] },
+        ],
+      },
+      primaryModel: "claude-opus-5-5",
+    });
+
+    expect(waffle.windowTokens).toBe(200_000);
+    expect(waffle.usedTokens).toBe(60_000);
+    expect(waffle.usedPercent).toBe(30);
+    expect(waffle.freeTokens).toBe(140_000);
+    expect(waffle.cells).toHaveLength(100);
+    expect(waffle.cells.filter((c) => c === "free_space")).toHaveLength(70);
+    expect(waffle.segments.some((s) => s.id === "mcp_tools" && s.tokens > 0)).toBe(true);
+    expect(waffle.segments.some((s) => s.id === "project_instructions" && s.tokens > 0)).toBe(true);
+    expect(waffle.headroom.medianGrowthTokens).toBe(10_000);
+    expect(waffle.headroom.estimatedCallsRemaining).toBe(14);
+  });
+});

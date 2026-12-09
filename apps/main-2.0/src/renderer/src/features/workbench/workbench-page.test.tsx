@@ -293,11 +293,72 @@ describe("workbench economics and multi-account quota pool", () => {
 
     // Renders the global per-model spend overview when stats.byModel is populated and routes clicks to Session filter
     const onShowSessions = vi.fn();
+    const onFilterSessionsBySource = vi.fn();
     await act(async () => {
       root.render(
         <WorkbenchPage
           stats={{
             ...sampleStats,
+            byHarness: [
+              {
+                harnessId: "claude-code",
+                label: "Claude Code",
+                iconSource: "claude-cli",
+                sessionCount: 6,
+                callCount: 140,
+                topModels: ["claude-opus-5-5"],
+                windowTokens: 200_000,
+                baselineTokens: 42_000,
+                medianPromptTokens: 96_000,
+                p90PromptTokens: 158_000,
+                peakPromptTokens: 184_000,
+                peakFillPercent: 92,
+                medianGrowthTokens: 4_800,
+                compactionCount: 3,
+                cacheHitPercent: 86,
+                cleanTurnPercent: 95,
+                pauseProfile: {
+                  quickUnder5mPercent: 68,
+                  pause5mTo1hPercent: 24,
+                  awayOver1hPercent: 8,
+                },
+                score: 86,
+                subScores: [
+                  { key: "cache", points: 33, maxPoints: 35 },
+                  { key: "lean", points: 16, maxPoints: 25 },
+                  { key: "pace", points: 18, maxPoints: 20 },
+                  { key: "reliable", points: 19, maxPoints: 20 },
+                ],
+                tags: [
+                  { key: "cache-friendly", tone: "good", value: 86 },
+                  { key: "heavy-baseline", tone: "warn", value: 42_000 },
+                  { key: "pause-5m-window", tone: "info", value: 24 },
+                ],
+                compactionTune: {
+                  currentThresholdTokens: 200_000,
+                  recommendedThresholdTokens: 120_000,
+                  windowTokens: 200_000,
+                  estimatedSavingsPercent: 14,
+                  estimatedSavingsUsd: 4.8,
+                  currentCompactions: 1,
+                  recommendedCompactions: 3,
+                  configSnippet: "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=60",
+                  curve: [
+                    { thresholdTokens: 100_000, estimatedCostUsd: 31.2, compactions: 4 },
+                    { thresholdTokens: 120_000, estimatedCostUsd: 29.4, compactions: 3 },
+                    { thresholdTokens: 160_000, estimatedCostUsd: 31.8, compactions: 2 },
+                    { thresholdTokens: 200_000, estimatedCostUsd: 34.2, compactions: 1 },
+                  ],
+                },
+                cacheTtlTune: {
+                  recommendedTtl: "1h",
+                  cost5mUsd: 18.6,
+                  cost1hUsd: 14.2,
+                  estimatedSavingsUsd: 4.4,
+                  estimatedSavingsPercent: 24,
+                },
+              },
+            ],
             byModel: [
               {
                 model: "claude-opus-5-5",
@@ -354,6 +415,7 @@ describe("workbench economics and multi-account quota pool", () => {
           onOpenSession={vi.fn()}
           onResumeSession={vi.fn()}
           onShowSessions={onShowSessions}
+          onFilterSessionsBySource={onFilterSessionsBySource}
           onSelectTrendDay={vi.fn()}
           mcpServers={[]}
           skills={[]}
@@ -380,6 +442,22 @@ describe("workbench economics and multi-account quota pool", () => {
     expect(host.textContent).toContain("4 步");
     expect(host.textContent).toContain("95%");
     expect(host.textContent).toContain("15s");
+
+    // Switches to the Harness architecture & counterfactual replay tuning tab
+    const harnessTab = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+      .find((tab) => tab.textContent?.includes("Harness 观测"));
+    expect(harnessTab).toBeDefined();
+    await act(async () => harnessTab?.click());
+    expect(host.textContent).toContain("Harness 架构观测");
+    expect(host.textContent).toContain("86");
+    expect(host.textContent).toContain("冷启动底座税");
+    expect(host.textContent).toContain("42K");
+    expect(host.textContent).toContain("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=60");
+    expect(host.textContent).toContain("1h 长效缓存");
+    const filterBtn = host.querySelector<HTMLButtonElement>(".workbench-harness-filter-btn");
+    expect(filterBtn).not.toBeNull();
+    await act(async () => filterBtn?.click());
+    expect(onFilterSessionsBySource).toHaveBeenCalledWith("claude");
   });
 
   it("deduplicates accounts sharing the same API key fingerprint and picks the best display name", () => {

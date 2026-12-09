@@ -1195,6 +1195,15 @@ describe("SQLite incremental indexing write avoidance", () => {
           estimatedCostUsd: 0,
         }),
       ]);
+      expect(periodStats.byHarness).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            harnessId: "claude-code",
+            label: "Claude Code",
+            score: expect.any(Number),
+          }),
+        ]),
+      );
     } finally {
       await db.close();
     }

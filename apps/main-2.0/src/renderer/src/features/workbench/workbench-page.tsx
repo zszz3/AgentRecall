@@ -14,6 +14,7 @@ import type { InstalledSkill } from "../../../../core/skill-manager";
 import type {
   SessionDailyTokenUsage,
   SessionSearchResult,
+  SessionSourceFilter,
   SessionStats,
   SessionStatsPeriod,
   UsageQuotaSnapshot,
@@ -45,6 +46,7 @@ import {
 } from "../../session-ui";
 import { SearchBox } from "../search/search-box";
 import { AgentIcon } from "../sessions/agent-icon";
+import { HarnessObservabilityPanel } from "./harness-observability-panel";
 import { TokenTrendChart } from "./token-trend-chart";
 import {
   buildQuotaPoolRows,
@@ -148,6 +150,7 @@ export interface WorkbenchPageProps {
   onOpenSession: (session: SessionSearchResult) => void;
   onResumeSession: (session: SessionSearchResult) => void;
   onShowSessions: (query: string) => void;
+  onFilterSessionsBySource?: (source: SessionSourceFilter) => void;
   onSelectTrendDay: (day: SessionDailyTokenUsage) => void;
   mcpServers: McpServerDefinition[] | null;
   skills: InstalledSkill[];
@@ -191,6 +194,7 @@ export function WorkbenchPage({
   onOpenSession,
   onResumeSession,
   onShowSessions,
+  onFilterSessionsBySource,
   onSelectTrendDay,
   mcpServers,
   skills,
@@ -212,7 +216,7 @@ export function WorkbenchPage({
 }: WorkbenchPageProps): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
   const [poolFilter, setPoolFilter] = useState<PoolFilter>("all");
-  const [analyticsTab, setAnalyticsTab] = useState<"models" | "efficiency" | "trend" | null>(null);
+  const [analyticsTab, setAnalyticsTab] = useState<"models" | "harness" | "efficiency" | "trend" | null>(null);
 
   // Numbers collected for another period must not be labelled with the selected one.
   const usageFailed = statsFeedback?.kind === "error" && (stats === null || stats.range.period !== statsPeriod);
@@ -223,8 +227,12 @@ export function WorkbenchPage({
     () => (usageLoading || usageFailed ? [] : buildWorkbenchModelSpendRows(usage.byModel, gatewaySnapshot)),
     [gatewaySnapshot, usage.byModel, usageFailed, usageLoading],
   );
-  const activeAnalyticsTab: "models" | "efficiency" | "trend" =
-    analyticsTab ?? (modelSpendRows.length > 0 ? "models" : "trend");
+  const harnessCards = useMemo(
+    () => (usageLoading || usageFailed ? [] : (usage.byHarness ?? [])),
+    [usage.byHarness, usageFailed, usageLoading],
+  );
+  const activeAnalyticsTab: "models" | "harness" | "efficiency" | "trend" =
+    analyticsTab ?? (modelSpendRows.length > 0 ? "models" : harnessCards.length > 0 ? "harness" : "trend");
   const cacheRate = usageLoading || usageFailed ? null : usageCacheRate(usage.total);
   const previousTotal = usageLoading || usageFailed ? null : usage.previousTotal;
 
@@ -477,6 +485,15 @@ export function WorkbenchPage({
                 <button
                   type="button"
                   role="tab"
+                  aria-selected={activeAnalyticsTab === "harness"}
+                  className={activeAnalyticsTab === "harness" ? "is-active" : ""}
+                  onClick={() => setAnalyticsTab("harness")}
+                >
+                  {l("Harnesses", "Harness 观测")}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
                   aria-selected={activeAnalyticsTab === "efficiency"}
                   className={activeAnalyticsTab === "efficiency" ? "is-active" : ""}
                   onClick={() => setAnalyticsTab("efficiency")}
@@ -494,6 +511,19 @@ export function WorkbenchPage({
                 </button>
               </div>
             );
+
+            if (activeAnalyticsTab === "harness") {
+              return (
+                <HarnessObservabilityPanel
+                  cards={harnessCards}
+                  loading={usageLoading}
+                  language={language}
+                  headerAction={analyticsSwitcher}
+                  onFilterSessionsBySource={onFilterSessionsBySource}
+                  onShowSessions={onShowSessions}
+                />
+              );
+            }
 
             if (activeAnalyticsTab === "trend") {
               return (

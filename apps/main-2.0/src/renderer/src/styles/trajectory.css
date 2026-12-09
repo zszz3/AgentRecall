@@ -1069,10 +1069,14 @@
 }
 
 .context-attribution-card {
-  --attr-outputs: #f59e0b;
-  --attr-dialogue: #6366f1;
-  --attr-schemas: #14b8a6;
-  --attr-system: #8b5cf6;
+  --waffle-system: #8b5cf6;
+  --waffle-project: #a855f7;
+  --waffle-builtin: #14b8a6;
+  --waffle-mcp: #06b6d4;
+  --waffle-skills: #ec4899;
+  --waffle-dialogue: #6366f1;
+  --waffle-outputs: #f59e0b;
+  --waffle-free: color-mix(in oklab, var(--line-strong) 38%, var(--inset));
 }
 
 .context-precision-badge {
@@ -1089,33 +1093,96 @@
   color: var(--success-text);
 }
 
-.context-attr-bar {
+.context-headroom-bar {
   display: flex;
-  height: 9px;
-  overflow: hidden;
-  gap: 2px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  font-size: var(--type-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.context-headroom-usage {
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+}
+
+.context-headroom-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
   border-radius: 999px;
   background: var(--inset);
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: var(--type-xs);
+  font-weight: 500;
 }
 
-.context-attr-bar > i {
+.context-headroom-pill[data-tone="good"] {
+  background: var(--success-soft);
+  color: var(--success-text);
+}
+
+.context-headroom-pill[data-tone="warn"] {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.context-headroom-pill[data-tone="danger"] {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.context-waffle-grid {
+  display: grid;
+  grid-template-columns: repeat(25, minmax(0, 1fr));
+  gap: 3px;
+  padding: 6px;
+  border-radius: var(--corner-sm);
+  background: var(--inset);
+  box-shadow: inset 0 0 0 1px var(--line-subtle);
+}
+
+.context-waffle-cell {
   display: block;
-  height: 100%;
-  min-width: 4px;
+  height: 11px;
   border-radius: 2px;
+  background: var(--waffle-free);
+  transition: opacity var(--duration-fast), transform var(--duration-fast);
 }
 
-.context-attr-bar > i[data-bucket="tool_outputs"],
-.context-attr-dot[data-bucket="tool_outputs"] { background: var(--attr-outputs); }
+.context-waffle-cell[data-dimmed="true"] {
+  opacity: 0.22;
+}
 
-.context-attr-bar > i[data-bucket="dialogue_and_reasoning"],
-.context-attr-dot[data-bucket="dialogue_and_reasoning"] { background: var(--attr-dialogue); }
+.context-waffle-cell[data-layer="system_prompt"],
+.context-attr-dot[data-layer="system_prompt"] { background: var(--waffle-system); }
 
-.context-attr-bar > i[data-bucket="tool_and_mcp_schemas"],
-.context-attr-dot[data-bucket="tool_and_mcp_schemas"] { background: var(--attr-schemas); }
+.context-waffle-cell[data-layer="project_instructions"],
+.context-attr-dot[data-layer="project_instructions"] { background: var(--waffle-project); }
 
-.context-attr-bar > i[data-bucket="system_and_instructions"],
-.context-attr-dot[data-bucket="system_and_instructions"] { background: var(--attr-system); }
+.context-waffle-cell[data-layer="builtin_tools"],
+.context-attr-dot[data-layer="builtin_tools"] { background: var(--waffle-builtin); }
+
+.context-waffle-cell[data-layer="mcp_tools"],
+.context-attr-dot[data-layer="mcp_tools"] { background: var(--waffle-mcp); }
+
+.context-waffle-cell[data-layer="skills_and_memory"],
+.context-attr-dot[data-layer="skills_and_memory"] { background: var(--waffle-skills); }
+
+.context-waffle-cell[data-layer="dialogue"],
+.context-attr-dot[data-layer="dialogue"] { background: var(--waffle-dialogue); }
+
+.context-waffle-cell[data-layer="tool_outputs"],
+.context-attr-dot[data-layer="tool_outputs"] { background: var(--waffle-outputs); }
+
+.context-waffle-cell[data-layer="free_space"],
+.context-attr-dot[data-layer="free_space"] {
+  background: var(--waffle-free);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
 
 .context-attr-grid {
   display: grid;
@@ -1132,6 +1199,12 @@
   border-radius: var(--corner-xs);
   background: var(--inset);
   font-size: var(--type-xs);
+  transition: background-color var(--duration-fast), box-shadow var(--duration-fast);
+}
+
+.context-attr-item[data-active="true"] {
+  background: var(--hover);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
 }
 
 .context-attr-label {

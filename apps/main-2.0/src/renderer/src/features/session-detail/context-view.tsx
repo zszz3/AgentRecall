@@ -7,13 +7,16 @@ import {
   estimateTokenCostBreakdown,
   estimateTokenUsageCostUsd,
 } from "../../../../core/model-pricing";
+import {
+  buildSessionContextWaffle,
+  type HarnessWaffleLayerId,
+} from "../../../../core/harness-observability";
 import type { SessionContextComponents } from "../../../../core/session-context-components";
 import {
   analyzeCacheBustEvents,
   analyzeContextAttribution,
   type CacheBustEvent,
   type CacheBustReason,
-  type ContextAttributionBucketId,
 } from "../../../../core/session-observability";
 import type {
   SessionContextSample,
@@ -69,16 +72,24 @@ function areaPath(
   return `M${top.join("L")}L${bottom.join("L")}Z`;
 }
 
-function bucketTitle(id: ContextAttributionBucketId, language: LanguageMode): string {
+function waffleLayerTitle(id: HarnessWaffleLayerId, language: LanguageMode): string {
   switch (id) {
+    case "system_prompt":
+      return localize(language, "System prompt", "系统提示词");
+    case "project_instructions":
+      return localize(language, "Project rules (CLAUDE.md / AGENTS.md)", "项目规范 (CLAUDE.md / AGENTS.md)");
+    case "builtin_tools":
+      return localize(language, "Built-in tool schemas", "内置工具定义");
+    case "mcp_tools":
+      return localize(language, "MCP tools & instructions", "MCP 工具与说明");
+    case "skills_and_memory":
+      return localize(language, "Skills & subagents", "Skills 与子代理清单");
+    case "dialogue":
+      return localize(language, "Dialogue & reasoning", "对话与思考推理");
     case "tool_outputs":
       return localize(language, "Tool outputs (Read / Bash / MCP)", "工具执行输出 (Read / Bash / MCP)");
-    case "dialogue_and_reasoning":
-      return localize(language, "Dialogue & reasoning", "对话与思考推理");
-    case "tool_and_mcp_schemas":
-      return localize(language, "Tool & MCP schemas", "工具与 MCP 定义");
-    case "system_and_instructions":
-      return localize(language, "System & instructions", "系统与规范提示词");
+    case "free_space":
+      return localize(language, "Free window headroom", "剩余空闲窗口");
   }
 }
 
@@ -151,6 +162,7 @@ export function ContextView({
   loadContext,
   loadTrajectory,
   loadGatewayRequests,
+  loadContextComponents,
 }: {
   session?: SessionSearchResult;
   sessionKey: string;
@@ -162,6 +174,7 @@ export function ContextView({
   loadContext?: (sessionKey: string) => Promise<SessionContextSample[]>;
   loadTrajectory?: (sessionKey: string) => Promise<SessionTurnDetail[]>;
   loadGatewayRequests?: () => Promise<GatewayRequestRecord[]>;
+  loadContextComponents?: (sessionKey: string) => Promise<SessionContextComponents | null>;
 }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
   const cacheKey = JSON.stringify([sessionKey, version]);
@@ -193,6 +206,7 @@ export function ContextView({
   } | null>(null);
   const [showLoading, setShowLoading] = useState(false);
   const [hovered, setHovered] = useState<number | null>(null);
+  const [focusedWaffleLayer, setFocusedWaffleLayer] = useState<HarnessWaffleLayerId | null>(null);
   /** Show the tip left of the cursor when it would run past the visible part of the chart. */
   const [tipOnLeft, setTipOnLeft] = useState(false);
   const [viewport, setViewport] = useState(0);
@@ -273,7 +287,7 @@ export function ContextView({
 
   useEffect(() => {
     let active = true;
-    const getComp = window.sessionSearch?.getSessionContextComponents;
+    const getComp = loadContextComponents ?? window.sessionSearch?.getSessionContextComponents;
     if (getComp) {
       void getComp(sessionKey)
         .then((payload) => { if (active) setComponentsState({ sessionKey, payload }); })
@@ -289,7 +303,7 @@ export function ContextView({
         .catch(() => undefined);
     }
     return () => { active = false; };
-  }, [loadGatewayRequests, sessionKey]);
+  }, [loadContextComponents, loadGatewayRequests, sessionKey]);
 
   const chart = useMemo(() => contextChart(samples ?? []), [samples]);
   const cacheBusts = useMemo(() => analyzeCacheBustEvents(samples ?? []), [samples]);
@@ -578,6 +592,19 @@ export function ContextView({
   const pointCostText = formatApproxCost(point?.sample.estimatedCostUsd, language, { precise: true });
   const pointModelText = point?.sample.model ? formatModelDisplayName(point.sample.model) : null;
   const nonZeroBuckets = attribution.buckets.filter((b) => b.estimatedTokens > 0 || b.sharePercent > 0);
+  const waffle = useMemo(
+    () => buildSessionContextWaffle({
+      samples: samples ?? [],
+      attribution,
+      components: contextComponents,
+      primaryModel: modelLedgerRows[0]?.model ?? null,
+    }),
+    [attribution, contextComponents, modelLedgerRows, samples],
+  );
+  const visibleWaffleSegments = useMemo(
+    () => waffle.segments.filter((seg) => seg.tokens > 0 || seg.id === "free_space"),
+    [waffle.segments],
+  );
   const nonCompactionBusts = useMemo(
     () => cacheBusts.filter((ev) => ev.reason !== "compaction_rebuild"),
     [cacheBusts],
@@ -672,9 +699,9 @@ export function ContextView({
       ) : null}
 
       {nonZeroBuckets.length > 0 && attribution.referencePromptTokens > 0 ? (
-        <section className="context-model-card context-attribution-card" aria-label={l("Context token attribution", "上下文空间构成归因")}>
+        <section className="context-model-card context-attribution-card" aria-label={l("Context window waffle and attribution", "上下文百格空间图与构成归因")}>
           <header className="context-model-head">
-            <strong>{l("Context space attribution", "上下文空间构成归因")}</strong>
+            <strong>{l("Context window waffle & attribution", "上下文百格空间图与构成归因")}</strong>
             <span className="context-precision-badge" data-precision={attribution.precision}>
               {attribution.precision === "wire"
                 ? l("Gateway wire-exact", "网关报文字节实测")
@@ -682,27 +709,68 @@ export function ContextView({
             </span>
           </header>
 
-          <div className="context-attr-bar" aria-hidden="true">
-            {nonZeroBuckets.map((bucket) => (
+          <div className="context-headroom-bar">
+            <span className="context-headroom-usage">
+              {l(
+                `Window ${formatTokenCount(waffle.usedTokens)} / ${formatTokenCount(waffle.windowTokens)} (${waffle.usedPercent}%) · Free ${formatTokenCount(waffle.freeTokens)}`,
+                `窗口占用 ${formatTokenCount(waffle.usedTokens)} / ${formatTokenCount(waffle.windowTokens)} (${waffle.usedPercent}%) · 空闲 ${formatTokenCount(waffle.freeTokens)}`,
+              )}
+            </span>
+            <span className="context-headroom-pill" data-tone={waffle.headroom.healthTone}>
+              {waffle.headroom.estimatedCallsRemaining !== null
+                ? l(
+                    `+${formatTokenCount(waffle.headroom.medianGrowthTokens)}/call · ~${waffle.headroom.estimatedCallsRemaining} calls left`,
+                    `+${formatTokenCount(waffle.headroom.medianGrowthTokens)}/次 · 预计还可运行 ~${waffle.headroom.estimatedCallsRemaining} 次调用`,
+                  )
+                : l(
+                    `${Math.max(0, 100 - waffle.usedPercent)}% headroom free`,
+                    `剩余容量 ${Math.max(0, 100 - waffle.usedPercent)}%`,
+                  )}
+            </span>
+          </div>
+
+          <div
+            className="context-waffle-grid"
+            role="img"
+            aria-label={l(
+              `100-cell context window waffle map: ${waffle.usedPercent}% used of ${formatTokenCount(waffle.windowTokens)} window`,
+              `上下文百格空间图：${formatTokenCount(waffle.windowTokens)} 窗口已占用 ${waffle.usedPercent}%`,
+            )}
+            onMouseLeave={() => setFocusedWaffleLayer(null)}
+          >
+            {waffle.cells.map((layerId, cellIdx) => (
               <i
-                key={bucket.id}
-                data-bucket={bucket.id}
-                style={{ width: `${Math.max(2, bucket.sharePercent)}%` } as CSSProperties}
-                title={`${bucketTitle(bucket.id, language)} · ~${formatTokenCount(bucket.estimatedTokens)} (${bucket.sharePercent}%)`}
+                key={`waffle-${cellIdx}`}
+                className="context-waffle-cell"
+                data-layer={layerId}
+                data-dimmed={focusedWaffleLayer !== null && focusedWaffleLayer !== layerId ? "true" : undefined}
+                onMouseEnter={() => setFocusedWaffleLayer(layerId)}
+                title={`${waffleLayerTitle(layerId, language)} (${cellIdx + 1}/100)`}
               />
             ))}
           </div>
 
           <div className="context-attr-grid">
-            {attribution.buckets.map((bucket) => (
-              <div key={bucket.id} className="context-attr-item">
+            {visibleWaffleSegments.map((seg) => (
+              <div
+                key={seg.id}
+                className="context-attr-item"
+                data-active={focusedWaffleLayer === seg.id ? "true" : undefined}
+                onMouseEnter={() => setFocusedWaffleLayer(seg.id)}
+                onMouseLeave={() => setFocusedWaffleLayer(null)}
+                title={seg.items.length > 0 ? seg.items.join(", ") : undefined}
+              >
                 <span className="context-attr-label">
-                  <i className="context-attr-dot" data-bucket={bucket.id} aria-hidden="true" />
-                  <span>{bucketTitle(bucket.id, language)}</span>
+                  <i className="context-attr-dot" data-layer={seg.id} aria-hidden="true" />
+                  <span>{waffleLayerTitle(seg.id, language)}</span>
                 </span>
                 <span className="context-attr-val">
-                  <strong>{`~${formatTokenCount(bucket.estimatedTokens)}`}</strong>
-                  <em>{`${bucket.sharePercent}%`}</em>
+                  <strong>
+                    {seg.id === "free_space"
+                      ? formatTokenCount(seg.tokens)
+                      : `~${formatTokenCount(seg.tokens)}`}
+                  </strong>
+                  <em>{`${seg.shareOfWindowPercent}%`}</em>
                 </span>
               </div>
             ))}

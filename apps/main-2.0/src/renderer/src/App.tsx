@@ -537,6 +537,12 @@ export function App(): ReactElement {
                   void navigateToPage("sessions");
                   catalog.setLiveStatus("all");
                 }}
+                onFilterSessionsBySource={(sourceFilter) => {
+                  catalog.setQuery("");
+                  catalog.setSource(sourceFilter);
+                  catalog.setLiveStatus("all");
+                  void navigateToPage("sessions");
+                }}
                 onSelectTrendDay={(day) => {
                   catalog.setQuery("");
                   catalog.setSource("all");

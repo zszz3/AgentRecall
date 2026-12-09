@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { SessionContextComponents } from "../../../../core/session-context-components";
 import type { SessionContextSample, SessionTurnDetail } from "../../../../core/types";
 import type { GatewayRequestRecord } from "../../../../shared/ipc/model-gateway";
 import { ContextView } from "./context-view";
@@ -117,6 +118,42 @@ describe("ContextView profiler", () => {
       },
     ];
 
+    const contextComponents: SessionContextComponents = {
+      status: "ok",
+      source: "claude-cli",
+      format: "claude",
+      components: [
+        {
+          kind: "system_instructions",
+          title: "Claude Code System Prompt",
+          fidelity: "full",
+          sourceHint: "system",
+          text: "s".repeat(4_000),
+        },
+        {
+          kind: "developer_instructions",
+          title: "CLAUDE.md",
+          fidelity: "full",
+          sourceHint: "CLAUDE.md",
+          text: "p".repeat(6_000),
+        },
+        {
+          kind: "tool_inventory",
+          title: "Active Tools",
+          fidelity: "listing",
+          sourceHint: "tools",
+          items: ["Read", "Edit", "Bash", "mcp__github__get_pr", "mcp__linear__list_issues"],
+        },
+        {
+          kind: "skill_listing",
+          title: "Skills",
+          fidelity: "listing",
+          sourceHint: "skills",
+          items: ["dsh-code-review", "agent-experience"],
+        },
+      ],
+    };
+
     const onOpenTurn = vi.fn();
     host = document.createElement("div");
     document.body.append(host);
@@ -133,6 +170,7 @@ describe("ContextView profiler", () => {
           loadContext={async () => samples}
           loadTrajectory={async () => trajectory}
           loadGatewayRequests={async () => gatewayRequests}
+          loadContextComponents={async () => contextComponents}
         />,
       );
     });
@@ -140,6 +178,10 @@ describe("ContextView profiler", () => {
     expect(host.querySelector(".context-gateway-strip")?.textContent).toContain("TTFT P50 380ms");
     expect(host.querySelector(".context-gateway-strip")?.textContent).toContain("60 tok/s");
     expect(host.querySelector(".context-attribution-card")?.textContent).toContain("网关报文字节实测");
+    expect(host.querySelectorAll(".context-waffle-cell")).toHaveLength(100);
+    expect(host.querySelector(".context-attribution-card")?.textContent).toContain("项目规范 (CLAUDE.md / AGENTS.md)");
+    expect(host.querySelector(".context-attribution-card")?.textContent).toContain("MCP 工具与说明");
+    expect(host.querySelector(".context-headroom-pill")?.textContent).toContain("预计还可运行");
     expect(host.querySelector(".context-offenders-card")?.textContent).toContain("core/gateway-protocol.ts");
     expect(host.querySelector(".context-busts-card")?.textContent).toContain("超 5m 缓存过期");
 
