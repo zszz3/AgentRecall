@@ -295,6 +295,24 @@ export function WorkbenchPage({
     [poolFilter, poolRows],
   );
 
+  // Match the quota pool's visible scroll height to the active analytics tab so neither card traps blank vertical space.
+  const { poolVisibleRowCap, poolScrollMaxHeight } = useMemo(() => {
+    if (activeAnalyticsTab === "harness") {
+      return { poolVisibleRowCap: 6, poolScrollMaxHeight: 210 };
+    }
+    if (activeAnalyticsTab === "trend") {
+      return { poolVisibleRowCap: 5, poolScrollMaxHeight: 176 };
+    }
+    const modelCount = modelSpendRows.length;
+    if (modelCount <= 2) {
+      return { poolVisibleRowCap: 3, poolScrollMaxHeight: 106 };
+    }
+    if (modelCount === 3) {
+      return { poolVisibleRowCap: 4, poolScrollMaxHeight: 141 };
+    }
+    return { poolVisibleRowCap: 5, poolScrollMaxHeight: 176 };
+  }, [activeAnalyticsTab, modelSpendRows.length]);
+
   const bloatedSession = useMemo(() => {
     for (const session of visibleSessions) {
       const pct = estimateSessionContextPercent(session);
@@ -640,20 +658,6 @@ export function WorkbenchPage({
                           );
                         })}
                       </div>
-
-                      <footer className="workbench-pool-foot">
-                        <span>
-                          {l(
-                            "Tool steps, zero-error turn rate & turn latency across active prompts",
-                            "基于真实提问轮次的工具步数、零报错完成率与单轮耗时",
-                          )}
-                        </span>
-                        {overallCleanPct !== null ? (
-                          <span className="workbench-model-total-foot">
-                            {l(`${totalClean}/${totalEvaluated} clean`, `${totalClean}/${totalEvaluated} 轮无错`)}
-                          </span>
-                        ) : null}
-                      </footer>
                     </div>
                   ) : (
                     <div className="workbench-pool-empty">
@@ -671,7 +675,6 @@ export function WorkbenchPage({
               );
             }
 
-            const totalModelCalls = modelSpendRows.reduce((sum, item) => sum + item.callCount, 0);
             return (
               <section
                 className="workbench-surface-card workbench-model-spend"
@@ -769,18 +772,6 @@ export function WorkbenchPage({
                           </button>
                         ))}
                       </div>
-
-                      <footer className="workbench-pool-foot">
-                        <span>
-                          {l(
-                            `${totalModelCalls.toLocaleString()} prompts in ${statsPeriodLabel(statsPeriod, language)} · click a model to filter sessions`,
-                            `当前周期共 ${totalModelCalls.toLocaleString()} 次提问 · 点击模型可筛选对应会话`,
-                          )}
-                        </span>
-                        <span className="workbench-model-total-foot">
-                          {formatUsd(economics.costUsd)}
-                        </span>
-                      </footer>
                     </div>
                   </>
                 ) : (
@@ -885,7 +876,8 @@ export function WorkbenchPage({
                 </div>
 
                 <div
-                  className={`workbench-pool-scroll${filteredPoolRows.length > 5 ? " is-scrollable" : ""}`}
+                  className={`workbench-pool-scroll${filteredPoolRows.length > poolVisibleRowCap ? " is-scrollable" : ""}`}
+                  style={{ maxHeight: `${poolScrollMaxHeight}px` } as CSSProperties}
                   role="list"
                 >
                   {filteredPoolRows.map((row) => (
@@ -932,24 +924,11 @@ export function WorkbenchPage({
                   ))}
                 </div>
 
-                <footer className="workbench-pool-foot">
-                  <span>
-                    {quotaFeedback
-                      ? quotaFeedback.message
-                      : wiredGatewayAgentCount > 0
-                        ? l(`Gateway routing ${wiredGatewayAgentCount} local agents`, `本地网关正为 ${wiredGatewayAgentCount} 个客户端路由`)
-                        : l("Subscription windows & configured model services", "汇总本机订阅额度窗口与已配置模型服务")}
-                  </span>
-                  {filteredPoolRows.length > 5 ? (
-                    <span className="workbench-pool-scroll-hint">
-                      {l(`↕ Scroll for all ${filteredPoolRows.length} accounts`, `↕ 上下滑动查看全部 ${filteredPoolRows.length} 个账号`)}
-                    </span>
-                  ) : onShowGateway ? (
-                    <button type="button" className="workbench-text-link" onClick={onShowGateway}>
-                      {l("Manage pool", "管理号池")} <ArrowRight size={12} />
-                    </button>
-                  ) : null}
-                </footer>
+                {quotaFeedback ? (
+                  <footer className="workbench-pool-foot">
+                    <span>{quotaFeedback.message}</span>
+                  </footer>
+                ) : null}
               </div>
             ) : (
               <div className="workbench-pool-empty">

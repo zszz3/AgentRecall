@@ -571,29 +571,6 @@
   text-overflow: ellipsis;
 }
 
-.workbench-pool-scroll-hint {
-  color: var(--ink-faint);
-  font-family: var(--font-mono);
-}
-
-.workbench-text-link {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 4px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--accent-indigo);
-  font-size: var(--type-xs);
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.workbench-text-link:hover {
-  text-decoration: underline;
-}
-
 .workbench-pool-empty {
   display: flex;
   flex: 1;
@@ -760,7 +737,7 @@
   grid-template-columns: minmax(136px, 1.5fr) minmax(84px, 0.95fr) minmax(88px, 1fr) minmax(92px, 1fr) 74px;
   align-items: center;
   gap: 10px;
-  min-height: 34px;
+  min-height: 37px;
   padding: 0 4px;
   border: 0;
   border-top: 1px solid var(--line-subtle);
@@ -908,13 +885,6 @@
 }
 
 .workbench-model-cost {
-  color: var(--ink);
-  font-family: var(--font-mono);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-
-.workbench-model-total-foot {
   color: var(--ink);
   font-family: var(--font-mono);
   font-weight: 600;
