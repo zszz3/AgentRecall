@@ -212,7 +212,7 @@ export function createSessionIndexingRuntime(deps: {
             skipped: 0,
             total: 0,
             lastIndexedAt: indexStatus.lastIndexedAt,
-            error: String(error),
+            error: error instanceof Error ? error.message : String(error),
           };
           indexProgressPublisher.publish(indexStatus, true);
           return indexStatus;

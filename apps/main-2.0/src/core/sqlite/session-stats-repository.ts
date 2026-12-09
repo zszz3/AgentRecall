@@ -892,11 +892,14 @@ export class SqliteSessionStatsRepository {
               then (turns.ended_at - turns.started_at)
             else null
           end as resolved_duration_ms,
-          (
-            select count(*)
-            from trace_spans spans
-            where spans.turn_id = turns.id and spans.kind = 'tool'
-          ) as tool_span_count
+          case
+            when turns.tool_names is null or turns.tool_names = '[]' then 0
+            else (
+              select count(*)
+              from trace_spans spans
+              where spans.turn_id = turns.id
+            )
+          end as tool_span_count
         from session_turns turns
         join local_sessions sessions on sessions.session_key = turns.session_key
         where ${turnWhere.join(" and ")}
