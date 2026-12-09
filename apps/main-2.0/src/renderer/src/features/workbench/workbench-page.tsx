@@ -166,6 +166,7 @@ export interface WorkbenchPageProps {
   islandSnapshot?: IslandSnapshot | null;
   gatewaySnapshot?: GatewaySnapshot | null;
   onShowGateway?: () => void;
+  onOpenObservability?: () => void;
   onFocusIslandTask?: (taskId: string) => void;
   onOpenIslandTrajectory?: (taskId: string) => void;
   onShareIslandTaskToTeam?: (taskId: string) => void;
@@ -210,6 +211,7 @@ export function WorkbenchPage({
   islandSnapshot,
   gatewaySnapshot,
   onShowGateway,
+  onOpenObservability,
   onFocusIslandTask,
   onOpenIslandTrajectory,
   onShareIslandTaskToTeam,
@@ -358,6 +360,16 @@ export function WorkbenchPage({
           <p>{l("Usage cost, multi-account quota pool, and recent sessions.", "用量花费、配额水位与最近编码会话")}</p>
         </div>
         <div className="workbench-head-controls">
+          {onOpenObservability ? (
+            <button
+              type="button"
+              className="workbench-inline-btn"
+              onClick={onOpenObservability}
+            >
+              <span>{l("Observability", "Agent 观测")}</span>
+              <ArrowRight size={12} />
+            </button>
+          ) : null}
           <div
             className="workbench-period-segmented"
             role="group"

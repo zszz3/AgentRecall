@@ -658,6 +658,8 @@ export interface SessionStatsOptions {
   dailyHistoryDays?: 7 | 30 | 90 | 180 | 365;
   excludeSubagents?: boolean;
   origin?: SessionOriginFilter;
+  /** Includes per-session context sparklines, subagent cost attribution, and global tool/MCP telemetry for the Observability page. */
+  includeObservability?: boolean;
 }
 
 export interface SessionStatsTrendBucket {
@@ -746,6 +748,53 @@ export interface HarnessObservabilityCard {
   tags: HarnessDiagnosticTag[];
   compactionTune: HarnessCompactionTune | null;
   cacheTtlTune: HarnessCacheTtlTune | null;
+  estimatedCostUsd?: number;
+  cacheSavingsUsd?: number;
+}
+
+export interface ObservabilitySessionRow {
+  sessionKey: string;
+  rawId: string;
+  source: SessionSource;
+  harnessId: string;
+  harnessLabel: string;
+  iconSource: SessionSource;
+  title: string;
+  projectPath: string;
+  lastActivityAt: number;
+  primaryModel: string | null;
+  windowTokens: number;
+  peakPromptTokens: number;
+  latestPromptTokens: number;
+  peakFillPercent: number;
+  callCount: number;
+  compactionCount: number;
+  cacheHitPercent: number | null;
+  estimatedCostUsd: number;
+  turnCount: number;
+  errorTurnCount: number;
+  subagentCount: number;
+  subagentTotalTokens: number;
+  subagentCostUsd: number;
+  /** Chronological prompt token sizes (up to 48 points) for sparkline rendering. */
+  points: number[];
+}
+
+export interface ObservabilityToolStat {
+  name: string;
+  isMcp: boolean;
+  callCount: number;
+  errorCount: number;
+  errorRatePercent: number;
+  p50DurationMs: number | null;
+  p95DurationMs: number | null;
+  estimatedOutputTokens: number;
+  harnesses: string[];
+}
+
+export interface AgentObservabilityDetail {
+  sessions: ObservabilitySessionRow[];
+  tools: ObservabilityToolStat[];
 }
 
 export interface SessionStats {
@@ -753,6 +802,7 @@ export interface SessionStats {
   bySource: SessionSourceStats[];
   byModel?: SessionPeriodModelStats[];
   byHarness?: HarnessObservabilityCard[];
+  observability?: AgentObservabilityDetail;
   dailyTokenUsage: SessionDailyTokenUsage[];
   range: {
     period: SessionStatsPeriod;

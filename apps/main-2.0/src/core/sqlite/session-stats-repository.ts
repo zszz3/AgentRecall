@@ -1,12 +1,17 @@
 import type { SQLInputValue } from "node:sqlite";
 import {
   analyzeHarnessObservability,
+  normalizeHarnessFamily,
+  summarizeSessionPromptCalls,
   type RawHarnessCallRecord,
   type RawHarnessTurnHealthRecord,
 } from "../harness-observability";
 import { canonicalModelName, estimateTokenCostBreakdown } from "../model-pricing";
 import type {
+  AgentObservabilityDetail,
   HarnessObservabilityCard,
+  ObservabilitySessionRow,
+  ObservabilityToolStat,
   SessionDailyTokenUsage,
   SessionPeriodModelStats,
   SessionSource,
@@ -240,7 +245,10 @@ export class SqliteSessionStatsRepository {
     ];
     const { total, bySource } = this.aggregateStatsForRange(range, sessionPredicates, tokenPredicates);
     const byModel = this.aggregateModelStatsForRange(range, tokenPredicates);
-    const byHarness = this.aggregateHarnessStatsForRange(range, tokenPredicates);
+    const { byHarness, calls: harnessCalls } = this.aggregateHarnessStatsForRange(range, tokenPredicates);
+    const observability = options.includeObservability
+      ? this.aggregateObservabilityDetailForRange(range, tokenPredicates, harnessCalls)
+      : undefined;
     const tokenAnd = tokenPredicates.map((predicate) => `and ${predicate}`).join(" ");
 
     const historyDays = options.dailyHistoryDays === 30
@@ -275,7 +283,16 @@ export class SqliteSessionStatsRepository {
       ? this.aggregateStatsForRange(previousRange, sessionPredicates, tokenPredicates).total
       : null;
 
-    return { total, bySource, byModel, byHarness, dailyTokenUsage, range, previousTotal };
+    return {
+      total,
+      bySource,
+      byModel,
+      byHarness,
+      ...(observability ? { observability } : {}),
+      dailyTokenUsage,
+      range,
+      previousTotal,
+    };
   }
 
   private queryDailyUsageRows(
@@ -1189,7 +1206,7 @@ export class SqliteSessionStatsRepository {
   private aggregateHarnessStatsForRange(
     range: StatsRange,
     tokenPredicates: readonly string[],
-  ): HarnessObservabilityCard[] {
+  ): { byHarness: HarnessObservabilityCard[]; calls: RawHarnessCallRecord[] } {
     const since = range.since === null ? null : Math.trunc(range.since);
     const until = Math.trunc(range.until);
     const whereClauses = [
@@ -1232,7 +1249,7 @@ export class SqliteSessionStatsRepository {
       `,
       ...params,
     );
-    if (rawRows.length === 0) return [];
+    if (rawRows.length === 0) return { byHarness: [], calls: [] };
 
     const deduped = new Map<
       string,
@@ -1310,7 +1327,301 @@ export class SqliteSessionStatsRepository {
     }));
 
     const calls = [...deduped.values()].map((entry) => entry.record);
-    return analyzeHarnessObservability(calls, turnHealthRecords);
+    return {
+      byHarness: analyzeHarnessObservability(calls, turnHealthRecords),
+      calls,
+    };
+  }
+
+  private aggregateObservabilityDetailForRange(
+    range: StatsRange,
+    tokenPredicates: readonly string[],
+    calls: readonly RawHarnessCallRecord[],
+  ): AgentObservabilityDetail {
+    const since = range.since === null ? null : Math.trunc(range.since);
+    const until = Math.trunc(range.until);
+    const params: SQLInputValue[] = since === null ? [] : [since, until];
+
+    // 1. Group main-session & subagent calls by session_key for per-session context sparklines and subagent cost split.
+    const mainCallsBySession = new Map<string, RawHarnessCallRecord[]>();
+    const subagentCallsBySession = new Map<string, RawHarnessCallRecord[]>();
+    for (const call of calls) {
+      const targetMap = call.isSubagent ? subagentCallsBySession : mainCallsBySession;
+      const list = targetMap.get(call.sessionKey) ?? [];
+      list.push(call);
+      targetMap.set(call.sessionKey, list);
+    }
+
+    const candidateMainKeys = [...mainCallsBySession.entries()]
+      .sort((a, b) => {
+        const lastA = a[1].reduce((m, c) => Math.max(m, c.occurredAtMs), 0);
+        const lastB = b[1].reduce((m, c) => Math.max(m, c.occurredAtMs), 0);
+        return lastB - lastA;
+      })
+      .slice(0, 60)
+      .map(([key]) => key);
+
+    const sessions: ObservabilitySessionRow[] = [];
+
+    if (candidateMainKeys.length > 0) {
+      const keysJson = JSON.stringify(candidateMainKeys);
+      const metaRows = this.database.all<{
+        session_key: string;
+        raw_id: string;
+        source: SessionSource;
+        project_path: string;
+        custom_title: string | null;
+        original_title: string;
+        first_question: string;
+        started_at: number | string;
+        file_mtime_ms: number | string;
+        hidden: number | boolean;
+      }>(
+        `
+          select
+            session_key,
+            raw_id,
+            source,
+            project_path,
+            custom_title,
+            original_title,
+            first_question,
+            started_at,
+            file_mtime_ms,
+            hidden
+          from local_sessions
+          where is_subagent = 0
+            and hidden = 0
+            and session_key in (select value from json_each(?))
+        `,
+        keysJson,
+      );
+
+      const turnAggRows = this.database.all<{
+        session_key: string;
+        turn_count: number | string;
+        error_turn_count: number | string;
+      }>(
+        `
+          select
+            session_key,
+            count(*) as turn_count,
+            coalesce(sum(case when status = 'failed' or coalesce(error_count, 0) > 0 then 1 else 0 end), 0) as error_turn_count
+          from session_turns
+          where synthetic = 0
+            and session_key in (select value from json_each(?))
+          group by session_key
+        `,
+        keysJson,
+      );
+      const turnAggBySession = new Map(
+        turnAggRows.map((row) => [
+          row.session_key,
+          {
+            turnCount: numberValue(row.turn_count),
+            errorTurnCount: numberValue(row.error_turn_count),
+          },
+        ]),
+      );
+
+      const rawIdsJson = JSON.stringify(metaRows.map((r) => r.raw_id));
+      const subRows = this.database.all<{
+        session_key: string;
+        parent_session_id: string | null;
+        total_tokens: number | string;
+      }>(
+        `
+          select
+            session_key,
+            parent_session_id,
+            total_tokens
+          from local_sessions
+          where is_subagent = 1
+            and parent_session_id in (select value from json_each(?))
+        `,
+        rawIdsJson,
+      );
+      const subagentRollupByParentRawId = new Map<
+        string,
+        { count: number; totalTokens: number; costUsd: number }
+      >();
+      for (const sub of subRows) {
+        if (!sub.parent_session_id) continue;
+        const cur = subagentRollupByParentRawId.get(sub.parent_session_id) ?? {
+          count: 0,
+          totalTokens: 0,
+          costUsd: 0,
+        };
+        cur.count += 1;
+        cur.totalTokens += numberValue(sub.total_tokens);
+        const subCalls = subagentCallsBySession.get(sub.session_key);
+        if (subCalls && subCalls.length > 0) {
+          cur.costUsd += summarizeSessionPromptCalls(subCalls, 8).estimatedCostUsd;
+        }
+        subagentRollupByParentRawId.set(sub.parent_session_id, cur);
+      }
+
+      const metaByKey = new Map(metaRows.map((r) => [r.session_key, r]));
+      for (const sessionKey of candidateMainKeys) {
+        const meta = metaByKey.get(sessionKey);
+        const sessionCalls = mainCallsBySession.get(sessionKey);
+        if (!meta || !sessionCalls || sessionCalls.length === 0) continue;
+        const streamSummary = summarizeSessionPromptCalls(sessionCalls, 48);
+        if (streamSummary.peakPromptTokens <= 0) continue;
+        const family = normalizeHarnessFamily(meta.source);
+        const title =
+          meta.custom_title?.trim()
+          || meta.original_title?.trim()
+          || meta.first_question?.trim()
+          || meta.raw_id.slice(0, 12);
+        const turnAgg = turnAggBySession.get(sessionKey);
+        const subRollup = subagentRollupByParentRawId.get(meta.raw_id);
+        const lastActivityAt = Math.max(
+          streamSummary.lastCallAtMs,
+          timeValue(meta.started_at),
+          Math.trunc(numberValue(meta.file_mtime_ms)),
+        );
+        sessions.push({
+          sessionKey,
+          rawId: meta.raw_id,
+          source: meta.source,
+          harnessId: family.id,
+          harnessLabel: family.label,
+          iconSource: family.iconSource,
+          title,
+          projectPath: meta.project_path,
+          lastActivityAt,
+          primaryModel: streamSummary.primaryModel,
+          windowTokens: streamSummary.windowTokens,
+          peakPromptTokens: streamSummary.peakPromptTokens,
+          latestPromptTokens: streamSummary.latestPromptTokens,
+          peakFillPercent: streamSummary.peakFillPercent,
+          callCount: streamSummary.callCount,
+          compactionCount: streamSummary.compactionCount,
+          cacheHitPercent: streamSummary.cacheHitPercent,
+          estimatedCostUsd: streamSummary.estimatedCostUsd,
+          turnCount: turnAgg?.turnCount ?? 0,
+          errorTurnCount: turnAgg?.errorTurnCount ?? 0,
+          subagentCount: subRollup?.count ?? 0,
+          subagentTotalTokens: subRollup?.totalTokens ?? 0,
+          subagentCostUsd: Math.round((subRollup?.costUsd ?? 0) * 10_000) / 10_000,
+          points: streamSummary.points,
+        });
+      }
+      sessions.sort((a, b) => b.lastActivityAt - a.lastActivityAt);
+    }
+
+    // 2. Bounded recent tool & MCP span telemetry via `session_turns_started_idx` + `trace_spans_turn_idx`.
+    const turnWhere = [
+      "turns.synthetic = 0",
+      "turns.tool_names is not null",
+      "turns.tool_names <> '[]'",
+      ...(since === null
+        ? []
+        : [
+            "coalesce(turns.started_at, turns.ended_at, sessions.started_at) >= ? and coalesce(turns.started_at, turns.ended_at, sessions.started_at) <= ?",
+          ]),
+      ...tokenPredicates,
+    ];
+    const spanRows = this.database.all<{
+      source: SessionSource;
+      tool_name: string;
+      status: string;
+      has_error: number | string;
+      duration_ms: number | string | null;
+      output_chars: number | string;
+    }>(
+      `
+        with recent_turns as (
+          select
+            turns.id as turn_id,
+            sessions.source as source
+          from session_turns turns
+          join local_sessions sessions on sessions.session_key = turns.session_key
+          where ${turnWhere.join(" and ")}
+          order by turns.started_at desc
+          limit 400
+        )
+        select
+          rt.source as source,
+          spans.name as tool_name,
+          spans.status as status,
+          case when spans.error is not null and trim(spans.error) <> '' then 1 else 0 end as has_error,
+          case
+            when spans.started_at is not null and spans.ended_at is not null and spans.ended_at >= spans.started_at
+              then (spans.ended_at - spans.started_at)
+            else null
+          end as duration_ms,
+          coalesce(length(spans.output), 0) as output_chars
+        from recent_turns rt
+        join trace_spans spans on spans.turn_id = rt.turn_id
+        where spans.kind = 'tool'
+          and trim(spans.name) <> ''
+        limit 2500
+      `,
+      ...params,
+    );
+
+    const toolBuckets = new Map<
+      string,
+      {
+        callCount: number;
+        errorCount: number;
+        durations: number[];
+        outputCharsSum: number;
+        harnesses: Set<string>;
+      }
+    >();
+
+    for (const row of spanRows) {
+      const name = row.tool_name.trim();
+      if (!name) continue;
+      let bucket = toolBuckets.get(name);
+      if (!bucket) {
+        bucket = {
+          callCount: 0,
+          errorCount: 0,
+          durations: [],
+          outputCharsSum: 0,
+          harnesses: new Set(),
+        };
+        toolBuckets.set(name, bucket);
+      }
+      bucket.callCount += 1;
+      if (row.status === "failed" || numberValue(row.has_error) > 0) {
+        bucket.errorCount += 1;
+      }
+      if (row.duration_ms !== null) {
+        const dur = numberValue(row.duration_ms);
+        if (dur >= 0 && dur <= 1_800_000) bucket.durations.push(dur);
+      }
+      bucket.outputCharsSum += Math.max(0, numberValue(row.output_chars));
+      bucket.harnesses.add(normalizeHarnessFamily(row.source).label);
+    }
+
+    const quantileMs = (values: readonly number[], q: number): number | null => {
+      if (values.length === 0) return null;
+      const sorted = [...values].sort((a, b) => a - b);
+      const idx = Math.min(sorted.length - 1, Math.max(0, Math.floor(sorted.length * q)));
+      return Math.round(sorted[idx]!);
+    };
+
+    const tools: ObservabilityToolStat[] = [...toolBuckets.entries()]
+      .map(([name, bucket]) => ({
+        name,
+        isMcp: name.startsWith("mcp__") || name.includes(":"),
+        callCount: bucket.callCount,
+        errorCount: bucket.errorCount,
+        errorRatePercent: Math.round((bucket.errorCount / Math.max(1, bucket.callCount)) * 100),
+        p50DurationMs: quantileMs(bucket.durations, 0.5),
+        p95DurationMs: quantileMs(bucket.durations, 0.95),
+        estimatedOutputTokens: Math.round(bucket.outputCharsSum / 3.8),
+        harnesses: [...bucket.harnesses].slice(0, 4),
+      }))
+      .sort((a, b) => b.callCount - a.callCount || b.estimatedOutputTokens - a.estimatedOutputTokens)
+      .slice(0, 30);
+
+    return { sessions, tools };
   }
 
   async getStatsTrend(

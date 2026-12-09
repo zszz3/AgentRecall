@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   analyzeHarnessObservability,
+  buildContextTreemapTiles,
   buildSessionContextWaffle,
   type RawHarnessCallRecord,
 } from "./harness-observability";
@@ -148,5 +149,26 @@ describe("harness-observability", () => {
     expect(waffle.segments.some((s) => s.id === "project_instructions" && s.tokens > 0)).toBe(true);
     expect(waffle.headroom.medianGrowthTokens).toBe(10_000);
     expect(waffle.headroom.estimatedCallsRemaining).toBe(14);
+
+    const tiles = buildContextTreemapTiles({
+      waffle,
+      topOffenders: [
+        { id: "o1", turnId: "t1", toolName: "Read", targetLabel: "src/core/gateway.ts", estimatedTokens: 16_000 },
+        { id: "o2", turnId: "t2", toolName: "Bash", targetLabel: "npm test", estimatedTokens: 8_000 },
+      ],
+      layerLabels: {
+        system_prompt: "System",
+        project_instructions: "CLAUDE.md",
+        builtin_tools: "Tools",
+        mcp_tools: "MCP",
+        skills_and_memory: "Skills",
+        dialogue: "Chat",
+        tool_outputs: "Tool outputs",
+        free_space: "Free",
+      },
+    });
+    expect(tiles.some((t) => t.isFree)).toBe(true);
+    expect(tiles.some((t) => t.label.includes("gateway.ts") && t.turnId === "t1")).toBe(true);
+    expect(tiles.every((t) => t.wPct > 0 && t.hPct > 0)).toBe(true);
   });
 });

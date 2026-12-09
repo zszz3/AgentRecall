@@ -1,6 +1,6 @@
-import { canonicalModelName, lookupModelPrice } from "./model-pricing";
+import { canonicalModelName, estimateTokenCostBreakdown, lookupModelPrice } from "./model-pricing";
 import type { SessionContextComponents } from "./session-context-components";
-import type { SessionContextAttribution } from "./session-observability";
+import type { ContextTopOffender, SessionContextAttribution } from "./session-observability";
 import type {
   SessionContextSample,
   HarnessObservabilityCard,
@@ -445,6 +445,8 @@ export function analyzeHarnessObservability(
     modelCounts: Map<string, number>;
     cachedTokensSum: number;
     countedPromptSum: number;
+    estimatedCostUsd: number;
+    cacheSavingsUsd: number;
     totalCalls: number;
     allSessions: Set<string>;
   }>();
@@ -462,6 +464,8 @@ export function analyzeHarnessObservability(
         modelCounts: new Map(),
         cachedTokensSum: 0,
         countedPromptSum: 0,
+        estimatedCostUsd: 0,
+        cacheSavingsUsd: 0,
         totalCalls: 0,
         allSessions: new Set(),
       };
@@ -472,6 +476,20 @@ export function analyzeHarnessObservability(
     const canonical = canonicalModelName(call.model);
     if (canonical) {
       bucket.modelCounts.set(canonical, (bucket.modelCounts.get(canonical) ?? 0) + 1);
+    }
+    const costBreakdown = estimateTokenCostBreakdown(
+      {
+        inputTokens: Math.max(0, call.inputTokens),
+        outputTokens: Math.max(0, call.outputTokens),
+        cachedInputTokens: Math.max(0, call.cachedInputTokens),
+        cacheCreationInputTokens: Math.max(0, call.cacheCreationInputTokens),
+        reasoningOutputTokens: 0,
+      },
+      canonical ?? call.model,
+    );
+    if (costBreakdown) {
+      bucket.estimatedCostUsd += costBreakdown.totalUsd;
+      bucket.cacheSavingsUsd += costBreakdown.cacheSavingsUsd;
     }
     bucket.countedPromptSum += prompt;
     bucket.cachedTokensSum += Math.min(prompt, Math.max(0, call.cachedInputTokens));
@@ -659,10 +677,143 @@ export function analyzeHarnessObservability(
       tags,
       compactionTune,
       cacheTtlTune,
+      estimatedCostUsd: Math.round(bucket.estimatedCostUsd * 10_000) / 10_000,
+      cacheSavingsUsd: Math.round(bucket.cacheSavingsUsd * 10_000) / 10_000,
     });
   }
 
   return cards.sort((a, b) => b.callCount - a.callCount || b.sessionCount - a.sessionCount);
+}
+
+export interface SessionPromptStreamSummary {
+  primaryModel: string | null;
+  windowTokens: number;
+  peakPromptTokens: number;
+  latestPromptTokens: number;
+  peakFillPercent: number;
+  callCount: number;
+  compactionCount: number;
+  cacheHitPercent: number | null;
+  estimatedCostUsd: number;
+  lastCallAtMs: number;
+  points: number[];
+}
+
+export function summarizeSessionPromptCalls(
+  calls: readonly RawHarnessCallRecord[],
+  maxSparklinePoints = 48,
+): SessionPromptStreamSummary {
+  if (calls.length === 0) {
+    return {
+      primaryModel: null,
+      windowTokens: DEFAULT_CONTEXT_WINDOW,
+      peakPromptTokens: 0,
+      latestPromptTokens: 0,
+      peakFillPercent: 0,
+      callCount: 0,
+      compactionCount: 0,
+      cacheHitPercent: null,
+      estimatedCostUsd: 0,
+      lastCallAtMs: 0,
+      points: [],
+    };
+  }
+
+  const sorted = [...calls].sort((a, b) => a.occurredAtMs - b.occurredAtMs);
+  const modelCounts = new Map<string, number>();
+  let cachedSum = 0;
+  let promptSum = 0;
+  let costSum = 0;
+  let lastCallAtMs = 0;
+  const rawStream: StreamCall[] = [];
+
+  for (const call of sorted) {
+    if (call.occurredAtMs > lastCallAtMs) lastCallAtMs = call.occurredAtMs;
+    const canonical = canonicalModelName(call.model);
+    if (canonical) modelCounts.set(canonical, (modelCounts.get(canonical) ?? 0) + 1);
+    const prompt = Math.max(0, call.inputTokens) + Math.max(0, call.cachedInputTokens) + Math.max(0, call.cacheCreationInputTokens);
+    if (prompt <= 0) continue;
+    promptSum += prompt;
+    cachedSum += Math.min(prompt, Math.max(0, call.cachedInputTokens));
+    const breakdown = estimateTokenCostBreakdown(
+      {
+        inputTokens: Math.max(0, call.inputTokens),
+        outputTokens: Math.max(0, call.outputTokens),
+        cachedInputTokens: Math.max(0, call.cachedInputTokens),
+        cacheCreationInputTokens: Math.max(0, call.cacheCreationInputTokens),
+        reasoningOutputTokens: 0,
+      },
+      canonical ?? call.model,
+    );
+    if (breakdown) costSum += breakdown.totalUsd;
+    rawStream.push({
+      occurredAtMs: call.occurredAtMs,
+      prompt,
+      cached: Math.max(0, call.cachedInputTokens),
+      wrote: Math.max(0, call.cacheCreationInputTokens),
+      output: Math.max(0, call.outputTokens),
+      model: canonical ?? call.model,
+    });
+  }
+
+  const stream = filterMainConversationCalls(rawStream);
+  let peakPromptTokens = 0;
+  let compactionCount = 0;
+  for (let i = 0; i < stream.length; i += 1) {
+    const curr = stream[i]!;
+    if (curr.prompt > peakPromptTokens) peakPromptTokens = curr.prompt;
+    if (i > 0) {
+      const prev = stream[i - 1]!;
+      if (prev.prompt >= COMPACTION_MIN_FROM_TOKENS && curr.prompt < prev.prompt * COMPACTION_DROP_RATIO) {
+        compactionCount += 1;
+      }
+    }
+  }
+  const latestPromptTokens = stream.at(-1)?.prompt ?? 0;
+  const primaryModel = [...modelCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+  const nominalWindow = lookupModelContextWindow(primaryModel);
+  const windowTokens = Math.max(nominalWindow, roundUpStep(peakPromptTokens, 50_000));
+  const peakFillPercent = Math.min(100, Math.round((peakPromptTokens / Math.max(1, windowTokens)) * 100));
+  const cacheHitPercent = promptSum > 0 && cachedSum > 0
+    ? Math.round((cachedSum / promptSum) * 100)
+    : null;
+
+  const rawPoints = stream.map((c) => c.prompt);
+  let points = rawPoints;
+  if (rawPoints.length > maxSparklinePoints && maxSparklinePoints >= 4) {
+    const sampled: number[] = [];
+    const bucketSize = rawPoints.length / maxSparklinePoints;
+    for (let b = 0; b < maxSparklinePoints; b += 1) {
+      const start = Math.floor(b * bucketSize);
+      const end = Math.min(rawPoints.length, Math.max(start + 1, Math.floor((b + 1) * bucketSize)));
+      // Keep the extremum in each bucket so compaction drops and peaks stay crisp.
+      let minVal = rawPoints[start]!;
+      let maxVal = rawPoints[start]!;
+      for (let j = start; j < end; j += 1) {
+        const val = rawPoints[j]!;
+        if (val < minVal) minVal = val;
+        if (val > maxVal) maxVal = val;
+      }
+      const prevSample = sampled.at(-1);
+      sampled.push(prevSample !== undefined && minVal < prevSample * COMPACTION_DROP_RATIO ? minVal : maxVal);
+    }
+    sampled[sampled.length - 1] = latestPromptTokens;
+    points = sampled;
+  }
+
+  return {
+    primaryModel,
+    windowTokens,
+    peakPromptTokens,
+    latestPromptTokens,
+    peakFillPercent,
+    callCount: sorted.length,
+    compactionCount,
+    cacheHitPercent,
+    estimatedCostUsd: Math.round(costSum * 10_000) / 10_000,
+    lastCallAtMs,
+    points,
+  };
 }
 
 export type HarnessWaffleLayerId =
@@ -904,4 +1055,256 @@ export function buildSessionContextWaffle({
       healthTone,
     },
   };
+}
+
+export interface ContextTreemapTile {
+  key: string;
+  layerId: HarnessWaffleLayerId;
+  label: string;
+  tokens: number;
+  shareOfWindowPercent: number;
+  xPct: number;
+  yPct: number;
+  wPct: number;
+  hPct: number;
+  isFree: boolean;
+  turnId: string | null;
+}
+
+interface SquarifyNode<T> {
+  v: number;
+  payload: T;
+}
+
+interface SquarifyRect<T> {
+  payload: T;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+function squarifyLayout<T>(
+  nodes: ReadonlyArray<SquarifyNode<T>>,
+  x0: number,
+  y0: number,
+  w0: number,
+  h0: number,
+): Array<SquarifyRect<T>> {
+  const valid = nodes.filter((item) => item.v > 0);
+  const total = valid.reduce((sum, item) => sum + item.v, 0);
+  if (total <= 0 || w0 <= 0 || h0 <= 0) return [];
+
+  let x = x0;
+  let y = y0;
+  let w = w0;
+  let h = h0;
+  const k = (w0 * h0) / total;
+  const out: Array<SquarifyRect<T>> = [];
+
+  const worstAspect = (row: ReadonlyArray<SquarifyNode<T>>, side: number): number => {
+    let sum = 0;
+    let hi = 0;
+    let lo = Infinity;
+    for (const item of row) {
+      const area = item.v * k;
+      sum += area;
+      if (area > hi) hi = area;
+      if (area < lo) lo = area;
+    }
+    if (sum <= 0 || lo <= 0 || side <= 0) return Infinity;
+    return Math.max((side * side * hi) / (sum * sum), (sum * sum) / (side * side * lo));
+  };
+
+  const commitRow = (row: ReadonlyArray<SquarifyNode<T>>) => {
+    const areaSum = row.reduce((sum, item) => sum + item.v * k, 0);
+    if (w >= h) {
+      const colW = h > 0 ? areaSum / h : 0;
+      let cy = y;
+      for (const item of row) {
+        const cellH = colW > 0 ? (item.v * k) / colW : 0;
+        out.push({ payload: item.payload, x, y: cy, w: colW, h: cellH });
+        cy += cellH;
+      }
+      x += colW;
+      w = Math.max(0, w - colW);
+    } else {
+      const rowH = w > 0 ? areaSum / w : 0;
+      let cx = x;
+      for (const item of row) {
+        const cellW = rowH > 0 ? (item.v * k) / rowH : 0;
+        out.push({ payload: item.payload, x: cx, y, w: cellW, h: rowH });
+        cx += cellW;
+      }
+      y += rowH;
+      h = Math.max(0, h - rowH);
+    }
+  };
+
+  let row: Array<SquarifyNode<T>> = [];
+  for (const item of valid) {
+    const side = Math.min(w, h);
+    if (row.length === 0 || worstAspect([...row, item], side) <= worstAspect(row, side)) {
+      row.push(item);
+    } else {
+      commitRow(row);
+      row = [item];
+    }
+  }
+  if (row.length > 0) commitRow(row);
+  return out;
+}
+
+/**
+ * Lays out a Session's Context Window as a nested Bruls-Huizing-van Wijk Squarified Treemap
+ * on a normalized [0..100] × [0..100] percentage canvas (with an eased used/free split so
+ * lightly-filled prompts remain legible, and named sub-tiles for top tool/file/MCP offenders).
+ */
+export function buildContextTreemapTiles({
+  waffle,
+  topOffenders = [],
+  layerLabels,
+}: {
+  waffle: SessionContextWaffleModel;
+  topOffenders?: ReadonlyArray<
+    Pick<ContextTopOffender, "id" | "turnId" | "toolName" | "targetLabel" | "estimatedTokens">
+  >;
+  layerLabels: Record<HarnessWaffleLayerId, string>;
+}): ContextTreemapTile[] {
+  const scale = Math.max(waffle.windowTokens, waffle.usedTokens, 1);
+  const usedSegments = waffle.segments.filter((seg) => seg.id !== "free_space" && seg.tokens > 0);
+  if (usedSegments.length === 0) {
+    return [
+      {
+        key: "free_space",
+        layerId: "free_space",
+        label: layerLabels.free_space,
+        tokens: scale,
+        shareOfWindowPercent: 100,
+        xPct: 0,
+        yPct: 0,
+        wPct: 100,
+        hPct: 100,
+        isFree: true,
+        turnId: null,
+      },
+    ];
+  }
+
+  // Gentle power curve (`ratio^0.42`) keeps small prompts readable while full prompts occupy 100%.
+  const rawUsedRatio = clamp01(waffle.usedTokens / scale);
+  const usedWidthPct = waffle.usedTokens >= scale
+    ? 100
+    : Math.min(92, Math.max(30, Math.pow(rawUsedRatio, 0.42) * 100));
+
+  const minFloorArea = 45; // out of (usedWidthPct * 100)
+  const usedArea = usedWidthPct * 100;
+  const segSum = usedSegments.reduce((sum, s) => sum + s.tokens, 0) || 1;
+  const minTokenFloor = (segSum * minFloorArea) / Math.max(1, usedArea);
+
+  const partNodes = usedSegments.map((seg) => ({
+    v: Math.max(seg.tokens, minTokenFloor),
+    payload: seg,
+  }));
+  let partRects = squarifyLayout(partNodes, 0, 0, usedWidthPct, 100);
+  for (let pass = 0; pass < 4; pass += 1) {
+    const thin = partRects.filter((r) => Math.min(r.w, r.h) < 9);
+    if (thin.length === 0) break;
+    for (const r of thin) {
+      const node = partNodes.find((n) => n.payload.id === r.payload.id);
+      if (node) node.v *= (9 / Math.max(1, Math.min(r.w, r.h))) * 1.05;
+    }
+    partRects = squarifyLayout(partNodes, 0, 0, usedWidthPct, 100);
+  }
+
+  const tiles: ContextTreemapTile[] = [];
+  const round2 = (n: number) => Math.round(n * 100) / 100;
+
+  for (const rect of partRects) {
+    const seg = rect.payload;
+    const rectArea = rect.w * rect.h;
+
+    if (seg.id === "tool_outputs" && topOffenders.length >= 2 && rectArea >= 900) {
+      const top = topOffenders.slice(0, 4).filter((o) => o.estimatedTokens > 0);
+      const topSum = top.reduce((sum, o) => sum + o.estimatedTokens, 0);
+      const restTokens = Math.max(0, seg.tokens - topSum);
+      const subItems: Array<{ key: string; label: string; tokens: number; turnId: string | null }> = top.map((o) => ({
+        key: `offender:${o.id}`,
+        label: o.targetLabel ? `${o.toolName} · ${o.targetLabel.split("/").pop() || o.targetLabel}` : o.toolName,
+        tokens: o.estimatedTokens,
+        turnId: o.turnId,
+      }));
+      if (restTokens > seg.tokens * 0.08) {
+        subItems.push({
+          key: "tool_outputs:rest",
+          label: layerLabels.tool_outputs,
+          tokens: restTokens,
+          turnId: null,
+        });
+      }
+      const subSum = subItems.reduce((sum, item) => sum + item.tokens, 0) || 1;
+      const subFloor = (subSum * 75) / Math.max(1, rectArea);
+      const subRects = squarifyLayout(
+        subItems.map((item) => ({ v: Math.max(item.tokens, subFloor), payload: item })),
+        rect.x,
+        rect.y,
+        rect.w,
+        rect.h,
+      );
+      if (subRects.every((sr) => Math.min(sr.w, sr.h) >= 8)) {
+        for (const sr of subRects) {
+          const scaledTokens = Math.round((sr.payload.tokens / subSum) * seg.tokens);
+          tiles.push({
+            key: sr.payload.key,
+            layerId: "tool_outputs",
+            label: sr.payload.label,
+            tokens: scaledTokens,
+            shareOfWindowPercent: Math.round((scaledTokens / scale) * 1_000) / 10,
+            xPct: round2(sr.x),
+            yPct: round2(sr.y),
+            wPct: round2(sr.w),
+            hPct: round2(sr.h),
+            isFree: false,
+            turnId: sr.payload.turnId,
+          });
+        }
+        continue;
+      }
+    }
+
+    const itemSuffix = seg.items.length > 0 && rect.w >= 18
+      ? ` · ${seg.items[0]!.split("/").pop() || seg.items[0]}`
+      : "";
+    tiles.push({
+      key: seg.id,
+      layerId: seg.id,
+      label: `${layerLabels[seg.id]}${itemSuffix}`,
+      tokens: seg.tokens,
+      shareOfWindowPercent: seg.shareOfWindowPercent,
+      xPct: round2(rect.x),
+      yPct: round2(rect.y),
+      wPct: round2(rect.w),
+      hPct: round2(rect.h),
+      isFree: false,
+      turnId: null,
+    });
+  }
+
+  if (waffle.freeTokens > 0 && usedWidthPct < 100) {
+    tiles.push({
+      key: "free_space",
+      layerId: "free_space",
+      label: layerLabels.free_space,
+      tokens: waffle.freeTokens,
+      shareOfWindowPercent: Math.round((waffle.freeTokens / scale) * 1_000) / 10,
+      xPct: round2(usedWidthPct),
+      yPct: 0,
+      wPct: round2(100 - usedWidthPct),
+      hPct: 100,
+      isFree: true,
+      turnId: null,
+    });
+  }
+
+  return tiles;
 }

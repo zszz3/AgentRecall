@@ -20,6 +20,7 @@
 @import "./styles/overlays.css" layer(pages);
 @import "./styles/app-shell.css" layer(pages);
 @import "./styles/workbench.css" layer(pages);
+@import "./styles/observability.css" layer(pages);
 @import "./styles/skills-page.css" layer(pages);
 @import "./styles/memory.css" layer(pages);
 @import "./styles/eval.css" layer(pages);

@@ -1,6 +1,7 @@
 import { memo } from "react";
 import type { ReactElement, ReactNode } from "react";
 import {
+  Activity,
   Beaker,
   BrainCircuit,
   Cpu,
@@ -24,6 +25,7 @@ const BRAND_LOGO_URL = new URL("../../../../assets/logo.png", import.meta.url).h
 export type AppPage =
   | "workbench"
   | "sessions"
+  | "observability"
   | "evaluation"
   | "runtimes"
   | "mcp"
@@ -116,6 +118,7 @@ export const AppNavigation = memo(function AppNavigation({
             </span>
           ) : null,
         )}
+        {item("observability", <Activity />, l("Observability", "Agent 观测"))}
         <GroupLabel>{l("Resources", "资源")}</GroupLabel>
         {item("memories", <BrainCircuit />, "Memory")}
         {item("instructions", <FileText />, l("Instructions", "指令"))}
@@ -219,7 +222,7 @@ function NavigationItem({
   language: LanguageMode;
   children: ReactNode;
 }): ReactElement {
-  const labels: Record<AppPage, string> = { workbench: language === "zh" ? "工作台" : "Workbench", sessions: "Session", evaluation: "Eval", runtimes: "Runtime", mcp: "MCP", memories: "Memory", skills: "Skills", instructions: language === "zh" ? "指令" : "Instructions", providers: language === "zh" ? "网关" : "Gateway", "team-space": language === "zh" ? "团队空间" : "Team Space" };
+  const labels: Record<AppPage, string> = { workbench: language === "zh" ? "工作台" : "Workbench", sessions: "Session", observability: language === "zh" ? "Agent 观测" : "Observability", evaluation: "Eval", runtimes: "Runtime", mcp: "MCP", memories: "Memory", skills: "Skills", instructions: language === "zh" ? "指令" : "Instructions", providers: language === "zh" ? "网关" : "Gateway", "team-space": language === "zh" ? "团队空间" : "Team Space" };
   return (
     <button
       title={labels[page]}

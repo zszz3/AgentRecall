@@ -1168,7 +1168,10 @@ describe("SQLite incremental indexing write avoidance", () => {
       ]);
 
       const statsRepo = new SqliteSessionStatsRepository(db);
-      const periodStats = await statsRepo.getStats({ period: "allTime" }, Date.parse("2026-07-21T10:00:00.000Z"));
+      const periodStats = await statsRepo.getStats(
+        { period: "allTime", includeObservability: true },
+        Date.parse("2026-07-21T10:00:00.000Z"),
+      );
       expect(periodStats.byModel).toEqual([
         expect.objectContaining({
           model: "claude-opus-5-5",
@@ -1204,6 +1207,11 @@ describe("SQLite incremental indexing write avoidance", () => {
           }),
         ]),
       );
+      expect(periodStats.observability?.sessions.length).toBeGreaterThan(0);
+      expect(periodStats.observability?.sessions[0]).toMatchObject({
+        harnessId: "claude-code",
+        points: expect.any(Array),
+      });
     } finally {
       await db.close();
     }
