@@ -1473,6 +1473,131 @@ function resultPriority(result: BareQuotaResult): number {
   }
 }
 
+interface CodingPlanWindow {
+  label: string;
+  remainingPercent: number;
+  resetsAt?: string;
+}
+
+interface CodingPlanUsage {
+  plan?: string;
+  windows: CodingPlanWindow[];
+}
+
+const ZHIPU_PLAN_HOSTS = new Set(["open.bigmodel.cn", "api.z.ai"]);
+const KIMI_CODE_HOSTS = new Set(["api.kimi.com", "api.kimi.ai"]);
+const MINIMAX_PLAN_HOSTS = new Set(["api.minimaxi.com", "api.minimax.cn", "api.minimax.io"]);
+
+function clampPercent(value: number): number {
+  return Math.max(0, Math.min(100, Math.round(value)));
+}
+
+/** Zhipu GLM / Z.ai coding plan: `data.limits[]` with used `percentage`; unit 6 is the weekly window, TIME_LIMIT rows are tool-call caps. */
+function parseZhipuCodingPlan(body: unknown): CodingPlanUsage | null {
+  const data = asRecord(asRecord(body)?.data);
+  if (!data || !Array.isArray(data.limits)) return null;
+  const windows: CodingPlanWindow[] = [];
+  for (const raw of data.limits) {
+    const item = asRecord(raw);
+    const used = asNumber(item?.percentage);
+    if (!item || used === undefined || asString(item.type)?.toUpperCase() === "TIME_LIMIT") continue;
+    const resetMs = asNumber(item.nextResetTime);
+    windows.push({
+      label: asNumber(item.unit) === 6 ? "7d" : `${Math.max(1, asNumber(item.number) ?? 5)}h`,
+      remainingPercent: clampPercent(100 - used),
+      ...(resetMs && resetMs > 0 ? { resetsAt: new Date(resetMs).toISOString() } : {}),
+    });
+  }
+  return windows.length > 0 ? { plan: asString(data.level), windows } : null;
+}
+
+/** Kimi Code `/usages`: the first `limits[].detail` is the rolling 5h window, `usage` the weekly one. */
+function parseKimiCodePlan(body: unknown): CodingPlanUsage | null {
+  const root = asRecord(body);
+  const windows: CodingPlanWindow[] = [];
+  const push = (label: string, win: Record<string, unknown> | null) => {
+    const remainingPercent = windowRemainingPercent(win);
+    if (!win || remainingPercent === undefined) return;
+    const resetsAt = asString(win.resetTime);
+    windows.push({ label, remainingPercent, ...(resetsAt ? { resetsAt } : {}) });
+  };
+  if (Array.isArray(root?.limits) && root.limits.length > 0) {
+    const first = asRecord(root.limits[0]);
+    push("5h", asRecord(first?.detail) ?? first);
+  }
+  push("7d", asRecord(root?.usage));
+  return windows.length > 0 ? { windows } : null;
+}
+
+/**
+ * MiniMax token plan `/v1/token_plan/remains`. Despite their names, the `*_usage_count` fields carry the
+ * REMAINING request count, and `remains_time` is milliseconds until the window resets.
+ */
+function parseMiniMaxCodingPlan(body: unknown, nowMs: number): CodingPlanUsage | null {
+  const list = asRecord(body)?.model_remains;
+  const first = Array.isArray(list) ? asRecord(list[0]) : null;
+  if (!first) return null;
+  const windows: CodingPlanWindow[] = [];
+  const push = (label: string, total: unknown, remaining: unknown, resetInMs: unknown) => {
+    const totalCount = asNumber(total);
+    const remainingCount = asNumber(remaining);
+    if (!totalCount || totalCount <= 0 || remainingCount === undefined) return;
+    const resetIn = asNumber(resetInMs);
+    windows.push({
+      label,
+      remainingPercent: clampPercent((remainingCount / totalCount) * 100),
+      ...(resetIn && resetIn > 0 ? { resetsAt: new Date(nowMs + resetIn).toISOString() } : {}),
+    });
+  };
+  push("5h", first.current_interval_total_count, first.current_interval_usage_count, first.remains_time);
+  push("7d", first.current_weekly_total_count, first.current_weekly_usage_count, first.weekly_remains_time);
+  return windows.length > 0 ? { windows } : null;
+}
+
+/**
+ * Coding-plan subscriptions (Zhipu GLM / Z.ai, Kimi Code, MiniMax) expose rolling request windows instead of
+ * a wallet. Returns null for other hosts, or when the plan endpoint does not answer with a plan, so the caller
+ * continues with the official-balance and relay probes.
+ */
+async function probeCodingPlanQuota(
+  origin: string,
+  candidateBaseUrl: string,
+  host: string,
+  apiKey: string,
+  fetchImpl: typeof fetch,
+  timeoutMs: number,
+  nowMs: number,
+): Promise<BareQuotaResult | null> {
+  let request: { url: string; headers: Record<string, string>; parse(body: unknown): CodingPlanUsage | null };
+  if (ZHIPU_PLAN_HOSTS.has(host)) {
+    request = { url: `${origin}/api/monitor/usage/quota/limit`, headers: { Authorization: apiKey }, parse: parseZhipuCodingPlan };
+  } else if (KIMI_CODE_HOSTS.has(host) && new URL(candidateBaseUrl).pathname.includes("/coding")) {
+    request = { url: `${candidateBaseUrl.replace(/\/+$/, "")}/usages`, headers: { Authorization: `Bearer ${apiKey}` }, parse: parseKimiCodePlan };
+  } else if (MINIMAX_PLAN_HOSTS.has(host)) {
+    request = {
+      url: `${origin}/v1/token_plan/remains`,
+      headers: { Authorization: `Bearer ${apiKey}` },
+      parse: (body) => parseMiniMaxCodingPlan(body, nowMs),
+    };
+  } else {
+    return null;
+  }
+  const res = await fetchJson(fetchImpl, request.url, { headers: request.headers }, timeoutMs);
+  if (res.status === 401 || res.status === 403) return { kind: "auth_error", detail: `HTTP ${res.status}` };
+  const usage = res.ok ? request.parse(res.body) : null;
+  if (!usage) return null;
+  const primary = usage.windows.find((win) => win.label !== "7d") ?? usage.windows[0];
+  const weekly = usage.windows.find((win) => win.label === "7d");
+  return {
+    kind: "quota",
+    windowLabel: primary.label,
+    remainingPercent: primary.remainingPercent,
+    ...(weekly && weekly !== primary ? { secondaryPercent: weekly.remainingPercent } : {}),
+    ...(primary.resetsAt ? { expiresAt: primary.resetsAt } : {}),
+    ...(usage.plan ? { plan: usage.plan } : {}),
+  };
+}
+
 async function probeSingleCandidateUrl(
   target: PoolQuotaProbeTarget,
   candidateBaseUrl: string,
@@ -1515,6 +1640,8 @@ async function probeSingleCandidateUrl(
   }
 
   try {
+    const codingPlan = await probeCodingPlanQuota(origin, candidateBaseUrl, host, apiKey, fetchImpl, timeoutMs, nowMs);
+    if (codingPlan) return codingPlan;
     const official = await probeKnownOfficialProvider(origin, host, apiKey, fetchImpl, timeoutMs);
     if (official) return official;
     return await probeRelayTokenQuota(origin, candidateBaseUrl, apiKey, fetchImpl, timeoutMs, nowMs);
