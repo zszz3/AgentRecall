@@ -1,4 +1,13 @@
 .app { grid-template-columns: var(--navigation-width) minmax(0, 1fr); }
+
+/* macOS windows paint the system sidebar material behind the page (see main-window.ts).
+   The frame and rail tint it translucently; the page card below stays opaque. */
+:root:has(> body > #root > .app[data-platform="darwin"]),
+:root:has(> body > #root > .app[data-platform="darwin"]) > body { background: transparent; }
+.app[data-platform="darwin"] { background: color-mix(in srgb, var(--sidebar) 72%, transparent); }
+.app[data-platform="darwin"][data-theme="dark"] { background: color-mix(in srgb, var(--sidebar) 64%, transparent); }
+.app[data-platform="darwin"] .nav-rail { background: transparent; }
+
 /* The page sits on a crisp rounded alabaster/carbon sheet inside the sidebar frame. */
 .app-workspace {
   display: flex;

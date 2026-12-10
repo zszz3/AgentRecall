@@ -31,10 +31,17 @@ export function createMainWindowController(options: MainWindowControllerOptions)
       minHeight: MIN_WINDOW_HEIGHT,
       title: options.productName,
       show: false,
+      // On macOS the window paints the system sidebar material; the renderer tints the
+      // navigation frame translucently over it and keeps the page card opaque.
       ...(process.platform === "darwin"
-        ? { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 14, y: 14 } }
-        : {}),
-      backgroundColor: "#0e1117",
+        ? {
+            titleBarStyle: "hiddenInset" as const,
+            trafficLightPosition: { x: 14, y: 14 },
+            vibrancy: "sidebar" as const,
+            visualEffectState: "followWindow" as const,
+            backgroundColor: "#00000000",
+          }
+        : { backgroundColor: "#0e1117" }),
       webPreferences: {
         preload: options.preloadPath,
         sandbox: false,
