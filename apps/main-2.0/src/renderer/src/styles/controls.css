@@ -69,7 +69,7 @@ button:disabled { cursor: not-allowed; }
   box-shadow: var(--focus-ring);
 }
 :where(.searchbox, .remote-search, .mcp-search, .runtime-provider-search,
-  .palette-input-row, .trajectory-search) input {
+  .palette-input-row, .trajectory-search, .cmd-palette-input-row) input {
   background: transparent;
   border: 0;
   outline: 0;
@@ -77,9 +77,10 @@ button:disabled { cursor: not-allowed; }
   min-height: 0;
   height: 100%;
 }
+.cmd-palette-input-row input { padding: 0; border-radius: 0; }
 /* The container shows focus, so the field inside must not add its own ring. */
 :where(.searchbox, .remote-search, .mcp-search, .runtime-provider-search,
-  .palette-input-row, .trajectory-search) input:focus-visible {
+  .palette-input-row, .trajectory-search, .cmd-palette-input-row) input:focus-visible {
   border: 0;
   box-shadow: none;
 }

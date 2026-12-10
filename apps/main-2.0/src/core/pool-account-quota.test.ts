@@ -452,6 +452,83 @@ describe("probePoolAccountQuotas", () => {
     });
   });
 
+  it("reads 5h and weekly windows from Zhipu, Kimi Code and MiniMax coding plans", async () => {
+    const nowMs = Date.parse("2026-12-07T12:00:00Z");
+    const requested: Array<{ url: string; authorization: string | null }> = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      requested.push({ url, authorization: new Headers(init?.headers).get("authorization") });
+      if (url === "https://open.bigmodel.cn/api/monitor/usage/quota/limit") {
+        return jsonResponse({
+          data: {
+            level: "pro",
+            limits: [
+              { type: "TIME_LIMIT", percentage: 90 },
+              { type: "TOKENS_LIMIT", unit: 3, number: 5, percentage: 30, nextResetTime: Date.parse("2026-12-07T15:00:00Z") },
+              { type: "TOKENS_LIMIT", unit: 6, number: 1, percentage: 60 },
+            ],
+          },
+        });
+      }
+      if (url === "https://api.kimi.com/coding/v1/usages") {
+        return jsonResponse({
+          usage: { limit: 100, remaining: 25, resetTime: "2026-12-10T00:00:00Z" },
+          limits: [{ detail: { limit: 200, used: 50, resetTime: "2026-12-07T14:00:00Z" } }],
+        });
+      }
+      if (url === "https://api.minimaxi.com/v1/token_plan/remains") {
+        return jsonResponse({
+          model_remains: [{
+            current_interval_total_count: 1500,
+            current_interval_usage_count: 1200,
+            remains_time: 3_600_000,
+            current_weekly_total_count: 15000,
+            current_weekly_usage_count: 3000,
+          }],
+        });
+      }
+      if (url === "https://api.z.ai/api/monitor/usage/quota/limit") {
+        return jsonResponse({ error: "invalid key" }, 401);
+      }
+      return jsonResponse({}, 404);
+    };
+
+    const snapshot = await probePoolAccountQuotas(
+      [
+        { key: "import:glm", name: "GLM", baseUrl: "https://open.bigmodel.cn/api/anthropic", apiKey: "glm-synthetic" },
+        { key: "import:kimi", name: "Kimi Code", baseUrl: "https://api.kimi.com/coding/v1", apiKey: "sk-kimi-synthetic" },
+        { key: "import:minimax", name: "MiniMax", baseUrl: "https://api.minimaxi.com/anthropic", apiKey: "mm-synthetic" },
+        { key: "import:zai", name: "Z.ai", baseUrl: "https://api.z.ai/api/anthropic", apiKey: "zai-synthetic" },
+      ],
+      { fetchImpl: mockFetch, now: () => nowMs },
+    );
+
+    expect(snapshot.entries["import:glm"]).toMatchObject({
+      kind: "quota",
+      plan: "pro",
+      windowLabel: "5h",
+      remainingPercent: 70,
+      secondaryPercent: 40,
+      expiresAt: "2026-12-07T15:00:00.000Z",
+    });
+    expect(requested.find((item) => item.url.includes("bigmodel"))?.authorization).toBe("glm-synthetic");
+    expect(snapshot.entries["import:kimi"]).toMatchObject({
+      kind: "quota",
+      windowLabel: "5h",
+      remainingPercent: 75,
+      secondaryPercent: 25,
+      expiresAt: "2026-12-07T14:00:00Z",
+    });
+    expect(snapshot.entries["import:minimax"]).toMatchObject({
+      kind: "quota",
+      windowLabel: "5h",
+      remainingPercent: 80,
+      secondaryPercent: 20,
+      expiresAt: "2026-12-07T13:00:00.000Z",
+    });
+    expect(snapshot.entries["import:zai"]).toMatchObject({ kind: "auth_error", detail: "HTTP 401" });
+  });
+
   it("falls back to Claude Code OAuth credentials in temporary HOME when statusline snapshot is absent", async () => {
     const tempHome = mkdtempSync(path.join(tmpdir(), "ar-claude-quota-test-"));
     try {

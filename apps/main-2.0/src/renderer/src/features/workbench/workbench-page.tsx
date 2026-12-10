@@ -47,6 +47,8 @@ import {
 import { SearchBox } from "../search/search-box";
 import { AgentIcon } from "../sessions/agent-icon";
 import { HarnessObservabilityPanel } from "./harness-observability-panel";
+import { DailyBarChart } from "./daily-bar-chart";
+import { LocalAgentsCard } from "./local-agents-card";
 import { TokenTrendChart } from "./token-trend-chart";
 import {
   buildQuotaPoolRows,
@@ -126,6 +128,7 @@ export function reorderWorkbenchCard(
 }
 
 type PoolFilter = "all" | QuotaPoolGroup;
+type AnalyticsTab = "models" | "harness" | "efficiency" | "trend" | "daily";
 
 export interface WorkbenchPageProps {
   stats: SessionStats | null;
@@ -165,6 +168,7 @@ export interface WorkbenchPageProps {
   experienceCardStatus?: ExperienceCardStatus | null;
   islandSnapshot?: IslandSnapshot | null;
   gatewaySnapshot?: GatewaySnapshot | null;
+  gatewaySnapshotError?: string | null;
   onShowGateway?: () => void;
   onOpenObservability?: () => void;
   onFocusIslandTask?: (taskId: string) => void;
@@ -210,6 +214,7 @@ export function WorkbenchPage({
   experienceCardStatus,
   islandSnapshot,
   gatewaySnapshot,
+  gatewaySnapshotError = null,
   onShowGateway,
   onOpenObservability,
   onFocusIslandTask,
@@ -218,7 +223,7 @@ export function WorkbenchPage({
 }: WorkbenchPageProps): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
   const [poolFilter, setPoolFilter] = useState<PoolFilter>("all");
-  const [analyticsTab, setAnalyticsTab] = useState<"models" | "harness" | "efficiency" | "trend" | null>(null);
+  const [analyticsTab, setAnalyticsTab] = useState<AnalyticsTab | null>(null);
 
   // Numbers collected for another period must not be labelled with the selected one.
   const usageFailed = statsFeedback?.kind === "error" && (stats === null || stats.range.period !== statsPeriod);
@@ -233,7 +238,7 @@ export function WorkbenchPage({
     () => (usageLoading || usageFailed ? [] : (usage.byHarness ?? [])),
     [usage.byHarness, usageFailed, usageLoading],
   );
-  const activeAnalyticsTab: "models" | "harness" | "efficiency" | "trend" =
+  const activeAnalyticsTab: AnalyticsTab =
     analyticsTab ?? (modelSpendRows.length > 0 ? "models" : harnessCards.length > 0 ? "harness" : "trend");
   const cacheRate = usageLoading || usageFailed ? null : usageCacheRate(usage.total);
   const previousTotal = usageLoading || usageFailed ? null : usage.previousTotal;
@@ -302,7 +307,7 @@ export function WorkbenchPage({
     if (activeAnalyticsTab === "harness") {
       return { poolVisibleRowCap: 6, poolScrollMaxHeight: 210 };
     }
-    if (activeAnalyticsTab === "trend") {
+    if (activeAnalyticsTab === "trend" || activeAnalyticsTab === "daily") {
       return { poolVisibleRowCap: 5, poolScrollMaxHeight: 176 };
     }
     const modelCount = modelSpendRows.length;
@@ -539,6 +544,15 @@ export function WorkbenchPage({
                 >
                   {l("Heatmap", "活跃热力图")}
                 </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeAnalyticsTab === "daily"}
+                  className={activeAnalyticsTab === "daily" ? "is-active" : ""}
+                  onClick={() => setAnalyticsTab("daily")}
+                >
+                  {l("Daily", "每日用量")}
+                </button>
               </div>
             );
 
@@ -563,6 +577,19 @@ export function WorkbenchPage({
                   language={language}
                   onSelectDay={onSelectTrendDay}
                   headerAction={analyticsSwitcher}
+                />
+              );
+            }
+
+            if (activeAnalyticsTab === "daily") {
+              return (
+                <DailyBarChart
+                  points={usage.dailyTokenUsage}
+                  loading={usageLoading}
+                  failed={usageFailed}
+                  language={language}
+                  headerAction={analyticsSwitcher}
+                  onSelectDay={onSelectTrendDay}
                 />
               );
             }
@@ -1142,108 +1169,111 @@ export function WorkbenchPage({
             </div>
           </section>
 
-          <section className="workbench-surface-card workbench-overview-card" aria-label={l("Resources and projects", "资源与项目概览")}>
-            <header className="workbench-panel-head">
-              <strong>{l("Resources & projects", "资源与项目概览")}</strong>
-              <span className="workbench-head-caption">{l("Quick access", "快速直达")}</span>
-            </header>
+          <div className="workbench-side-stack">
+            <LocalAgentsCard gatewaySnapshot={gatewaySnapshot ?? null} loadError={gatewaySnapshotError} language={language} onShowGateway={onShowGateway} />
+            <section className="workbench-surface-card workbench-overview-card" aria-label={l("Resources and projects", "资源与项目概览")}>
+              <header className="workbench-panel-head">
+                <strong>{l("Resources & projects", "资源与项目概览")}</strong>
+                <span className="workbench-head-caption">{l("Quick access", "快速直达")}</span>
+              </header>
 
-            <div className="workbench-resource-list">
-              <button type="button" className="workbench-resource-row" onClick={onShowMcp}>
-                <div>
-                  <strong>{l("MCP Hub", "MCP 工具枢纽")}</strong>
-                  <small>
-                    {mcpServers === null
-                      ? l("Loading MCP servers…", "正在加载 MCP 服务…")
-                      : l(
-                          `${enabledMcpCount} / ${mcpServers.length} enabled · ${totalMcpTools} ${totalMcpTools === 1 ? "tool" : "tools"}`,
-                          `${enabledMcpCount} / ${mcpServers.length} 服务已启用 · ${totalMcpTools} 个工具在线`,
-                        )}
-                  </small>
-                </div>
-                <span className="workbench-resource-go">{l("Manage", "管理")} →</span>
-              </button>
-
-              <button type="button" className="workbench-resource-row" onClick={onShowSkills}>
-                <div>
-                  <strong>{l("Managed Skills", "托管 Skills 技能库")}</strong>
-                  <small>
-                    {skillsLoading
-                      ? l("Loading Skills…", "正在加载 Skills…")
-                      : l(
-                          `${skills.length} installed · ${formatCompactNumber(totalSkillUses)} uses`,
-                          `已安装 ${skills.length} 个 · 累计触发 ${formatCompactNumber(totalSkillUses)} 次`,
-                        )}
-                  </small>
-                </div>
-                <span className="workbench-resource-go">{l("Open", "查看")} →</span>
-              </button>
-
-              {onShowMemories ? (
-                <button type="button" className="workbench-resource-row" onClick={onShowMemories}>
+              <div className="workbench-resource-list">
+                <button type="button" className="workbench-resource-row" onClick={onShowMcp}>
                   <div>
-                    <strong>{l("Memory cards", "Memory 项目经验卡")}</strong>
+                    <strong>{l("MCP Hub", "MCP 工具枢纽")}</strong>
                     <small>
-                      {experienceCardStatus
-                        ? l(
-                            `${experienceCardStatus.activeCards} active cards across projects`,
-                            `累计提炼 ${experienceCardStatus.activeCards} 张有效项目经验卡`,
-                          )
-                        : l("Reusable lessons distilled from sessions", "从历史会话自动提炼的项目踩坑与规范")}
-                    </small>
-                  </div>
-                  {experienceCardStatus && experienceCardStatus.processedToday > 0 ? (
-                    <span className="workbench-pill is-accent">
-                      {l(`${experienceCardStatus.processedToday} today`, `今日处理 ${experienceCardStatus.processedToday}`)}
-                    </span>
-                  ) : (
-                    <span className="workbench-resource-go">{l("Browse", "浏览")} →</span>
-                  )}
-                </button>
-              ) : null}
-
-              {onShowGateway ? (
-                <button type="button" className="workbench-resource-row" onClick={onShowGateway}>
-                  <div>
-                    <strong>{l("Model Gateway", "模型网关路由")}</strong>
-                    <small>
-                      {defaultRouteTarget
-                        ? l(
-                            `Default: ${defaultRouteProvider ? `${defaultRouteProvider.name} · ` : ""}${defaultRouteTarget.model}`,
-                            `默认路由：${defaultRouteProvider ? `${defaultRouteProvider.name} · ` : ""}${defaultRouteTarget.model}`,
-                          )
+                      {mcpServers === null
+                        ? l("Loading MCP servers…", "正在加载 MCP 服务…")
                         : l(
-                            `${gatewayProviders.length} services · ${wiredGatewayAgentCount} agents connected`,
-                            `${gatewayProviders.length} 个服务 · 已接管 ${wiredGatewayAgentCount} 个客户端`,
+                            `${enabledMcpCount} / ${mcpServers.length} enabled · ${totalMcpTools} ${totalMcpTools === 1 ? "tool" : "tools"}`,
+                            `${enabledMcpCount} / ${mcpServers.length} 服务已启用 · ${totalMcpTools} 个工具在线`,
                           )}
                     </small>
                   </div>
-                  <span className="workbench-resource-go">{l("Route", "配置")} →</span>
+                  <span className="workbench-resource-go">{l("Manage", "管理")} →</span>
                 </button>
-              ) : null}
-            </div>
 
-            {recentProjects.length > 0 ? (
-              <div className="workbench-project-trace">
-                <span className="workbench-project-trace-label">
-                  {l("Recent active projects", "近期高频活跃项目")}
-                </span>
-                <div className="workbench-project-chips">
-                  {recentProjects.map((proj) => (
-                    <button
-                      key={proj.name}
-                      type="button"
-                      className="workbench-project-chip"
-                      onClick={() => onShowSessions(proj.name)}
-                    >
-                      <span>{proj.name}</span>
-                      <b>{proj.count}</b>
-                    </button>
-                  ))}
-                </div>
+                <button type="button" className="workbench-resource-row" onClick={onShowSkills}>
+                  <div>
+                    <strong>{l("Managed Skills", "托管 Skills 技能库")}</strong>
+                    <small>
+                      {skillsLoading
+                        ? l("Loading Skills…", "正在加载 Skills…")
+                        : l(
+                            `${skills.length} installed · ${formatCompactNumber(totalSkillUses)} uses`,
+                            `已安装 ${skills.length} 个 · 累计触发 ${formatCompactNumber(totalSkillUses)} 次`,
+                          )}
+                    </small>
+                  </div>
+                  <span className="workbench-resource-go">{l("Open", "查看")} →</span>
+                </button>
+
+                {onShowMemories ? (
+                  <button type="button" className="workbench-resource-row" onClick={onShowMemories}>
+                    <div>
+                      <strong>{l("Memory cards", "Memory 项目经验卡")}</strong>
+                      <small>
+                        {experienceCardStatus
+                          ? l(
+                              `${experienceCardStatus.activeCards} active cards across projects`,
+                              `累计提炼 ${experienceCardStatus.activeCards} 张有效项目经验卡`,
+                            )
+                          : l("Reusable lessons distilled from sessions", "从历史会话自动提炼的项目踩坑与规范")}
+                      </small>
+                    </div>
+                    {experienceCardStatus && experienceCardStatus.processedToday > 0 ? (
+                      <span className="workbench-pill is-accent">
+                        {l(`${experienceCardStatus.processedToday} today`, `今日处理 ${experienceCardStatus.processedToday}`)}
+                      </span>
+                    ) : (
+                      <span className="workbench-resource-go">{l("Browse", "浏览")} →</span>
+                    )}
+                  </button>
+                ) : null}
+
+                {onShowGateway ? (
+                  <button type="button" className="workbench-resource-row" onClick={onShowGateway}>
+                    <div>
+                      <strong>{l("Model Gateway", "模型网关路由")}</strong>
+                      <small>
+                        {defaultRouteTarget
+                          ? l(
+                              `Default: ${defaultRouteProvider ? `${defaultRouteProvider.name} · ` : ""}${defaultRouteTarget.model}`,
+                              `默认路由：${defaultRouteProvider ? `${defaultRouteProvider.name} · ` : ""}${defaultRouteTarget.model}`,
+                            )
+                          : l(
+                              `${gatewayProviders.length} services · ${wiredGatewayAgentCount} agents connected`,
+                              `${gatewayProviders.length} 个服务 · 已接管 ${wiredGatewayAgentCount} 个客户端`,
+                            )}
+                      </small>
+                    </div>
+                    <span className="workbench-resource-go">{l("Route", "配置")} →</span>
+                  </button>
+                ) : null}
               </div>
-            ) : null}
-          </section>
+
+              {recentProjects.length > 0 ? (
+                <div className="workbench-project-trace">
+                  <span className="workbench-project-trace-label">
+                    {l("Recent active projects", "近期高频活跃项目")}
+                  </span>
+                  <div className="workbench-project-chips">
+                    {recentProjects.map((proj) => (
+                      <button
+                        key={proj.name}
+                        type="button"
+                        className="workbench-project-chip"
+                        onClick={() => onShowSessions(proj.name)}
+                      >
+                        <span>{proj.name}</span>
+                        <b>{proj.count}</b>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+            </section>
+          </div>
         </section>
       </div>
     </div>

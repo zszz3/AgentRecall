@@ -203,6 +203,7 @@ export function AppPageHost({
             experienceCardStatus={feeds.experienceCardStatus}
             islandSnapshot={feeds.islandSnapshot}
             gatewaySnapshot={feeds.gatewaySnapshot}
+            gatewaySnapshotError={feeds.gatewaySnapshotError}
             onShowGateway={() => void navigateToPage("providers")}
             onOpenObservability={() => void navigateToPage("observability")}
             onFocusIslandTask={(taskId) => { void window.sessionSearch.focusIslandTask?.(taskId).catch(() => undefined); }}
