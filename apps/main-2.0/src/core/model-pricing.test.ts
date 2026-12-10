@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  canonicalModelName,
   estimateTokenCostBreakdown,
   estimateTokenUsageCostUsd,
   lookupModelPrice,
+  mergeSessionModelUsages,
   normalizeModelIdentifier,
   sumEstimatedCostUsd,
 } from "./model-pricing";
@@ -15,6 +17,18 @@ describe("model pricing", () => {
     expect(normalizeModelIdentifier("openai/gpt-5.4-high")).toBe("gpt-5.4");
     expect(normalizeModelIdentifier("deepseek/deepseek-v3.2-preview")).toBe("deepseek-v3.2");
     expect(normalizeModelIdentifier("openrouter/google/gemini-2.5-flash:free")).toBeNull();
+    expect(canonicalModelName("claude-opus-5.5")).toBe("claude-opus-5-5");
+    expect(canonicalModelName("anthropic/claude-opus-5.5")).toBe("claude-opus-5-5");
+    expect(canonicalModelName("openrouter/google/gemini-2.5-flash:free")).toBe("gemini-2.5-flash:free");
+
+    expect(mergeSessionModelUsages([
+      { model: "claude-opus-5.5", calls: 1822, totalTokens: 306_000_000, estimatedCostUsd: 328.73 },
+      { model: "claude-opus-5-5", calls: 1241, totalTokens: 214_000_000, estimatedCostUsd: 317.11 },
+      { model: "deepseek-flash", calls: 10, totalTokens: 500_000, estimatedCostUsd: 0.08 },
+    ])).toEqual([
+      { model: "claude-opus-5-5", calls: 3063, totalTokens: 520_000_000, estimatedCostUsd: 645.84 },
+      { model: "deepseek-flash", calls: 10, totalTokens: 500_000, estimatedCostUsd: 0.08 },
+    ]);
   });
 
   it("matches specific model tiers before broader family prefixes", () => {

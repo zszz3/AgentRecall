@@ -1,4 +1,5 @@
 import { cleanTitle } from "../format-adapters";
+import { mergeSessionModelUsages } from "../model-pricing";
 import type {
   EnvironmentKind,
   RuntimeInvocationSummary,
@@ -621,7 +622,7 @@ function sessionModelUsageValue(value: unknown): SessionModelUsage[] {
       estimatedCostUsd: rawCost === null || rawCost === undefined ? null : numberValue(rawCost),
     });
   }
-  return parsed;
+  return mergeSessionModelUsages(parsed);
 }
 
 export function hydrateSqliteSession(

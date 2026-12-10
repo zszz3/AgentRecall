@@ -110,7 +110,9 @@ function request(discovery, action, body, timeoutMs) {
         }
         if (response.statusCode < 200 || response.statusCode >= 300) {
           const detail = typeof value?.error === "string" ? value.error.split(discovery.token).join("[redacted]") : "Request failed";
-          finish(new Error(`Session backend HTTP ${response.statusCode}: ${detail}`));
+          const error = new Error(`Session backend HTTP ${response.statusCode}: ${detail}`);
+          error.statusCode = response.statusCode;
+          finish(error);
           return;
         }
         finish(null, value);
@@ -125,6 +127,20 @@ function request(discovery, action, body, timeoutMs) {
     req.on("error", (error) => finish(error));
     req.end(encoded);
   });
+}
+
+/**
+ * The package version stays fixed across rebuilds of one checkout, so a backend
+ * started before the current build compiled would otherwise keep serving old
+ * indexing code. The discovery file is written once at backend startup.
+ */
+async function rebuiltSinceStart(discoveryPath, entryPath) {
+  const stats = await Promise.all([discoveryPath, entryPath].map((target) => fsp.stat(target).catch((error) => {
+    // A vanished discovery is re-checked by available(); a missing entry cannot replace the backend.
+    if (error.code === "ENOENT") return null;
+    throw error;
+  })));
+  return stats[0] !== null && stats[1] !== null && stats[1].mtimeMs > stats[0].mtimeMs;
 }
 
 async function waitForStopped(discovery, discoveryPath, timeoutMs) {
@@ -190,7 +206,10 @@ async function requestSessionBackend(action, body = {}, options = {}) {
     }
   }
 
+  const entryPath = path.join(packagePath, "out", "main", "session-backend-entry.js");
+  const replacesRebuilt = action !== "status" && action !== "stop" && options.start !== false;
   let discovery = await available();
+  if (discovery && replacesRebuilt && await rebuiltSinceStart(discoveryPath, entryPath)) discovery = null;
   if (!discovery && options.start === false) {
     if (action === "status" || action === "stop") return { running: false };
     throw new Error("Session backend is not running.");
@@ -204,6 +223,25 @@ async function requestSessionBackend(action, body = {}, options = {}) {
     });
     try {
       discovery = await available();
+      if (discovery && replacesRebuilt && await rebuiltSinceStart(discoveryPath, entryPath)) {
+        // The backend refuses to stop while a desktop lease or indexing run is active.
+        // Leases expire after 90 seconds and indexing finishes on its own, so retry until the start deadline.
+        for (;;) {
+          try {
+            const result = await request(discovery, "stop", {}, Math.min(timeoutMs, 5_000));
+            if (result?.stopped !== true) throw new Error("Session backend returned an invalid shutdown response.");
+            break;
+          } catch (error) {
+            if (error.statusCode !== 409) throw error;
+            if (Date.now() >= deadline) {
+              throw new Error("The session backend still runs an earlier build of AgentRecall and stays busy. Close other AgentRecall windows or wait for indexing to finish, then retry.", { cause: error });
+            }
+            await new Promise((resolve) => setTimeout(resolve, 500));
+          }
+        }
+        await waitForStopped(discovery, discoveryPath, timeoutMs);
+        discovery = await available();
+      }
       // After a crash, proper-lockfile's owner lease can outlive the dead PID
       // briefly. Wait for expiry instead of spawning a child that must fail.
       while (!discovery && await lockfile.check(path.join(userDataPath, "session-backend-owner"), { realpath: false })) {
@@ -212,7 +250,6 @@ async function requestSessionBackend(action, body = {}, options = {}) {
         discovery = await available();
       }
       if (!discovery) {
-        const entryPath = path.join(packagePath, "out", "main", "session-backend-entry.js");
         await fsp.access(entryPath);
         const externalNode = options.nodePath || process.env.AGENT_RECALL_NODE_PATH || process.env.npm_node_execpath;
         // Finder launches the standalone app without a system Node. npm and

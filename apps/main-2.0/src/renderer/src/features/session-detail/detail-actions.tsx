@@ -78,25 +78,22 @@ export function DetailActions({
       <div className="detail-action-group">
         {canResume ? (
           <button className="primary" onClick={onResume} disabled={actionRunning}>
-            <Play size={14} /> {session.source === "codex-app" ? l("Open in Codex", "在 Codex 中打开") : "Resume"}
+            <Play size={12} /> {session.source === "codex-app" ? l("Open in Codex", "在 Codex 中打开") : "Resume"}
           </button>
         ) : null}
         {canResume && showItermAction ? (
           <button onClick={onResumeIterm} disabled={actionRunning}>
-            <TerminalIcon size={14} /> iTerm
+            <TerminalIcon size={12} /> iTerm
           </button>
         ) : null}
         <button onClick={onReveal} disabled={actionRunning || localOnlyDisabled} title={revealTitle}>
-          <FolderOpen size={14} /> {revealLabel}
+          <FolderOpen size={12} /> {revealLabel}
         </button>
       </div>
       <div className="detail-action-group">
-        <button onClick={onAddTag} disabled={actionRunning}>
-          <Tag size={14} /> {l("Add Tag", "添加标签")}
-        </button>
         {supportsAiSummarySource(session.source) ? (
           <button onClick={onSummarize} disabled={actionRunning || summarizing}>
-            <Sparkles size={14} />{" "}
+            <Sparkles size={12} />{" "}
             {summarizing
               ? l("Summarizing...", "摘要中...")
               : session.aiSummary
@@ -105,7 +102,10 @@ export function DetailActions({
           </button>
         ) : null}
         <button onClick={onMigrate} disabled={actionRunning || !canMigrate} title={migrationTitle}>
-          <ArrowRightLeft size={14} /> {l("Migrate to…", "迁移到…")}
+          <ArrowRightLeft size={12} /> {l("Migrate to…", "迁移")}
+        </button>
+        <button onClick={onAddTag} disabled={actionRunning}>
+          <Tag size={12} /> {l("Add Tag", "标签")}
         </button>
         {onUploadRemote && canSyncSession ? (
           <button
@@ -113,21 +113,21 @@ export function DetailActions({
             disabled={actionRunning || remoteUploadDisabled}
             title={remoteUploadDisabled ? l("This session cannot be saved to cloud.", "此会话不能保存到云端。") : undefined}
           >
-            <CloudUpload size={14} /> {l("Save to Remote", "保存到远程")}
+            <CloudUpload size={12} /> {l("Save to Remote", "存云端")}
           </button>
         ) : null}
       </div>
       <div className="detail-action-group">
         {canResume ? (
           <button onClick={onCopyResume} disabled={actionRunning}>
-            <Copy size={14} /> {l("Copy Cmd", "复制命令")}
+            <Copy size={12} /> {l("Copy Cmd", "复制命令")}
           </button>
         ) : null}
         <button onClick={onCopyMarkdown} disabled={actionRunning}>Markdown</button>
         <MenuButton
           label={l("Export Markdown", "导出 Markdown")}
-          icon={<Download size={14} />}
-          text={<>{l("Export MD", "导出 MD")} <ChevronDown size={13} /></>}
+          icon={<Download size={12} />}
+          text={<>{l("Export MD", "导出 MD")} <ChevronDown size={11} /></>}
           disabled={actionRunning}
           items={[
             { key: "export-conversation", label: l("Conversation only", "仅导出会话内容"), hint: l("No Tool Trace", "不含 Tool Trace"), onSelect: () => onExportMarkdown(false) },
@@ -135,19 +135,19 @@ export function DetailActions({
           ]}
         />
         <button onClick={onExportJson} disabled={actionRunning}>
-          <Download size={14} /> {l("Export JSON", "导出 JSON")}
+          <Download size={12} /> {l("Export JSON", "JSON")}
         </button>
         <button onClick={onCopyPlain} disabled={actionRunning}>{l("Plain Text", "纯文本")}</button>
       </div>
-      {canDelete ? (
-        <div className="detail-action-group">
-          <button className="danger" onClick={onDelete} disabled={actionRunning}>
-            <Trash2 size={14} /> {session.sourceAvailable === false ? l("Delete Cache", "删除缓存") : l("Delete", "删除")}
-          </button>
-        </div>
-      ) : null}
       {onOpenInvocationOwner ? (
         <InvocationOwnerActions session={session} language={language} onOpen={onOpenInvocationOwner} />
+      ) : null}
+      {canDelete ? (
+        <div className="detail-action-group detail-action-group-end">
+          <button className="danger" onClick={onDelete} disabled={actionRunning} title={session.sourceAvailable === false ? l("Delete Cache", "删除缓存") : l("Delete", "删除会话")}>
+            <Trash2 size={12} /> {session.sourceAvailable === false ? l("Delete Cache", "删缓存") : l("Delete", "删除")}
+          </button>
+        </div>
       ) : null}
       {trailing ? <div className="detail-actions-trailing">{trailing}</div> : null}
     </div>

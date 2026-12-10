@@ -1123,6 +1123,23 @@ describe("deriveSessionTimeline", () => {
     ]);
   });
 
+  it("gives every span a distinct id when a source repeats a call id inside one turn", () => {
+    const timeline = deriveSessionTimeline({
+      sessionKey: "antigravity:repeated-call-id",
+      messages: [messages[0], messages[1]],
+      traceEvents: [
+        { index: 0, kind: "tool_call", source: "antigravity", title: "bash", detail: "ls", timestamp: "2026-07-23T10:00:02.000Z", callId: "same" },
+        { index: 1, kind: "tool_result", source: "antigravity", title: "bash", detail: "ok", timestamp: "2026-07-23T10:00:03.000Z", callId: "same", status: "completed" },
+        { index: 2, kind: "tool_call", source: "antigravity", title: "bash", detail: "pwd", timestamp: "2026-07-23T10:00:04.000Z", callId: "same" },
+      ],
+      tokenEvents: [],
+    });
+
+    const spans = timeline.turns[0].spans;
+    expect(spans.map((span) => span.callId)).toEqual(["same", "same"]);
+    expect(new Set(spans.map((span) => span.id)).size).toBe(2);
+  });
+
   it("keeps the result a loader merged into a tool call as the span's output and end time", () => {
     const timeline = deriveSessionTimeline({
       sessionKey: "deepseek:merged-result",

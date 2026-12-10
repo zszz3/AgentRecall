@@ -1136,20 +1136,82 @@ describe("SQLite incremental indexing write avoidance", () => {
       await repo.upsertIndexedSession(
         makeSession({ sessionKey: "claude:cost-unknown", rawId: "cost-unknown", source: "claude-cli" }),
         [{ role: "user", content: "Hi", timestamp: "2026-07-21T09:00:00.000Z", index: 0 }],
-        [{
-          timestamp: Date.parse("2026-07-21T09:00:01.000Z"),
-          dedupeKey: "claude-code:u1",
-          model: "claude-opus-5.5",
-          inputTokens: 1_000_000,
-          outputTokens: 500_000,
-          cachedInputTokens: 0,
-          reasoningOutputTokens: 0,
-          totalTokens: 1_500_000,
-        }],
+        [
+          {
+            timestamp: Date.parse("2026-07-21T09:00:01.000Z"),
+            dedupeKey: "claude-code:u1",
+            model: "claude-opus-5.5",
+            inputTokens: 1_000_000,
+            outputTokens: 500_000,
+            cachedInputTokens: 0,
+            reasoningOutputTokens: 0,
+            totalTokens: 1_500_000,
+          },
+          {
+            timestamp: Date.parse("2026-07-21T09:00:05.000Z"),
+            dedupeKey: "claude-code:u2",
+            model: "claude-opus-5-5",
+            inputTokens: 500_000,
+            outputTokens: 250_000,
+            cachedInputTokens: 1_000_000,
+            reasoningOutputTokens: 0,
+            totalTokens: 1_750_000,
+          },
+        ],
       );
       const backfilled = await repo.getSession("claude:cost-unknown");
-      // Opus 5.5: 1M * $4 + 0.5M * $20 = $14.00
-      expect(backfilled?.tokenUsage.estimatedCostUsd).toBeCloseTo(14.0, 6);
+      // u1: 1M * $4 + 0.5M * $20 = $14.00; u2: 0.5M * $4 + 0.25M * $20 + 1M * $0.20 = $7.20 -> $21.20
+      // Both token events ran inside the single user prompt ("Hi"), so prompt count is 1.
+      expect(backfilled?.tokenUsage.estimatedCostUsd).toBeCloseTo(21.2, 6);
+      expect(backfilled?.models).toEqual([
+        { model: "claude-opus-5-5", calls: 1, totalTokens: 3_250_000, estimatedCostUsd: 21.2 },
+      ]);
+
+      const statsRepo = new SqliteSessionStatsRepository(db);
+      const periodStats = await statsRepo.getStats(
+        { period: "allTime", includeObservability: true },
+        Date.parse("2026-07-21T10:00:00.000Z"),
+      );
+      expect(periodStats.byModel).toEqual([
+        expect.objectContaining({
+          model: "claude-opus-5-5",
+          sessionCount: 1,
+          callCount: 1,
+          totalTokens: 3_250_000,
+          estimatedCostUsd: 21.2,
+          cacheSavingsUsd: 3.8,
+          evaluatedTurnCount: 1,
+          cleanTurnCount: 1,
+        }),
+        expect.objectContaining({
+          model: "claude-sonnet-4-6",
+          sessionCount: 1,
+          callCount: 1,
+          totalTokens: 1_800_000,
+          estimatedCostUsd: 5.4,
+        }),
+        expect.objectContaining({
+          model: "unknown-private-model",
+          sessionCount: 1,
+          callCount: 1,
+          totalTokens: 600,
+          estimatedCostUsd: 0,
+        }),
+      ]);
+      expect(periodStats.byHarness).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            harnessId: "claude-code",
+            label: "Claude Code",
+            score: expect.any(Number),
+          }),
+        ]),
+      );
+      expect(periodStats.observability?.sessions.length).toBeGreaterThan(0);
+      expect(periodStats.observability?.sessions[0]).toMatchObject({
+        harnessId: "claude-code",
+        points: expect.any(Array),
+      });
     } finally {
       await db.close();
     }

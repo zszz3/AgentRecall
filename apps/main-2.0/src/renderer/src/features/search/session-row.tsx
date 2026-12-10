@@ -24,6 +24,7 @@ import {
   formatModelDisplayName,
   formatModelUsageTooltip,
   formatTokenCount,
+  mergeSessionModelUsages,
 } from "../../format-count";
 import { HighlightedSearchText } from "../../search-highlight";
 import { localize, type LanguageMode } from "../../language";
@@ -85,7 +86,7 @@ export const SessionRow = memo(function SessionRow({
           ? l("Matched session summary", "命中会话摘要")
           : null;
   const compactCost = formatApproxCost(session.tokenUsage.estimatedCostUsd, language, { compact: true });
-  const sessionModels = session.models ?? [];
+  const sessionModels = mergeSessionModelUsages(session.models);
   const primaryModel = sessionModels[0] ?? null;
   const costTooltip = formatCostBreakdownTooltip({
     estimatedCostUsd: session.tokenUsage.estimatedCostUsd,
@@ -93,6 +94,9 @@ export const SessionRow = memo(function SessionRow({
     models: sessionModels,
     language,
   });
+  const projectDisplay = session.projectPath
+    ? (session.projectPath.replace(/\\/g, "/").split("/").filter(Boolean).pop() ?? session.projectPath)
+    : l("No project path", "无项目路径");
   return (
     <article
       className={`session-row ${selected ? "selected" : ""} ${bulkSelectionActive ? "bulk-selecting" : ""}`}
@@ -139,12 +143,20 @@ export const SessionRow = memo(function SessionRow({
           >
             <Edit3 size={13} />
           </button>
+          <span
+            className="session-cost"
+            title={costTooltip}
+          >
+            {compactCost ?? ""}
+          </span>
         </div>
         <div className="session-meta">
-          <span className={`live-status ${liveState}`}>
-            <span className="live-status-dot" />
-            {localizedLiveStateLabel(liveState, language)}
-          </span>
+          {liveState === "open" ? (
+            <span className={`live-status ${liveState}`}>
+              <span className="live-status-dot" />
+              {localizedLiveStateLabel(liveState, language)}
+            </span>
+          ) : null}
           {sessionAvailableSources(session).map((source) => (
             <span className={`source-badge ${sourceUiFamily(source)}`} key={source}>
               <AgentIcon source={source} size={13} decorative />
@@ -159,10 +171,12 @@ export const SessionRow = memo(function SessionRow({
               {l("Cache", "缓存")}
             </span>
           ) : null}
-          <span className={`environment-badge ${session.environmentKind}`} title={environmentBadgeTitle(session, language)}>
-            {session.environmentKind === "wsl" ? <Container size={13} /> : isRemoteSession(session) ? <Server size={13} /> : <Laptop size={13} />}
-            {environmentBadgeLabel(session, language)}
-          </span>
+          {isRemoteSession(session) || session.environmentKind === "wsl" ? (
+            <span className={`environment-badge ${session.environmentKind}`} title={environmentBadgeTitle(session, language)}>
+              {session.environmentKind === "wsl" ? <Container size={13} /> : isRemoteSession(session) ? <Server size={13} /> : <Laptop size={13} />}
+              {environmentBadgeLabel(session, language)}
+            </span>
+          ) : null}
           {primaryModel ? (
             <span
               className="session-model"
@@ -174,16 +188,9 @@ export const SessionRow = memo(function SessionRow({
               ) : null}
             </span>
           ) : null}
-          <span>{session.projectPath || l("No project path", "无项目路径")}</span>
-          <span>{formatRelativeTime(sessionSortTimestamp(session, sortBy), language)}</span>
-          <span>{l(`${session.messageCount} messages`, `${session.messageCount} 条消息`)}</span>
-          {hasTokenUsage(session.tokenUsage) ? <span>{l(`${formatTokenCount(session.tokenUsage.totalTokens)} tokens`, `${formatTokenCount(session.tokenUsage.totalTokens)} token`)}</span> : null}
-          <span
-            className="session-cost"
-            title={costTooltip}
-          >
-            {compactCost ?? ""}
-          </span>
+          <span title={session.projectPath || undefined}>{projectDisplay}</span>
+          {hasTokenUsage(session.tokenUsage) ? <span>{formatTokenCount(session.tokenUsage.totalTokens)}</span> : null}
+          <span className="session-row-time">{formatRelativeTime(sessionSortTimestamp(session, sortBy), language)}</span>
         </div>
         {matchHits.length > 0 ? (
           <div className="search-match-list">
@@ -221,13 +228,15 @@ export const SessionRow = memo(function SessionRow({
           </div>
         ) : session.matchSnippet ? <div className="snippet">{session.matchSnippet}</div> : null}
       </div>
-      <div className="row-tags">
-        {session.tags.slice(0, 3).map((tagName) => (
-         <span key={tagName} title={displayTagName(tagName)} className={isBranchTag(tagName) ? "branch-tag" : undefined}>
-            {isBranchTag(tagName) ? "" : "#"}{displayTagName(tagName)}
-         </span>
-        ))}
-      </div>
+      {session.tags.length > 0 ? (
+        <div className="row-tags">
+          {session.tags.slice(0, 3).map((tagName) => (
+           <span key={tagName} title={displayTagName(tagName)} className={isBranchTag(tagName) ? "branch-tag" : undefined}>
+              {isBranchTag(tagName) ? "" : "#"}{displayTagName(tagName)}
+           </span>
+          ))}
+        </div>
+      ) : null}
     </article>
   );
 });

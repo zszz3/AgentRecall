@@ -362,7 +362,7 @@ export function SessionsPage({
   return (
     <div className="sessions-page" data-page="sessions">
       <header className="app-page-head sessions-page-head">
-        <div>
+        <div className="sessions-head-title">
           <h2>Session</h2>
           <p>{l(
             "Search, filter, and continue local or remote Agent sessions.",

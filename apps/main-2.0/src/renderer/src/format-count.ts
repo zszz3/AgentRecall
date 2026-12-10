@@ -1,6 +1,8 @@
-import { estimateTokenCostBreakdown } from "../../core/model-pricing";
+import { canonicalModelName, estimateTokenCostBreakdown, mergeSessionModelUsages } from "../../core/model-pricing";
 import type { SessionModelUsage, TokenUsage } from "../../core/types";
 import { localize, type LanguageMode } from "./language";
+
+export { mergeSessionModelUsages };
 
 export function formatCompactNumber(value: number): string {
   const safeValue = Math.max(0, value);
@@ -37,30 +39,22 @@ export function formatApproxCost(
   return localize(language, `~${formatted}`, `约 ${formatted}`);
 }
 
-const MODEL_PROVIDER_PREFIX = /^(?:anthropic|openai|google|deepseek|openrouter|bedrock|vertex|azure|moonshot|qwen|zhipu|zai|minimax|x-ai|fireworks|together|groq|stepfun)\//i;
-
 export function formatModelDisplayName(raw: string): string {
-  let name = raw.trim();
-  while (MODEL_PROVIDER_PREFIX.test(name)) {
-    name = name.replace(MODEL_PROVIDER_PREFIX, "");
-  }
-  name = name.replace(/^(?:us|eu|ap|global)\.[a-z0-9-]+\./i, "");
-  name = name.replace(/-v\d+:\d+$/i, "");
-  return name || raw.trim();
+  return canonicalModelName(raw) ?? raw.trim();
 }
 
 export function formatModelUsageTooltip(
   models: readonly SessionModelUsage[],
   language: LanguageMode,
 ): string {
-  return models
+  return mergeSessionModelUsages(models)
     .map((entry) => {
       const parts = [
         entry.model,
         localize(
           language,
-          entry.calls === 1 ? "1 call" : `${entry.calls} calls`,
-          `${entry.calls} 次`,
+          entry.calls === 1 ? "1 prompt" : `${entry.calls} prompts`,
+          `${entry.calls} 次提问`,
         ),
       ];
       if (entry.totalTokens > 0) {
@@ -105,7 +99,11 @@ export function formatCostBreakdownTooltip({
     ),
   ];
 
-  const resolvedModelNames = modelNames ?? models?.map((entry) => entry.model) ?? [];
+  const mergedModels = models ? mergeSessionModelUsages(models) : undefined;
+  const normalizedNames = modelNames
+    ? [...new Set(modelNames.map((name) => formatModelDisplayName(name)).filter(Boolean))]
+    : undefined;
+  const resolvedModelNames = normalizedNames ?? mergedModels?.map((entry) => entry.model) ?? [];
   if (tokenUsage && resolvedModelNames.length === 1) {
     const breakdown = estimateTokenCostBreakdown(tokenUsage, resolvedModelNames[0]);
     if (breakdown) {
@@ -132,8 +130,8 @@ export function formatCostBreakdownTooltip({
       addBucket("Cache read", "缓存读", breakdown.cacheReadUsd);
       if (bucketParts.length > 0) lines.push(bucketParts.join(" · "));
     }
-  } else if (models && models.length > 1) {
-    const perModel = models
+  } else if (mergedModels && mergedModels.length > 1) {
+    const perModel = mergedModels
       .map((entry) => {
         const cost = formatEstimatedCost(entry.estimatedCostUsd, { precise: true });
         return cost ? `${formatModelDisplayName(entry.model)} ${cost}` : null;

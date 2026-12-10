@@ -8,6 +8,7 @@ import {
   dialog,
   globalShortcut,
   ipcMain,
+  net,
   safeStorage,
   shell,
 } from "electron";
@@ -103,8 +104,10 @@ import { createSessionAiService } from "./services/session-ai-service";
 import { createSessionIndexingRuntime, enabledRemoteOptionalSources } from "./services/session-indexing-runtime";
 import { createSessionMigrationCoordinator, pathIsDirectory } from "./services/remote-session-migration";
 import { ProviderService } from "./services/provider-service";
+import { collectAndProbePoolQuotas } from "./services/pool-quota-collector";
 import {
   codexAuthPath,
+  createPoolQuotaCache,
   createQuotaCache,
   QuotaService,
   readCodexAuthIdentity,
@@ -492,8 +495,10 @@ const evaluationArtifacts = createEvaluationArtifactReader({
 });
 
 function createQuotaService(): QuotaService {
+  const userDataDir = app.getPath("userData");
   const authFile = codexAuthPath(process.env, homedir());
-  const cache = createQuotaCache(path.join(app.getPath("userData"), "quota-cache.json"));
+  const cache = createQuotaCache(path.join(userDataDir, "quota-cache.json"));
+  const poolCache = createPoolQuotaCache(path.join(userDataDir, "pool-quota-cache.json"));
   return new QuotaService({
     load: (settings) => loadUsageQuotaSnapshot(settings),
     getSettings: () => {
@@ -503,10 +508,26 @@ function createQuotaService(): QuotaService {
     authPath: () => authFile,
     identity: readCodexAuthIdentity,
     ...cache,
+    ...poolCache,
     publish: (snapshot) => mainWindow?.webContents.send(QUOTA_EVENTS.updated, snapshot),
+    publishPool: (snapshot) => mainWindow?.webContents.send(QUOTA_EVENTS.poolUpdated, snapshot),
     delay: (delayMs) => new Promise((resolve) => setTimeout(resolve, delayMs)),
     now: () => Date.now(),
     watch: watchQuotaAuthFile,
+    loadPool: (options) =>
+      collectAndProbePoolQuotas(
+        {
+          userDataPath: userDataDir,
+          getGatewaySnapshot: () => (modelGatewayService ? modelGatewayService.getSnapshot() : Promise.resolve(null)),
+          getGatewayApiKey: (providerId) => store.getApiProviderKey("gateway", providerId),
+          listSavedProviders: () => providerService.listSavedProviders(),
+          readSavedProvider: (id) => providerService.readSavedProvider(id),
+          scanModelImports: () => scanAgentModelImports(app.getPath("home"), process.env),
+          fetchImpl: (input, init) =>
+            net.fetch(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url, init),
+        },
+        options,
+      ),
   });
 }
 
@@ -542,7 +563,7 @@ function createWindow(): void {
     ...(process.platform === "darwin"
       ? { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 14, y: 14 } }
       : {}),
-    backgroundColor: "#0a0b0d",
+    backgroundColor: "#0e1117",
     webPreferences: {
       preload: PRELOAD_PATH,
       sandbox: false,

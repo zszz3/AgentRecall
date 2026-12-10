@@ -7,10 +7,20 @@ import type {
   UsageQuotaFailureKind,
   UsageQuotaSnapshot,
 } from "../../core/types";
+import type { PoolAccountQuotaSnapshot } from "../../shared/ipc/quota";
 
 const RETRY_DELAYS_MS = [0, 300, 900] as const;
 const CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const AUTH_CHANGE_DEBOUNCE_MS = 500;
+const POOL_FRESH_TTL_MS = 30 * 60 * 1000;
+const POOL_MAX_STALE_MS = 7 * 24 * 60 * 60 * 1000;
+const POOL_CACHE_SCHEMA_VERSION = 3;
+
+export interface PoolQuotaCacheRecord {
+  schemaVersion: typeof POOL_CACHE_SCHEMA_VERSION;
+  savedAt: number;
+  snapshot: PoolAccountQuotaSnapshot;
+}
 
 export interface QuotaCacheRecord {
   schemaVersion: 1;
@@ -30,6 +40,14 @@ export interface QuotaServiceDependencies {
   delay(ms: number): Promise<void>;
   now(): number;
   watch(path: string, callback: () => void): () => void;
+  loadPool?: (options: {
+    force: boolean;
+    previousSnapshot: PoolAccountQuotaSnapshot | null;
+    onProgress: (snapshot: PoolAccountQuotaSnapshot) => void;
+  }) => Promise<PoolAccountQuotaSnapshot>;
+  readPoolCache?: () => Promise<PoolQuotaCacheRecord | null>;
+  writePoolCache?: (record: PoolQuotaCacheRecord) => Promise<void>;
+  publishPool?: (snapshot: PoolAccountQuotaSnapshot) => void;
 }
 
 interface QuotaFailure {
@@ -40,6 +58,8 @@ interface QuotaFailure {
 
 export class QuotaService {
   private active: Promise<UsageQuotaSnapshot> | null = null;
+  private activePool: Promise<PoolAccountQuotaSnapshot> | null = null;
+  private cachedPool: { savedAt: number; snapshot: PoolAccountQuotaSnapshot } | null = null;
   private stopWatching: (() => void) | null = null;
   private authChangeTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -51,6 +71,61 @@ export class QuotaService {
       this.active = null;
     });
     return this.active;
+  }
+
+  async getPoolSnapshot(force = false): Promise<PoolAccountQuotaSnapshot> {
+    if (!this.dependencies.loadPool) {
+      return { generatedAt: new Date(this.dependencies.now()).toISOString(), entries: {} };
+    }
+
+    if (!this.cachedPool && this.dependencies.readPoolCache) {
+      const disk = await this.dependencies.readPoolCache().catch(() => null);
+      if (
+        disk?.schemaVersion === POOL_CACHE_SCHEMA_VERSION &&
+        this.dependencies.now() - disk.savedAt <= POOL_MAX_STALE_MS
+      ) {
+        this.cachedPool = { savedAt: disk.savedAt, snapshot: disk.snapshot };
+      }
+    }
+
+    if (!force && this.cachedPool) {
+      const age = this.dependencies.now() - this.cachedPool.savedAt;
+      if (age <= POOL_FRESH_TTL_MS) {
+        return this.cachedPool.snapshot;
+      }
+      // Stale-while-revalidate: return cached balances immediately on startup, refresh quietly in background.
+      void this.refreshPool(false).catch(() => undefined);
+      return this.cachedPool.snapshot;
+    }
+
+    return this.refreshPool(force);
+  }
+
+  private refreshPool(force: boolean): Promise<PoolAccountQuotaSnapshot> {
+    if (this.activePool && !force) return this.activePool;
+    const loader = this.dependencies.loadPool!;
+    const previousSnapshot = this.cachedPool?.snapshot ?? null;
+    const request = loader({
+      force,
+      previousSnapshot,
+      onProgress: (partial) => {
+        this.dependencies.publishPool?.(partial);
+      },
+    })
+      .then(async (snapshot) => {
+        const savedAt = this.dependencies.now();
+        this.cachedPool = { savedAt, snapshot };
+        await this.dependencies
+          .writePoolCache?.({ schemaVersion: POOL_CACHE_SCHEMA_VERSION, savedAt, snapshot })
+          .catch(() => undefined);
+        this.dependencies.publishPool?.(snapshot);
+        return snapshot;
+      })
+      .finally(() => {
+        if (this.activePool === request) this.activePool = null;
+      });
+    this.activePool = request;
+    return request;
   }
 
   start(): void {
@@ -197,6 +272,26 @@ export function createQuotaCache(cachePath: string): Pick<QuotaServiceDependenci
       }
     },
     async writeCache(record) {
+      await mkdir(path.dirname(cachePath), { recursive: true });
+      const temporaryPath = `${cachePath}.${process.pid}.tmp`;
+      await writeFile(temporaryPath, `${JSON.stringify(record)}\n`, { encoding: "utf8", mode: 0o600 });
+      await rename(temporaryPath, cachePath);
+    },
+  };
+}
+
+export function createPoolQuotaCache(
+  cachePath: string,
+): Pick<QuotaServiceDependencies, "readPoolCache" | "writePoolCache"> {
+  return {
+    async readPoolCache() {
+      try {
+        return JSON.parse(await readFile(cachePath, "utf8")) as PoolQuotaCacheRecord;
+      } catch {
+        return null;
+      }
+    },
+    async writePoolCache(record) {
       await mkdir(path.dirname(cachePath), { recursive: true });
       const temporaryPath = `${cachePath}.${process.pid}.tmp`;
       await writeFile(temporaryPath, `${JSON.stringify(record)}\n`, { encoding: "utf8", mode: 0o600 });

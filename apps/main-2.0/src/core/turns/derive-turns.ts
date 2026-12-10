@@ -469,6 +469,7 @@ function isToolSpan(span: DerivedTraceSpan): boolean {
 function buildSpans(turnId: string, traceEvents: readonly SessionTraceEvent[]): DerivedTraceSpan[] {
   const spans: DerivedTraceSpan[] = [];
   const calls = new Map<string, DerivedTraceSpan>();
+  const usedIds = new Set<string>();
 
   for (const event of [...traceEvents].sort(compareTimestamped)) {
     if (tracePresentation(event).category === "lifecycle") continue;
@@ -492,8 +493,13 @@ function buildSpans(turnId: string, traceEvents: readonly SessionTraceEvent[]): 
     const endedAt = attributeTimestamp(event.attributes?.endedAt)
       ?? (event.kind === "tool_call" ? null : timestampString(event.timestamp));
     const executionEvidence = toolAttribute(event.attributes, "executionEvidence");
+    // Sources can repeat a call id inside one turn (a re-issued call, or a result without its call);
+    // trace_spans.id is a primary key, so repeats fall back to the event's own index.
+    const preferredId = stableId(turnId, "span", event.callId || `${event.kind}:${event.index}`);
+    const id = usedIds.has(preferredId) ? stableId(turnId, "span", `${event.kind}:${event.index}`) : preferredId;
+    usedIds.add(id);
     const span: DerivedTraceSpan = {
-      id: stableId(turnId, "span", event.callId || `${event.kind}:${event.index}`),
+      id,
       parentSpanId: null,
       spanIndex: spans.length,
       kind: isTool ? "tool" : "event",

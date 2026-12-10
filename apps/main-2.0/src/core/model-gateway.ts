@@ -11,6 +11,7 @@ import {
   anthropicResponseToResponses,
   emptyGatewayTelemetry,
   extractTelemetryFromNonStreaming,
+  extractWirePromptAttribution,
   openAiChatResponseToAnthropic,
   openAiChatResponseToResponses,
   openAiResponsesToAnthropic,
@@ -188,7 +189,8 @@ export class LocalModelGateway {
     }
 
     const requestedModel = typeof body.model === "string" ? body.model : "";
-    const sessionId = extractSessionId(req.headers);
+    const sessionId = extractSessionId(req.headers, body);
+    const wirePrompt = extractWirePromptAttribution(parsedRoute.protocol, body);
     const routes = await this.options.resolveRoutes({
       agentId: parsedRoute.agentId,
       requestedModel,
@@ -206,12 +208,16 @@ export class LocalModelGateway {
         upstreamProviderName: "—",
         upstreamModel: "—",
         fallbackUsed: false,
+        attemptCount: 0,
         statusCode: 503,
         ttftMs: null,
         durationMs: Date.now() - startedMs,
         inputTokens: 0,
         cachedInputTokens: 0,
+        cacheCreationInputTokens: 0,
         outputTokens: 0,
+        outputTokensPerSec: null,
+        wirePrompt,
         stopReason: null,
         error: message,
       });
@@ -339,6 +345,10 @@ export class LocalModelGateway {
         }
 
         const durationMs = Date.now() - startedMs;
+        const generationWindowMs = durationMs - (ttftMs !== null && ttftMs < durationMs ? ttftMs : 0);
+        const outputTokensPerSec = telemetry.outputTokens > 0 && generationWindowMs >= 40
+          ? Math.round((telemetry.outputTokens / (generationWindowMs / 1_000)) * 10) / 10
+          : null;
         this.options.onRequestRecord?.({
           id: requestId,
           timestamp: startedMs,
@@ -349,12 +359,16 @@ export class LocalModelGateway {
           upstreamProviderName: route.providerName,
           upstreamModel: route.model,
           fallbackUsed,
+          attemptCount: index + 1,
           statusCode: 200,
           ttftMs,
           durationMs,
           inputTokens: telemetry.inputTokens,
           cachedInputTokens: telemetry.cachedInputTokens,
+          cacheCreationInputTokens: telemetry.cacheCreationInputTokens,
           outputTokens: telemetry.outputTokens,
+          outputTokensPerSec,
+          wirePrompt,
           stopReason: telemetry.stopReason,
           error: null,
         });
@@ -388,12 +402,16 @@ export class LocalModelGateway {
         upstreamProviderName: lastRoute.providerName,
         upstreamModel: lastRoute.model,
         fallbackUsed: routes.length > 1,
+        attemptCount: routes.length,
         statusCode: lastStatus,
         ttftMs,
         durationMs,
         inputTokens: 0,
         cachedInputTokens: 0,
+        cacheCreationInputTokens: 0,
         outputTokens: 0,
+        outputTokensPerSec: null,
+        wirePrompt,
         stopReason: null,
         error: lastError,
       });
@@ -474,7 +492,10 @@ function inferAgentFromHeaders(headers: http.IncomingHttpHeaders): GatewayAgentI
   return "external";
 }
 
-function extractSessionId(headers: http.IncomingHttpHeaders): string | null {
+function extractSessionId(
+  headers: http.IncomingHttpHeaders,
+  body?: Record<string, unknown>,
+): string | null {
   for (const name of [
     "x-deepseek-harness-session-id",
     "x-agentrecall-session",
@@ -484,6 +505,21 @@ function extractSessionId(headers: http.IncomingHttpHeaders): string | null {
   ]) {
     const raw = headers[name];
     if (typeof raw === "string" && raw.trim()) return raw.trim();
+  }
+  if (body) {
+    // OpenAI Codex CLI forwards the conversation UUID via `prompt_cache_key`.
+    if (typeof body.prompt_cache_key === "string" && body.prompt_cache_key.trim()) {
+      return body.prompt_cache_key.trim().slice(0, 128);
+    }
+    // Claude Code embeds `session_<uuid>` inside `metadata.user_id`.
+    const meta = body.metadata;
+    if (meta && typeof meta === "object" && !Array.isArray(meta)) {
+      const userId = (meta as Record<string, unknown>).user_id;
+      if (typeof userId === "string") {
+        const match = /session_([a-z0-9-]{8,128})/i.exec(userId);
+        if (match?.[1]) return match[1];
+      }
+    }
   }
   return null;
 }

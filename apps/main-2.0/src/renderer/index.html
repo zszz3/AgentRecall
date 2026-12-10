@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="light">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -7,10 +7,10 @@
     <script>
       (() => {
         // Mirrors readStoredTheme and resolveTheme in src/theme.ts.
-        let mode = "system";
+        let mode = "dark";
         try {
           const stored = localStorage.getItem("agent-recall-theme");
-          mode = stored === "light" || stored === "dark" ? stored : stored === "warm" ? "light" : "system";
+          mode = stored === "light" || stored === "dark" || stored === "system" ? stored : stored === "warm" ? "light" : "dark";
         } catch {}
         const dark = mode === "dark" || (mode === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
         document.documentElement.dataset.theme = dark ? "dark" : "light";

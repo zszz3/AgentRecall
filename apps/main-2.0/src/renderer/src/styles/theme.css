@@ -1,7 +1,7 @@
 /* ============================================================
    AgentRecall Studio Theme (Tailwind CSS v4 + shadcn/ui)
-   Light: grey window frame, near-white page, white cards, violet brand.
-   Dark:  near-black frame, layered graphite surfaces, lavender brand.
+   Light: Crisp Alabaster paper & Obsidian Ink (Vercel / Linear craft).
+   Dark:  Deep Carbon layered surfaces & Silver Ink.
    ============================================================ */
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
@@ -43,72 +43,72 @@
 
 :root {
   --radius: 0.5rem;
-  --background: #ffffff;
-  --foreground: #111827;
+  --background: #f4f6fa;
+  --foreground: #0f172a;
   --card: #ffffff;
-  --card-foreground: #111827;
+  --card-foreground: #0f172a;
   --popover: #ffffff;
-  --popover-foreground: #111827;
-  --primary: #3d56d5;
+  --popover-foreground: #0f172a;
+  --primary: #4f46e5;
   --primary-foreground: #ffffff;
-  --secondary: #f6f8fa;
-  --secondary-foreground: #374151;
-  --muted: #f6f8fa;
-  --muted-foreground: #6b7280;
-  --accent: #eef1f5;
-  --accent-foreground: #111827;
-  --destructive: #c24130;
-  --border: #d8dee8;
-  --input: #cbd5e1;
-  --ring: #4f6ef7;
-  --sidebar: #f3f4f6;
-  --sidebar-foreground: #111827;
-  --sidebar-primary: #4f6ef7;
+  --secondary: #eef1f6;
+  --secondary-foreground: #334155;
+  --muted: #edf0f6;
+  --muted-foreground: #64748b;
+  --accent: rgb(15 23 42 / 5%);
+  --accent-foreground: #0f172a;
+  --destructive: #e11d48;
+  --border: rgb(15 23 42 / 8%);
+  --input: rgb(15 23 42 / 14%);
+  --ring: #4f46e5;
+  --sidebar: #e9edf4;
+  --sidebar-foreground: #0f172a;
+  --sidebar-primary: #4f46e5;
   --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #e5e7eb;
-  --sidebar-accent-foreground: #111827;
-  --sidebar-border: #d8dee8;
-  --sidebar-ring: #4f6ef7;
-  --success: #12795a;
-  --warning: #b26a00;
-  --accent-indigo: #4f6ef7;
-  --card-shadow: 0 0 0 1px #d8dee8;
-  --control-shadow: 0 0 0 1px #cbd5e1;
-  --control-shadow-primary: inset 0 1px 0 rgb(255 255 255 / 14%), 0 1px 2px rgb(0 0 0 / 16%);
+  --sidebar-accent: rgb(15 23 42 / 5%);
+  --sidebar-accent-foreground: #0f172a;
+  --sidebar-border: rgb(15 23 42 / 8%);
+  --sidebar-ring: #4f46e5;
+  --success: #059669;
+  --warning: #d97706;
+  --accent-indigo: #4f46e5;
+  --card-shadow: 0 1px 3px rgb(15 23 42 / 4%), 0 0 0 1px rgb(15 23 42 / 7%);
+  --control-shadow: 0 1px 2px rgb(15 23 42 / 3%), 0 0 0 1px rgb(15 23 42 / 10%);
+  --control-shadow-primary: inset 0 1px 0 rgb(255 255 255 / 20%), 0 1px 2px rgb(15 23 42 / 16%);
   --focus-ring: 0 0 0 3px color-mix(in oklab, var(--ring) 20%, transparent);
 }
 
 :root[data-theme="dark"] {
-  --background: #0a0b0d;
-  --foreground: #eceef1;
-  --card: #15171b;
-  --card-foreground: #eceef1;
-  --popover: #15171b;
-  --popover-foreground: #eceef1;
-  --primary: #7b93f8;
-  --primary-foreground: #0e1020;
-  --secondary: #1a1d22;
-  --secondary-foreground: #c9ced6;
-  --muted: #1a1d22;
-  --muted-foreground: #9aa1aa;
-  --accent: rgba(255, 255, 255, 0.06);
-  --accent-foreground: #eceef1;
-  --destructive: #f0795f;
-  --border: rgba(255, 255, 255, 0.08);
-  --input: rgba(255, 255, 255, 0.14);
-  --ring: #7b93f8;
-  --sidebar: #0d0e11;
-  --sidebar-foreground: #eceef1;
-  --sidebar-primary: #7b93f8;
-  --sidebar-primary-foreground: #0e1020;
-  --sidebar-accent: rgba(255, 255, 255, 0.08);
-  --sidebar-accent-foreground: #eceef1;
-  --sidebar-border: rgba(255, 255, 255, 0.08);
-  --sidebar-ring: #7b93f8;
-  --success: #4cd3a8;
-  --warning: #f0b464;
-  --accent-indigo: #7b93f8;
-  --card-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08);
-  --control-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14);
-  --control-shadow-primary: inset 0 1px 0 rgb(255 255 255 / 22%);
+  --background: #0e1117;
+  --foreground: #f1f3f9;
+  --card: #141821;
+  --card-foreground: #f1f3f9;
+  --popover: #181d28;
+  --popover-foreground: #f1f3f9;
+  --primary: #6366f1;
+  --primary-foreground: #ffffff;
+  --secondary: #191e29;
+  --secondary-foreground: #c5cad8;
+  --muted: #0b0d13;
+  --muted-foreground: #7f879a;
+  --accent: rgb(255 255 255 / 5%);
+  --accent-foreground: #f1f3f9;
+  --destructive: #fb7185;
+  --border: rgb(255 255 255 / 7%);
+  --input: rgb(255 255 255 / 13%);
+  --ring: #818cf8;
+  --sidebar: #090b10;
+  --sidebar-foreground: #e8ecf5;
+  --sidebar-primary: #6366f1;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: rgb(255 255 255 / 5%);
+  --sidebar-accent-foreground: #f1f3f9;
+  --sidebar-border: rgb(255 255 255 / 7%);
+  --sidebar-ring: #818cf8;
+  --success: #34d399;
+  --warning: #fbbf24;
+  --accent-indigo: #818cf8;
+  --card-shadow: inset 0 1px 0 rgb(255 255 255 / 4.5%), 0 0 0 1px rgb(255 255 255 / 7%), 0 2px 6px rgb(0 0 0 / 28%);
+  --control-shadow: inset 0 0.5px 0 rgb(255 255 255 / 6%), 0 0 0 1px rgb(255 255 255 / 9%);
+  --control-shadow-primary: inset 0 1px 0 rgb(255 255 255 / 24%), 0 1px 2px rgb(0 0 0 / 32%);
 }

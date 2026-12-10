@@ -1,22 +1,8 @@
 import type { TeamPushDraft } from "../../shared/team-push";
-import {
-  Suspense,
-  lazy,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent, ReactElement } from "react";
 import { OPTIONAL_SESSION_SOURCE_DESCRIPTORS } from "../../core/session-sources";
-import type {
-  ProjectSummary,
-  ProjectTagEntry,
-  SessionEnvironment,
-  SessionMatchHit,
-  SessionSearchResult,
-} from "../../core/types";
+import type { ProjectSummary, ProjectTagEntry, SessionEnvironment, SessionMatchHit, SessionSearchResult, SessionSourceFilter } from "../../core/types";
 import { localize } from "./language";
 import { useAppIpcSubscriptions } from "./features/app/use-app-ipc-subscriptions";
 import { useAppPreferences } from "./features/app/use-app-preferences";
@@ -66,6 +52,8 @@ const InstructionsPage = lazy(() =>
   import("./features/instructions/instructions-page").then((module) => ({ default: module.InstructionsPage })));
 const MemoryPage = lazy(() =>
   import("./features/memory/memory-page").then((module) => ({ default: module.MemoryPage })));
+const AgentObservabilityPage = lazy(() =>
+  import("./features/observability/agent-observability-page").then((module) => ({ default: module.AgentObservabilityPage })));
 const ProviderPage = lazy(() =>
   import("./features/providers/provider-page").then((module) => ({ default: module.ProviderPage })));
 
@@ -80,16 +68,7 @@ const OPTIONAL_SOURCE_SETTINGS = OPTIONAL_SESSION_SOURCE_DESCRIPTORS.map((descri
 
 export function App(): ReactElement {
   const automation = useAutomation();
-  const {
-    theme,
-    resolvedTheme,
-    setTheme,
-    language,
-    setLanguage,
-    messageFontSize,
-    setMessageFontSize,
-    t,
-  } = useAppPreferences();
+  const { theme, resolvedTheme, setTheme, language, setLanguage, messageFontSize, setMessageFontSize, t } = useAppPreferences();
 
   const skills = useSkillsController(language);
   const remoteSessions = useRemoteSessionsCache();
@@ -506,6 +485,20 @@ export function App(): ReactElement {
   }, [catalog.setSelectedKey, sessionActions.setContextMenu]);
 
   const pageLoadingFallback = <div className="app-page-loading" role="status">{t("Loading feature...", "正在加载功能...")}</div>;
+  const showSessionsByQuery = (submittedQuery: string): void => {
+    catalog.setQuery(submittedQuery);
+    catalog.setLiveStatus("all");
+    void navigateToPage("sessions");
+  };
+  const filterSessionsBySource = (sourceFilter: SessionSourceFilter): void => {
+    catalog.setQuery("");
+    catalog.setSource(sourceFilter);
+    catalog.setLiveStatus("all");
+    void navigateToPage("sessions");
+  };
+  const openIndexedSessionByKey = (sessionKey: string): void => {
+    void window.sessionSearch.getSession(sessionKey).then((s) => (s ? sessionDetail.openLocal(s) : undefined), reportSessionDetailError);
+  };
 
   return (
     <main className="app" data-theme={resolvedTheme} data-platform={RUNTIME_PLATFORM} onClick={() => sessionActions.setContextMenu(null)}>
@@ -515,10 +508,17 @@ export function App(): ReactElement {
         settingsOpen={settingsOpen}
         signalUpdate={appUpdate.signal}
         language={language}
+        platform={RUNTIME_PLATFORM}
+        resolvedTheme={resolvedTheme}
+        liveSessionCount={catalog.liveSessionKeys.size}
+        gatewayRunning={Boolean(feeds.gatewaySnapshot?.status.running)}
         onNavigate={(page) => void navigateToPage(page)}
-        onOpenSettings={() => {
-          setSettingsInitialSection(appUpdate.signal ? "about" : "terminal");
-          setSettingsOpen(true);
+        onOpenSettings={() => { setSettingsInitialSection(appUpdate.signal ? "about" : "terminal"); setSettingsOpen(true); }}
+        onSelectTheme={setTheme}
+        onQuickSearch={() => {
+          void navigateToPage("sessions").then((navigated) => {
+            if (navigated) window.requestAnimationFrame(() => catalog.searchRef.current?.focus());
+          });
         }}
       />
 
@@ -532,9 +532,10 @@ export function App(): ReactElement {
                 statsRefreshing={workbench.statsRefreshing}
                 statsFeedback={workbench.statsFeedback}
                 quotas={workbench.quotas}
-                quotaLoading={workbench.quotaLoading}
+                quotaLoading={workbench.quotaLoading || feeds.poolQuotaLoading}
                 quotaFeedback={workbench.quotaFeedback}
                 sessions={workbench.sessions}
+                totalSessionCount={catalog.sessionTotalCount}
                 sessionQuery={workbench.query}
                 liveSessionKeys={catalog.liveSessionKeys}
                 liveDetectionFailed={catalog.liveDetectionFailed}
@@ -542,25 +543,16 @@ export function App(): ReactElement {
                 language={language}
                 onStatsPeriodChange={workbench.setStatsPeriod}
                 onRefreshStats={() => void workbench.refreshStats()}
-                onRefreshQuotas={() => void workbench.loadQuotas("manual")}
+                onRefreshQuotas={() => { void workbench.loadQuotas("manual"); void feeds.refreshPoolQuotas(); }}
                 onOpenSettings={() => { setSettingsInitialSection("usage"); setSettingsOpen(true); }}
                 onSearchSessions={workbench.setQuery}
                 onOpenSession={(session) => void sessionDetail.openLocal(session)}
                 onResumeSession={(session) => void sessionActions.runAction(resumeActionLabel(session.source, language), () => window.sessionSearch.resumeSession(session.sessionKey), (result) => resumeRouteMessage(result, language))}
-                onShowSessions={(submittedQuery) => {
-                  catalog.setQuery(submittedQuery);
-                  void navigateToPage("sessions");
-                  catalog.setLiveStatus("all");
-                }}
+                onShowSessions={showSessionsByQuery}
+                onFilterSessionsBySource={filterSessionsBySource}
                 onSelectTrendDay={(day) => {
-                  catalog.setQuery("");
-                  catalog.setSource("all");
-                  catalog.selectEnvironment("all");
-                  catalog.clearProjectFilter();
-                  catalog.setTag(undefined);
-                  catalog.setVisibility("default");
-                  catalog.setLiveStatus("all");
-                  catalog.setDateRange("all");
+                  catalog.setQuery(""); catalog.setSource("all"); catalog.selectEnvironment("all"); catalog.clearProjectFilter();
+                  catalog.setTag(undefined); catalog.setVisibility("default"); catalog.setLiveStatus("all"); catalog.setDateRange("all");
                   catalog.setCustomDateRange({ dayStart: day.dayStart, dayEndExclusive: day.dayEndExclusive });
                   void navigateToPage("sessions");
                 }}
@@ -569,9 +561,16 @@ export function App(): ReactElement {
                 skillsLoading={feeds.workbenchSkills === null}
                 onShowMcp={() => void navigateToPage("mcp")}
                 onShowSkills={() => void navigateToPage("skills")}
+                onShowMemories={() => void navigateToPage("memories")}
+                savedProviders={feeds.savedProviders}
+                modelImports={feeds.modelImports}
+                poolQuotas={feeds.poolQuotas}
+                poolQuotaLoading={feeds.poolQuotaLoading}
+                experienceCardStatus={feeds.experienceCardStatus}
                 islandSnapshot={feeds.islandSnapshot}
                 gatewaySnapshot={feeds.gatewaySnapshot}
                 onShowGateway={() => void navigateToPage("providers")}
+                onOpenObservability={() => void navigateToPage("observability")}
                 onFocusIslandTask={(taskId) => { void window.sessionSearch.focusIslandTask?.(taskId).catch(() => undefined); }}
                 onOpenIslandTrajectory={(taskId) => { void window.sessionSearch.openIslandTrajectory?.(taskId).catch(() => undefined); }}
                 onShareIslandTaskToTeam={(taskId) => { void window.sessionSearch.shareIslandTaskToTeam?.(taskId).catch(() => undefined); }}
@@ -680,6 +679,16 @@ export function App(): ReactElement {
             </KeepAlivePane>
           ) : null}
 
+          {visitedPages.has("observability") || activePage === "observability" ? (
+            <KeepAlivePane active={activePage === "observability"} fallback={pageLoadingFallback}>
+              <AgentObservabilityPage
+                language={language}
+                refreshTrigger={indexStatus?.lastIndexedAt ?? 0}
+                onOpenSessionByKey={openIndexedSessionByKey}
+              />
+            </KeepAlivePane>
+          ) : null}
+
           {visitedPages.has("skills") || activePage === "skills" ? (
             <KeepAlivePane active={activePage === "skills"} fallback={pageLoadingFallback}>
               <SkillsPage
@@ -730,12 +739,7 @@ export function App(): ReactElement {
                 initialEvaluatorId={evaluationRun?.evaluatorId}
                 onInitialRunConsumed={consumePageRequest}
                 onOpenSettings={() => { setSettingsInitialSection("eval"); setSettingsOpen(true); }}
-                onOpenSession={(sessionKey) => {
-                  void (async () => {
-                    const session = await window.sessionSearch.getSession(sessionKey);
-                    if (session) await sessionDetail.openLocal(session);
-                  })();
-                }}
+                onOpenSession={openIndexedSessionByKey}
                 onNavigationGuardChange={setPageNavigationGuard}
               />
             </Suspense>
@@ -821,75 +825,36 @@ export function App(): ReactElement {
       </section>
 
       <SessionDetailHost
-        sessionDetail={sessionDetail}
-        sessionActions={sessionActions}
-        query={catalog.query}
-        liveSessionKeys={catalog.liveSessionKeys}
-        liveDetectionFailed={catalog.liveDetectionFailed}
-        language={language}
-        revealLabel={FILE_MANAGER_LABEL}
-        showItermAction={IS_MAC}
-        familyRefreshVersion={sessionFamilyRefreshVersion}
-        t={t}
-        reportSessionDetailError={reportSessionDetailError}
-        onMigrate={migration.begin}
-        onDeleteSession={sessionDelete.requestDelete}
-        setTeamPushDrafts={setTeamPushDrafts}
-        setTeamUploadKeys={setTeamUploadKeys}
-        navigateToPage={navigateToPage}
-        openPage={openPage}
-        setActionStatus={sessionActions.setActionStatus}
+        sessionDetail={sessionDetail} sessionActions={sessionActions} query={catalog.query}
+        liveSessionKeys={catalog.liveSessionKeys} liveDetectionFailed={catalog.liveDetectionFailed}
+        language={language} revealLabel={FILE_MANAGER_LABEL} showItermAction={IS_MAC}
+        familyRefreshVersion={sessionFamilyRefreshVersion} t={t} reportSessionDetailError={reportSessionDetailError}
+        onMigrate={migration.begin} onDeleteSession={sessionDelete.requestDelete}
+        setTeamPushDrafts={setTeamPushDrafts} setTeamUploadKeys={setTeamUploadKeys}
+        navigateToPage={navigateToPage} openPage={openPage} setActionStatus={sessionActions.setActionStatus}
       />
 
       <SessionOverlaysHost
-        platform={RUNTIME_PLATFORM}
-        language={language}
-        revealLabel={FILE_MANAGER_LABEL}
-        showMacActions={IS_MAC}
-        t={t}
-        tags={tags}
-        environments={environments}
-        appSettings={appSettings}
-        sessionDetail={sessionDetail}
-        sessionActions={sessionActions}
-        load={catalog.load}
-        loadSidebarMetadata={loadSidebarMetadata}
-        teamPushDrafts={teamPushDrafts}
-        setTeamPushDrafts={setTeamPushDrafts}
-        teamUploadKeys={teamUploadKeys}
-        setTeamUploadKeys={setTeamUploadKeys}
-        sessionDelete={sessionDelete}
-        bulkDelete={bulkDelete}
-        migration={migration}
-        remoteSessions={remoteSessions}
-        appUpdate={appUpdate}
-        environmentActions={environmentActions}
-        settingsOpen={settingsOpen}
-        setSettingsOpen={setSettingsOpen}
-        settingsInitialSection={settingsInitialSection}
-        setSettingsInitialSection={setSettingsInitialSection}
-        settingsFeedback={settingsFeedback}
-        updateSettings={updateSettings}
-        importV1Data={importV1Data}
-        theme={theme}
-        setTheme={setTheme}
-        setLanguage={setLanguage}
-        messageFontSize={messageFontSize}
-        setMessageFontSize={setMessageFontSize}
-        sessionHookStatus={sessionSyncHook.status}
-        sessionHookBusy={sessionSyncHook.busy}
-        toggleSessionSyncHook={sessionSyncHook.toggle}
-        gatewayBuiltInModelLabel={feeds.gatewayBuiltInModelLabel}
-        onOpenProviders={() => void navigateToPage("providers")}
-        onOpenAgentModel={openAgentModel}
-        sshDialogOpen={sshDialogOpen}
-        setSshDialogOpen={setSshDialogOpen}
-        wslDialogOpen={wslDialogOpen}
-        setWslDialogOpen={setWslDialogOpen}
-        remoteSessionsOpen={remoteSessionsOpen}
-        setRemoteSessionsOpen={setRemoteSessionsOpen}
-        aiAssistantOpen={aiAssistantOpen}
-        setAiAssistantOpen={setAiAssistantOpen}
+        platform={RUNTIME_PLATFORM} language={language} revealLabel={FILE_MANAGER_LABEL} showMacActions={IS_MAC} t={t}
+        tags={tags} environments={environments} appSettings={appSettings}
+        sessionDetail={sessionDetail} sessionActions={sessionActions}
+        load={catalog.load} loadSidebarMetadata={loadSidebarMetadata}
+        teamPushDrafts={teamPushDrafts} setTeamPushDrafts={setTeamPushDrafts}
+        teamUploadKeys={teamUploadKeys} setTeamUploadKeys={setTeamUploadKeys}
+        sessionDelete={sessionDelete} bulkDelete={bulkDelete} migration={migration}
+        remoteSessions={remoteSessions} appUpdate={appUpdate} environmentActions={environmentActions}
+        settingsOpen={settingsOpen} setSettingsOpen={setSettingsOpen}
+        settingsInitialSection={settingsInitialSection} setSettingsInitialSection={setSettingsInitialSection}
+        settingsFeedback={settingsFeedback} updateSettings={updateSettings} importV1Data={importV1Data}
+        theme={theme} setTheme={setTheme} setLanguage={setLanguage}
+        messageFontSize={messageFontSize} setMessageFontSize={setMessageFontSize}
+        sessionHookStatus={sessionSyncHook.status} sessionHookBusy={sessionSyncHook.busy}
+        toggleSessionSyncHook={sessionSyncHook.toggle} gatewayBuiltInModelLabel={feeds.gatewayBuiltInModelLabel}
+        onOpenProviders={() => void navigateToPage("providers")} onOpenAgentModel={openAgentModel}
+        sshDialogOpen={sshDialogOpen} setSshDialogOpen={setSshDialogOpen}
+        wslDialogOpen={wslDialogOpen} setWslDialogOpen={setWslDialogOpen}
+        remoteSessionsOpen={remoteSessionsOpen} setRemoteSessionsOpen={setRemoteSessionsOpen}
+        aiAssistantOpen={aiAssistantOpen} setAiAssistantOpen={setAiAssistantOpen}
       />
     </main>
   );

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -152,6 +152,20 @@ test("live package or version mismatches fail without stopping the owner", async
     await discovery(f, overrides);
     await assert.rejects(requestSessionBackend("search", {}, { ...f.options, start: false }), /Stop the session backend/);
   }
+});
+
+test("a backend started before the package was rebuilt is replaced once idle", async (context) => {
+  const f = await fixture(context);
+  await syntheticBackend(f);
+  await requestSessionBackend("search", {}, f.options);
+  const owner = JSON.parse(await readFile(path.join(f.userDataPath, "session-backend.json"), "utf8"));
+  const rebuiltAt = new Date(Date.now() + 10_000);
+  await utimes(path.join(f.packagePath, "out", "main", "session-backend-entry.js"), rebuiltAt, rebuiltAt);
+  await requestSessionBackend("search", {}, { ...f.options, start: false });
+  assert.equal(await readFile(path.join(f.userDataPath, "starts"), "utf8"), "start\n");
+  assert.deepEqual((await requestSessionBackend("search", { query: "fresh" }, f.options)).body, { query: "fresh" });
+  assert.equal(await readFile(path.join(f.userDataPath, "starts"), "utf8"), "start\nstart\n");
+  assert.throws(() => process.kill(owner.pid, 0), { code: "ESRCH" });
 });
 
 test("explicit status and stop can manage an older or different package", async (context) => {

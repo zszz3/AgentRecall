@@ -20,6 +20,10 @@ export interface SessionBackendClientOptions {
   desktopPid?: number;
   start?: boolean;
   timeoutMs?: number;
+  /** HTTP deadline for `/session/refresh` before falling back to `/session/status` liveness tracking. */
+  refreshTimeoutMs?: number;
+  /** Maximum awake time a post-timeout `/session/status` recovery waits without index progress. */
+  refreshStallTimeoutMs?: number;
 }
 interface BackendClientModule {
   requestSessionBackend(action: string, body?: unknown, options?: SessionBackendClientOptions): Promise<unknown>;
@@ -54,10 +58,31 @@ export interface DesktopSessionBackend extends SessionDatabaseRuntime {
   refresh(retryFailures: boolean, onProgress: (status: IndexStatus) => void): Promise<IndexStatus>;
 }
 
+const REFRESH_HTTP_TIMEOUT_MS = 30 * 60_000;
+const STATUS_POLL_INTERVAL_MS = 500;
+const STATUS_POLL_TIMEOUT_MS = 5_000;
+const DEFAULT_REFRESH_STALL_TIMEOUT_MS = 120_000;
+
+function isRecoverableRefreshDrop(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const code = (error as NodeJS.ErrnoException).code;
+  return (
+    code === "ETIMEDOUT"
+    || code === "ECONNRESET"
+    || error.message.includes("timed out after")
+    || error.message.includes("socket hang up")
+  );
+}
+
 /** A desktop lease pins the shared service; stop releases only this client, never PostgreSQL. */
 export async function connectDesktopSessionBackend(options: SessionBackendClientOptions & { onError(message: string): void }): Promise<DesktopSessionBackend> {
   const clientOptions = { ...options, desktopPid: process.pid };
-  const request = (action: string, body: unknown = {}, start = true) => requestLocalSessionBackend(action, body, { ...clientOptions, start });
+  const request = (action: string, body: unknown = {}, start = true, timeoutMs?: number) =>
+    requestLocalSessionBackend(action, body, {
+      ...clientOptions,
+      start,
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    });
   let lease = leaseSchema.parse(await request("attach"));
   const connectionUrl = lease.connectionUrl;
   let stopped = false;
@@ -85,17 +110,51 @@ export async function connectDesktopSessionBackend(options: SessionBackendClient
     connectionUrl, managed: false,
     refresh: async (retryFailures, onProgress) => {
       if (stopped) throw new Error("桌面已断开搜索后台。");
+      const readStatus = async () => {
+        const value = await request("status", {}, false, STATUS_POLL_TIMEOUT_MS);
+        return z.object({ indexStatus: indexSchema }).parse(value).indexStatus;
+      };
       let polling: Promise<void> | null = null;
       const poll = () => {
         if (polling) return;
-        polling = request("status", {}, false).then((value) => {
-          const status = z.object({ indexStatus: indexSchema }).parse(value);
-          onProgress(status.indexStatus);
+        polling = readStatus().then((status) => {
+          onProgress(status);
         }).catch((error: unknown) => options.onError(error instanceof Error ? error.message : String(error))).finally(() => { polling = null; });
       };
-      const progressTimer = setInterval(poll, 500);
-      try { return indexSchema.parse(await request("refresh", { retryFailures })); }
-      finally { clearInterval(progressTimer); await polling; }
+      const progressTimer = setInterval(poll, STATUS_POLL_INTERVAL_MS);
+      try {
+        try {
+          return indexSchema.parse(
+            await request("refresh", { retryFailures }, true, options.refreshTimeoutMs ?? REFRESH_HTTP_TIMEOUT_MS),
+          );
+        } catch (error) {
+          // Across macOS sleep/wake or multi-minute index scans, the long-held HTTP request can time out
+          // even while the persistent session-backend is alive and actively advancing. Follow `/session/status`
+          // until completion as long as the backend remains responsive and makes forward progress.
+          if (stopped || !isRecoverableRefreshDrop(error)) throw error;
+          let latest = await readStatus().catch(() => null);
+          if (!latest) throw error;
+          const stallTimeoutMs = options.refreshStallTimeoutMs ?? DEFAULT_REFRESH_STALL_TIMEOUT_MS;
+          let lastProgressKey = `${latest.indexed}:${latest.skipped}:${latest.total}`;
+          let lastProgressAt = Date.now();
+          while (latest.running && !stopped) {
+            onProgress(latest);
+            await new Promise((resolve) => setTimeout(resolve, STATUS_POLL_INTERVAL_MS));
+            latest = await readStatus();
+            const progressKey = `${latest.indexed}:${latest.skipped}:${latest.total}`;
+            if (progressKey !== lastProgressKey) {
+              lastProgressKey = progressKey;
+              lastProgressAt = Date.now();
+            } else if (Date.now() - lastProgressAt >= stallTimeoutMs) {
+              throw error;
+            }
+          }
+          return latest;
+        }
+      } finally {
+        clearInterval(progressTimer);
+        await polling;
+      }
     },
     stop: () => {
       stopped = true;
