@@ -80,7 +80,7 @@ export function lookupModelContextWindow(rawModel: string | null | undefined): n
   if (!rawModel) return DEFAULT_CONTEXT_WINDOW;
   const lower = rawModel.trim().toLowerCase();
   if (!lower) return DEFAULT_CONTEXT_WINDOW;
-  if (lower.includes("[1m]") || lower.includes("1m")) return 1_000_000;
+  if (/(?:^|[^a-z0-9])1m(?:$|[^a-z0-9])/u.test(lower)) return 1_000_000;
   const canonical = (canonicalModelName(lower) ?? lower).toLowerCase();
   if (canonical.includes("gemini")) return 1_000_000;
   if (canonical.includes("gpt-5") || canonical.includes("codex")) return 272_000;
@@ -688,85 +688,95 @@ export function analyzeHarnessObservability(
 export interface SessionPromptStreamSummary {
   primaryModel: string | null;
   windowTokens: number;
+  baselinePromptTokens: number;
+  medianGrowthTokens: number;
   peakPromptTokens: number;
   latestPromptTokens: number;
   peakFillPercent: number;
   callCount: number;
   compactionCount: number;
-  cacheHitPercent: number | null;
+  /** Cached share of prompt tokens excluding the first call, which can never hit a cache. */
+  steadyCacheHitPercent: number | null;
+  promptTokens: number;
+  cachedPromptTokens: number;
   estimatedCostUsd: number;
+  costByModel: Map<string, number>;
   lastCallAtMs: number;
   points: number[];
 }
 
+/**
+ * Summarizes one session's model calls in chronological order. Cost covers every call;
+ * context metrics use the main conversation stream so helper calls do not fake compactions.
+ */
 export function summarizeSessionPromptCalls(
   calls: readonly RawHarnessCallRecord[],
-  maxSparklinePoints = 48,
+  maxSparklinePoints = 32,
 ): SessionPromptStreamSummary {
-  if (calls.length === 0) {
-    return {
-      primaryModel: null,
-      windowTokens: DEFAULT_CONTEXT_WINDOW,
-      peakPromptTokens: 0,
-      latestPromptTokens: 0,
-      peakFillPercent: 0,
-      callCount: 0,
-      compactionCount: 0,
-      cacheHitPercent: null,
-      estimatedCostUsd: 0,
-      lastCallAtMs: 0,
-      points: [],
-    };
-  }
-
   const sorted = [...calls].sort((a, b) => a.occurredAtMs - b.occurredAtMs);
   const modelCounts = new Map<string, number>();
-  let cachedSum = 0;
-  let promptSum = 0;
+  const costByModel = new Map<string, number>();
   let costSum = 0;
   let lastCallAtMs = 0;
+  let reportsCacheReads = false;
   const rawStream: StreamCall[] = [];
 
   for (const call of sorted) {
     if (call.occurredAtMs > lastCallAtMs) lastCallAtMs = call.occurredAtMs;
     const canonical = canonicalModelName(call.model);
-    if (canonical) modelCounts.set(canonical, (modelCounts.get(canonical) ?? 0) + 1);
-    const prompt = Math.max(0, call.inputTokens) + Math.max(0, call.cachedInputTokens) + Math.max(0, call.cacheCreationInputTokens);
-    if (prompt <= 0) continue;
-    promptSum += prompt;
-    cachedSum += Math.min(prompt, Math.max(0, call.cachedInputTokens));
+    const modelKey = canonical ?? call.model ?? "unknown";
+    modelCounts.set(modelKey, (modelCounts.get(modelKey) ?? 0) + 1);
+    const cached = Math.max(0, call.cachedInputTokens);
+    if (cached > 0) reportsCacheReads = true;
     const breakdown = estimateTokenCostBreakdown(
       {
         inputTokens: Math.max(0, call.inputTokens),
         outputTokens: Math.max(0, call.outputTokens),
-        cachedInputTokens: Math.max(0, call.cachedInputTokens),
+        cachedInputTokens: cached,
         cacheCreationInputTokens: Math.max(0, call.cacheCreationInputTokens),
         reasoningOutputTokens: 0,
       },
       canonical ?? call.model,
     );
-    if (breakdown) costSum += breakdown.totalUsd;
+    if (breakdown) {
+      costSum += breakdown.totalUsd;
+      costByModel.set(modelKey, (costByModel.get(modelKey) ?? 0) + breakdown.totalUsd);
+    }
+    const prompt = Math.max(0, call.inputTokens) + cached + Math.max(0, call.cacheCreationInputTokens);
+    if (prompt <= 0) continue;
     rawStream.push({
       occurredAtMs: call.occurredAtMs,
       prompt,
-      cached: Math.max(0, call.cachedInputTokens),
+      cached,
       wrote: Math.max(0, call.cacheCreationInputTokens),
       output: Math.max(0, call.outputTokens),
-      model: canonical ?? call.model,
+      model: modelKey,
     });
   }
 
   const stream = filterMainConversationCalls(rawStream);
   let peakPromptTokens = 0;
   let compactionCount = 0;
+  const growths: number[] = [];
+  let steadyPrompt = 0;
+  let steadyCached = 0;
+  let promptTokens = 0;
+  let cachedPromptTokens = 0;
+  for (const call of rawStream) {
+    promptTokens += call.prompt;
+    cachedPromptTokens += Math.min(call.prompt, call.cached);
+  }
   for (let i = 0; i < stream.length; i += 1) {
     const curr = stream[i]!;
     if (curr.prompt > peakPromptTokens) peakPromptTokens = curr.prompt;
-    if (i > 0) {
-      const prev = stream[i - 1]!;
-      if (prev.prompt >= COMPACTION_MIN_FROM_TOKENS && curr.prompt < prev.prompt * COMPACTION_DROP_RATIO) {
-        compactionCount += 1;
-      }
+    if (i === 0) continue;
+    steadyPrompt += curr.prompt;
+    steadyCached += Math.min(curr.prompt, curr.cached);
+    const prev = stream[i - 1]!;
+    if (prev.prompt >= COMPACTION_MIN_FROM_TOKENS && curr.prompt < prev.prompt * COMPACTION_DROP_RATIO) {
+      compactionCount += 1;
+    } else if (curr.prompt > prev.prompt) {
+      growths.push(curr.prompt - prev.prompt);
     }
   }
   const latestPromptTokens = stream.at(-1)?.prompt ?? 0;
@@ -774,8 +784,8 @@ export function summarizeSessionPromptCalls(
   const nominalWindow = lookupModelContextWindow(primaryModel);
   const windowTokens = Math.max(nominalWindow, roundUpStep(peakPromptTokens, 50_000));
   const peakFillPercent = Math.min(100, Math.round((peakPromptTokens / Math.max(1, windowTokens)) * 100));
-  const cacheHitPercent = promptSum > 0 && cachedSum > 0
-    ? Math.round((cachedSum / promptSum) * 100)
+  const steadyCacheHitPercent = reportsCacheReads && steadyPrompt > 0
+    ? Math.round((steadyCached / steadyPrompt) * 100)
     : null;
 
   const rawPoints = stream.map((c) => c.prompt);
@@ -804,13 +814,18 @@ export function summarizeSessionPromptCalls(
   return {
     primaryModel,
     windowTokens,
+    baselinePromptTokens: stream[0]?.prompt ?? 0,
+    medianGrowthTokens: medianInt(growths),
     peakPromptTokens,
     latestPromptTokens,
     peakFillPercent,
     callCount: sorted.length,
     compactionCount,
-    cacheHitPercent,
-    estimatedCostUsd: Math.round(costSum * 10_000) / 10_000,
+    steadyCacheHitPercent,
+    promptTokens,
+    cachedPromptTokens,
+    estimatedCostUsd: costSum,
+    costByModel,
     lastCallAtMs,
     points,
   };

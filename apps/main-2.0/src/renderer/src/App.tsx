@@ -683,12 +683,8 @@ export function App(): ReactElement {
             <KeepAlivePane active={activePage === "observability"} fallback={pageLoadingFallback}>
               <AgentObservabilityPage
                 language={language}
-                gatewaySnapshot={feeds.gatewaySnapshot}
                 refreshTrigger={indexStatus?.lastIndexedAt ?? 0}
                 onOpenSessionByKey={openIndexedSessionByKey}
-                onFilterSessionsBySource={filterSessionsBySource}
-                onFilterSessionsByQuery={showSessionsByQuery}
-                onOpenGateway={() => void navigateToPage("providers")}
               />
             </KeepAlivePane>
           ) : null}

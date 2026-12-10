@@ -44,6 +44,22 @@ const TOKEN_DEDUPE_ORDER_SQL = `
 `;
 
 const MAX_HARNESS_OBSERVABILITY_EVENTS = 10_000;
+/** The observability page reads far more calls than the Workbench cards; the page reports when this cap is hit. */
+const MAX_OBSERVABILITY_PAGE_EVENTS = 250_000;
+
+function roundUsd(value: number): number {
+  return Math.round(value * 10_000) / 10_000;
+}
+
+/** Extracts the MCP server from `mcp__server__tool` (Claude Code, Codex) or `server:tool` names. */
+function parseMcpServerName(toolName: string): string | null {
+  if (toolName.startsWith("mcp__")) {
+    const server = toolName.slice(5).split("__")[0];
+    return server ? server : null;
+  }
+  const colon = toolName.indexOf(":");
+  return colon > 0 ? toolName.slice(0, colon) : null;
+}
 
 function tokenSourceDedupePriority(source: SessionSource): number {
   if (source === "codex-cli" || source === "claude-cli") return 1;
@@ -245,9 +261,11 @@ export class SqliteSessionStatsRepository {
     ];
     const { total, bySource } = this.aggregateStatsForRange(range, sessionPredicates, tokenPredicates);
     const byModel = this.aggregateModelStatsForRange(range, tokenPredicates);
-    const { byHarness, calls: harnessCalls } = this.aggregateHarnessStatsForRange(range, tokenPredicates);
+    const callLimit = options.includeObservability ? MAX_OBSERVABILITY_PAGE_EVENTS : MAX_HARNESS_OBSERVABILITY_EVENTS;
+    const { byHarness, calls: harnessCalls, callLimitReached } =
+      this.aggregateHarnessStatsForRange(range, tokenPredicates, callLimit);
     const observability = options.includeObservability
-      ? this.aggregateObservabilityDetailForRange(range, tokenPredicates, harnessCalls)
+      ? this.aggregateObservabilityDetailForRange(range, tokenPredicates, harnessCalls, callLimitReached)
       : undefined;
     const tokenAnd = tokenPredicates.map((predicate) => `and ${predicate}`).join(" ");
 
@@ -1206,7 +1224,8 @@ export class SqliteSessionStatsRepository {
   private aggregateHarnessStatsForRange(
     range: StatsRange,
     tokenPredicates: readonly string[],
-  ): { byHarness: HarnessObservabilityCard[]; calls: RawHarnessCallRecord[] } {
+    callLimit: number,
+  ): { byHarness: HarnessObservabilityCard[]; calls: RawHarnessCallRecord[]; callLimitReached: boolean } {
     const since = range.since === null ? null : Math.trunc(range.since);
     const until = Math.trunc(range.until);
     const whereClauses = [
@@ -1245,11 +1264,11 @@ export class SqliteSessionStatsRepository {
         join local_sessions sessions on sessions.session_key = events.session_key
         ${whereClauses.length > 0 ? `where ${whereClauses.join(" and ")}` : ""}
         order by events.occurred_at desc
-        limit ${MAX_HARNESS_OBSERVABILITY_EVENTS}
+        limit ${callLimit}
       `,
       ...params,
     );
-    if (rawRows.length === 0) return { byHarness: [], calls: [] };
+    if (rawRows.length === 0) return { byHarness: [], calls: [], callLimitReached: false };
 
     const deduped = new Map<
       string,
@@ -1330,6 +1349,7 @@ export class SqliteSessionStatsRepository {
     return {
       byHarness: analyzeHarnessObservability(calls, turnHealthRecords),
       calls,
+      callLimitReached: rawRows.length >= callLimit,
     };
   }
 
@@ -1337,34 +1357,29 @@ export class SqliteSessionStatsRepository {
     range: StatsRange,
     tokenPredicates: readonly string[],
     calls: readonly RawHarnessCallRecord[],
+    callLimitReached: boolean,
   ): AgentObservabilityDetail {
     const since = range.since === null ? null : Math.trunc(range.since);
     const until = Math.trunc(range.until);
     const params: SQLInputValue[] = since === null ? [] : [since, until];
+    const turnTimePredicates = since === null
+      ? []
+      : ["coalesce(turns.started_at, turns.ended_at, sessions.started_at) >= ? and coalesce(turns.started_at, turns.ended_at, sessions.started_at) <= ?"];
 
-    // 1. Group main-session & subagent calls by session_key for per-session context sparklines and subagent cost split.
     const mainCallsBySession = new Map<string, RawHarnessCallRecord[]>();
     const subagentCallsBySession = new Map<string, RawHarnessCallRecord[]>();
     for (const call of calls) {
       const targetMap = call.isSubagent ? subagentCallsBySession : mainCallsBySession;
-      const list = targetMap.get(call.sessionKey) ?? [];
-      list.push(call);
-      targetMap.set(call.sessionKey, list);
+      const list = targetMap.get(call.sessionKey);
+      if (list) list.push(call);
+      else targetMap.set(call.sessionKey, [call]);
     }
 
-    const candidateMainKeys = [...mainCallsBySession.entries()]
-      .sort((a, b) => {
-        const lastA = a[1].reduce((m, c) => Math.max(m, c.occurredAtMs), 0);
-        const lastB = b[1].reduce((m, c) => Math.max(m, c.occurredAtMs), 0);
-        return lastB - lastA;
-      })
-      .slice(0, 60)
-      .map(([key]) => key);
-
     const sessions: ObservabilitySessionRow[] = [];
-
-    if (candidateMainKeys.length > 0) {
-      const keysJson = JSON.stringify(candidateMainKeys);
+    const mainKeys = [...mainCallsBySession.keys()];
+    const mainKeySet = new Set<string>();
+    if (mainKeys.length > 0) {
+      const keysJson = JSON.stringify(mainKeys);
       const metaRows = this.database.all<{
         session_key: string;
         raw_id: string;
@@ -1375,20 +1390,10 @@ export class SqliteSessionStatsRepository {
         first_question: string;
         started_at: number | string;
         file_mtime_ms: number | string;
-        hidden: number | boolean;
       }>(
         `
-          select
-            session_key,
-            raw_id,
-            source,
-            project_path,
-            custom_title,
-            original_title,
-            first_question,
-            started_at,
-            file_mtime_ms,
-            hidden
+          select session_key, raw_id, source, project_path, custom_title, original_title,
+            first_question, started_at, file_mtime_ms
           from local_sessions
           where is_subagent = 0
             and hidden = 0
@@ -1400,228 +1405,235 @@ export class SqliteSessionStatsRepository {
       const turnAggRows = this.database.all<{
         session_key: string;
         turn_count: number | string;
-        error_turn_count: number | string;
+        failed_turns: number | string;
+        aborted_turns: number | string;
       }>(
         `
           select
-            session_key,
+            turns.session_key as session_key,
             count(*) as turn_count,
-            coalesce(sum(case when status = 'failed' or coalesce(error_count, 0) > 0 then 1 else 0 end), 0) as error_turn_count
-          from session_turns
-          where synthetic = 0
-            and session_key in (select value from json_each(?))
+            coalesce(sum(case when turns.status = 'failed' then 1 else 0 end), 0) as failed_turns,
+            coalesce(sum(case when turns.status = 'aborted' then 1 else 0 end), 0) as aborted_turns
+          from session_turns turns
+          join local_sessions sessions on sessions.session_key = turns.session_key
+          where ${["turns.synthetic = 0", "turns.session_key in (select value from json_each(?))", ...turnTimePredicates].join(" and ")}
+          group by turns.session_key
+        `,
+        keysJson,
+        ...params,
+      );
+      const turnAggBySession = new Map(turnAggRows.map((row) => [row.session_key, row]));
+
+      const repeatRows = this.database.all<{ session_key: string; repeated: number | string }>(
+        `
+          select session_key, sum(occurrences - 1) as repeated
+          from (
+            select turns.session_key as session_key, count(*) as occurrences
+            from session_turns turns
+            join local_sessions sessions on sessions.session_key = turns.session_key
+            join trace_spans spans on spans.turn_id = turns.id
+            where ${[
+              "turns.synthetic = 0",
+              "turns.session_key in (select value from json_each(?))",
+              "spans.kind = 'tool'",
+              "spans.input is not null",
+              "length(spans.input) > 2",
+              ...turnTimePredicates,
+            ].join(" and ")}
+            group by turns.session_key, spans.name, spans.input
+            having count(*) > 1
+          )
           group by session_key
         `,
         keysJson,
+        ...params,
       );
-      const turnAggBySession = new Map(
-        turnAggRows.map((row) => [
-          row.session_key,
-          {
-            turnCount: numberValue(row.turn_count),
-            errorTurnCount: numberValue(row.error_turn_count),
-          },
-        ]),
-      );
+      const repeatsBySession = new Map(repeatRows.map((row) => [row.session_key, numberValue(row.repeated)]));
 
-      const rawIdsJson = JSON.stringify(metaRows.map((r) => r.raw_id));
       const subRows = this.database.all<{
         session_key: string;
-        parent_session_id: string | null;
+        parent_session_id: string;
         total_tokens: number | string;
       }>(
         `
-          select
-            session_key,
-            parent_session_id,
-            total_tokens
+          select session_key, parent_session_id, total_tokens
           from local_sessions
           where is_subagent = 1
             and parent_session_id in (select value from json_each(?))
         `,
-        rawIdsJson,
+        JSON.stringify(metaRows.map((row) => row.raw_id)),
       );
-      const subagentRollupByParentRawId = new Map<
-        string,
-        { count: number; totalTokens: number; costUsd: number }
-      >();
+      const subagentsByParentRawId = new Map<string, typeof subRows>();
       for (const sub of subRows) {
-        if (!sub.parent_session_id) continue;
-        const cur = subagentRollupByParentRawId.get(sub.parent_session_id) ?? {
-          count: 0,
-          totalTokens: 0,
-          costUsd: 0,
-        };
-        cur.count += 1;
-        cur.totalTokens += numberValue(sub.total_tokens);
-        const subCalls = subagentCallsBySession.get(sub.session_key);
-        if (subCalls && subCalls.length > 0) {
-          cur.costUsd += summarizeSessionPromptCalls(subCalls, 8).estimatedCostUsd;
-        }
-        subagentRollupByParentRawId.set(sub.parent_session_id, cur);
+        const list = subagentsByParentRawId.get(sub.parent_session_id);
+        if (list) list.push(sub);
+        else subagentsByParentRawId.set(sub.parent_session_id, [sub]);
       }
 
-      const metaByKey = new Map(metaRows.map((r) => [r.session_key, r]));
-      for (const sessionKey of candidateMainKeys) {
-        const meta = metaByKey.get(sessionKey);
-        const sessionCalls = mainCallsBySession.get(sessionKey);
-        if (!meta || !sessionCalls || sessionCalls.length === 0) continue;
-        const streamSummary = summarizeSessionPromptCalls(sessionCalls, 48);
-        if (streamSummary.peakPromptTokens <= 0) continue;
+      for (const meta of metaRows) {
+        const summary = summarizeSessionPromptCalls(mainCallsBySession.get(meta.session_key) ?? []);
+        if (summary.peakPromptTokens <= 0) continue;
+        mainKeySet.add(meta.session_key);
         const family = normalizeHarnessFamily(meta.source);
-        const title =
-          meta.custom_title?.trim()
-          || meta.original_title?.trim()
-          || meta.first_question?.trim()
-          || meta.raw_id.slice(0, 12);
-        const turnAgg = turnAggBySession.get(sessionKey);
-        const subRollup = subagentRollupByParentRawId.get(meta.raw_id);
-        const lastActivityAt = Math.max(
-          streamSummary.lastCallAtMs,
-          timeValue(meta.started_at),
-          Math.trunc(numberValue(meta.file_mtime_ms)),
-        );
+        const costByModel = new Map(summary.costByModel);
+        let subagentCount = 0;
+        let subagentTotalTokens = 0;
+        let subagentCostUsd = 0;
+        for (const sub of subagentsByParentRawId.get(meta.raw_id) ?? []) {
+          const subCalls = subagentCallsBySession.get(sub.session_key);
+          // Subagents launched before the period still exist but spent nothing in it.
+          if (!subCalls) continue;
+          subagentCount += 1;
+          subagentTotalTokens += numberValue(sub.total_tokens);
+          const subSummary = summarizeSessionPromptCalls(subCalls, 4);
+          subagentCostUsd += subSummary.estimatedCostUsd;
+          for (const [model, cost] of subSummary.costByModel) {
+            costByModel.set(model, (costByModel.get(model) ?? 0) + cost);
+          }
+        }
+        const turnAgg = turnAggBySession.get(meta.session_key);
         sessions.push({
-          sessionKey,
+          sessionKey: meta.session_key,
           rawId: meta.raw_id,
           source: meta.source,
           harnessId: family.id,
           harnessLabel: family.label,
           iconSource: family.iconSource,
-          title,
+          title:
+            meta.custom_title?.trim()
+            || meta.original_title?.trim()
+            || meta.first_question?.trim()
+            || meta.raw_id.slice(0, 12),
           projectPath: meta.project_path,
-          lastActivityAt,
-          primaryModel: streamSummary.primaryModel,
-          windowTokens: streamSummary.windowTokens,
-          peakPromptTokens: streamSummary.peakPromptTokens,
-          latestPromptTokens: streamSummary.latestPromptTokens,
-          peakFillPercent: streamSummary.peakFillPercent,
-          callCount: streamSummary.callCount,
-          compactionCount: streamSummary.compactionCount,
-          cacheHitPercent: streamSummary.cacheHitPercent,
-          estimatedCostUsd: streamSummary.estimatedCostUsd,
-          turnCount: turnAgg?.turnCount ?? 0,
-          errorTurnCount: turnAgg?.errorTurnCount ?? 0,
-          subagentCount: subRollup?.count ?? 0,
-          subagentTotalTokens: subRollup?.totalTokens ?? 0,
-          subagentCostUsd: Math.round((subRollup?.costUsd ?? 0) * 10_000) / 10_000,
-          points: streamSummary.points,
+          lastActivityAt: Math.max(
+            summary.lastCallAtMs,
+            timeValue(meta.started_at),
+            Math.trunc(numberValue(meta.file_mtime_ms)),
+          ),
+          primaryModel: summary.primaryModel,
+          windowTokens: summary.windowTokens,
+          baselinePromptTokens: summary.baselinePromptTokens,
+          medianGrowthTokens: summary.medianGrowthTokens,
+          peakPromptTokens: summary.peakPromptTokens,
+          latestPromptTokens: summary.latestPromptTokens,
+          peakFillPercent: summary.peakFillPercent,
+          callCount: summary.callCount,
+          compactionCount: summary.compactionCount,
+          steadyCacheHitPercent: summary.steadyCacheHitPercent,
+          promptTokens: summary.promptTokens,
+          cachedPromptTokens: summary.cachedPromptTokens,
+          estimatedCostUsd: roundUsd(summary.estimatedCostUsd),
+          costByModel: [...costByModel.entries()]
+            .map(([model, costUsd]) => ({ model, costUsd: roundUsd(costUsd) }))
+            .sort((a, b) => b.costUsd - a.costUsd),
+          turnCount: numberValue(turnAgg?.turn_count ?? 0),
+          errorTurnCount: numberValue(turnAgg?.failed_turns ?? 0),
+          interruptedTurnCount: numberValue(turnAgg?.aborted_turns ?? 0),
+          toolCallCount: 0,
+          toolErrorCount: 0,
+          repeatedToolCallCount: repeatsBySession.get(meta.session_key) ?? 0,
+          subagentCount,
+          subagentTotalTokens,
+          subagentCostUsd: roundUsd(subagentCostUsd),
+          points: summary.points,
         });
       }
       sessions.sort((a, b) => b.lastActivityAt - a.lastActivityAt);
     }
 
-    // 2. Bounded recent tool & MCP span telemetry via `session_turns_started_idx` + `trace_spans_turn_idx`.
-    const turnWhere = [
-      "turns.synthetic = 0",
-      "turns.tool_names is not null",
-      "turns.tool_names <> '[]'",
-      ...(since === null
-        ? []
-        : [
-            "coalesce(turns.started_at, turns.ended_at, sessions.started_at) >= ? and coalesce(turns.started_at, turns.ended_at, sessions.started_at) <= ?",
-          ]),
-      ...tokenPredicates,
-    ];
+    // Tool spans from every session in the period, including subagents, so tool and MCP
+    // rankings reflect all executions; per-session counts only use main sessions.
     const spanRows = this.database.all<{
+      session_key: string;
       source: SessionSource;
       tool_name: string;
-      status: string;
-      has_error: number | string;
+      failed: number | string;
       duration_ms: number | string | null;
       output_chars: number | string;
     }>(
       `
-        with recent_turns as (
-          select
-            turns.id as turn_id,
-            sessions.source as source
-          from session_turns turns
-          join local_sessions sessions on sessions.session_key = turns.session_key
-          where ${turnWhere.join(" and ")}
-          order by turns.started_at desc
-          limit 400
-        )
         select
-          rt.source as source,
-          spans.name as tool_name,
-          spans.status as status,
-          case when spans.error is not null and trim(spans.error) <> '' then 1 else 0 end as has_error,
+          turns.session_key as session_key,
+          sessions.source as source,
+          trim(spans.name) as tool_name,
+          case when spans.status = 'failed' or (spans.error is not null and trim(spans.error) <> '') then 1 else 0 end as failed,
           case
             when spans.started_at is not null and spans.ended_at is not null and spans.ended_at >= spans.started_at
-              then (spans.ended_at - spans.started_at)
+              then spans.ended_at - spans.started_at
             else null
           end as duration_ms,
           coalesce(length(spans.output), 0) as output_chars
-        from recent_turns rt
-        join trace_spans spans on spans.turn_id = rt.turn_id
-        where spans.kind = 'tool'
-          and trim(spans.name) <> ''
-        limit 2500
+        from session_turns turns
+        join local_sessions sessions on sessions.session_key = turns.session_key
+        join trace_spans spans on spans.turn_id = turns.id
+        where ${[
+          "turns.synthetic = 0",
+          "spans.kind = 'tool'",
+          "trim(spans.name) <> ''",
+          ...turnTimePredicates,
+          ...tokenPredicates,
+        ].join(" and ")}
       `,
       ...params,
     );
 
-    const toolBuckets = new Map<
-      string,
-      {
-        callCount: number;
-        errorCount: number;
-        durations: number[];
-        outputCharsSum: number;
-        harnesses: Set<string>;
-      }
-    >();
-
-    for (const row of spanRows) {
-      const name = row.tool_name.trim();
-      if (!name) continue;
-      let bucket = toolBuckets.get(name);
+    const sessionByKey = new Map(sessions.map((row) => [row.sessionKey, row]));
+    const toolBuckets = new Map<string, {
+      scope: string;
+      name: string;
+      callCount: number;
+      errorCount: number;
+      durations: number[];
+      outputChars: number;
+    }>();
+    const addToBucket = (scope: string, name: string, failed: boolean, duration: number | null, outputChars: number) => {
+      const key = `${scope}\u0000${name}`;
+      let bucket = toolBuckets.get(key);
       if (!bucket) {
-        bucket = {
-          callCount: 0,
-          errorCount: 0,
-          durations: [],
-          outputCharsSum: 0,
-          harnesses: new Set(),
-        };
-        toolBuckets.set(name, bucket);
+        bucket = { scope, name, callCount: 0, errorCount: 0, durations: [], outputChars: 0 };
+        toolBuckets.set(key, bucket);
       }
       bucket.callCount += 1;
-      if (row.status === "failed" || numberValue(row.has_error) > 0) {
-        bucket.errorCount += 1;
+      if (failed) bucket.errorCount += 1;
+      if (duration !== null) bucket.durations.push(duration);
+      bucket.outputChars += outputChars;
+    };
+    for (const row of spanRows) {
+      const failed = numberValue(row.failed) > 0;
+      const rawDuration = row.duration_ms === null ? null : numberValue(row.duration_ms);
+      // Spans longer than 30 minutes are unfinished records, not real tool latency.
+      const duration = rawDuration !== null && rawDuration <= 1_800_000 ? rawDuration : null;
+      const outputChars = Math.max(0, numberValue(row.output_chars));
+      addToBucket("all", row.tool_name, failed, duration, outputChars);
+      addToBucket(normalizeHarnessFamily(row.source).id, row.tool_name, failed, duration, outputChars);
+      const sessionRow = mainKeySet.has(row.session_key) ? sessionByKey.get(row.session_key) : undefined;
+      if (sessionRow) {
+        sessionRow.toolCallCount += 1;
+        if (failed) sessionRow.toolErrorCount += 1;
       }
-      if (row.duration_ms !== null) {
-        const dur = numberValue(row.duration_ms);
-        if (dur >= 0 && dur <= 1_800_000) bucket.durations.push(dur);
-      }
-      bucket.outputCharsSum += Math.max(0, numberValue(row.output_chars));
-      bucket.harnesses.add(normalizeHarnessFamily(row.source).label);
     }
 
-    const quantileMs = (values: readonly number[], q: number): number | null => {
-      if (values.length === 0) return null;
-      const sorted = [...values].sort((a, b) => a - b);
-      const idx = Math.min(sorted.length - 1, Math.max(0, Math.floor(sorted.length * q)));
-      return Math.round(sorted[idx]!);
-    };
-
-    const tools: ObservabilityToolStat[] = [...toolBuckets.entries()]
-      .map(([name, bucket]) => ({
-        name,
-        isMcp: name.startsWith("mcp__") || name.includes(":"),
+    const quantileMs = (sorted: readonly number[], q: number): number | null =>
+      sorted.length === 0
+        ? null
+        : Math.round(sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * q))]!);
+    const tools: ObservabilityToolStat[] = [...toolBuckets.values()].map((bucket) => {
+      const sorted = bucket.durations.sort((a, b) => a - b);
+      return {
+        scope: bucket.scope,
+        name: bucket.name,
+        mcpServer: parseMcpServerName(bucket.name),
         callCount: bucket.callCount,
         errorCount: bucket.errorCount,
-        errorRatePercent: Math.round((bucket.errorCount / Math.max(1, bucket.callCount)) * 100),
-        p50DurationMs: quantileMs(bucket.durations, 0.5),
-        p95DurationMs: quantileMs(bucket.durations, 0.95),
-        estimatedOutputTokens: Math.round(bucket.outputCharsSum / 3.8),
-        harnesses: [...bucket.harnesses].slice(0, 4),
-      }))
-      .sort((a, b) => b.callCount - a.callCount || b.estimatedOutputTokens - a.estimatedOutputTokens)
-      .slice(0, 30);
+        timedCallCount: sorted.length,
+        p50DurationMs: quantileMs(sorted, 0.5),
+        p95DurationMs: quantileMs(sorted, 0.95),
+        estimatedOutputTokens: Math.round(bucket.outputChars / 3.8),
+      };
+    });
+    tools.sort((a, b) => b.callCount - a.callCount);
 
-    return { sessions, tools };
+    return { sessions, tools, callLimitReached };
   }
 
   async getStatsTrend(

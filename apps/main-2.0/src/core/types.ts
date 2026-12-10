@@ -752,6 +752,7 @@ export interface HarnessObservabilityCard {
   cacheSavingsUsd?: number;
 }
 
+/** One main session active in the observed period; its subagents are merged into it. */
 export interface ObservabilitySessionRow {
   sessionKey: string;
   rawId: string;
@@ -764,37 +765,57 @@ export interface ObservabilitySessionRow {
   lastActivityAt: number;
   primaryModel: string | null;
   windowTokens: number;
+  /** Prompt size of the first main-conversation call in the period. */
+  baselinePromptTokens: number;
+  /** Median prompt growth between consecutive non-compacting calls. */
+  medianGrowthTokens: number;
   peakPromptTokens: number;
   latestPromptTokens: number;
   peakFillPercent: number;
   callCount: number;
   compactionCount: number;
-  cacheHitPercent: number | null;
+  /** Cached share of prompt tokens after the first call; null when the source reports no cache reads at all. */
+  steadyCacheHitPercent: number | null;
+  /** Prompt tokens across all main-session calls, and the cached share of them. */
+  promptTokens: number;
+  cachedPromptTokens: number;
+  /** Main-session estimated cost only; subagent cost is in `subagentCostUsd`. */
   estimatedCostUsd: number;
+  /** Main plus subagent cost split by canonical model, summing to `estimatedCostUsd + subagentCostUsd`. */
+  costByModel: Array<{ model: string; costUsd: number }>;
   turnCount: number;
   errorTurnCount: number;
+  interruptedTurnCount: number;
+  toolCallCount: number;
+  toolErrorCount: number;
+  /** Tool calls repeating an earlier call with the same tool and input in the same session. */
+  repeatedToolCallCount: number;
   subagentCount: number;
   subagentTotalTokens: number;
   subagentCostUsd: number;
-  /** Chronological prompt token sizes (up to 48 points) for sparkline rendering. */
+  /** Chronological prompt token sizes (up to 32 points) for sparkline rendering. */
   points: number[];
 }
 
+/** Tool usage within one scope: a harness id, or `"all"` for every harness combined. */
 export interface ObservabilityToolStat {
+  scope: string;
   name: string;
-  isMcp: boolean;
+  /** MCP server name parsed from `mcp__server__tool` or `server:tool`; null for built-in tools. */
+  mcpServer: string | null;
   callCount: number;
   errorCount: number;
-  errorRatePercent: number;
+  timedCallCount: number;
   p50DurationMs: number | null;
   p95DurationMs: number | null;
   estimatedOutputTokens: number;
-  harnesses: string[];
 }
 
 export interface AgentObservabilityDetail {
   sessions: ObservabilitySessionRow[];
   tools: ObservabilityToolStat[];
+  /** True when the period had more model calls than the analysis reads; the oldest calls were skipped. */
+  callLimitReached: boolean;
 }
 
 export interface SessionStats {
