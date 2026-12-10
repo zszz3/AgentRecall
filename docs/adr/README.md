@@ -33,7 +33,7 @@ ADR 记录重要边界的背景、取舍和后果，当前行为由 [功能规�
 | 0027 | [退役 V1 并合并为统一的 AgentRecall 2.0](0027-unified-v2-product.md) | 已采用 |
 | 0028 | [精简团队空间并重构 Skills 控制中心](0028-streamlined-team-space-and-skills.md) | 已采用 |
 | 0029 | [将独立 CLI 合并入统一的 `agent-recall` 发布包](0029-unified-cli-in-main-package.md) | 已采用 |
-| 0030 | [桌面端模块化分层架构与自动化边界守卫](0030-modular-desktop-architecture-and-guardrails.md) | 已采用（Phase 1 已落地，Phase 2–5 规划中） |
+| 0030 | [桌面端模块化分层架构与自动化边界守卫](0030-modular-desktop-architecture-and-guardrails.md) | 已采用（Phase 1/3 与 Phase 2 拆分 `alternative-sources` 已落地，其余演进规划中） |
 | 0031 | [统一产品后的五层文档体系与 ADR 治理规则](0031-documentation-system-and-adr-governance.md) | 已采用 |
 | 0032 | [标准 Streamable HTTP MCP Hub、双暴露模式与多客户端接入](0032-streamable-http-mcp-hub-and-exposure-modes.md) | 已采用 |
 | 0033 | [统一使用单引擎本地 SQLite 存储并移除内置 PostgreSQL](0033-single-engine-sqlite-storage.md) | 已采用 |
