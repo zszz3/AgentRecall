@@ -42,7 +42,7 @@
 ### 仓库命令与验证范围
 
 ```sh
-npm run setup                 # install desktop app and CLI dependencies, PostgreSQL links, and Electron
+npm run setup                 # install desktop app and CLI dependencies and Electron
 npm run dev                   # run desktop app from source (builds MCP + CLI bundles)
 npm test                      # repo tests + desktop, script, and CLI tests
 npm run test:cli              # isolated CLI and workspace-core tests

@@ -49,7 +49,7 @@ agent-recall
 | macOS | `agent-recall` | `⌥ Option + Space` |
 | Windows | `agent-recall` | `Ctrl + Alt + Space` |
 
-启动后应用常驻菜单栏或系统托盘，并自动准备内置 PostgreSQL 数据服务。macOS 上执行 `agent-recall install-app` 可生成本地 `AgentRecall.app`，从 Launchpad / Spotlight / Dock 直接打开。更新执行 `agent-recall --update` 即可，App 内也可在 **设置 → 关于** 检查更新。
+启动后应用常驻菜单栏或系统托盘，并自动准备本地 SQLite 数据存储（无需单独安装数据库）。macOS 上执行 `agent-recall install-app` 可生成本地 `AgentRecall.app`，从 Launchpad / Spotlight / Dock 直接打开。更新执行 `agent-recall --update` 即可，App 内也可在 **设置 → 关于** 检查更新。
 
 从 V1 升级不会覆盖原有的 SQLite 数据，可在 **设置 → 关于 → V1 数据迁移** 中手动导入；从旧版 `agent-recall-v2` 升级会自动沿用现有数据。完整的安装、更新、回滚、卸载与排障说明见 [Install.md](./Install.md)，详细使用说明见 [使用指南](./docs/v2/guide.md)。
 
@@ -80,7 +80,7 @@ npm run setup
 npm run dev
 ```
 
-Windows 上请在普通终端（不要以管理员身份运行）中执行 `npm run setup` 与 `npm run dev`，内置 PostgreSQL 拒绝在管理员权限下启动；`npm run dev` 启动前会检查终端权限和项目目录的完整性级别，未通过时会给出处理命令。桌面应用位于 `apps/main-2.0`，根目录命令负责统一安装、测试、类型检查和构建。
+Windows 上请在普通终端（不要以低完整性/沙箱终端运行）中执行 `npm run setup` 与 `npm run dev`；`npm run dev` 启动前会检查终端和项目目录的完整性级别，未通过时会给出处理命令。桌面应用位于 `apps/main-2.0`，根目录命令负责统一安装、测试、类型检查和构建。
 
 提交前请阅读 [CONTRIBUTING.md](./CONTRIBUTING.md)，并确保 `npm test`、`npm run typecheck` 与 `npm run release-note:check` 通过。
 

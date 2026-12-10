@@ -6,11 +6,11 @@
 
 | 单元 | 职责 | 数据边界 |
 | --- | --- | --- |
-| AgentRecall 桌面端（`apps/main-2.0`） | 会话索引与轨迹、本地模型网关、灵动岛、Runtime、Agent、Eval、Skill 库与团队空间 | PostgreSQL（`<appData>/agent-recall-v2`）；不隐式导入遗留 V1 SQLite 数据 |
+| AgentRecall 桌面端（`apps/main-2.0`） | 会话索引与轨迹、本地模型网关、灵动岛、Runtime、Agent、Eval、Skill 库与团队空间 | 本地 SQLite（`<appData>/agent-recall-v2/agent-recall.sqlite`，WAL + FTS5）；不隐式导入遗留 V1 SQLite 数据 |
 | 统一 CLI（`apps/main-2.0/src/cli` + `bin/agent-recall.cjs`） | 随主包提供 `agent-recall` / `agentrecall` 命令：桌面启动与更新、环境诊断、团队配置与资产同步、以及会话/资源检索 | 资产与配置通过 `workspace-core` 读写 `~/.agentrecall-cli`；本机会话检索优先桌面桥接并支持进程内回退至无窗口搜索后台 |
 | `packages/workspace-core` | 团队配置、Git 资产、安装归属和分发 | 不依赖 Electron；由统一 CLI 与桌面主进程共同调用 |
 
-架构演进见 [ADR 0027](../adr/0027-unified-v2-product.md) 与 [ADR 0029](../adr/0029-unified-cli-in-main-package.md)。
+架构演进见 [ADR 0027](../adr/0027-unified-v2-product.md)、[ADR 0029](../adr/0029-unified-cli-in-main-package.md) 与 [ADR 0033](../adr/0033-single-engine-sqlite-storage.md)。
 
 ## 一次桌面操作的路径
 

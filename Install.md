@@ -19,7 +19,7 @@ npm install -g https://github.com/zszz3/AgentRecall/releases/latest/download/age
 agent-recall
 ```
 
-应用会自动准备内置 PostgreSQL 数据服务，不需要另外安装数据库。内置 PostgreSQL 需要从 npm 下载当前系统对应的平台组件，因此安装命令明确使用 npm 官方源（`--registry=https://registry.npmjs.org/`）；部分镜像缺少平台包却仍可能报告安装成功，请勿替换为其他 npm 镜像。
+应用使用 Node.js / Electron 内置的本地 SQLite（`node:sqlite` + WAL + FTS5），不需要另外安装数据库。安装命令默认指定 npm 官方源（`--registry=https://registry.npmjs.org/`）以避免部分镜像元数据同步延迟导致安装异常。
 
 `--registry` 只影响依赖下载，不会加速 GitHub Release 安装包。GitHub 连接超时时，可先通过浏览器或代理下载 `agent-recall.tgz`，再使用上面的 npm 官方源从本地文件安装。
 
@@ -40,7 +40,7 @@ $env:ELECTRON_MIRROR = "https://npmmirror.com/mirrors/electron/"
 ### 从 V1 或旧版 V2 预览版升级
 
 - **旧版 V1 用户**：安装 `agent-recall` 2.0 不会修改或覆盖 V1 原有的 SQLite 数据库；启动后可在 **设置 → 关于 → V1 数据迁移** 中一键导入历史会话、标签、收藏和设置。
-- **旧版 `agent-recall-v2` 预览版用户**：可直接安装新包 `agent-recall`（并按需执行 `npm uninstall -g agent-recall-v2`），原有的 PostgreSQL 数据库、托管 Skill 库与设置会自动沿用，无需重新导入。
+- **旧版 `agent-recall-v2` 预览版用户**：可直接安装新包 `agent-recall`（并按需执行 `npm uninstall -g agent-recall-v2`），原有的本地数据库、托管 Skill 库与设置会自动沿用，无需重新导入。
 
 ### 常见问题排查
 
@@ -99,4 +99,4 @@ npm run setup
 npm run dev
 ```
 
-Windows 上请在普通终端（不要以管理员身份运行）中执行 `npm run setup` 与 `npm run dev`，内置 PostgreSQL 拒绝在管理员权限下启动；`npm run dev` 启动前会检查终端权限和项目目录的完整性级别，未通过时会给出处理命令。
+Windows 上请在普通终端（不要以低完整性/沙箱终端运行）中执行 `npm run setup` 与 `npm run dev`；`npm run dev` 启动前会检查终端和项目目录的完整性级别，未通过时会给出处理命令。
