@@ -23,6 +23,8 @@ import { useEnvironmentActions } from "./features/settings/use-environment-actio
 import { checkLiveSessionsBeforeDelete } from "./features/sessions/live-session-check";
 import { useAppUpdate } from "./features/settings/use-app-update";
 import { AppNavigation, type AppPage } from "./components/app-navigation";
+import { CommandPalette } from "./components/command-palette";
+import { SectionSubnav } from "./components/section-subnav";
 import { useSkillsController } from "./features/skills/use-skills-controller";
 import { useRemoteSessionsCache } from "./features/remote-sessions/use-remote-sessions-cache";
 import { useSessionCatalog } from "./features/sessions/use-session-catalog";
@@ -90,6 +92,7 @@ export function App(): ReactElement {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialSection, setSettingsInitialSection] = useState<SettingsSection>("terminal");
   const [sshDialogOpen, setSshDialogOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [wslDialogOpen, setWslDialogOpen] = useState(false);
   const [aiAssistantOpen, setAiAssistantOpen] = useState(false);
   const [remoteSessionsOpen, setRemoteSessionsOpen] = useState(false);
@@ -329,7 +332,8 @@ export function App(): ReactElement {
     || settingsOpen
     || sshDialogOpen
     || wslDialogOpen
-    || remoteSessionsOpen,
+    || remoteSessionsOpen
+    || commandPaletteOpen,
   );
   const modalOverlayOpen = Boolean(
     sessionDetail.detail
@@ -339,12 +343,14 @@ export function App(): ReactElement {
     || settingsOpen
     || sshDialogOpen
     || wslDialogOpen
-    || remoteSessionsOpen,
+    || remoteSessionsOpen
+    || commandPaletteOpen,
   );
 
   const handleEscapeOverlay = useCallback((): boolean => {
     // Esc backs out of the frontmost layer, one at a time.
-    if (sshDialogOpen) setSshDialogOpen(false);
+    if (commandPaletteOpen) setCommandPaletteOpen(false);
+    else if (sshDialogOpen) setSshDialogOpen(false);
     else if (wslDialogOpen) setWslDialogOpen(false);
     else if (migration.dialog) migration.close();
     else if (sessionActions.dialog) sessionActions.setDialog(null);
@@ -360,6 +366,7 @@ export function App(): ReactElement {
     else return false;
     return true;
   }, [
+    commandPaletteOpen,
     sshDialogOpen,
     wslDialogOpen,
     migration.dialog,
@@ -394,6 +401,8 @@ export function App(): ReactElement {
     actionStatus: sessionActions.actionStatus,
     anyOverlayOpen,
     modalOverlayOpen,
+    commandPaletteOpen,
+    onToggleCommandPalette: useCallback(() => setCommandPaletteOpen((open) => !open), []),
     onOpenSettingsShortcut: useCallback(() => {
       sessionActions.setContextMenu(null);
       setSettingsInitialSection("terminal");
@@ -472,17 +481,16 @@ export function App(): ReactElement {
         resolvedTheme={resolvedTheme}
         liveSessionCount={catalog.liveSessionKeys.size}
         gatewayRunning={Boolean(feeds.gatewaySnapshot?.status.running)}
+        gatewayOffline={Boolean(feeds.gatewaySnapshot?.config.enabled && !feeds.gatewaySnapshot.status.running)}
+        indexingRunning={Boolean(indexStatus?.running)}
         onNavigate={(page) => void navigateToPage(page)}
         onOpenSettings={() => { setSettingsInitialSection(appUpdate.signal ? "about" : "terminal"); setSettingsOpen(true); }}
         onSelectTheme={setTheme}
-        onQuickSearch={() => {
-          void navigateToPage("sessions").then((navigated) => {
-            if (navigated) window.requestAnimationFrame(() => catalog.searchRef.current?.focus());
-          });
-        }}
+        onOpenCommandPalette={() => setCommandPaletteOpen(true)}
       />
 
       <section className="app-workspace">
+        <SectionSubnav activePage={activePage} language={language} onNavigate={(page) => void navigateToPage(page)} />
         <AppPageHost
           platform={RUNTIME_PLATFORM}
           language={language}
@@ -563,6 +571,15 @@ export function App(): ReactElement {
         wslDialogOpen={wslDialogOpen} setWslDialogOpen={setWslDialogOpen}
         remoteSessionsOpen={remoteSessionsOpen} setRemoteSessionsOpen={setRemoteSessionsOpen}
         aiAssistantOpen={aiAssistantOpen} setAiAssistantOpen={setAiAssistantOpen}
+      />
+      <CommandPalette
+        open={commandPaletteOpen}
+        language={language}
+        sessions={workbench.sessions}
+        onClose={() => setCommandPaletteOpen(false)}
+        onNavigate={(page) => void navigateToPage(page)}
+        onOpenSettings={() => { setSettingsInitialSection("terminal"); setSettingsOpen(true); }}
+        onOpenSession={(session) => void sessionDetail.openLocal(session)}
       />
     </main>
   );

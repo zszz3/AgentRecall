@@ -113,7 +113,7 @@
   --control-sm: 26px;
   --control-md: 30px;
   --control-lg: 34px;
-  --navigation-width: 164px;
+  --navigation-width: 72px;
 
   /* Cards are flat; only popovers and dialogs float. */
   --elevation-xs: none;
