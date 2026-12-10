@@ -291,6 +291,16 @@ describe("workbench economics and multi-account quota pool", () => {
     });
     expect(host.querySelectorAll(".workbench-pool-scroll .workbench-pool-row")).toHaveLength(3);
 
+    // The local agents card sits beside the resources card; no detected agent shows its empty state.
+    expect(host.querySelector('[aria-label="本机 Agent"]')?.textContent).toContain("未在本机检测到受支持的编码 Agent。");
+
+    // The Daily analytics tab swaps the spend overview for the 30-day bar chart.
+    const dailyTab = () => [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((tab) => tab.textContent === "每日用量");
+    await act(async () => dailyTab()?.click());
+    expect(dailyTab()?.getAttribute("aria-selected")).toBe("true");
+    expect(host.querySelector(".workbench-daily-card")?.textContent).toContain("近 30 天暂无 Token 消耗记录。");
+    await act(async () => [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((tab) => tab.textContent === "按模型账单")?.click());
+
     // Renders the global per-model spend overview when stats.byModel is populated and routes clicks to Session filter
     const onShowSessions = vi.fn();
     const onFilterSessionsBySource = vi.fn();

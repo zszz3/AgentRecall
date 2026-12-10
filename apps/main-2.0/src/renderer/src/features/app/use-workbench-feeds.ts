@@ -17,6 +17,8 @@ export interface EvalFindingCount {
 
 export interface WorkbenchFeeds {
   gatewaySnapshot: GatewaySnapshot | null;
+  /** Message of the failed initial snapshot read; cleared when any snapshot arrives. */
+  gatewaySnapshotError: string | null;
   gatewayBuiltInModelLabel: string | null;
   islandSnapshot: IslandSnapshot | null;
   workbenchMcpServers: McpServerDefinition[] | null;
@@ -50,6 +52,7 @@ export function useWorkbenchFeeds(options: {
   const [workbenchSkillsSnapshot, setWorkbenchSkillsSnapshot] = useState<InstalledSkillsSnapshot | null>(null);
   const [islandSnapshot, setIslandSnapshot] = useState<IslandSnapshot | null>(null);
   const [gatewaySnapshot, setGatewaySnapshot] = useState<GatewaySnapshot | null>(null);
+  const [gatewaySnapshotError, setGatewaySnapshotError] = useState<string | null>(null);
   const [savedProviders, setSavedProviders] = useState<SavedProvider[] | null>(null);
   const [modelImports, setModelImports] = useState<AgentModelImport[] | null>(null);
   const [poolQuotas, setPoolQuotas] = useState<PoolAccountQuotaSnapshot | null>(null);
@@ -98,11 +101,17 @@ export function useWorkbenchFeeds(options: {
   useEffect(() => {
     let active = true;
     const offGateway = window.sessionSearch.onGatewaySnapshot?.((next) => {
-      if (active) setGatewaySnapshot(next);
+      if (!active) return;
+      setGatewaySnapshot(next);
+      setGatewaySnapshotError(null);
     }) ?? (() => undefined);
     void window.sessionSearch.getGatewaySnapshot?.().then((snapshot) => {
-      if (active) setGatewaySnapshot(snapshot);
-    }).catch(() => undefined);
+      if (!active) return;
+      setGatewaySnapshot(snapshot);
+      setGatewaySnapshotError(null);
+    }).catch((error: unknown) => {
+      if (active) setGatewaySnapshotError(error instanceof Error ? error.message : String(error));
+    });
     return () => {
       active = false;
       offGateway();
@@ -231,6 +240,7 @@ export function useWorkbenchFeeds(options: {
 
   return {
     gatewaySnapshot,
+    gatewaySnapshotError,
     gatewayBuiltInModelLabel,
     islandSnapshot,
     workbenchMcpServers,
