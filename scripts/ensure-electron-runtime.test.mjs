@@ -7,10 +7,22 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { electronDownloadUrls, electronRuntimeDetails, ensureElectronRuntime } from "./ensure-electron-runtime.mjs";
+import { electronDownloadUrls, electronRuntimeDetails, developmentExecutable, ensureElectronRuntime } from "./ensure-electron-runtime.mjs";
 
 const execFileAsync = promisify(execFile);
 const scriptPath = fileURLToPath(new URL("./ensure-electron-runtime.mjs", import.meta.url));
+const electronInfoPlist = `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key>
+  <string>Electron</string>
+  <key>CFBundleDisplayName</key>
+  <string>Electron</string>
+  <key>CFBundleExecutable</key>
+  <string>Electron</string>
+</dict>
+</plist>
+`;
 
 async function temporaryRepository(t) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "agent-recall-electron-dev-"));
@@ -18,9 +30,21 @@ async function temporaryRepository(t) {
   const appDirectory = path.join(directory, "apps", "main-2.0");
   await mkdir(homeDirectory);
   await mkdir(appDirectory, { recursive: true });
-  await writeFile(path.join(appDirectory, "package.json"), JSON.stringify({ name: "agent-recall" }));
+  await writeFile(path.join(appDirectory, "package.json"), JSON.stringify({ name: "agent-recall", productName: "AgentRecall" }));
   t.after(() => rm(directory, { recursive: true, force: true }));
   return { directory, homeDirectory };
+}
+
+async function writeSyntheticRuntime(distDirectory, executable, contents) {
+  await mkdir(path.join(distDirectory, path.dirname(executable)), { recursive: true });
+  await writeFile(path.join(distDirectory, executable), contents);
+  const bundleContents = path.dirname(path.dirname(executable));
+  if (path.basename(bundleContents) !== "Contents") return;
+  await writeFile(path.join(distDirectory, bundleContents, "Info.plist"), electronInfoPlist);
+}
+
+function launchedExecutable(executable, platform = process.platform) {
+  return developmentExecutable(platform, "AgentRecall") ?? executable;
 }
 
 test("derives checksum artifact names and executable paths for supported platforms", () => {
@@ -79,7 +103,7 @@ test("keeps a complete Electron runtime unchanged and removes only stale staging
     writeFile(path.join(electronDirectory, "checksums.json"), "{}\n"),
     writeFile(path.join(electronDirectory, "path.txt"), executable),
     writeFile(path.join(electronDirectory, "dist", "version"), "42.9.2\n"),
-    writeFile(path.join(electronDirectory, "dist", executable), "synthetic runtime\n"),
+    writeSyntheticRuntime(path.join(electronDirectory, "dist"), executable, "synthetic runtime\n"),
   ]);
 
   const result = await execFileAsync(process.execPath, [scriptPath, "apps/main-2.0"], {
@@ -131,9 +155,8 @@ test("retries transient Windows lock errors when swapping and cleaning Electron 
       await writeFile(destination, archivePayload);
     },
     extract: async (_archive, { dir }) => {
-      await mkdir(path.join(dir, path.dirname(executable)), { recursive: true });
+      await writeSyntheticRuntime(dir, executable, "synthetic runtime\n");
       await writeFile(path.join(dir, "version"), "42.9.2\n");
-      await writeFile(path.join(dir, executable), "synthetic runtime\n");
     },
     renameImpl: async (source, destination) => {
       renameAttempts += 1;
@@ -154,7 +177,7 @@ test("retries transient Windows lock errors when swapping and cleaning Electron 
 
   assert.ok(renameAttempts >= 4);
   assert.ok(rmAttempts >= 2);
-  assert.equal(await readFile(path.join(electronDirectory, "path.txt"), "utf8"), executable);
+  assert.equal(await readFile(path.join(electronDirectory, "path.txt"), "utf8"), launchedExecutable(executable));
   assert.equal((await readFile(path.join(electronDirectory, "dist", "version"), "utf8")).trim(), "42.9.2");
 });
 
@@ -192,14 +215,49 @@ test("reuses a checksum-verified local Electron cache archive without network do
       ? {}
       : {
           extract: async (_archive, { dir }) => {
-            await mkdir(path.join(dir, path.dirname(executable)), { recursive: true });
+            await writeSyntheticRuntime(dir, executable, "cached runtime\n");
             await writeFile(path.join(dir, "version"), "42.3.0\n");
-            await writeFile(path.join(dir, executable), "cached runtime\n");
           },
         }),
   });
 
-  assert.equal(await readFile(path.join(electronDirectory, "path.txt"), "utf8"), executable);
+  assert.equal(await readFile(path.join(electronDirectory, "path.txt"), "utf8"), launchedExecutable(executable));
   assert.equal((await readFile(path.join(electronDirectory, "dist", "version"), "utf8")).trim(), "42.3.0");
   assert.equal(await readFile(path.join(electronDirectory, "dist", executable), "utf8"), "cached runtime\n");
+});
+
+test("launches a branded macOS development bundle and keeps the downloaded one intact", { skip: process.platform !== "darwin" }, async (t) => {
+  const fixture = await temporaryRepository(t);
+  const appDirectory = path.join(fixture.directory, "apps", "main-2.0");
+  const electronDirectory = path.join(appDirectory, "node_modules", "electron");
+  const { executable } = electronRuntimeDetails({ version: "42.9.2", platform: "darwin", arch: "arm64" });
+  await writeSyntheticRuntime(path.join(electronDirectory, "dist"), executable, "synthetic runtime\n");
+  await Promise.all([
+    writeFile(path.join(electronDirectory, "package.json"), JSON.stringify({ version: "42.9.2" })),
+    writeFile(path.join(electronDirectory, "checksums.json"), "{}\n"),
+    writeFile(path.join(electronDirectory, "path.txt"), executable),
+    writeFile(path.join(electronDirectory, "dist", "version"), "42.9.2\n"),
+  ]);
+
+  await ensureElectronRuntime(appDirectory, { platform: "darwin", arch: "arm64" });
+
+  const brandedBundle = path.join(electronDirectory, "dist", "AgentRecall.app");
+  assert.equal(await readFile(path.join(brandedBundle, "Contents", "MacOS", "AgentRecall"), "utf8"), "synthetic runtime\n");
+  assert.equal(await readFile(path.join(electronDirectory, "path.txt"), "utf8"), "AgentRecall.app/Contents/MacOS/AgentRecall");
+  for (const key of ["CFBundleName", "CFBundleDisplayName", "CFBundleExecutable"]) {
+    const { stdout } = await execFileAsync("/usr/libexec/PlistBuddy", ["-c", `Print :${key}`, path.join(brandedBundle, "Contents", "Info.plist")]);
+    assert.equal(stdout.trim(), "AgentRecall");
+  }
+  await access(path.join(electronDirectory, "dist", executable));
+  const sourceName = await execFileAsync("/usr/libexec/PlistBuddy", [
+    "-c",
+    "Print :CFBundleName",
+    path.join(electronDirectory, "dist", "Electron.app", "Contents", "Info.plist"),
+  ]);
+  assert.equal(sourceName.stdout.trim(), "Electron");
+
+  const marker = path.join(brandedBundle, "Contents", "branded-marker");
+  await writeFile(marker, "kept\n");
+  await ensureElectronRuntime(appDirectory, { platform: "darwin", arch: "arm64" });
+  assert.equal(await readFile(marker, "utf8"), "kept\n");
 });
