@@ -194,6 +194,68 @@ describe("probePoolAccountQuotas", () => {
     });
   });
 
+  it("treats keys on one origin that report the same non-zero wallet as one account and sums their usage", async () => {
+    // Sub2API-style wallet: the balance belongs to the account, the daily usage to the individual key.
+    const walletByKey: Record<string, { balance: number; cost: number }> = {
+      "sk-a": { balance: 207.41, cost: 600 },
+      "sk-b": { balance: 207.41, cost: 12 },
+      "sk-c": { balance: 207.41, cost: 0.5 },
+      "sk-a-elsewhere": { balance: 207.41, cost: 1 },
+      "sk-other-account": { balance: 15, cost: 3 },
+      "sk-empty-1": { balance: 0, cost: 0 },
+      "sk-empty-2": { balance: 0, cost: 0 },
+    };
+    const mockFetch: typeof fetch = async (input, init) => {
+      const key = new Headers(init?.headers).get("authorization")?.replace(/^Bearer /, "") ?? "";
+      const wallet = walletByKey[key];
+      if (!wallet || !String(input).endsWith("/v1/usage?days=7")) return new Response("Not Found", { status: 404 });
+      return jsonResponse({
+        mode: "unrestricted",
+        isValid: true,
+        planName: "钱包余额",
+        remaining: wallet.balance,
+        balance: wallet.balance,
+        unit: "USD",
+        daily_usage: [{ date: "2026-12-07", requests: 1, total_tokens: 1000, cost: wallet.cost, actual_cost: wallet.cost }],
+      });
+    };
+    const relay = (key: string, apiKey: string, baseUrl = "https://relay.example.com") => ({
+      key,
+      accountKeyId: `fp-${apiKey}`,
+      name: key,
+      baseUrl,
+      apiKey,
+    });
+
+    const snapshot = await probePoolAccountQuotas(
+      [
+        relay("import:a", "sk-a"),
+        relay("import:b", "sk-b"),
+        relay("import:c", "sk-c"),
+        relay("import:other-account", "sk-other-account"),
+        relay("import:other-origin", "sk-a-elsewhere", "https://elsewhere.example.com"),
+        relay("import:empty-1", "sk-empty-1"),
+        relay("import:empty-2", "sk-empty-2"),
+      ],
+      { fetchImpl: mockFetch, now: () => 1_700_000_000_000 },
+    );
+
+    const ids = Object.fromEntries(Object.entries(snapshot.entries).map(([key, entry]) => [key, entry.accountKeyId]));
+    expect(ids).toMatchObject({
+      "import:a": "fp-sk-a",
+      "import:b": "fp-sk-a",
+      "import:c": "fp-sk-a",
+      "import:other-account": "fp-sk-other-account",
+      "import:other-origin": "fp-sk-a-elsewhere",
+      "import:empty-1": "fp-sk-empty-1",
+      "import:empty-2": "fp-sk-empty-2",
+    });
+    for (const key of ["import:a", "import:b", "import:c"]) {
+      expect(snapshot.entries[key]).toMatchObject({ kind: "balance", remaining: 207.41, used: 612.5 });
+    }
+    expect(snapshot.entries["import:other-origin"]).toMatchObject({ remaining: 207.41, used: 1 });
+  });
+
   it("parses all Sub2API /v1/usage modes (rate_limits array, quota object, weekly/unlimited subscription, wallet daily_usage, and INVALID_API_KEY)", async () => {
     const nowMs = Date.parse("2026-12-07T12:00:00Z");
     const mockFetch: typeof fetch = async (input) => {

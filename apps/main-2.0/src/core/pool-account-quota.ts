@@ -1456,6 +1456,17 @@ async function probeRelayTokenQuota(
   return { kind: "unsupported" };
 }
 
+/**
+ * Identifies an account wallet by origin, currency and exact remaining balance. Token-scoped quotas and empty
+ * wallets are excluded because identical values there are common across unrelated accounts.
+ */
+function sharedWalletSignature(target: PoolQuotaProbeTarget, result: BareQuotaResult): string | null {
+  if (result.kind !== "balance" || !result.remaining) return null;
+  const origin = extractOrigin(target.baseUrl, target.provider);
+  if (!origin) return null;
+  return [origin.toLowerCase(), result.currency ?? "", result.remaining].join("\0");
+}
+
 function resultPriority(result: BareQuotaResult): number {
   switch (result.kind) {
     case "quota":
@@ -1686,28 +1697,54 @@ export async function probePoolAccountQuotas(
   const previousEntries = options.previousSnapshot?.entries ?? {};
 
   function buildSnapshot(): PoolAccountQuotaSnapshot {
+    // Relays such as NewAPI report the owning account's wallet for every token but usage per token, and an API key
+    // alone cannot identify that account. Different keys on the same origin reporting an identical non-zero wallet
+    // are therefore treated as one account: they share the first key's id and the sum of their token usage.
+    const canonicalKeyByWallet = new Map<string, string>();
+    const canonicalKeyById = new Map<string, string>();
+    const sharedWalletUsed = new Map<string, number>();
+    const walletKeysCounted = new Set<string>();
+    for (const item of resolvedResults) {
+      const keyId = item?.target.accountKeyId;
+      if (!item || !keyId || walletKeysCounted.has(keyId)) continue;
+      const signature = sharedWalletSignature(item.target, item.result);
+      if (!signature) continue;
+      walletKeysCounted.add(keyId);
+      const canonical = canonicalKeyByWallet.get(signature) ?? keyId;
+      if (canonical === keyId) canonicalKeyByWallet.set(signature, keyId);
+      else canonicalKeyById.set(keyId, canonical);
+      sharedWalletUsed.set(canonical, (sharedWalletUsed.get(canonical) ?? 0) + (item.result.used ?? 0));
+    }
+    const accountKeyOf = (target: PoolQuotaProbeTarget): string | undefined =>
+      target.accountKeyId ? (canonicalKeyById.get(target.accountKeyId) ?? target.accountKeyId) : undefined;
+
     const bestByAccountKey = new Map<string, BareQuotaResult>();
     const maxLocalUsedByKey = new Map<string, number>();
     const activeSourcesByKey = new Map<string, Set<string>>();
     for (const t of targets) {
-      if (!t.accountKeyId) continue;
-      if (t.localLastUsedAt && t.localLastUsedAt > (maxLocalUsedByKey.get(t.accountKeyId) ?? 0)) {
-        maxLocalUsedByKey.set(t.accountKeyId, t.localLastUsedAt);
+      const keyId = accountKeyOf(t);
+      if (!keyId) continue;
+      if (t.localLastUsedAt && t.localLastUsedAt > (maxLocalUsedByKey.get(keyId) ?? 0)) {
+        maxLocalUsedByKey.set(keyId, t.localLastUsedAt);
       }
       if (t.activeSources && t.activeSources.length > 0) {
-        const set = activeSourcesByKey.get(t.accountKeyId) ?? new Set<string>();
+        const set = activeSourcesByKey.get(keyId) ?? new Set<string>();
         for (const s of t.activeSources) set.add(s);
-        activeSourcesByKey.set(t.accountKeyId, set);
+        activeSourcesByKey.set(keyId, set);
       }
     }
     for (const item of resolvedResults) {
       if (!item) continue;
-      const keyId = item.target.accountKeyId;
+      const keyId = accountKeyOf(item.target);
       if (!keyId) continue;
       const existing = bestByAccountKey.get(keyId);
       if (!existing || resultPriority(item.result) > resultPriority(existing)) {
         bestByAccountKey.set(keyId, item.result);
       }
+    }
+    for (const [keyId, used] of sharedWalletUsed) {
+      const best = bestByAccountKey.get(keyId);
+      if (best?.kind === "balance") bestByAccountKey.set(keyId, { ...best, used });
     }
 
     const entries: Record<string, PoolAccountQuotaEntry> = {};
@@ -1716,8 +1753,9 @@ export async function probePoolAccountQuotas(
       if (!target) continue;
       const item = resolvedResults[i];
       const cachedPrev = previousEntries[target.key] ?? (target.lookupKey ? previousEntries[target.lookupKey] : undefined);
+      const accountKeyId = accountKeyOf(target);
       const winning = item
-        ? ((target.accountKeyId ? bestByAccountKey.get(target.accountKeyId) : undefined) ?? item.result)
+        ? ((accountKeyId ? bestByAccountKey.get(accountKeyId) : undefined) ?? item.result)
         : cachedPrev
           ? {
               kind: cachedPrev.kind,
@@ -1736,15 +1774,15 @@ export async function probePoolAccountQuotas(
             }
           : null;
       if (!winning) continue;
-      const sharedLocalUsed = target.accountKeyId ? (maxLocalUsedByKey.get(target.accountKeyId) ?? 0) : 0;
+      const sharedLocalUsed = accountKeyId ? (maxLocalUsedByKey.get(accountKeyId) ?? 0) : 0;
       const mergedLastActiveAt = Math.max(winning.lastActiveAt ?? 0, target.localLastUsedAt ?? 0, sharedLocalUsed);
-      const mergedActiveSources = target.accountKeyId
-        ? [...(activeSourcesByKey.get(target.accountKeyId) ?? [])]
+      const mergedActiveSources = accountKeyId
+        ? [...(activeSourcesByKey.get(accountKeyId) ?? [])]
         : (target.activeSources ?? []);
       const entry: PoolAccountQuotaEntry = {
         key: target.key,
         ...(target.lookupKey ? { lookupKey: target.lookupKey } : {}),
-        ...(target.accountKeyId ? { accountKeyId: target.accountKeyId } : {}),
+        ...(accountKeyId ? { accountKeyId } : {}),
         ...winning,
         ...(mergedLastActiveAt > 0 ? { lastActiveAt: mergedLastActiveAt } : {}),
         ...(mergedActiveSources.length > 0 ? { activeSources: mergedActiveSources } : {}),
