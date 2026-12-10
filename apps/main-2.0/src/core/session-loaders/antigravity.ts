@@ -1,6 +1,5 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
 
 import {
   cleanTitle,
@@ -11,6 +10,7 @@ import {
 import type { LoadedSession, SessionMessage, SessionSource, TokenUsageEvent } from "../types";
 import {
   createIndexedSession,
+  decodeFileUriToPath,
   messageFromParts,
   normalizeTraceTitle,
   readOnlyDatabase,
@@ -120,18 +120,6 @@ function antigravityFieldText(fields: AntigravityProtoField[], field: number): s
   return fields.find((entry) => entry.field === field && entry.bytes)?.bytes?.toString("utf8").trim() ?? "";
 }
 
-function antigravityFolderUriToPath(uri: string, remote: boolean): string {
-  if (!uri.startsWith("file://")) return "";
-  try {
-    const url = new URL(uri);
-    return fileURLToPath(url, remote ? { windows: Boolean(url.hostname) || /^\/[a-z]:\//iu.test(url.pathname) } : undefined);
-  } catch {
-    // A malformed or non-URL folder id from an older build: the caller falls back
-    // to the transcript path, which is a usable project identity.
-    return "";
-  }
-}
-
 interface AntigravityTokenUsage {
   inputTokens: number;
   cachedInputTokens: number;
@@ -210,14 +198,14 @@ export interface AntigravitySidecars {
   steps: AntigravityStepRow[];
 }
 
-function parseAntigravityMetadata(data: Uint8Array | undefined, remote: boolean) {
+function parseAntigravityMetadata(data: Uint8Array | undefined) {
   if (!data) return null;
   const outer = antigravityProtoFields(Buffer.from(data));
   const workspace = antigravityFieldBytes(outer, 1);
   const createdAt = antigravityFieldBytes(outer, 2);
   const projectPath = workspace
-    ? antigravityFolderUriToPath(antigravityFieldText(antigravityProtoFields(workspace), 1), remote)
-      || antigravityFolderUriToPath(antigravityFieldText(outer, 7), remote)
+    ? decodeFileUriToPath(antigravityFieldText(antigravityProtoFields(workspace), 1))
+      || decodeFileUriToPath(antigravityFieldText(outer, 7))
     : "";
   const gitBranch = workspace ? antigravityFieldText(antigravityProtoFields(workspace), 4) || null : null;
   const seconds = createdAt ? antigravityFieldVarint(antigravityProtoFields(createdAt), 1) : 0;
@@ -461,7 +449,6 @@ export function loadAntigravitySessionRows(
   source: "antigravity" | "antigravity-cli",
   transcript: unknown[],
   sidecars: AntigravitySidecars,
-  remote = false,
 ): LoadedSession | null {
   const traceSource = source;
   const rows = transcript.filter(isRecord);
@@ -473,7 +460,7 @@ export function loadAntigravitySessionRows(
       return stepDelta !== 0 ? stepDelta : left.arrival - right.arrival;
     });
 
-  const conversationDb = { ...parseAntigravityMetadata(sidecars.metadata, remote), ...parseAntigravitySteps(sidecars.steps) };
+  const conversationDb = { ...parseAntigravityMetadata(sidecars.metadata), ...parseAntigravitySteps(sidecars.steps) };
   const messages: SessionMessage[] = [];
   const traceDrafts: TraceEventDraft[] = [];
   const tokenEntries = new Map<string, TokenUsageEvent>();

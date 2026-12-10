@@ -40,6 +40,37 @@ export function normalizeProjectPath(projectPath: string): string {
     : projectPath;
 }
 
+/**
+ * Decodes a `file://` URI into a local path across macOS, Linux, and Windows.
+ * Unlike `node:url`'s `fileURLToPath`, this handles cross-OS fixtures (e.g. a
+ * POSIX `file:///Users/...` URI decoded on Windows, or a Windows `file:///c%3A/...`
+ * URI decoded on macOS), normalizes drive letters to uppercase (`C:\...`), and
+ * returns `""` for malformed URIs or bare host-only IDs without a share segment.
+ */
+export function decodeFileUriToPath(uri: string): string {
+  if (!uri.startsWith("file://")) return "";
+  try {
+    const parsed = new URL(uri);
+    if (parsed.protocol !== "file:") return "";
+    const decodedPathname = decodeURIComponent(parsed.pathname);
+    if (parsed.hostname && parsed.hostname.toLowerCase() !== "localhost") {
+      // A Windows UNC path requires a non-empty share segment (\\host\share...),
+      // whereas opaque older-build IDs like `file://folder-id` parse with pathname "/".
+      if (!/^\/[^/]+/.test(decodedPathname)) return "";
+      return normalizeProjectPath(`\\\\${parsed.hostname}${decodedPathname.replace(/\//g, "\\")}`);
+    }
+    const driveMatch = /^\/([a-zA-Z]):(\/.*)?$/.exec(decodedPathname);
+    if (driveMatch) {
+      return `${driveMatch[1].toUpperCase()}:${(driveMatch[2] || "/").replace(/\//g, "\\")}`;
+    }
+    return decodedPathname;
+  } catch {
+    // Malformed `file://` URL or invalid percent-encoding: let callers fall back
+    // to secondary metadata or the transcript path.
+    return "";
+  }
+}
+
 export function createIndexedSession(input: Parameters<typeof createRawIndexedSession>[0]): IndexedSession {
   const session = createRawIndexedSession(input);
   return {

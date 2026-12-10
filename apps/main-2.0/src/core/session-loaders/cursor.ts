@@ -11,6 +11,7 @@ import {
 import type { LoadedSession, SessionMessage, SessionTraceEvent } from "../types";
 import {
   createIndexedSession,
+  decodeFileUriToPath,
   DatabaseSync,
   extractText,
   messageFromParts,
@@ -95,34 +96,6 @@ function cursorDatabaseStat(stateDbPath: string): VirtualSessionFileStat {
   };
 }
 
-function decodeCursorFileUri(uri: string): string {
-  if (!uri.startsWith("file://")) return "";
-  try {
-    const parsed = new URL(uri);
-    if (parsed.protocol !== "file:") return "";
-    const decodedPathname = decodeURIComponent(parsed.pathname);
-    if (parsed.hostname && parsed.hostname.toLowerCase() !== "localhost") {
-      return normalizeProjectPath(`\\\\${parsed.hostname}${decodedPathname.replace(/\//g, "\\")}`);
-    }
-    const driveMatch = /^\/([a-zA-Z]):(\/.*)?$/.exec(decodedPathname);
-    if (driveMatch) {
-      return `${driveMatch[1].toUpperCase()}:${(driveMatch[2] || "/").replace(/\//g, "\\")}`;
-    }
-    return decodedPathname;
-  } catch {
-    try {
-      const stripped = decodeURIComponent(uri.replace(/^file:\/\//i, ""));
-      const driveMatch = /^\/([a-zA-Z]):(\/.*)?$/.exec(stripped);
-      if (driveMatch) {
-        return `${driveMatch[1].toUpperCase()}:${(driveMatch[2] || "/").replace(/\//g, "\\")}`;
-      }
-      return stripped;
-    } catch {
-      return "";
-    }
-  }
-}
-
 function cursorUriObjectToPath(uri: Record<string, unknown> | null): string {
   if (!uri) return "";
   const scheme = stringField(uri, "scheme");
@@ -139,7 +112,7 @@ function cursorUriObjectToPath(uri: Record<string, unknown> | null): string {
   }
   const external = stringField(uri, "external").trim();
   if (external.startsWith("file://")) {
-    const decoded = decodeCursorFileUri(external);
+    const decoded = decodeFileUriToPath(external);
     if (decoded) return decoded;
   }
   const uriPath = stringField(uri, "path").trim();
@@ -155,7 +128,7 @@ function cursorUriObjectToPath(uri: Record<string, unknown> | null): string {
 
 function folderPathFromWorkspaceMetadataEntry(entry: Record<string, unknown>): string {
   const folderUri = stringField(entry, "folderUri");
-  if (folderUri.startsWith("file://")) return decodeCursorFileUri(folderUri);
+  if (folderUri.startsWith("file://")) return decodeFileUriToPath(folderUri);
 
   const paths = entry.paths;
   if (Array.isArray(paths) && isRecord(paths[0])) {
@@ -249,7 +222,9 @@ export function encodeCursorWorkspaceSlug(projectPath: string): string {
 }
 
 function cursorTranscriptSessionIdFromPath(filePath: string): string {
-  const baseName = path.basename(filePath);
+  const trimmed = filePath.replace(/[\\/]+$/u, "");
+  const segments = trimmed.split(/[\\/]/u);
+  const baseName = segments[segments.length - 1] || "";
   const match = baseName.match(/^(.+?)\.jsonl(?:\.tmp-.+)?$/i);
   return match ? match[1] : baseName.replace(/\.jsonl$/i, "");
 }
@@ -260,11 +235,10 @@ export function parseCursorTranscriptPath(filePath: string): {
   isSubagent: boolean;
   parentSessionId: string | null;
 } {
-  const projectsMarker = `${path.sep}projects${path.sep}`;
-  const afterProjects = filePath.includes(projectsMarker) ? filePath.split(projectsMarker)[1] || "" : "";
-  const workspaceSlug = afterProjects.split(path.sep)[0] || "";
+  const afterProjects = filePath.split(/[\\/]projects[\\/]/u)[1] || "";
+  const workspaceSlug = afterProjects.split(/[\\/]/u)[0] || "";
   const sessionId = cursorTranscriptSessionIdFromPath(filePath);
-  const parts = filePath.split(path.sep);
+  const parts = filePath.split(/[\\/]/u);
   const transcriptsIndex = parts.lastIndexOf("agent-transcripts");
   const subagentsIndex = parts.lastIndexOf("subagents");
   const isSubagent = subagentsIndex >= 0 && transcriptsIndex >= 0 && subagentsIndex > transcriptsIndex;

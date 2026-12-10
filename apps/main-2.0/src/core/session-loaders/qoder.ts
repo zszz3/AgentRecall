@@ -147,9 +147,15 @@ function loadQoderConversationFile(filePath: string, slug: string, stat: Virtual
   return loadQoderSessionRows(filePath, readJsonl(filePath), { stat, slug, source: "qoder-ide" });
 }
 
+function crossPlatformBaseName(filePath: string, suffix = ""): string {
+  const trimmed = filePath.replace(/[\\/]+$/u, "");
+  const base = trimmed.split(/[\\/]/u).at(-1) || "";
+  return suffix && base.toLowerCase().endsWith(suffix.toLowerCase()) ? base.slice(0, -suffix.length) : base;
+}
+
 function extractQoderSlugFromPath(filePath: string): string {
-  const match = filePath.match(/projects\/([^/]+)\/conversation-history\//);
-  return match?.[1] ?? path.basename(filePath);
+  const match = filePath.match(/projects[\\/]([^\\/]+)[\\/]conversation-history[\\/]/);
+  return match?.[1] ?? crossPlatformBaseName(filePath);
 }
 
 export function loadQoderSessionRows(
@@ -160,7 +166,7 @@ export function loadQoderSessionRows(
   const filteredRows = rows.filter(isRecord);
   if (filteredRows.length === 0) return null;
   const slug = options.slug ?? extractQoderSlugFromPath(filePath);
-  const taskId = path.basename(filePath, ".jsonl");
+  const taskId = crossPlatformBaseName(filePath, ".jsonl");
   const rawId = `${slug}/${taskId}`;
   const projectPath = stripQoderSlugHash(slug);
   const messages: SessionMessage[] = [];

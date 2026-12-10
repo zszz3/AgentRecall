@@ -703,4 +703,48 @@ describe("Antigravity sessions", () => {
       "ask_question · Which target?",
     ]);
   });
+
+  it("decodes Windows drive and UNC folder URIs and falls back to the transcript path on malformed IDs", () => {
+    const cases: Array<{ id: string; folderUri: string; expectedPath: (transcript: string) => string }> = [
+      {
+        id: "11111111-1111-2222-3333-444455556666",
+        folderUri: "file:///c%3A/Users/Alice/My%20Repo",
+        expectedPath: () => "C:\\Users\\Alice\\My Repo",
+      },
+      {
+        id: "22222222-1111-2222-3333-444455556666",
+        folderUri: "file://fileserver/team/project",
+        expectedPath: () => "\\\\fileserver\\team\\project",
+      },
+      {
+        id: "33333333-1111-2222-3333-444455556666",
+        folderUri: "file://old-folder-id",
+        expectedPath: (transcript) => transcript,
+      },
+      {
+        id: "44444444-1111-2222-3333-444455556666",
+        folderUri: "file://[malformed",
+        expectedPath: (transcript) => transcript,
+      },
+    ];
+
+    const root = fixture();
+    const transcriptsById = new Map<string, string>();
+    for (const entry of cases) {
+      const paths = antigravityPaths(root, entry.id);
+      transcriptsById.set(entry.id, paths.transcript);
+      writeTranscript(paths.transcript, [
+        { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: "2026-11-01T10:00:00Z", content: "<USER_REQUEST>\nHello\n</USER_REQUEST>" },
+      ]);
+      writeMetadataDb(paths.metadataDb, { folderUri: entry.folderUri });
+    }
+
+    const loaded = loadDefaultSessions({ homeDir: root, includeAntigravity: true })
+      .filter((item) => item.session.source === "antigravity");
+    const byId = new Map(loaded.map((item) => [item.session.rawId, item.session.projectPath]));
+
+    for (const entry of cases) {
+      expect(byId.get(entry.id)).toBe(entry.expectedPath(transcriptsById.get(entry.id)!));
+    }
+  });
 });
