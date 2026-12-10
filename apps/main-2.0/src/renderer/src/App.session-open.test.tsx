@@ -238,6 +238,7 @@ describe("external session opening", () => {
       getAppUpdateStatus: vi.fn(async () => null),
       getSettings: vi.fn(async () => null),
       setInterfaceZoomFactor: vi.fn(async () => undefined),
+      setThemeSource: vi.fn(async () => undefined),
       getSessionSyncHookStatus: vi.fn(async () => null),
       getSkillEvalFindingCounts: vi.fn(async () => ({})),
       listTags: vi.fn(async () => []),

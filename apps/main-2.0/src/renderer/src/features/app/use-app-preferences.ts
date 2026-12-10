@@ -21,6 +21,7 @@ export function useAppPreferences() {
 
   useEffect(() => {
     window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+    void window.sessionSearch.setThemeSource(theme);
   }, [theme]);
 
   useLayoutEffect(() => {
