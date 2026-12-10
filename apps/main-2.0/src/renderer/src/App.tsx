@@ -1,9 +1,9 @@
 import type { TeamPushDraft } from "../../shared/team-push";
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent, ReactElement } from "react";
 import { OPTIONAL_SESSION_SOURCE_DESCRIPTORS } from "../../core/session-sources";
-import type { ProjectSummary, ProjectTagEntry, SessionEnvironment, SessionMatchHit, SessionSearchResult, SessionSourceFilter } from "../../core/types";
-import { localize } from "./language";
+import type { ProjectSummary, ProjectTagEntry, SessionEnvironment, SessionMatchHit, SessionSearchResult } from "../../core/types";
+import { AppPageHost } from "./features/app/app-page-host";
 import { useAppIpcSubscriptions } from "./features/app/use-app-ipc-subscriptions";
 import { useAppPreferences } from "./features/app/use-app-preferences";
 import { useAppShortcuts } from "./features/app/use-app-shortcuts";
@@ -13,7 +13,6 @@ import { SessionDetailHost } from "./features/sessions/session-detail-host";
 import { useSessionActions } from "./features/sessions/use-session-actions";
 import { SessionOverlaysHost } from "./features/sessions/session-overlays-host";
 import { useSessionDelete } from "./features/sessions/use-session-delete";
-import { KeepAlivePane } from "./features/navigation/keep-alive-pane";
 import { usePageNavigation } from "./features/navigation/use-page-navigation";
 import { useBulkSessionDelete } from "./features/sessions/use-bulk-session-delete";
 import { useSessionMigration } from "./features/sessions/use-session-migration";
@@ -26,36 +25,15 @@ import { useAppUpdate } from "./features/settings/use-app-update";
 import { AppNavigation, type AppPage } from "./components/app-navigation";
 import { useSkillsController } from "./features/skills/use-skills-controller";
 import { useRemoteSessionsCache } from "./features/remote-sessions/use-remote-sessions-cache";
-import { SessionsPage } from "./features/sessions/sessions-page";
 import { useSessionCatalog } from "./features/sessions/use-session-catalog";
 import { sessionReadCache } from "./features/sessions/session-read-cache";
 import { useSessionDetail } from "./features/sessions/use-session-detail";
 import type { SettingsSection } from "./features/settings/settings-dialog";
-import { WorkbenchPage } from "./features/workbench/workbench-page";
 import { useWorkbenchOverview } from "./features/workbench/use-workbench-overview";
 import { useAutomation } from "./features/automation/automation-provider";
 import { useSessionTreeState } from "./features/sessions/use-session-tree-state";
 import { buildSessionScopeFilters } from "./features/sessions/session-scope-filters";
 import { displayTagName, resumeActionLabel, resumeRouteMessage } from "./session-ui";
-
-const TeamWorkspacePage = lazy(() =>
-  import("./features/team-workspace/team-workspace-page").then((module) => ({ default: module.TeamWorkspacePage })));
-const SkillsPage = lazy(() =>
-  import("./features/skills/skills-page").then((module) => ({ default: module.SkillsPage })));
-const EvaluationFeaturePage = lazy(() =>
-  import("./features/eval/eval-page").then((module) => ({ default: module.EvalPage })));
-const RuntimeFeaturePage = lazy(() =>
-  import("./features/automation/runtime-feature-page").then((module) => ({ default: module.RuntimeFeaturePage })));
-const McpFeaturePage = lazy(() =>
-  import("./features/automation/mcp-feature-page").then((module) => ({ default: module.McpFeaturePage })));
-const InstructionsPage = lazy(() =>
-  import("./features/instructions/instructions-page").then((module) => ({ default: module.InstructionsPage })));
-const MemoryPage = lazy(() =>
-  import("./features/memory/memory-page").then((module) => ({ default: module.MemoryPage })));
-const AgentObservabilityPage = lazy(() =>
-  import("./features/observability/agent-observability-page").then((module) => ({ default: module.AgentObservabilityPage })));
-const ProviderPage = lazy(() =>
-  import("./features/providers/provider-page").then((module) => ({ default: module.ProviderPage })));
 
 const RUNTIME_PLATFORM: NodeJS.Platform = window.sessionSearch.platform;
 const IS_MAC = RUNTIME_PLATFORM === "darwin";
@@ -90,8 +68,6 @@ export function App(): ReactElement {
     });
   }, [activePage]);
 
-  const evaluationRequest = pageRequest?.page === "evaluation" ? pageRequest : null;
-  const evaluationRun = evaluationRequest && !("skill" in evaluationRequest) ? evaluationRequest : null;
   const [teamPushDrafts, setTeamPushDrafts] = useState<TeamPushDraft[]>([]);
   const [teamUploadKeys, setTeamUploadKeys] = useState<string[] | null>(null);
   const openTeamSpace = useCallback(() => { void navigateToPage("team-space"); }, [navigateToPage]);
@@ -484,22 +460,6 @@ export function App(): ReactElement {
     sessionActions.setContextMenu({ x: event.clientX, y: event.clientY, session });
   }, [catalog.setSelectedKey, sessionActions.setContextMenu]);
 
-  const pageLoadingFallback = <div className="app-page-loading" role="status">{t("Loading feature...", "正在加载功能...")}</div>;
-  const showSessionsByQuery = (submittedQuery: string): void => {
-    catalog.setQuery(submittedQuery);
-    catalog.setLiveStatus("all");
-    void navigateToPage("sessions");
-  };
-  const filterSessionsBySource = (sourceFilter: SessionSourceFilter): void => {
-    catalog.setQuery("");
-    catalog.setSource(sourceFilter);
-    catalog.setLiveStatus("all");
-    void navigateToPage("sessions");
-  };
-  const openIndexedSessionByKey = (sessionKey: string): void => {
-    void window.sessionSearch.getSession(sessionKey).then((s) => (s ? sessionDetail.openLocal(s) : undefined), reportSessionDetailError);
-  };
-
   return (
     <main className="app" data-theme={resolvedTheme} data-platform={RUNTIME_PLATFORM} onClick={() => sessionActions.setContextMenu(null)}>
       <div className="titlebar-drag" />
@@ -523,305 +483,53 @@ export function App(): ReactElement {
       />
 
       <section className="app-workspace">
-        <div className="app-page-host">
-          {visitedPages.has("workbench") || activePage === "workbench" ? (
-            <KeepAlivePane active={activePage === "workbench"}>
-              <WorkbenchPage
-                stats={workbench.stats}
-                statsPeriod={workbench.statsPeriod}
-                statsRefreshing={workbench.statsRefreshing}
-                statsFeedback={workbench.statsFeedback}
-                quotas={workbench.quotas}
-                quotaLoading={workbench.quotaLoading || feeds.poolQuotaLoading}
-                quotaFeedback={workbench.quotaFeedback}
-                sessions={workbench.sessions}
-                totalSessionCount={catalog.sessionTotalCount}
-                sessionQuery={workbench.query}
-                liveSessionKeys={catalog.liveSessionKeys}
-                liveDetectionFailed={catalog.liveDetectionFailed}
-                platform={RUNTIME_PLATFORM}
-                language={language}
-                onStatsPeriodChange={workbench.setStatsPeriod}
-                onRefreshStats={() => void workbench.refreshStats()}
-                onRefreshQuotas={() => { void workbench.loadQuotas("manual"); void feeds.refreshPoolQuotas(); }}
-                onOpenSettings={() => { setSettingsInitialSection("usage"); setSettingsOpen(true); }}
-                onSearchSessions={workbench.setQuery}
-                onOpenSession={(session) => void sessionDetail.openLocal(session)}
-                onResumeSession={(session) => void sessionActions.runAction(resumeActionLabel(session.source, language), () => window.sessionSearch.resumeSession(session.sessionKey), (result) => resumeRouteMessage(result, language))}
-                onShowSessions={showSessionsByQuery}
-                onFilterSessionsBySource={filterSessionsBySource}
-                onSelectTrendDay={(day) => {
-                  catalog.setQuery(""); catalog.setSource("all"); catalog.selectEnvironment("all"); catalog.clearProjectFilter();
-                  catalog.setTag(undefined); catalog.setVisibility("default"); catalog.setLiveStatus("all"); catalog.setDateRange("all");
-                  catalog.setCustomDateRange({ dayStart: day.dayStart, dayEndExclusive: day.dayEndExclusive });
-                  void navigateToPage("sessions");
-                }}
-                mcpServers={feeds.workbenchMcpServers}
-                skills={feeds.workbenchSkills ?? []}
-                skillsLoading={feeds.workbenchSkills === null}
-                onShowMcp={() => void navigateToPage("mcp")}
-                onShowSkills={() => void navigateToPage("skills")}
-                onShowMemories={() => void navigateToPage("memories")}
-                savedProviders={feeds.savedProviders}
-                modelImports={feeds.modelImports}
-                poolQuotas={feeds.poolQuotas}
-                poolQuotaLoading={feeds.poolQuotaLoading}
-                experienceCardStatus={feeds.experienceCardStatus}
-                islandSnapshot={feeds.islandSnapshot}
-                gatewaySnapshot={feeds.gatewaySnapshot}
-                onShowGateway={() => void navigateToPage("providers")}
-                onOpenObservability={() => void navigateToPage("observability")}
-                onFocusIslandTask={(taskId) => { void window.sessionSearch.focusIslandTask?.(taskId).catch(() => undefined); }}
-                onOpenIslandTrajectory={(taskId) => { void window.sessionSearch.openIslandTrajectory?.(taskId).catch(() => undefined); }}
-                onShareIslandTaskToTeam={(taskId) => { void window.sessionSearch.shareIslandTaskToTeam?.(taskId).catch(() => undefined); }}
-              />
-            </KeepAlivePane>
-          ) : null}
-
-          {visitedPages.has("sessions") || activePage === "sessions" ? (
-            <KeepAlivePane active={activePage === "sessions"}>
-              <SessionsPage
-                model={{
-                  language,
-                  indexStatus,
-                  sessionTotalCount: catalog.sessionTotalCount,
-                  sidebarSections: sessionTree.sections,
-                  environmentId: catalog.environmentId,
-                  projectPath: catalog.projectPath,
-                  projectEnvironmentId: catalog.projectEnvironmentId,
-                  tag: catalog.tag,
-                  tags,
-                  sidebarTree,
-                  collapsedProjectGroups: sessionTree.collapsedEnvironments,
-                  expandedTreeProjects: sessionTree.expandedProjects,
-                  source: catalog.source,
-                  origin: catalog.origin,
-                  originCounts: catalog.originCounts,
-                  invocationSurface: catalog.invocationSurface,
-                  invocationSurfaceCounts: catalog.invocationSurfaceCounts,
-                  sourceFilters: visibleSourceFilters,
-                  visibility: catalog.visibility,
-                  searchRef: catalog.searchRef,
-                  searchPlaceholder,
-                  query: catalog.query,
-                  activeScopeFilters,
-                  liveStatus: catalog.liveStatus,
-                  customDateRange: catalog.customDateRange,
-                  dateRange: catalog.dateRange,
-                  sortBy: catalog.sortBy,
-                  aiAssistantOpen,
-                  remoteSessionsOpen,
-                  selected: catalog.selected,
-                  sessions: catalog.displayedResults,
-                  currentPage: catalog.currentPage,
-                  totalPages: catalog.totalPages,
-                  liveSessionKeys: catalog.liveSessionKeys,
-                  liveDetectionFailed: catalog.liveDetectionFailed,
-                  bulkSelectionActive: bulkDelete.selectionActive,
-                  bulkSelectedKeys: bulkDelete.selectedKeys,
-                }}
-                actions={{
-                  refresh: () => void sessionActions.refreshNow(),
-                  toggleSidebarSection: sessionTree.toggleSection,
-                  selectAllSessions: catalog.clearEnvironmentScopeFilter,
-                  toggleEnvironment: sessionTree.toggleEnvironment,
-                  selectEnvironment: (nextEnvironmentId) => {
-                    catalog.selectEnvironment(nextEnvironmentId);
-                    catalog.clearProjectFilter();
-                    catalog.setTag(undefined);
-                  },
-                  toggleProject: sessionTree.toggleProject,
-                  selectProject: catalog.selectProject,
-                  toggleProjectTag: catalog.toggleProjectTag,
-                  deleteTag: sessionActions.setDeleteTagName,
-                  setSource: catalog.setSource,
-                  setOrigin: catalog.setOrigin,
-                  setInvocationSurface: catalog.setInvocationSurface,
-                  setTag: catalog.setTag,
-                  setVisibility: catalog.setVisibility,
-                  search: catalog.setQuery,
-                  setLiveStatus: catalog.setLiveStatus,
-                  clearCustomDateRange: () => catalog.setCustomDateRange(null),
-                  setCustomDateRange: (nextRange) => {
-                    catalog.setDateRange("all");
-                    catalog.setCustomDateRange(nextRange);
-                  },
-                  setDateRange: (nextRange) => {
-                    catalog.setCustomDateRange(null);
-                    catalog.setDateRange(nextRange);
-                  },
-                  setSortBy: catalog.setSortBy,
-                  openAiAssistant: () => {
-                    setSettingsOpen(false);
-                    setRemoteSessionsOpen(false);
-                    setAiAssistantOpen(true);
-                  },
-                  openRemoteSessions: () => {
-                    setSettingsOpen(false);
-                    setRemoteSessionsOpen(true);
-                  },
-                  selectSession: handleRowSelect,
-                  openSession: handleRowOpen,
-                  openMatch: handleRowOpenMatch,
-                  renameSession: handleRowRename,
-                  toggleFavorite: handleRowFavorite,
-                  openContextMenu: handleRowContextMenu,
-                  goToPage: catalog.goToPage,
-                  toggleBulkSession: bulkDelete.toggle,
-                  toggleLoadedSelection: bulkDelete.toggleShown,
-                  exitBulkSelection: bulkDelete.exit,
-                  selectAllMatching: () => void bulkDelete.selectAllMatching(),
-                  deleteSelected: () => void bulkDelete.previewSelected(),
-                  openDateCleanup: bulkDelete.openDateCleanup,
-                  openOrphanCleanup: () => void bulkDelete.openOrphanCleanup(),
-                }}
-              />
-            </KeepAlivePane>
-          ) : null}
-
-          {visitedPages.has("observability") || activePage === "observability" ? (
-            <KeepAlivePane active={activePage === "observability"} fallback={pageLoadingFallback}>
-              <AgentObservabilityPage
-                language={language}
-                refreshTrigger={indexStatus?.lastIndexedAt ?? 0}
-                onOpenSessionByKey={openIndexedSessionByKey}
-              />
-            </KeepAlivePane>
-          ) : null}
-
-          {visitedPages.has("skills") || activePage === "skills" ? (
-            <KeepAlivePane active={activePage === "skills"} fallback={pageLoadingFallback}>
-              <SkillsPage
-                onOpenTeamSpace={openTeamSpace}
-                snapshot={skills.snapshot}
-                syncSnapshot={skills.syncSnapshot}
-                loading={skills.loading}
-                feedback={skills.feedback}
-                localSnapshot={skills.localSnapshot}
-                localLoading={skills.localLoading}
-                localError={skills.localError}
-                language={language}
-                revealLabel={FILE_MANAGER_LABEL}
-                onRefresh={() => void skills.load({ refreshUsage: true })}
-                onEnsureLocalLoaded={skills.ensureLocalLoaded}
-                onRefreshLoadedLocal={skills.refreshLoadedLocal}
-                onRefreshLocal={skills.refreshLocal}
-                onUpload={(skill, force) => skills.upload(skill, force)}
-                onInstallRemote={(remoteSkillId) => skills.installRemote(remoteSkillId)}
-                onFetchVersion={(remoteSkillId) => skills.fetchVersion(remoteSkillId)}
-                onRefreshRemote={() => void skills.load({ silent: true })}
-                onCopySetupSql={() => void skills.copySetupSql()}
-                onOpenSqlEditor={() => window.sessionSearch.openSupabaseSqlEditor("skills")}
-                onCopyPath={(skillPath) =>
-                  void sessionActions.runUtilityAction(t("Copying skill path", "正在复制 Skill 路径"), () => window.sessionSearch.copySkillPath(skillPath), t("Skill path copied.", "Skill 路径已复制。"))
-                }
-                onReveal={(skillPath) =>
-                  void sessionActions.runUtilityAction(`Opening ${FILE_MANAGER_LABEL}`, () => window.sessionSearch.revealSkill(skillPath), `${FILE_MANAGER_LABEL} opened.`)
-                }
-                onDelete={(skill) => skills.deleteSkill(skill)}
-                evalBadgeCounts={Boolean(appSettings?.evalEnabled) ? feeds.evalFindingCounts : undefined}
-                onNavigateToEval={(skillName) => void openPage({ page: "evaluation", skill: skillName })}
-                initialDiscoveryOpen={pageRequest?.page === "skills"}
-                onInitialDiscoveryConsumed={consumePageRequest}
-              />
-            </KeepAlivePane>
-          ) : null}
-
-          {activePage === "evaluation" ? (
-            <Suspense fallback={pageLoadingFallback}>
-              <EvaluationFeaturePage
-                language={language}
-                enabled={Boolean(appSettings?.evalEnabled)}
-                preselectedSkill={evaluationRequest && "skill" in evaluationRequest ? evaluationRequest.skill : null}
-                onPreselectedConsumed={consumePageRequest}
-                initialRunId={evaluationRun?.runId}
-                initialCaseId={evaluationRun?.caseId}
-                initialEvaluatorId={evaluationRun?.evaluatorId}
-                onInitialRunConsumed={consumePageRequest}
-                onOpenSettings={() => { setSettingsInitialSection("eval"); setSettingsOpen(true); }}
-                onOpenSession={openIndexedSessionByKey}
-                onNavigationGuardChange={setPageNavigationGuard}
-              />
-            </Suspense>
-          ) : null}
-
-          {activePage === "runtimes" ? (
-            <Suspense fallback={pageLoadingFallback}>
-              <RuntimeFeaturePage
-                language={language}
-                initialChannelId={pageRequest?.page === "runtimes" ? pageRequest.channelId : undefined}
-                onInitialChannelConsumed={consumePageRequest}
-                initialAgentId={pageRequest?.page === "runtimes" ? pageRequest.agentId : undefined}
-                onInitialAgentConsumed={consumePageRequest}
-                onNavigationGuardChange={setPageNavigationGuard}
-              />
-            </Suspense>
-          ) : null}
-
-          {visitedPages.has("mcp") || activePage === "mcp" ? (
-            <KeepAlivePane active={activePage === "mcp"} fallback={pageLoadingFallback}>
-              <McpFeaturePage language={language} onOpenTeamSpace={openTeamSpace} initialServers={feeds.workbenchMcpServers} />
-            </KeepAlivePane>
-          ) : null}
-
-          {visitedPages.has("memories") || activePage === "memories" ? (
-            <KeepAlivePane active={activePage === "memories"} fallback={pageLoadingFallback}>
-              <MemoryPage
-                language={language}
-                settings={appSettings}
-                gatewayModelLabel={feeds.gatewayBuiltInModelLabel}
-                onSettingsChange={updateSettings}
-                onOpenAgentModel={openAgentModel}
-                onViewSource={(sessionKey, turnIndex) => {
-                  void (async () => {
-                    const session = await window.sessionSearch.getSession(sessionKey);
-                    if (!session) throw new Error(localize(language, "The source Session is no longer indexed.", "来源会话已不在索引中。"));
-                    const turn = (await window.sessionSearch.listSessionTurns(sessionKey)).find((item) => item.turnIndex === turnIndex);
-                    if (!(await navigateToPage("sessions"))) return;
-                    window.requestAnimationFrame(() => void sessionDetail.openLocal(session, turn ? {
-                      messageIndex: turn.sourceMessageIndex ?? 0,
-                      role: "user",
-                      timestamp: turn.startedAt ?? "",
-                      snippet: "",
-                      matchedTerms: [],
-                      turnId: turn.id,
-                      turnIndex,
-                    } : undefined));
-                  })().catch(reportSessionDetailError);
-                }}
-              />
-            </KeepAlivePane>
-          ) : null}
-
-          {visitedPages.has("instructions") || activePage === "instructions" ? (
-            <KeepAlivePane active={activePage === "instructions"} fallback={pageLoadingFallback}>
-              <InstructionsPage language={language} onOpenTeamSpace={openTeamSpace} />
-            </KeepAlivePane>
-          ) : null}
-
-          {visitedPages.has("providers") || activePage === "providers" ? (
-            <KeepAlivePane active={activePage === "providers"} fallback={pageLoadingFallback}>
-              <ProviderPage
-                language={language}
-                requestedView={pageRequest?.page === "providers" ? pageRequest.view : null}
-                onRequestedViewConsumed={consumePageRequest}
-              />
-            </KeepAlivePane>
-          ) : null}
-
-          {visitedPages.has("team-space") || activePage === "team-space" ? (
-            <KeepAlivePane active={activePage === "team-space"} fallback={<p role="status">{t("Loading team space…", "正在读取团队空间…")}</p>}>
-              <TeamWorkspacePage
-                drafts={teamPushDrafts}
-                onPushed={(keys) => setTeamPushDrafts((previous) => previous.filter((item) => !keys.includes(item.item.key)))}
-                onSkillCopied={() => void skills.load({ refreshUsage: true })}
-                language={language}
-                settingsOpen={settingsOpen}
-                onOpenSettings={() => { setSettingsInitialSection("team"); setSettingsOpen(true); }}
-              />
-            </KeepAlivePane>
-          ) : null}
-        </div>
+        <AppPageHost
+          platform={RUNTIME_PLATFORM}
+          language={language}
+          revealLabel={FILE_MANAGER_LABEL}
+          t={t}
+          activePage={activePage}
+          visitedPages={visitedPages}
+          pageRequest={pageRequest}
+          consumePageRequest={consumePageRequest}
+          navigateToPage={navigateToPage}
+          openPage={openPage}
+          setPageNavigationGuard={setPageNavigationGuard}
+          appSettings={appSettings}
+          updateSettings={updateSettings}
+          settingsOpen={settingsOpen}
+          setSettingsOpen={setSettingsOpen}
+          setSettingsInitialSection={setSettingsInitialSection}
+          aiAssistantOpen={aiAssistantOpen}
+          setAiAssistantOpen={setAiAssistantOpen}
+          remoteSessionsOpen={remoteSessionsOpen}
+          setRemoteSessionsOpen={setRemoteSessionsOpen}
+          indexStatus={indexStatus}
+          tags={tags}
+          sidebarTree={sidebarTree}
+          activeScopeFilters={activeScopeFilters}
+          visibleSourceFilters={visibleSourceFilters}
+          searchPlaceholder={searchPlaceholder}
+          workbench={workbench}
+          catalog={catalog}
+          sessionTree={sessionTree}
+          feeds={feeds}
+          skills={skills}
+          sessionDetail={sessionDetail}
+          sessionActions={sessionActions}
+          bulkDelete={bulkDelete}
+          teamPushDrafts={teamPushDrafts}
+          setTeamPushDrafts={setTeamPushDrafts}
+          openTeamSpace={openTeamSpace}
+          openAgentModel={openAgentModel}
+          reportSessionDetailError={reportSessionDetailError}
+          onRowSelect={handleRowSelect}
+          onRowOpen={handleRowOpen}
+          onRowOpenMatch={handleRowOpenMatch}
+          onRowRename={handleRowRename}
+          onRowFavorite={handleRowFavorite}
+          onRowContextMenu={handleRowContextMenu}
+        />
       </section>
 
       <SessionDetailHost
