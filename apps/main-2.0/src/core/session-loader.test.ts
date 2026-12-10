@@ -20,7 +20,9 @@ import {
   loadDefaultSessions,
   loadDefaultSessionsAsyncIterator,
   loadHermesSessions,
+  loadQoderSessionRows,
   parseCodexSessionMetaLine,
+  parseCursorTranscriptPath,
 } from "./session-loader";
 import { TRACE_DETAIL_PREVIEW_MAX_CHARS } from "./trace-detail";
 
@@ -4523,5 +4525,31 @@ describe("Windows Claude Desktop discovery, Cursor URIs, and drive-letter normal
       },
     ]);
     expect(posixLoaded?.session.projectPath).toBe("/Users/Alice/Repo");
+  });
+
+  it("handles Windows backslash paths across Cursor and Qoder loaders on every platform", () => {
+    expect(
+      parseCursorTranscriptPath(
+        "C:\\Users\\alice\\.cursor\\projects\\C-Users-alice-app\\agent-transcripts\\parent-1\\subagents\\child-2.jsonl",
+      ),
+    ).toEqual({
+      workspaceSlug: "C-Users-alice-app",
+      sessionId: "child-2",
+      isSubagent: true,
+      parentSessionId: "parent-1",
+    });
+
+    const qoderLoaded = loadQoderSessionRows(
+      "C:\\Users\\alice\\.qoder\\cache\\projects\\my-win-app-1234abcd\\conversation-history\\task-7.jsonl",
+      [
+        {
+          role: "user",
+          message: { content: [{ type: "text", text: "Fix Windows path parsing" }] },
+        },
+      ],
+      { stat: { mtimeMs: 1_700_000_000_000, size: 128 }, source: "qoder-ide" },
+    );
+    expect(qoderLoaded?.session.rawId).toBe("my-win-app-1234abcd/task-7");
+    expect(qoderLoaded?.session.projectPath).toBe("my-win-app");
   });
 });

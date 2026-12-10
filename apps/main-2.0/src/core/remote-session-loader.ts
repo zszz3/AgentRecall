@@ -115,7 +115,7 @@ export function loadRemoteAntigravity(environment: SessionEnvironment, payload: 
   if ((source !== "antigravity" && source !== "antigravity-cli") || !antigravity) throw new Error("Invalid SSH Antigravity snapshot.");
   const id = payload.path.split(/[\\/]/u).at(-4);
   if (!id) throw new Error("SSH Antigravity transcript has no conversation directory.");
-  const loaded = loadAntigravitySessionRows(payload.path, id, payload, source, parseJsonlText(payload.content), antigravity, true);
+  const loaded = loadAntigravitySessionRows(payload.path, id, payload, source, parseJsonlText(payload.content), antigravity);
   return loaded ? scopeRemoteSession(loaded, environment, source) : null;
 }
 
