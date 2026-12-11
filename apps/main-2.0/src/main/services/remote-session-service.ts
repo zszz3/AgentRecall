@@ -47,6 +47,8 @@ import type {
 export type RemoteSessionStorePort = Pick<
   SessionStore,
   | "getSession"
+  | "findSessionsByRawId"
+  | "listDescendantSessions"
   | "getAllMessages"
   | "getTraceEvents"
   | "getAttachmentFile"
@@ -262,10 +264,7 @@ export class RemoteSessionService {
     }
     const client = this.createClient();
     const session = await this.prepareSessionForUpload(store, initialSession);
-    const descendants = descendantSessions(
-      session,
-      await store.searchSessions({ limit: 100_000, excludeSubagents: false }),
-    );
+    const descendants = await store.listDescendantSessions(session.sessionKey);
     await this.runBounded(descendants, 4, async (descendant) => {
       await this.prepareSessionForUpload(store, descendant);
     });
@@ -565,7 +564,7 @@ export class RemoteSessionService {
     try {
       const store = this.dependencies.getStore();
       const source = migrationTargetDescriptor(target).source;
-      const all = await store.searchSessions({ limit: 100_000, excludeSubagents: false });
+      const all = await store.findSessionsByRawId(targetSessionId, environmentId);
       const candidates = all.filter((session) =>
         session.rawId === targetSessionId && session.source === source && session.environmentId === environmentId);
       const fallback = all.filter((session) => session.rawId === targetSessionId && session.environmentId === environmentId);
@@ -609,37 +608,6 @@ export class RemoteSessionService {
     });
     await Promise.all(workers);
   }
-}
-
-function descendantSessions(
-  root: SessionSearchResult,
-  sessions: SessionSearchResult[],
-): SessionSearchResult[] {
-  const childrenByParentId = new Map<string, SessionSearchResult[]>();
-  for (const candidate of sessions) {
-    if (
-      candidate.isSubagent !== true
-      || candidate.source !== root.source
-      || candidate.environmentId !== root.environmentId
-      || !candidate.parentSessionId
-    ) continue;
-    const children = childrenByParentId.get(candidate.parentSessionId) ?? [];
-    children.push(candidate);
-    childrenByParentId.set(candidate.parentSessionId, children);
-  }
-
-  const descendants: SessionSearchResult[] = [];
-  const pending = [root.rawId];
-  const visited = new Set<string>();
-  while (pending.length > 0) {
-    for (const child of childrenByParentId.get(pending.shift()!) ?? []) {
-      if (visited.has(child.sessionKey)) continue;
-      visited.add(child.sessionKey);
-      descendants.push(child);
-      pending.push(child.rawId);
-    }
-  }
-  return descendants;
 }
 
 function rootSessionFor(

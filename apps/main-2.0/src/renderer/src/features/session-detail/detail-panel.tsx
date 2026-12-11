@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import { Sparkles } from "lucide-react";
+import { canonicalModelName, estimateTokenCostBreakdown, lookupModelPrice } from "../../../../core/model-pricing";
 import { tracePresentation } from "../../../../core/trace-presentation";
 import type {
   SessionMessage,
@@ -11,16 +12,25 @@ import type {
   SessionTurnDetail,
   SessionTurnSummary,
 } from "../../../../core/types";
+import {
+  formatApproxCost,
+  formatCostBreakdownTooltip,
+  formatEstimatedCost,
+  formatModelDisplayName,
+  formatModelUsageTooltip,
+  formatTokenCount,
+  mergeSessionModelUsages,
+} from "../../format-count";
 import { localize, type LanguageMode } from "../../language";
 import type { LiveSessionState } from "../../live-filter";
 import type { ActionStatus } from "../../app-types";
 import { searchHighlightTerms } from "../../search-highlight";
-import { isBranchTag } from "../../session-ui";
+import { hasTokenUsage, isBranchTag, usageCacheRate } from "../../session-ui";
 import { readInitialToolEventsVisibility, storeToolEventsVisibility } from "../../tool-events-visibility";
+import { classifyModelSpendTone } from "../workbench/workbench-economics";
 import { TurnAccordion } from "./turn-accordion";
 import type { SessionFamily } from "../../../../core/storage/types";
 import { SubagentSessionTree } from "./subagent-session-tree";
-import { SessionContextComponentsPanel } from "./session-context-components-panel";
 import {
   conversationTimeline,
   filterConversationTimeline,
@@ -38,26 +48,6 @@ import { TrajectoryView } from "./trajectory-view";
 import { Segmented } from "../../ui/primitives";
 
 type DetailView = "trajectory" | "context" | "turns";
-
-const DETAIL_VIEW_STORAGE_KEY = "agent-recall-session-detail-view";
-
-function readDetailView(): DetailView {
-  try {
-    const stored = window.localStorage.getItem(DETAIL_VIEW_STORAGE_KEY);
-    return stored === "turns" || stored === "context" ? stored : "trajectory";
-  } catch {
-    // Storage can be unavailable (blocked or sandboxed); the trajectory is the default view then.
-    return "trajectory";
-  }
-}
-
-function storeDetailView(view: DetailView): void {
-  try {
-    window.localStorage.setItem(DETAIL_VIEW_STORAGE_KEY, view);
-  } catch {
-    // Without storage the choice lasts until the panel closes, which is all the reader loses.
-  }
-}
 
 function conversationRoleEmptyLabel(filter: Exclude<ConversationRoleFilter, "all">, language: LanguageMode): string {
   return filter === "user"
@@ -200,7 +190,7 @@ export function DetailPanel({
     });
   };
 
-  const [view, setView] = useState<DetailView>(readDetailView);
+  const [view, setView] = useState<DetailView>("turns");
   const [trajectoryFindRequest, setTrajectoryFindRequest] = useState(0);
   /** The Turn a click on the context chart asked the trajectory to open at. */
   const [trajectoryTurnId, setTrajectoryTurnId] = useState<string | null>(null);
@@ -208,19 +198,33 @@ export function DetailPanel({
   const contextMode = turns !== null && view === "context";
   const [panelSearchOpen, setPanelSearchOpen] = useState(false);
   const [panelSearchQuery, setPanelSearchQuery] = useState("");
+  const [debouncedPanelSearchQuery, setDebouncedPanelSearchQuery] = useState("");
   const [currentMatchIndex, setCurrentMatchIndex] = useState(0);
   const [turnSearchMatchCount, setTurnSearchMatchCount] = useState(0);
   const panelSearchInputRef = useRef<HTMLInputElement>(null);
 
+  useEffect(() => {
+    if (!panelSearchOpen || !panelSearchQuery) {
+      setDebouncedPanelSearchQuery("");
+      return;
+    }
+    const timer = window.setTimeout(() => setDebouncedPanelSearchQuery(panelSearchQuery), 180);
+    return () => window.clearTimeout(timer);
+  }, [panelSearchOpen, panelSearchQuery]);
+
+  const activePanelSearchQuery = panelSearchOpen ? debouncedPanelSearchQuery : "";
+  const panelSearchPending = panelSearchOpen && panelSearchQuery !== debouncedPanelSearchQuery;
+
   const panelSearchTerms = useMemo(
-    () => (panelSearchQuery ? searchHighlightTerms(panelSearchQuery) : []),
-    [panelSearchQuery],
+    () => (activePanelSearchQuery ? searchHighlightTerms(activePanelSearchQuery) : []),
+    [activePanelSearchQuery],
   );
 
   const panelSearchMatchKeys = useMemo(
     () => timelineFindMatchKeys(visibleTimelineItems, panelSearchTerms),
     [visibleTimelineItems, panelSearchTerms],
   );
+  const panelSearchMatchKeySet = useMemo(() => new Set(panelSearchMatchKeys), [panelSearchMatchKeys]);
   const panelSearchMatchCount = turns === null
     ? panelSearchMatchKeys.length
     : turnSearchMatchCount;
@@ -237,7 +241,7 @@ export function DetailPanel({
     if (turns === null && panelSearchMatchKeys.length > 0) {
       requestAnimationFrame(() => scrollToPanelMatch(0));
     }
-  }, [panelSearchQuery, roleFilter, showTools, turns]);
+  }, [activePanelSearchQuery, roleFilter, showTools, turns]);
 
   useEffect(() => {
     setCurrentMatchIndex((current) => panelSearchMatchCount === 0
@@ -258,6 +262,11 @@ export function DetailPanel({
   };
 
   const nextPanelMatch = () => {
+    if (panelSearchPending) {
+      setDebouncedPanelSearchQuery(panelSearchQuery);
+      setCurrentMatchIndex(0);
+      return;
+    }
     if (panelSearchMatchCount === 0) return;
     const next = (currentMatchIndex + 1) % panelSearchMatchCount;
     setCurrentMatchIndex(next);
@@ -265,6 +274,11 @@ export function DetailPanel({
   };
 
   const prevPanelMatch = () => {
+    if (panelSearchPending) {
+      setDebouncedPanelSearchQuery(panelSearchQuery);
+      setCurrentMatchIndex(0);
+      return;
+    }
     if (panelSearchMatchCount === 0) return;
     const prev = (currentMatchIndex - 1 + panelSearchMatchCount) % panelSearchMatchCount;
     setCurrentMatchIndex(prev);
@@ -274,15 +288,19 @@ export function DetailPanel({
   const closePanelSearch = () => {
     setPanelSearchOpen(false);
     setPanelSearchQuery("");
+    setDebouncedPanelSearchQuery("");
     setCurrentMatchIndex(0);
   };
 
   useEffect(() => {
     pendingInitialScrollRef.current = session.sessionKey;
+    setView("turns");
+    setTrajectoryTurnId(null);
     setRoleFilter("all");
     setTurnSearchMatchCount(0);
     setPanelSearchOpen(false);
     setPanelSearchQuery("");
+    setDebouncedPanelSearchQuery("");
     setCurrentMatchIndex(0);
   }, [session.sessionKey]);
 
@@ -291,7 +309,7 @@ export function DetailPanel({
     if (turns !== null) {
       if (turnsLoading || turns.length === 0) return;
       const frame = window.requestAnimationFrame(() => {
-        if (matchedTurnId === null) bodyRef.current?.scrollTo({ top: bodyRef.current.scrollHeight });
+        if (matchedTurnId === null) bodyRef.current?.scrollTo({ top: 0 });
         pendingInitialScrollRef.current = null;
       });
       return () => window.cancelAnimationFrame(frame);
@@ -306,7 +324,7 @@ export function DetailPanel({
           bodyRef.current?.scrollTo({ top: 0 });
         }
       } else {
-        bodyRef.current?.scrollTo({ top: bodyRef.current.scrollHeight });
+        bodyRef.current?.scrollTo({ top: 0 });
       }
       pendingInitialScrollRef.current = null;
     });
@@ -387,14 +405,71 @@ export function DetailPanel({
     if (next !== "turns") closePanelSearch();
     setTrajectoryTurnId(null);
     setView(next);
-    storeDetailView(next);
   };
 
   const openTurnInTrajectory = (turnId: string) => {
     setTrajectoryTurnId(turnId);
     setView("trajectory");
-    storeDetailView("trajectory");
   };
+
+  const mergedModels = useMemo(() => {
+    const base = mergeSessionModelUsages(session.models);
+    if (!turns || base.length === 0) return base;
+    const promptTurns = turns.filter((turn) => !turn.synthetic);
+    if (promptTurns.length === 0 || !base.some((entry) => entry.calls > promptTurns.length)) {
+      return base;
+    }
+    const promptCounts = new Map<string, number>();
+    for (const turn of promptTurns) {
+      const turnModels = new Set(
+        (turn.models ?? [])
+          .map((model) => canonicalModelName(model))
+          .filter((model): model is string => Boolean(model)),
+      );
+      for (const model of turnModels) {
+        promptCounts.set(model, (promptCounts.get(model) ?? 0) + 1);
+      }
+    }
+    if (promptCounts.size === 0) return base;
+    return base.map((entry) => ({
+      ...entry,
+      calls: promptCounts.get(entry.model) ?? Math.min(entry.calls, promptTurns.length),
+    }));
+  }, [session.models, turns]);
+  const estimatedCost = formatApproxCost(session.tokenUsage.estimatedCostUsd, language);
+  const cacheRate = usageCacheRate(session.tokenUsage);
+  const costTooltip = useMemo(() => formatCostBreakdownTooltip({
+    estimatedCostUsd: session.tokenUsage.estimatedCostUsd,
+    tokenUsage: session.tokenUsage,
+    models: mergedModels,
+    language,
+  }), [language, mergedModels, session.tokenUsage]);
+
+  const cacheSavedText = useMemo(() => {
+    const cachedTokens = Math.max(0, session.tokenUsage.cachedInputTokens);
+    if (cachedTokens <= 0 || mergedModels.length === 0) return null;
+    if (mergedModels.length === 1) {
+      const single = estimateTokenCostBreakdown(session.tokenUsage, mergedModels[0].model);
+      return single && single.cacheSavingsUsd >= 0.01 ? formatEstimatedCost(single.cacheSavingsUsd) : null;
+    }
+    const modelTokensTotal = mergedModels.reduce((sum, item) => sum + Math.max(0, item.totalTokens), 0);
+    if (modelTokensTotal <= 0) return null;
+    let savedUsd = 0;
+    for (const item of mergedModels) {
+      const rate = lookupModelPrice(item.model);
+      if (!rate) continue;
+      const share = Math.max(0, item.totalTokens) / modelTokensTotal;
+      const diff = Math.max(0, rate.input - (rate.cacheRead ?? rate.input));
+      savedUsd += ((cachedTokens * share) * diff) / 1_000_000;
+    }
+    return savedUsd >= 0.01 ? formatEstimatedCost(savedUsd) : null;
+  }, [mergedModels, session.tokenUsage]);
+
+  const totalModelCost = useMemo(
+    () => mergedModels.reduce((sum, item) => sum + Math.max(0, item.estimatedCostUsd ?? 0), 0),
+    [mergedModels],
+  );
+  const showTelemetryStrip = hasTokenUsage(session.tokenUsage) || mergedModels.length > 0;
 
   return (
     <DetailSheet backdropClassName={backdropClassName} language={language} onClose={onClose}>
@@ -415,6 +490,7 @@ export function DetailPanel({
               query={panelSearchQuery}
               matchCount={panelSearchMatchCount}
               currentMatchIndex={currentMatchIndex}
+              searching={panelSearchPending}
               language={language}
               onQueryChange={(value) => {
                 setPanelSearchQuery(value);
@@ -456,7 +532,108 @@ export function DetailPanel({
               onOpenInvocationOwner={onOpenInvocationOwner}
             />
           ) : null}
-          <SessionContextComponentsPanel session={session} language={language} />
+
+          {showTelemetryStrip ? (
+            <div className="detail-telemetry-strip" aria-label={l("Current session telemetry", "当前会话统计")}>
+              <div className="detail-telemetry-metrics">
+                {estimatedCost ? (
+                  <span className="detail-telemetry-item">
+                    <span className="detail-telemetry-label">{l("Cost", "花费")}</span>
+                    <strong className="detail-meta-cost" title={costTooltip}>{estimatedCost}</strong>
+                    {cacheSavedText ? (
+                      <em className="detail-telemetry-saved" title={costTooltip}>
+                        {l(`Saved ${cacheSavedText}`, `省 ${cacheSavedText}`)}
+                      </em>
+                    ) : null}
+                  </span>
+                ) : null}
+                {hasTokenUsage(session.tokenUsage) ? (
+                  <span className="detail-telemetry-item">
+                    <span className="detail-telemetry-label">{l("Usage", "用量")}</span>
+                    <strong>{formatTokenCount(session.tokenUsage.totalTokens)}</strong>
+                    {cacheRate !== null ? (
+                      <span className="detail-telemetry-muted">
+                        {l(`(${cacheRate}% cache)`, `(${cacheRate}% 缓存)`)}
+                      </span>
+                    ) : null}
+                  </span>
+                ) : null}
+              </div>
+
+              {mergedModels.length > 0 ? (
+                <div className="detail-model-list" aria-label={l("Models used", "使用的模型")}>
+                  {mergedModels.map((entry) => {
+                    const entryCost = formatApproxCost(entry.estimatedCostUsd, language, { compact: true });
+                    const sharePct = mergedModels.length > 1 && totalModelCost > 0 && (entry.estimatedCostUsd ?? 0) > 0
+                      ? `${Math.round(((entry.estimatedCostUsd ?? 0) / totalModelCost) * 100)}%`
+                      : null;
+                    const tone = classifyModelSpendTone(entry.model);
+                    const labelParts = [
+                      formatModelDisplayName(entry.model),
+                      l(entry.calls === 1 ? "1 prompt" : `${entry.calls} prompts`, `${entry.calls} 次提问`),
+                      ...(entry.totalTokens > 0 ? [formatTokenCount(entry.totalTokens)] : []),
+                      ...(entryCost ? [entryCost] : []),
+                      ...(sharePct ? [sharePct] : []),
+                    ];
+                    return turns !== null ? (
+                      <button
+                        key={entry.model}
+                        type="button"
+                        className="detail-model-chip is-clickable"
+                        title={`${formatModelUsageTooltip([entry], language)}\n${l("Click to view model & context breakdown", "点击查看本会话分模型账单与上下文明细")}`}
+                        onClick={() => chooseView("context")}
+                      >
+                        <i className="detail-model-dot" data-tone={tone} aria-hidden="true" />
+                        <span>{labelParts.join(" · ")}</span>
+                      </button>
+                    ) : (
+                      <span
+                        key={entry.model}
+                        className="detail-model-chip"
+                        title={formatModelUsageTooltip([entry], language)}
+                      >
+                        <i className="detail-model-dot" data-tone={tone} aria-hidden="true" />
+                        <span>{labelParts.join(" · ")}</span>
+                      </span>
+                    );
+                  })}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          <div className="detail-subbar">
+            {turns !== null ? (
+              <Segmented<DetailView>
+                label={l("Session view", "会话视图")}
+                value={view}
+                onChange={chooseView}
+                options={[
+                  { value: "turns", label: l("Turns", "对话") },
+                  { value: "trajectory", label: l("Trajectory", "轨迹") },
+                  { value: "context", label: l("Context", "模型与上下文") },
+                ]}
+              />
+            ) : <span />}
+
+            {trajectoryMode || contextMode ? null : (
+              <ConversationToolbar
+                compact
+                turnCount={turns?.length ?? null}
+                turnsLoading={turnsLoading}
+                roleFilter={roleFilter}
+                showTools={showTools}
+                language={language}
+                onRoleFilterChange={setRoleFilter}
+                onToggleTools={toggleTools}
+                onOpenFind={() => {
+                  setPanelSearchOpen(true);
+                  panelSearchInputRef.current?.focus();
+                }}
+              />
+            )}
+          </div>
+
           {session.tags.length > 0 ? (
             <div className="detail-tags">
               {session.tags.map((tagName) => (
@@ -476,31 +653,6 @@ export function DetailPanel({
               onRetry={onRetrySessionFamily}
             />
           ) : null}
-          {turns !== null ? (
-            <div className="detail-view-switch">
-              <Segmented<DetailView>
-                label={l("Session view", "会话视图")}
-                value={view}
-                onChange={chooseView}
-                options={[
-                  { value: "trajectory", label: l("Trajectory", "轨迹") },
-                  { value: "context", label: l("Context", "上下文") },
-                  { value: "turns", label: l("Turns", "对话") },
-                ]}
-              />
-            </div>
-          ) : null}
-          {trajectoryMode || contextMode ? null : (
-            <ConversationToolbar
-              turnCount={turns?.length ?? null}
-              turnsLoading={turnsLoading}
-              roleFilter={roleFilter}
-              showTools={showTools}
-              language={language}
-              onRoleFilterChange={setRoleFilter}
-              onToggleTools={toggleTools}
-            />
-          )}
           {session.aiSummary ? (
             <div className="detail-summary">
               <span className="detail-summary-label">
@@ -520,6 +672,7 @@ export function DetailPanel({
               matchedTurnId={trajectoryTurnId ?? matchedTurnId}
               findRequest={trajectoryFindRequest}
               onLoadTurn={onLoadTurn}
+              onOpenContext={() => chooseView("context")}
               loadTrajectory={onLoadTrajectory}
               loadContext={onLoadContext}
             />
@@ -527,12 +680,14 @@ export function DetailPanel({
         ) : contextMode ? (
           <section className="conversation trajectory-conversation">
             <ContextView
+              session={session}
               sessionKey={session.sessionKey}
               version={JSON.stringify([session.fileMtimeMs, session.fileSize])}
               language={language}
               matchedTurnId={matchedTurnId}
               onOpenTurn={openTurnInTrajectory}
               loadContext={onLoadContext}
+              loadTrajectory={onLoadTrajectory}
             />
           </section>
         ) : turns !== null ? (
@@ -547,8 +702,8 @@ export function DetailPanel({
               showTools={showTools}
               roleFilter={roleFilter}
               query={query}
-              findQuery={panelSearchOpen ? panelSearchQuery : ""}
-              activeFindMatchIndex={panelSearchOpen && panelSearchQuery ? currentMatchIndex : null}
+              findQuery={panelSearchOpen ? debouncedPanelSearchQuery : ""}
+              activeFindMatchIndex={panelSearchOpen && debouncedPanelSearchQuery ? currentMatchIndex : null}
               language={language}
               live={liveState === "open"}
               isSubagent={session.isSubagent === true}
@@ -595,9 +750,9 @@ export function DetailPanel({
                     timelineKey={item.key}
                     sessionKey={session.sessionKey}
                     message={item.message}
-                    query={panelSearchQuery || query}
+                    query={activePanelSearchQuery || query}
                     language={language}
-                    highlight={panelSearchQuery ? panelSearchMatchKeys.includes(item.key) : false}
+                    highlight={activePanelSearchQuery ? panelSearchMatchKeySet.has(item.key) : false}
                   />
                 ) : (
                   <TraceEventBlock key={item.key} timelineKey={item.key} event={item.event} language={language} />

@@ -112,9 +112,17 @@ function argsEqual(left: string[], right: string[]): boolean {
   return left.length === right.length && left.every((value, index) => value === right[index]);
 }
 
-export function McpPage({ language = "en", headerExtra }: { language?: Language; headerExtra?: ReactNode }) {
+export function McpPage({
+  language = "en",
+  headerExtra,
+  initialServers,
+}: {
+  language?: Language;
+  headerExtra?: ReactNode;
+  initialServers?: readonly McpServerDefinition[] | null;
+}) {
   const zh = language === "zh";
-  const model = useMcpRegistry();
+  const model = useMcpRegistry(initialServers);
   const [previewTool, setPreviewTool] = useState<McpToolDefinition>();
   const [importOpen, setImportOpen] = useState(false);
   const [jsonEditOpen, setJsonEditOpen] = useState(false);
@@ -237,16 +245,6 @@ export function McpPage({ language = "en", headerExtra }: { language?: Language;
           </button>
         </div>
       </header>
-      <div className="mcp-gateway-overview">
-        <div>
-          <span>{zh ? "直接工具" : "Direct tools"}</span>
-          <strong>list_skills · get_skill · search_resources · get_resource · search_sessions · get_session</strong>
-        </div>
-        <div>
-          <span>{zh ? "渐进式索引" : "Progressive index"}</span>
-          <strong>search_tools → get_tool → call_tool</strong>
-        </div>
-      </div>
       {model.error ? (
         <div className="workbench-error" role="alert">
           {model.error}

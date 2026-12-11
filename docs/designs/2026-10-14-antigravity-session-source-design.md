@@ -3,7 +3,7 @@
 ## 文档状态
 
 - 状态：只读来源 `antigravity`（桌面版）与 `antigravity-cli`（`agy` CLI）已在 V1 与 V2 实现，含会话 DB 补齐、token 用量、子会话父子关系与标题（默认关闭，需要用户在设置中开启）
-- 适用范围：V1 与 V2 的本地会话索引和迁移
+- 适用范围：V1 与 V2 的本地会话索引和迁移。统一应用也在 SSH 环境复用转录与数据库解析，见[会话索引规格](../spec/session-indexing.md#ssh-正文搜索)。
 - 主要读者：负责实现、审查和验证会话来源的维护者
 - 内容类型：设计说明与格式参考
 
@@ -24,7 +24,7 @@ Antigravity 是常见的同类编码代理之一，但 AgentRecall 此前无法�
 
 ## 非目标
 
-- 不提供实时跟踪、会话同步或“在原应用中打开”；桌面版会话不提供 Resume（CLI 会话通过 `agy --resume <id>` 恢复）。迁移不会修改原会话。
+- 不提供实时跟踪、Supabase 云端会话同步或“在原应用中打开”；桌面版会话不提供 Resume（CLI 会话通过 `agy --resume <id>` 恢复）。迁移不会修改原会话。
 - 不写入 Antigravity 原生 `conversations/<id>.db`，也不合成 `transcript_full.jsonl`。
 - 不展示模型名：会话 DB 中只有配置 id 和混杂在提示文本里的模型串，无法可靠归属到单次会话，AgentRecall 也没有模型展示位。
 - 不索引 `conversations/*.db` 中未出现在 `brain/` 的会话（例如仅剩归档注解的已删除会话）。

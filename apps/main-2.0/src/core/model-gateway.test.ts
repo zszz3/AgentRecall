@@ -183,4 +183,73 @@ describe("LocalModelGateway", () => {
       outputTokens: 12,
     });
   });
+
+  it("extracts zero-PII wire prompt composition, session IDs from Claude/Codex payloads, and cacheCreationInputTokens", async () => {
+    const records: GatewayRequestRecord[] = [];
+    const gateway = new LocalModelGateway({
+      port: 0,
+      localToken: "ar-gw-local-test",
+      resolveRoutes: async () => [{
+        providerId: "ant",
+        providerName: "Anthropic",
+        protocol: "anthropic",
+        baseUrl: "https://anthropic.example.test",
+        apiKey: "sk-ant-test",
+        model: "claude-opus-5-5",
+      }],
+      listModels: async () => [],
+      onRequestRecord: (r) => records.push(r),
+      fetchImpl: async () => new Response(JSON.stringify({
+        id: "msg_1",
+        type: "message",
+        role: "assistant",
+        model: "claude-opus-5-5",
+        content: [{ type: "text", text: "ok" }],
+        stop_reason: "end_turn",
+        usage: {
+          input_tokens: 150,
+          cache_read_input_tokens: 12_000,
+          cache_creation_input_tokens: 4_500,
+          output_tokens: 90,
+        },
+      }), { status: 200, headers: { "content-type": "application/json" } }),
+    });
+    runningGateways.push(gateway);
+    const status = await gateway.start();
+
+    const res = await fetch(`${status.baseUrl}/agent/claude-code/v1/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "claude-opus-5-5",
+        metadata: { user_id: "user_abc_account_def_session_8f3e92a1-1234-4567-89ab-cdef01234567" },
+        system: [{ type: "text", text: "S".repeat(1_000) }],
+        tools: [
+          { name: "Read", description: "Read file", input_schema: { type: "object", properties: { path: { type: "string" } } } },
+          { name: "Bash", description: "Run shell", input_schema: { type: "object", properties: { command: { type: "string" } } } },
+        ],
+        messages: [
+          { role: "user", content: "Inspect file" },
+          {
+            role: "user",
+            content: [{ type: "tool_result", tool_use_id: "t1", content: "R".repeat(4_000) }],
+          },
+        ],
+      }),
+    });
+
+    expect(res.status).toBe(200);
+    expect(records).toHaveLength(1);
+    const rec = records[0]!;
+    expect(rec.sessionId).toBe("8f3e92a1-1234-4567-89ab-cdef01234567");
+    expect(rec.cacheCreationInputTokens).toBe(4_500);
+    expect(rec.attemptCount).toBe(1);
+    expect(rec.wirePrompt).toMatchObject({
+      systemChars: 1_000,
+      toolCount: 2,
+      messageCount: 2,
+    });
+    expect(rec.wirePrompt!.toolSchemaChars).toBeGreaterThan(120);
+    expect(rec.wirePrompt!.toolResultChars).toBeGreaterThanOrEqual(4_000);
+  });
 });

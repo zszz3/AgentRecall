@@ -92,34 +92,76 @@ describe("SqliteDatabase & schema", () => {
     ]);
   });
 
-  it("re-reads local DeepSeek Harness and Antigravity sessions once to recount their usage", async () => {
+  it.each([
+    { startingVersion: "v3", migrationCount: 3, preview: false, usageCheckpoint: 0, imageCheckpoint: 0 },
+    { startingVersion: "main v4", migrationCount: 4, preview: false, usageCheckpoint: 100, imageCheckpoint: 0 },
+    { startingVersion: "preview v4", migrationCount: 3, preview: true, usageCheckpoint: 0, imageCheckpoint: 100 },
+    { startingVersion: "preview v5", migrationCount: 4, preview: false, usageCheckpoint: 100, imageCheckpoint: 100 },
+    { startingVersion: "main v10", migrationCount: 10, preview: false, usageCheckpoint: 100, imageCheckpoint: 0 },
+    { startingVersion: "preview v11", migrationCount: 11, preview: false, usageCheckpoint: 100, imageCheckpoint: 100 },
+    { startingVersion: "main v12", migrationCount: 12, preview: false, usageCheckpoint: 100, imageCheckpoint: 0 },
+  ])("refreshes only outstanding usage and OMP image checkpoints from $startingVersion", async ({
+    startingVersion, migrationCount, preview, usageCheckpoint, imageCheckpoint,
+  }) => {
     const dbPath = makeTempDbPath();
-    const legacy = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS.slice(0, 3) });
+    const migrations = SQLITE_MIGRATIONS.slice(0, migrationCount)
+      .filter(({ version }) => startingVersion !== "main v12" || version !== 11);
+    if (preview) {
+      // The fixture models a preview database after OMP images were reindexed.
+      migrations.push({ version: 4, name: "Refresh locally indexed OMP image attachments", statements: [] });
+    }
+    if (startingVersion === "preview v5") {
+      migrations.push({ version: 5, name: "Refresh OMP images and reconcile preview migration history", statements: [] });
+    }
+    const legacy = SqliteDatabase.open(dbPath, { migrations });
     openDbs.push(legacy);
     await legacy.initialize();
     const insertSession = `INSERT INTO sessions (
-      session_key, raw_id, source, environment_id, project_path, file_path, original_title,
-      first_question, started_at, file_mtime_ms, file_size, indexed_at, content_indexed_mtime_ms
-    ) VALUES (?, 'example', ?, 'local', '', '/example.jsonl', 'Kept title', '', 100, 100, 42, 100, 100)`;
+      session_key, raw_id, source, environment_id, storage_environment_id, project_path, file_path,
+      original_title, first_question, started_at, file_mtime_ms, file_size, indexed_at, content_indexed_mtime_ms
+    ) VALUES (?, ?, ?, 'local', ?, '', '/example.jsonl', 'Kept title', '', 100, 100, 42, 100, 100)`;
+    legacy.run(insertSession, "omp-image", "local-image", "omp-cli", "local");
+    legacy.run(insertSession, "omp-text", "local-text", "omp-cli", "local");
+    legacy.run(insertSession, "omp-remote", "remote-image", "omp-cli", "ssh-devbox");
+    legacy.run(insertSession, "pi-image", "local-image", "pi-cli", "local");
+    for (const key of ["omp-image", "omp-remote", "pi-image"]) {
+      legacy.run(`INSERT INTO session_attachments (
+        session_key, attachment_id, message_index, file_name, mime_type, preview_kind, status
+      ) VALUES (?, 'image', 0, 'image.png', 'image/png', 'image', 'available')`, key);
+    }
     for (const source of ["deepseek-cli", "antigravity-cli", "antigravity", "claude-cli"]) {
-      legacy.run(insertSession, `${source}:example`, source);
+      legacy.run(insertSession, source, "example", source, "local");
     }
     await legacy.close();
 
-    const db = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS });
-    openDbs.push(db);
-    await db.initialize();
-    expect(db.all("SELECT source, content_indexed_mtime_ms FROM local_sessions ORDER BY source")).toEqual([
-      { source: "antigravity", content_indexed_mtime_ms: 0 },
-      { source: "antigravity-cli", content_indexed_mtime_ms: 0 },
-      { source: "claude-cli", content_indexed_mtime_ms: 100 },
-      { source: "deepseek-cli", content_indexed_mtime_ms: 0 },
-    ]);
+    const upgraded = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS });
+    openDbs.push(upgraded);
+    await upgraded.initialize();
+    expect(upgraded.get(`SELECT summary_content_digest, ai_summary_content_digest
+      FROM sessions WHERE session_key = 'omp-image'`)).toEqual({
+      summary_content_digest: null,
+      ai_summary_content_digest: null,
+    });
+    expect(upgraded.all(`SELECT session_key, original_title, content_indexed_mtime_ms FROM local_sessions ORDER BY session_key`))
+      .toEqual([
+        { session_key: "antigravity", original_title: "Kept title", content_indexed_mtime_ms: usageCheckpoint },
+        { session_key: "antigravity-cli", original_title: "Kept title", content_indexed_mtime_ms: usageCheckpoint },
+        { session_key: "claude-cli", original_title: "Kept title", content_indexed_mtime_ms: 100 },
+        { session_key: "deepseek-cli", original_title: "Kept title", content_indexed_mtime_ms: usageCheckpoint },
+        { session_key: "omp-image", original_title: "Kept title", content_indexed_mtime_ms: imageCheckpoint },
+        { session_key: "omp-remote", original_title: "Kept title", content_indexed_mtime_ms: 100 },
+        { session_key: "omp-text", original_title: "Kept title", content_indexed_mtime_ms: 100 },
+        { session_key: "pi-image", original_title: "Kept title", content_indexed_mtime_ms: 100 },
+      ]);
   });
 
-  it("gives back experience card extractions that failed only because the model rejected the key or was unreachable", async () => {
+  it.each(["main v4", "preview v5"])("retries experience card extractions blocked by model setup after $startingVersion", async (startingVersion) => {
     const dbPath = makeTempDbPath();
-    const legacy = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS.slice(0, 4) });
+    const migrations = SQLITE_MIGRATIONS.slice(0, 4);
+    if (startingVersion === "preview v5") {
+      migrations.push({ version: 5, name: "Refresh OMP images and reconcile preview migration history", statements: [] });
+    }
+    const legacy = SqliteDatabase.open(dbPath, { migrations });
     openDbs.push(legacy);
     await legacy.initialize();
     const failures = {
@@ -372,5 +414,124 @@ describe("SqliteDatabase & schema", () => {
     db.exec("INSERT INTO sessions_fts(sessions_fts) VALUES ('integrity-check')");
     db.exec("INSERT INTO session_turns_fts(session_turns_fts) VALUES ('integrity-check')");
     db.exec("INSERT INTO memory_cards_fts(memory_cards_fts) VALUES ('integrity-check')");
+  });
+
+  it("creates session family, collaboration span, and context indexes used by query plans", async () => {
+    const db = SqliteDatabase.open(":memory:", { migrations: SQLITE_MIGRATIONS });
+    openDbs.push(db);
+    await db.initialize();
+
+    const planText = (sql: string, ...params: (string | number)[]) =>
+      db.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, ...params).map((row) => row.detail).join("\n");
+
+    expect(planText(
+      `SELECT session_key FROM local_sessions WHERE environment_id = ? AND source = ? AND parent_session_id = ? AND hidden = 0`,
+      "local",
+      "deepseek-cli",
+      "parent-1",
+    )).toContain("sessions_family_parent_idx");
+    expect(planText(
+      `SELECT session_key FROM local_sessions WHERE environment_id = ? AND raw_id = ?`,
+      "local",
+      "raw-1",
+    )).toContain("sessions_family_raw_idx");
+    expect(planText(
+      `SELECT count(*) FROM trace_spans WHERE turn_id = ? AND kind = 'tool'`,
+      "turn-1",
+    )).toContain("trace_spans_turn_kind_idx");
+    expect(planText(
+      `SELECT 1 FROM trace_spans WHERE turn_id = ? AND kind = 'event' AND json_extract(attributes, '$.collaboration') IS NOT NULL AND json_extract(attributes, '$.eventType') = 'codex.collaboration.message'`,
+      "turn-1",
+    )).toContain("trace_spans_collab_idx");
+    expect(planText(
+      `SELECT occurred_at FROM token_events WHERE session_key = ? ORDER BY occurred_at, dedupe_key`,
+      "deepseek:s1",
+    )).toContain("token_events_session_time_idx");
+    expect(planText(
+      `SELECT max(coalesce(ended_at, started_at)) FROM session_turns WHERE session_key = ?`,
+      "deepseek:s1",
+    )).toContain("session_turns_activity_idx");
+    expect(planText(
+      `SELECT total_tokens, error_count, started_at, ended_at FROM session_turns WHERE synthetic = 0`,
+    )).toContain("COVERING INDEX session_turns_baseline_idx");
+    expect(planText(
+      `SELECT 1 FROM session_turns WHERE session_key = ? AND derivation_version < ?`,
+      "deepseek:s1",
+      "2",
+    )).toContain("COVERING INDEX session_turns_derivation_idx");
+    expect(planText(
+      `SELECT 1 FROM runtime_session_bindings WHERE environment_id = ? AND runtime_session_id = ?`,
+      "local",
+      "raw-1",
+    )).toContain("COVERING INDEX runtime_session_bindings_lookup_idx");
+    expect(planText(
+      `SELECT session_key FROM local_sessions WHERE file_path = ?`,
+      "/tmp/session.jsonl",
+    )).toContain("sessions_file_path_idx");
+    expect(planText(
+      `SELECT session_key FROM local_sessions WHERE raw_id = ? ORDER BY file_mtime_ms DESC LIMIT 1`,
+      "raw-1",
+    )).toContain("sessions_raw_id_idx");
+    expect(planText(
+      `SELECT occurred_at FROM skill_usage_events WHERE lower(skill) = lower(?)`,
+      "review",
+    )).toContain("skill_usage_events_lower_skill_idx");
+    expect(planText(
+      `SELECT sessions.session_key
+       FROM local_sessions sessions
+       JOIN environments ON environments.id = sessions.environment_id
+       WHERE likely(sessions.hidden = 0)
+         AND sessions.file_mtime_ms >= ?
+         AND sessions.source <> 'codewiz-cli'
+         AND (sessions.ai_summary IS NULL OR sessions.file_mtime_ms > coalesce(sessions.ai_summary_basis, 0))
+       ORDER BY sessions.file_mtime_ms DESC
+       LIMIT ?`,
+      1_000,
+      25,
+    )).toContain("sessions_mtime_idx");
+    expect(planText(
+      `WITH top_events AS MATERIALIZED (
+         SELECT agent, skill, occurred_at, source_path, event_index, session_id
+         FROM skill_usage_events events
+         WHERE lower(events.skill) = lower(?)
+         ORDER BY events.occurred_at DESC, events.source_path, events.event_index DESC
+         LIMIT ?
+       )
+       SELECT * FROM top_events`,
+      "review",
+      50,
+    )).toContain("skill_usage_events_lower_skill_idx");
+  });
+
+  it("backfills only local token-bearing sessions once when adding model and estimated cost columns", async () => {
+    const dbPath = makeTempDbPath();
+    const legacy = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS.slice(0, 9) });
+    openDbs.push(legacy);
+    await legacy.initialize();
+    legacy.run(
+      `INSERT INTO environments (id, kind, label, auth_mode, created_at, updated_at)
+       VALUES ('ssh:box', 'ssh', 'Box', 'none', 1, 1)`,
+    );
+    const insertSession = `INSERT INTO sessions (
+      session_key, raw_id, source, environment_id, storage_environment_id, project_path, file_path,
+      original_title, first_question, started_at, file_mtime_ms, file_size, total_tokens,
+      indexed_at, content_indexed_mtime_ms
+    ) VALUES (?, ?, 'claude-cli', ?, ?, '', '/example.jsonl', 'Kept', '', 100, 100, 42, ?, 100, 100)`;
+    legacy.run(insertSession, "claude:priced", "priced", "local", "local", 12_000);
+    legacy.run(insertSession, "claude:empty", "empty", "local", "local", 0);
+    legacy.run(insertSession, "ssh:claude:remote", "remote", "ssh:box", "ssh:box", 8_000);
+    await legacy.close();
+
+    const upgraded = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS });
+    openDbs.push(upgraded);
+    await upgraded.initialize();
+    expect(upgraded.all(
+      `SELECT session_key, content_indexed_mtime_ms, estimated_cost_usd
+       FROM local_sessions ORDER BY session_key`,
+    )).toEqual([
+      { session_key: "claude:empty", content_indexed_mtime_ms: 100, estimated_cost_usd: null },
+      { session_key: "claude:priced", content_indexed_mtime_ms: 0, estimated_cost_usd: null },
+      { session_key: "ssh:claude:remote", content_indexed_mtime_ms: 100, estimated_cost_usd: null },
+    ]);
   });
 });

@@ -101,6 +101,7 @@ describe("deepseek harness session parser", () => {
         totalTokens: 20,
         timestamp: 1700000000006,
         dedupeKey: "deepseek:1:1:1700000000006:10:3:2:3:2",
+        model: "deepseek-v4-pro-ioa",
       }]);
       expect(messages.map((message) => message.role)).toEqual(["user", "assistant"]);
       expect(messages[0].content).toBe("请修复登录 bug");

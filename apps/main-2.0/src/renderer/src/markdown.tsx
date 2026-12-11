@@ -1,4 +1,4 @@
-import { Children, isValidElement, useEffect, useMemo, useRef, useState } from "react";
+import { Children, isValidElement, memo, useEffect, useRef, useState } from "react";
 import type { ComponentPropsWithoutRef, MouseEvent, ReactElement, ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import type { Components } from "react-markdown";
@@ -123,13 +123,18 @@ function markdownComponents(language: LanguageMode): Components {
   };
 }
 
-export function Markdown({ text, language }: { text: string; language: LanguageMode }): ReactElement {
-  const components = useMemo(() => markdownComponents(language), [language]);
+const REMARK_PLUGINS = [remarkGfm];
+const MARKDOWN_COMPONENTS_BY_LANGUAGE: Record<LanguageMode, Components> = {
+  en: markdownComponents("en"),
+  zh: markdownComponents("zh"),
+};
+
+export const Markdown = memo(function Markdown({ text, language }: { text: string; language: LanguageMode }): ReactElement {
   return (
     <div className="md">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components} skipHtml>
+      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={MARKDOWN_COMPONENTS_BY_LANGUAGE[language]} skipHtml>
         {text}
       </ReactMarkdown>
     </div>
   );
-}
+});

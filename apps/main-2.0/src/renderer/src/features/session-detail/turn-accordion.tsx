@@ -9,7 +9,12 @@ import type {
   SessionTurnDetail,
   SessionTurnSummary,
 } from "../../../../core/types";
-import { formatTokenCount } from "../../format-count";
+import {
+  formatApproxCost,
+  formatCostBreakdownTooltip,
+  formatModelDisplayName,
+  formatTokenCount,
+} from "../../format-count";
 import type { ContextMenuPoint } from "../../context-menu-position";
 import { HighlightedSearchText, searchHighlightTerms } from "../../search-highlight";
 import { localize, type LanguageMode } from "../../language";
@@ -132,16 +137,33 @@ export function TurnAccordion({
     return request;
   }, [language, onLoadTurn, sessionKey]);
 
+  const turnSearchCacheRef = useRef(
+    new WeakMap<SessionTurnDetail, Map<string, Array<{ key: string; lowerText: string }>>>(),
+  );
+
   const findMatches = useMemo(() => {
     if (findTerms.length === 0) return [] as TurnFindMatch[];
+    const filterKey = `${showTools ? 1 : 0}:${roleFilter}`;
     const matches: TurnFindMatch[] = [];
     for (const turn of turns) {
       const detail = currentDetailsById[turn.id];
       if (!detail) continue;
-      for (const item of buildTurnTimeline(detail, showTools, roleFilter)) {
-        const text = turnTimelineSearchText(item).toLocaleLowerCase();
-        if (findTerms.some((term) => text.includes(term))) {
-          matches.push({ key: `${turn.id}:${item.key}`, turnId: turn.id });
+      let byFilter = turnSearchCacheRef.current.get(detail);
+      if (!byFilter) {
+        byFilter = new Map();
+        turnSearchCacheRef.current.set(detail, byFilter);
+      }
+      let entries = byFilter.get(filterKey);
+      if (!entries) {
+        entries = buildTurnTimeline(detail, showTools, roleFilter).map((item) => ({
+          key: item.key,
+          lowerText: turnTimelineSearchText(item).toLocaleLowerCase(),
+        }));
+        byFilter.set(filterKey, entries);
+      }
+      for (const entry of entries) {
+        if (findTerms.some((term) => entry.lowerText.includes(term))) {
+          matches.push({ key: `${turn.id}:${entry.key}`, turnId: turn.id });
         }
       }
     }
@@ -370,6 +392,17 @@ export function TurnAccordion({
         const error = stateMatchesSession ? state.errorsById[turn.id] : undefined;
         const elapsed = durationLabel(turn.durationMs ?? durationMs(turn.startedAt, turn.endedAt));
         const firstToken = durationLabel(turn.timeToFirstTokenMs ?? null);
+        const turnCost = formatApproxCost(turn.estimatedCostUsd, language);
+        const turnModels = [...new Set((turn.models ?? []).map((item) => formatModelDisplayName(item)).filter(Boolean))];
+        const turnModelLabel = turnModels.length > 0
+          ? `${turnModels[0]}${turnModels.length > 1 ? ` +${turnModels.length - 1}` : ""}`
+          : null;
+        const turnCostTooltip = formatCostBreakdownTooltip({
+          estimatedCostUsd: turn.estimatedCostUsd,
+          tokenUsage: turn,
+          modelNames: turnModels,
+          language,
+        });
         const presentation = turnPresentation.get(turn.id) ?? {
           agentTriggered: false,
           displayTurnNumber: turn.turnIndex + 1,
@@ -398,7 +431,7 @@ export function TurnAccordion({
             role="listitem" aria-posinset={turnListIndex + 1} aria-setsize={turns.length}
             ref={virtualized ? virtualizer.measureElement : undefined}
             className="turn-list-row"
-            style={virtualized ? { position: "absolute", top: 0, left: 0, width: "100%", transform: `translateY(${row.start}px)`, paddingBottom: 7 } : undefined}>
+            style={virtualized ? { position: "absolute", top: 0, left: 0, width: "100%", transform: `translateY(${row.start}px)` } : undefined}>
             {turnListIndex === 0 && forkedTurnCount > 0 ? (
               <div className="turn-phase-divider inherited">
                 <GitFork size={15} />
@@ -494,7 +527,9 @@ export function TurnAccordion({
                   </span>
                 ) : null}
                 {firstToken ? <span>TTFT {firstToken}</span> : null}
+                {turnModelLabel ? <span className="turn-card-model" title={turnModels.join(", ")}>{turnModelLabel}</span> : null}
                 {turn.totalTokens > 0 ? <span>{formatTokenCount(turn.totalTokens)} token</span> : null}
+                {turnCost ? <strong className="turn-card-cost" title={turnCostTooltip}>{turnCost}</strong> : null}
               </span>
             </button>
             </div>

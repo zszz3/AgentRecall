@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { Client, type ClientChannel, type ConnectConfig, type Prompt } from "ssh2";
-import { buildRemoteSyncSshArgs, formatRemoteSyncProcessError } from "../../core/remote-sync";
+import { buildRemoteSyncSshArgs, decodeInlinePythonCommand, formatRemoteSyncProcessError } from "../../core/remote-sync";
 import { formatRemoteCollectionError } from "../../core/remote-process-error";
 import { buildRemoteWatchCommand, startSystemWatcher, type WatchHandle } from "../../core/remote-watch";
 import type { SessionEnvironment } from "../../core/types";
@@ -238,7 +238,10 @@ function runSystemSsh(
   remoteCommand: string,
   options: SshCommandOptions,
 ): Promise<string> {
-  const args = buildRemoteSyncSshArgs(environment, remoteCommand);
+  // Avoid the Windows argv ceiling for batches containing long remote paths.
+  const script = process.platform === "win32" && options.input === undefined && remoteCommand.length > 24_000
+    ? decodeInlinePythonCommand(remoteCommand) : null;
+  const args = buildRemoteSyncSshArgs(environment, script === null ? remoteCommand : "python3 -");
   return new Promise((resolve, reject) => {
     const child = execFile(
       "ssh",
@@ -260,7 +263,7 @@ function runSystemSsh(
         }
       },
     );
-    child.stdin?.end(options.input);
+    child.stdin?.end(script ?? options.input);
   });
 }
 

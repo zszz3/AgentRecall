@@ -73,7 +73,7 @@ function maxDetailNumber(value: unknown, keys: string[]): number {
   return Math.max(0, ...details.map((detail) => maxNumberField(detail, keys)));
 }
 
-function workBuddyUsage(row: Record<string, unknown>): { usage: TokenUsage; messageId: string } | null {
+function workBuddyUsage(row: Record<string, unknown>): { usage: TokenUsage; messageId: string; model: string } | null {
   const providerData = objectField(row, "providerData");
   const message = objectField(row, "message");
   const usage = objectField(providerData, "usage");
@@ -109,6 +109,12 @@ function workBuddyUsage(row: Record<string, unknown>): { usage: TokenUsage; mess
   );
   if (!totalInput && !output && !cacheRead && !cacheCreation && !reasoning) return null;
 
+  const model = (
+    firstStringField(providerData, ["model", "modelId", "modelName"])
+    || stringField(message, "model")
+    || stringField(row, "model")
+  ).trim();
+
   return {
     usage: createTokenUsage(
       Math.max(0, totalInput - cacheRead),
@@ -118,6 +124,7 @@ function workBuddyUsage(row: Record<string, unknown>): { usage: TokenUsage; mess
       cacheCreation,
     ),
     messageId: stringField(providerData, "messageId"),
+    model,
   };
 }
 
@@ -140,6 +147,7 @@ function extractWorkBuddyTokenEvents(rows: unknown[]): TokenUsageEvent[] {
         parsed.usage.reasoningOutputTokens,
         parsed.usage.cacheCreationInputTokens,
       ),
+      ...(parsed.model ? { model: parsed.model } : {}),
     });
   });
   return [...events.values()];

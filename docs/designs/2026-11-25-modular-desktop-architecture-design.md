@@ -1,6 +1,6 @@
 # AgentRecall 2.0 桌面端模块化架构重构设计
 
-- **状态**：部分实施（Phase 1 入口拆解与自动化边界守卫已落地，见 [ADR 0030](../adr/0030-modular-desktop-architecture-and-guardrails.md)；Phase 2–5 规划中）
+- **状态**：部分实施（Phase 1 入口拆解与自动化边界守卫已落地，见 [ADR 0030](../adr/0030-modular-desktop-architecture-and-guardrails.md)；Phase 2 已按 Agent 拆分 `alternative-sources`，Phase 3 已拆分 SQLite `session-repository`；其余演进规划中）
 - **日期**：2026-11-25
 
 > 本文记录对 `apps/main-2.0` 的架构体检、目标分层与分阶段演进路线。约束前提：保持 [ADR 0003](../adr/0003-electron-operation-ownership.md)（主进程持有特权操作）与 [ADR 0027](../adr/0027-unified-v2-product.md)（磁盘数据兼容锚点）不被打破。
@@ -67,9 +67,9 @@ flowchart LR
 
 | 阶段 | 核心动作 | 当前状态 | 关键文件 / 守卫 |
 | --- | --- | --- | --- |
-| **Phase 1：拆三大巨石 + 架构守卫** | 拆 `src/core/platform.ts` 为 6 个子模块；`src/main/index.ts` 抽出 `main/desktop/*`、`main/ipc/core-ipc.ts` 与核心服务；`App.tsx` 下沉 `features/app/*` 与 `features/sessions/*`；新增边界与行数上限测试 | **已实施**（见 [ADR 0030](../adr/0030-modular-desktop-architecture-and-guardrails.md)） | [architecture-boundaries.test.mjs](../../apps/main-2.0/scripts/architecture-boundaries.test.mjs)、[check-source-entrypoints.mjs](../../apps/main-2.0/scripts/check-source-entrypoints.mjs) |
-| **Phase 2：统一 Agent 注册表 + Loader 插件化** | 建立统一 `AgentDescriptor` 事实源；将 `alternative-sources.ts` 与 `session-loader.ts` 拆为按 Agent 独立的 `SessionSourceAdapter` | 规划中 | `src/core/agent-skill-registry.ts`、`src/core/session-loaders/` |
-| **Phase 3：Postgres 迁移与仓储拆仓** | `schema.ts` 拆分为编号迁移模块；`session-repository.ts` 按写/查/统计/元数据职责拆分 | 规划中 | `src/core/postgres/` |
+| **Phase 1：拆三大巨石 + 架构守卫** | 拆 `src/core/platform.ts` 为 6 个子模块；`src/main/index.ts` 抽出 `main/desktop/*`（含 `main-window.ts`）、`main/ipc/register-all-ipc.ts`、`main/ipc/core-ipc.ts` 与核心服务；`App.tsx` 下沉 `features/app/*`（含 `app-page-host.tsx`）与 `features/sessions/*`；收紧边界与行数上限测试 | **已实施**（见 [ADR 0030](../adr/0030-modular-desktop-architecture-and-guardrails.md)） | [architecture-boundaries.test.mjs](../../apps/main-2.0/scripts/architecture-boundaries.test.mjs)、[check-source-entrypoints.mjs](../../apps/main-2.0/scripts/check-source-entrypoints.mjs) |
+| **Phase 2：统一 Agent 注册表 + Loader 插件化** | `alternative-sources.ts` 已按 Agent 拆为 14 个独立加载器模块并加 80 行守卫；后续建立统一 `AgentDescriptor` 事实源并拆分 `session-loader.ts` | **部分实施** | `src/core/agent-skill-registry.ts`、`src/core/session-loaders/` |
+| **Phase 3：SQLite 单引擎收敛与仓储拆仓** | 已随 [ADR 0033](../adr/0033-single-engine-sqlite-storage.md) 收敛为单引擎本地 SQLite；`src/core/sqlite/session-repository.ts` 已按写入/目录/删除拆分为 3 个子模块并加 900 行守卫 | **已实施** | `src/core/sqlite/` |
 | **Phase 4：IPC 单真源 + Provider 收敛** | 引入统一 `IpcInvokeMap` 生成 main/preload/renderer 契约；收敛历史 `provider-service.ts` 兼容层至 `ModelGatewayService` | 规划中 | `src/shared/ipc/`、`src/preload/` |
 | **Phase 5：收敛 `automation/engine` 与 CSS 瘦身** | 逐步将 MCP / Runtime / Eval 页面对齐统一 `ui/catalog` + `ui/primitives`，清理历史 `automation-upstream` 与冗余页面 CSS | 规划中 | `src/renderer/src/ui/`、`src/automation/` |
 
@@ -80,6 +80,6 @@ flowchart LR
 由 [architecture-boundaries.test.mjs](../../apps/main-2.0/scripts/architecture-boundaries.test.mjs) 持续校验：
 
 1. **禁止跨层反向依赖**：`src/core/` 不得导入 `electron`、`src/main/`、`src/renderer/`；`src/renderer/` 不得导入 `electron`、`src/main/`、`node:*`。
-2. **禁止 IPC 回流入口**：`src/main/index.ts` 中 `ipcMain.handle` / `ipcMain.on` 直接调用数必须为 `0`。
-3. **入口行数预算**：`src/core/platform.ts` ≤ 80 行、`src/main/index.ts` ≤ 1,100 行、`src/renderer/src/App.tsx` ≤ 900 行。
+2. **禁止 IPC 回流入口**：`src/main/index.ts` 与 `src/main/ipc/register-all-ipc.ts` 中 `ipcMain.handle` / `ipcMain.on` 直接调用数必须为 `0`。
+3. **入口与门面行数预算**：`src/core/platform.ts` ≤ 80 行、`src/core/session-loaders/alternative-sources.ts` ≤ 80 行、`src/core/sqlite/session-repository.ts` ≤ 900 行、`src/main/index.ts` ≤ 850 行、`src/renderer/src/App.tsx` ≤ 680 行。
 4. **死代码可达性**：[check-source-entrypoints.mjs](../../apps/main-2.0/scripts/check-source-entrypoints.mjs) 校验全部生产源码从声明入口可达。

@@ -1,29 +1,24 @@
-import { TeamSessionDownloads } from "./services/team-session-downloads";
-import { connectSqliteDatabase, createTeamSessionRepository } from "./services/sqlite-storage";
+import { connectSqliteDatabase } from "./services/sqlite-storage";
 import type { SqliteDatabase } from "../core/sqlite/database";
 import {
   app,
   BrowserWindow,
   clipboard,
   dialog,
-  globalShortcut,
-  ipcMain,
+  net,
   safeStorage,
   shell,
 } from "electron";
 import Store from "electron-store";
-import { TeamSessionSharing } from "./services/team-session-sharing";
-import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { mergeCodexDesktopProjects, readCodexDesktopProjects } from "../core/codex-projects";
-import { indexMigratedSessionFile } from "../core/indexer";
 import { connectDesktopSessionBackend, type DesktopSessionBackend, type SessionDatabaseRuntime } from "./session-backend-client";
 import { createStartupTaskScheduler } from "./startup-tasks";
 import { createInterfaceZoomController } from "./interface-zoom";
-import { installApplicationMenu, refreshApplicationMenuZoom } from "./application-menu";
+import { installApplicationMenu } from "./application-menu";
 import {
   defaultSettings,
   mergeAppSettings,
@@ -35,17 +30,7 @@ import {
 } from "../core/platform";
 import { loadUsageQuotaSnapshot } from "../core/quota";
 import { repairLegacyAgentRecallCodexRollouts } from "../core/codex-migration-repair";
-import { activateDesktopAppForSource } from "../core/app-focus";
-import { setLiveSessionTerminalTitle } from "../core/session-focus";
-import { setSessionCustomTitleAndSyncTerminal } from "../core/session-title-sync";
-import { writeMigratedSession } from "../core/session-migration-writers";
-import { assertMigrationTargetEnabled, migrationTargetDescriptor } from "../core/migration-targets";
-import {
-  legacyMemoryManifestPointerPath,
-  writeDatabaseUrlPointer,
-  writeSkillLibraryPointer,
-} from "../core/app-paths";
-import { fetchRemoteSessionMessagePage } from "../core/remote-sync";
+import { writeDatabaseUrlPointer, writeSkillLibraryPointer } from "../core/app-paths";
 import { SessionStore } from "../core/session-store";
 import {
   INITIAL_INDEX_DELAY_MS,
@@ -55,30 +40,12 @@ import {
 import { globalShortcutLabel, normalizeGlobalShortcut } from "../core/shortcuts";
 import { APP_UPDATE_EVENTS } from "../shared/ipc/app-update";
 import { QUOTA_EVENTS } from "../shared/ipc/quota";
-import { combineIpcDisposers } from "./ipc/register-ipc-handler";
-import { registerCoreIpc } from "./ipc/core-ipc";
-import { registerLegacyMemoryDataIpc } from "./ipc/legacy-memory-data";
-import { registerAgentModelIpc } from "./ipc/agent-model";
-import { registerInstructionsIpc } from "./ipc/instructions";
-import { registerAgentMcpIpc } from "./ipc/agent-mcp";
-import { registerIslandIpc } from "./ipc/island";
-import { IslandService } from "./services/island-service";
 import { ISLAND_SNAPSHOT_CHANNEL, SHARE_SESSION_TO_TEAM_CHANNEL } from "../shared/ipc/island";
-import { registerModelGatewayIpc } from "./ipc/model-gateway";
-import { ModelGatewayService } from "./services/model-gateway-service";
 import { GATEWAY_SNAPSHOT_CHANNEL } from "../shared/ipc/model-gateway";
-import { registerExperienceCardsIpc } from "./ipc/experience-cards";
-import { registerAutomationIpc } from "./ipc/automation";
-import { registerAppUpdateIpc } from "./ipc/app-update";
-import { registerQuotaIpc } from "./ipc/quota";
-import { registerProvidersIpc } from "./ipc/providers";
-import { registerRemoteSessionsIpc } from "./ipc/remote-sessions";
-import { registerDiscoveryIpc, type DiscoveryIpcService } from "./ipc/discovery";
-import { registerSkillsIpc } from "./ipc/skills";
-import { registerTeamWorkspaceIpc } from "./ipc/team-workspace";
-import { TeamWorkspaceService } from "./services/team-workspace-service";
-import { registerSessionCatalogIpc } from "./ipc/session-catalog";
-import { registerSessionCommandIpc } from "./ipc/session-commands";
+import { registerDesktopIpc } from "./ipc/register-all-ipc";
+import { IslandService } from "./services/island-service";
+import { ModelGatewayService } from "./services/model-gateway-service";
+import type { TeamWorkspaceService } from "./services/team-workspace-service";
 import {
   AppUpdateService,
   InstalledRuntimeMonitor,
@@ -94,17 +61,17 @@ import { InstructionCatalogService } from "./services/instruction-catalog-servic
 import { AgentMcpCatalogService } from "./services/agent-mcp-catalog-service";
 import { scanAgentModelImports } from "../core/agent-model-imports";
 import { ExperienceCardService } from "./services/experience-card-service";
-import { LegacyMemoryDataService } from "./services/legacy-memory-data-service";
 import type { NativeAutomationService } from "./services/automation-service";
-import { materializeEvaluationArtifactFile } from "./services/evaluation-artifact-file";
 import { createEvaluationArtifactReader } from "./services/evaluation-artifact-reader";
 import { createConfiguredAutomationService, createMcpClientManager, type McpSetup } from "./services/automation-bootstrap";
 import { createSessionAiService } from "./services/session-ai-service";
 import { createSessionIndexingRuntime, enabledRemoteOptionalSources } from "./services/session-indexing-runtime";
-import { createSessionMigrationCoordinator, pathIsDirectory } from "./services/remote-session-migration";
+import { createSessionMigrationCoordinator } from "./services/remote-session-migration";
 import { ProviderService } from "./services/provider-service";
+import { collectAndProbePoolQuotas } from "./services/pool-quota-collector";
 import {
   codexAuthPath,
+  createPoolQuotaCache,
   createQuotaCache,
   QuotaService,
   readCodexAuthIdentity,
@@ -112,11 +79,10 @@ import {
 } from "./services/quota-service";
 import { RemoteSessionService, type SessionSyncHookSetup } from "./services/remote-session-service";
 import { SkillService, type SkillUsageHookSetup } from "./services/skill-service";
-import { SessionCatalogService } from "./services/session-catalog-service";
-import { SessionCommandService } from "./services/session-command-service";
 import { RemoteSessionAccess } from "./services/remote-session-access";
 import { bootstrapApplicationPaths } from "./app-path-bootstrap";
-import { createWindowBoundsController, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH } from "./desktop/window-bounds";
+import { createMainWindowController } from "./desktop/main-window";
+import { createWindowBoundsController } from "./desktop/window-bounds";
 import { createNativeDialogs } from "./desktop/native-dialogs";
 import { createIslandOverlayWindowPort, islandConfigFromSettings } from "./desktop/island-overlay";
 import { createDeepSeekWebWindowController, createQuickSearchWindowController } from "./desktop/quick-search-window";
@@ -171,7 +137,6 @@ bootstrapApplicationPaths({
   legacyProductNames: [],
 });
 
-let mainWindow: BrowserWindow | null = null;
 let islandService: IslandService | null = null;
 let modelGatewayService: ModelGatewayService | null = null;
 let lastGatewayRunning = false;
@@ -187,11 +152,17 @@ let appDatabase: SqliteDatabase | null = null;
 let sessionBackend: DesktopSessionBackend | null = null;
 let store: SessionStore;
 let quotaService: QuotaService;
-let registeredGlobalShortcut: string | null = null;
 
 const startupTasks = createStartupTaskScheduler(() => automationQuitStarted);
 const windowBounds = createWindowBoundsController();
-const nativeDialogs = createNativeDialogs({ getMainWindow: () => mainWindow });
+const mainWindow = createMainWindowController({
+  productName: PRODUCT_NAME,
+  preloadPath: PRELOAD_PATH,
+  rendererUrl: process.env.ELECTRON_RENDERER_URL,
+  rendererHtmlPath: path.join(__dirname, "../renderer/index.html"),
+  windowBounds,
+});
+const nativeDialogs = createNativeDialogs({ getMainWindow: () => mainWindow.getWindow() });
 const deepSeekWebWindow = createDeepSeekWebWindowController();
 const quickSearchWindow = createQuickSearchWindowController({
   preloadPath: PRELOAD_PATH,
@@ -199,7 +170,7 @@ const quickSearchWindow = createQuickSearchWindowController({
   rendererHtmlPath: path.join(__dirname, "../renderer/quick-search.html"),
   onDidFinishLoad: (window) => interfaceZoomController.applyTo(window),
 });
-const interfaceZoomController = createInterfaceZoomController(() => [mainWindow, quickSearchWindow.getWindow()]);
+const interfaceZoomController = createInterfaceZoomController(() => [mainWindow.getWindow(), quickSearchWindow.getWindow()]);
 
 const settingsStore = new Store<AppSettings>({ defaults: defaultSettings });
 const modelGatewayStore = new Store<Record<string, unknown>>({ name: "model-gateway", defaults: {} });
@@ -238,8 +209,8 @@ const indexingRuntime = createSessionIndexingRuntime({
   getSessionBackend: () => sessionBackend,
   sshCommandService,
   sshCredentialService,
-  sendIndexStatus: (status) => mainWindow?.webContents.send("index-status", status),
-  sendEnvironmentsUpdated: (environments) => mainWindow?.webContents.send("environments-updated", environments),
+  sendIndexStatus: (status) => mainWindow.send("index-status", status),
+  sendEnvironmentsUpdated: (environments) => mainWindow.send("environments-updated", environments),
   onIndexCompleted: () => {
     void sessionAiService.maybeAutoBackfillSummaries();
     // The service owns this run and aborts it on quit; it never rejects.
@@ -250,7 +221,7 @@ const indexingRuntime = createSessionIndexingRuntime({
 async function applySettingsUpdate(settings: AppSettingsUpdate): Promise<AppSettings> {
   const previous = getSettings();
   const next = stampExperienceCardsEnabledAt(previous, mergeAppSettings(previous, settings), new Date());
-  if (next.globalShortcut !== previous.globalShortcut && !registerAppGlobalShortcut(next.globalShortcut)) {
+  if (next.globalShortcut !== previous.globalShortcut && !mainWindow.registerGlobalShortcut(next.globalShortcut)) {
     throw new Error(
       `Shortcut ${globalShortcutLabel(next.globalShortcut)} could not be registered. It may be used by another app.`,
     );
@@ -290,7 +261,7 @@ const trayController = createTrayController({
   mainDir: __dirname,
   getSettings,
   isGatewayRunning: () => lastGatewayRunning,
-  onOpenMain: () => showWindow(),
+  onOpenMain: () => mainWindow.show(),
   onShowQuickSearch: () => quickSearchWindow.show(),
   onToggleIsland: (nextEnabled) => void applySettingsUpdate({ islandEnabled: nextEnabled }),
   onToggleGateway: (nextEnabled) => {
@@ -307,8 +278,8 @@ const appUpdateService = new AppUpdateService({
   releaseRuntime: releaseUpdateRuntime,
   getAutoCheckEnabled: () => getSettings().autoCheckUpdates,
   autoCheckDisabled: () => process.env.AGENT_RECALL_NO_UPDATE_CHECK === "1",
-  publishStatus: (status) => mainWindow?.webContents.send(APP_UPDATE_EVENTS.status, status),
-  publishProgress: (progress) => mainWindow?.webContents.send(APP_UPDATE_EVENTS.progress, progress),
+  publishStatus: (status) => mainWindow.send(APP_UPDATE_EVENTS.status, status),
+  publishProgress: (progress) => mainWindow.send(APP_UPDATE_EVENTS.progress, progress),
   stageInstaller: (manifest, onProgress) => loadUpdateClient().stageUpdate(manifest, {
     nodePath: process.env.AGENT_RECALL_NODE_PATH,
     onProgress,
@@ -316,7 +287,10 @@ const appUpdateService = new AppUpdateService({
   launchInstaller: (staged) => launchDetachedAppUpdateInstaller(staged, { applyUpdatePath: APPLY_UPDATE_PATH }),
   requestQuit: () => app.quit(),
   schedule: (callback, delayMs) => setTimeout(callback, delayMs),
-  showMessageBox: (options) => (mainWindow ? dialog.showMessageBox(mainWindow, options) : dialog.showMessageBox(options)),
+  showMessageBox: (options) => {
+    const owner = mainWindow.getWindow();
+    return owner ? dialog.showMessageBox(owner, options) : dialog.showMessageBox(options);
+  },
   copyText: (text) => clipboard.writeText(text),
   openExternal: (url) => shell.openExternal(url),
   processId: process.pid,
@@ -376,7 +350,11 @@ async function completeForAgentRecall(prompt: string, signal?: AbortSignal): Pro
   return agentModelService.complete(prompt, signal);
 }
 
-const visibleSearchOptions = (options: SearchOptions = {}): SearchOptions => ({ ...options, excludeSubagents: true });
+const visibleSearchOptions = (options: SearchOptions = {}): SearchOptions => ({
+  ...options,
+  excludeSubagents: true,
+  excludeEmptyCodexSessions: true,
+});
 const visibleStatsOptions = (options: SessionStatsOptions = {}): SessionStatsOptions => ({ ...options, excludeSubagents: true });
 const visibleProjectOptions = (): { excludeSubagents: boolean } => ({ excludeSubagents: true });
 const codexDesktopHome = (): string => process.env.CODEX_HOME?.trim() || path.join(app.getPath("home"), ".codex");
@@ -418,7 +396,7 @@ const skillService = new SkillService({
   revealPath: (targetPath) => revealInFileManager(targetPath),
   openPath: (targetPath) => shell.openPath(targetPath),
   pickSkillFolder: async () => {
-    const owner = BrowserWindow.getFocusedWindow() ?? mainWindow;
+    const owner = BrowserWindow.getFocusedWindow() ?? mainWindow.getWindow();
     const options = { properties: ["openDirectory"] as Array<"openDirectory"> };
     const result = owner
       ? await dialog.showOpenDialog(owner, options)
@@ -488,8 +466,10 @@ const evaluationArtifacts = createEvaluationArtifactReader({
 });
 
 function createQuotaService(): QuotaService {
+  const userDataDir = app.getPath("userData");
   const authFile = codexAuthPath(process.env, homedir());
-  const cache = createQuotaCache(path.join(app.getPath("userData"), "quota-cache.json"));
+  const cache = createQuotaCache(path.join(userDataDir, "quota-cache.json"));
+  const poolCache = createPoolQuotaCache(path.join(userDataDir, "pool-quota-cache.json"));
   return new QuotaService({
     load: (settings) => loadUsageQuotaSnapshot(settings),
     getSettings: () => {
@@ -499,25 +479,27 @@ function createQuotaService(): QuotaService {
     authPath: () => authFile,
     identity: readCodexAuthIdentity,
     ...cache,
-    publish: (snapshot) => mainWindow?.webContents.send(QUOTA_EVENTS.updated, snapshot),
+    ...poolCache,
+    publish: (snapshot) => mainWindow.send(QUOTA_EVENTS.updated, snapshot),
+    publishPool: (snapshot) => mainWindow.send(QUOTA_EVENTS.poolUpdated, snapshot),
     delay: (delayMs) => new Promise((resolve) => setTimeout(resolve, delayMs)),
     now: () => Date.now(),
     watch: watchQuotaAuthFile,
+    loadPool: (options) =>
+      collectAndProbePoolQuotas(
+        {
+          userDataPath: userDataDir,
+          getGatewaySnapshot: () => (modelGatewayService ? modelGatewayService.getSnapshot() : Promise.resolve(null)),
+          getGatewayApiKey: (providerId) => store.getApiProviderKey("gateway", providerId),
+          listSavedProviders: () => providerService.listSavedProviders(),
+          readSavedProvider: (id) => providerService.readSavedProvider(id),
+          scanModelImports: () => scanAgentModelImports(app.getPath("home"), process.env),
+          fetchImpl: (input, init) =>
+            net.fetch(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url, init),
+        },
+        options,
+      ),
   });
-}
-
-function createDiscoveryService(): DiscoveryIpcService {
-  return {
-    listSavedSearches: () => store.listSavedSearches(),
-    createSavedSearch: (name, options) => store.createSavedSearch(name, options),
-    deleteSavedSearch: (id) => store.deleteSavedSearch(id),
-    touchSavedSearch: (id) => store.touchSavedSearch(id),
-    listRecentSearches: (limit) => store.listRecentSearches(limit),
-    searchHistory: (query, limit) => store.searchHistory(query, limit),
-    clearSearchHistory: () => store.clearSearchHistory(),
-    recordSearch: (query, resultCount, options) => store.recordSearch(query, resultCount, options),
-    getSessionFamily: (sessionKey) => store.getSessionFamily(sessionKey),
-  };
 }
 
 /** Removes hooks the retired directory Memory feature registered; never touches other entries. */
@@ -527,287 +509,13 @@ function removeLegacyMemoryHooks(): void {
   if (result.status === "error") console.error(`Could not remove the retired memory hooks: ${result.detail}`);
 }
 
-function createWindow(): void {
-  const initialBounds = windowBounds.getRestoredBounds();
-  mainWindow = new BrowserWindow({
-    ...initialBounds,
-    minWidth: MIN_WINDOW_WIDTH,
-    minHeight: MIN_WINDOW_HEIGHT,
-    title: PRODUCT_NAME,
-    show: false,
-    ...(process.platform === "darwin"
-      ? { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 14, y: 14 } }
-      : {}),
-    backgroundColor: "#0a0b0d",
-    webPreferences: {
-      preload: PRELOAD_PATH,
-      sandbox: false,
-      contextIsolation: true,
-      nodeIntegration: false,
-    },
-  });
-
-  if (windowBounds.shouldRestoreMaximized()) mainWindow.maximize();
-
-  mainWindow.webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL) => {
-    console.error("[renderer] did-fail-load", { errorCode, errorDescription, validatedURL });
-  });
-  mainWindow.webContents.on("console-message", (details) => {
-    if (details.level === "error") console.error("[renderer]", details.message, `${details.sourceId}:${details.lineNumber}`);
-    else console.log("[renderer]", details.message);
-  });
-  mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-  mainWindow.webContents.on("will-navigate", (event) => event.preventDefault());
-
-  windowBounds.attach(mainWindow);
-  mainWindow.on("ready-to-show", () => mainWindow?.show());
-  mainWindow.on("closed", () => {
-    mainWindow = null;
-  });
-
-  if (process.env.ELECTRON_RENDERER_URL) {
-    void mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL);
-  } else {
-    void mainWindow.loadFile(path.join(__dirname, "../renderer/index.html"));
-  }
-}
-
-function toggleWindow(): void {
-  if (mainWindow?.isVisible() && mainWindow.isFocused()) {
-    mainWindow.hide();
-    return;
-  }
-  showWindow({ focusSearch: true });
-}
-
-function showWindow(options: { focusSearch?: boolean } = {}): void {
-  if (!mainWindow) createWindow();
-  if (!mainWindow) return;
-  mainWindow.show();
-  mainWindow.focus();
-  if (options.focusSearch) mainWindow.webContents.send("focus-search");
-}
-
-function registerAppGlobalShortcut(accelerator: string): boolean {
-  if (registeredGlobalShortcut === accelerator) return true;
-  const previous = registeredGlobalShortcut;
-  if (previous) {
-    globalShortcut.unregister(previous);
-    registeredGlobalShortcut = null;
-  }
-  if (!accelerator) return true;
-  if (globalShortcut.register(accelerator, toggleWindow)) {
-    registeredGlobalShortcut = accelerator;
-    return true;
-  }
-  if (previous && globalShortcut.register(previous, toggleWindow)) {
-    registeredGlobalShortcut = previous;
-  }
-  return false;
-}
-
-function liveSessionOptionsFromSettings(fresh = false) {
-  const settings = getSettings();
-  return {
-    fresh,
-    includeTrae: settings.includeTrae,
-    includeQoder: settings.includeQoder,
-    includeOpenClaw: settings.includeOpenClaw,
-    includeHermes: settings.includeHermes,
-    includeOpenCode: settings.includeOpenCode,
-    includeZcode: settings.includeZcode,
-    includeCursor: settings.includeCursorAgent,
-    includeCodeBuddy: settings.includeCodeBuddyCli,
-    includeCodeWiz: settings.includeCodeWizCli,
-    includeOmp: settings.includeOmp,
-  };
-}
-
-function registerIpc(): void {
-  if (!automationService) throw new Error("Automation service must be created before IPC registration.");
-  if (!experienceCardService) throw new Error("Experience card service must be created before IPC registration.");
-  if (!islandService) throw new Error("Island service must be created before IPC registration.");
-  if (!modelGatewayService) throw new Error("Model gateway service must be created before IPC registration.");
-
-  const teamSharing = new TeamSessionSharing({
-    cache: createTeamSessionRepository(appDatabase!),
-    store,
-    ensureDetails: (key) => remoteSessionAccess.ensureDetails(key),
-    confirm: (owner, message) => nativeDialogs.confirmTeamOperation(owner, message),
-    restore: async (owner, target, session, signal) => {
-      assertMigrationTargetEnabled(target, getSettings());
-      const projectPath = await nativeDialogs.chooseFolderFromOwnerWindow(
-        owner,
-        {
-          title: `导出为 ${migrationTargetDescriptor(target).label} Session`,
-          message: "选择继续工作时使用的目录。会在本机创建新的 Agent 会话，原会话保持不变；历史工具记录不执行。",
-          buttonLabel: "创建 Session",
-          properties: ["openDirectory"],
-        },
-        signal,
-      );
-      if (!projectPath) return null;
-      if (!(await pathIsDirectory(projectPath))) throw new Error("工作目录不存在，请重新选择。");
-      signal.throwIfAborted();
-      const written = await writeMigratedSession({
-        target,
-        session: { ...session, projectPath },
-        ...(process.env.AGENT_RECALL_MIGRATION_HOME ? { homeDir: process.env.AGENT_RECALL_MIGRATION_HOME } : {}),
-      });
-      // The native file is committed. Index failure must not invite a duplicate export.
-      try {
-        indexingRuntime.setIndexStatus(await indexMigratedSessionFile(store, target, written.filePath, written.sessionId));
-      } catch (error) {
-        console.warn("Shared session created; local indexing failed", error);
-        return `Session 已创建，但列表更新失败。请刷新 Session 页面，无需再次导出。文件：${written.filePath}`;
-      }
-      return `已创建 ${migrationTargetDescriptor(target).label} Session「${session.title}」，可在 Session 页面选择 Resume。`;
-    },
-    save: (owner, bytes, suggestedName) =>
-      nativeDialogs.saveFromOwnerWindow(owner, bytes, { title: "导出共享会话", defaultPath: suggestedName }),
-  });
-
-  teamWorkspaceService = new TeamWorkspaceService(
-    process.env.AGENTRECALL_HOME ?? path.join(homedir(), ".agentrecall-cli"),
-    {
-      chooseFolder: (owner) => nativeDialogs.chooseFolderFromOwnerWindow(owner, { title: "选择本地目录", properties: ["openDirectory"] }),
-      confirm: (owner, message) => nativeDialogs.confirmTeamOperation(owner, message),
-      saveFile: (owner, bytes, suggestedName) => nativeDialogs.saveFromOwnerWindow(owner, bytes, {
-        title: "导出 Skill",
-        defaultPath: suggestedName,
-        filters: [{ name: "ZIP", extensions: ["zip"] }],
-      }),
-    },
-    teamSharing,
-    TeamSessionDownloads.worker(path.join(__dirname, "team-session-download-worker.js"), databaseRuntime!.connectionUrl),
-    {
-      add: (input) => skillService.importSkillFiles(input),
-      locate: (managedId) => skillService.librarySkillLocation(managedId),
-    },
-  );
-
-  registerSessionCatalogIpc(ipcMain, new SessionCatalogService({
-    store,
-    listProjects: listVisibleProjects,
-    visibleSearchOptions,
-    visibleStatsOptions,
-    visibleProjectOptions,
-    ensureRemoteDetails: (sessionKey) => remoteSessionAccess.ensureDetails(sessionKey),
-    hasRemoteDetails: (sessionKey) => remoteSessionAccess.hasHydratedDetails(sessionKey),
-    requireWslEnvironment: (session) => remoteSessionAccess.requireWslEnvironment(session),
-    requireSshEnvironment: (session) => remoteSessionAccess.requireRemoteSshEnvironment(session),
-    fetchRemoteMessages: (environment, session, offset, limit) =>
-      fetchRemoteSessionMessagePage(environment, session, offset, limit, {
-        ...(environment.kind === "ssh" ? { runSsh: runSshSessionCommand } : {}),
-      }),
-    loadLiveSessions: (fresh = false) => indexingRuntime.loadAllLiveSessions(liveSessionOptionsFromSettings(fresh)),
-    refreshIndex: () => indexingRuntime.runIndexSync(true),
-    getIndexStatus: () => indexingRuntime.getIndexStatus(),
-    setCustomTitle: (sessionKey, title) =>
-      setSessionCustomTitleAndSyncTerminal(sessionKey, title, {
-        getSession: (key) => store.getSession(key),
-        setCustomTitle: (key, customTitle) => store.setCustomTitle(key, customTitle),
-        loadLiveSessions: () => indexingRuntime.loadLocalLiveSessions(liveSessionOptionsFromSettings()),
-        setLiveTerminalTitle: (pid, displayTitle) => setLiveSessionTerminalTitle(pid, displayTitle),
-        onSyncError: (error) => console.warn("[terminal-title] Could not synchronize live terminal title.", error),
-      }),
-  }));
-
-  registerAppUpdateIpc(ipcMain, appUpdateService);
-  registerQuotaIpc(ipcMain, quotaService);
-  registerProvidersIpc(ipcMain, providerService, (target, defaultPath) =>
-    nativeDialogs.chooseProviderConfigDirectory(target, defaultPath),
-  );
-  registerSkillsIpc(ipcMain, skillService);
-  registerDiscoveryIpc(ipcMain, createDiscoveryService());
-  registerRemoteSessionsIpc(ipcMain, remoteSessionService);
-  registerSessionCommandIpc(ipcMain, new SessionCommandService({
-    store,
-    remoteAccess: remoteSessionAccess,
-    getSettings,
-    loadLiveSessions: () => indexingRuntime.loadLocalLiveSessions({
-      includeTrae: getSettings().includeTrae,
-      includeQoder: getSettings().includeQoder,
-    }),
-    copyText: (text) => clipboard.writeText(text),
-    openExternal: (url) => shell.openExternal(url),
-    openDeepSeekWebSession: (sessionId) => deepSeekWebWindow.showSession(sessionId),
-    activateRunningDeepSeekDesktop: async () =>
-      (await activateDesktopAppForSource("deepseek-cli", { runningOnly: true })).activated,
-    chooseMarkdownPath: (defaultFileName) => nativeDialogs.chooseMarkdownExportPath(defaultFileName),
-    chooseJsonFormat: () => nativeDialogs.chooseJsonExportFormat(),
-    chooseJsonPath: (defaultFileName) => nativeDialogs.chooseJsonExportPath(defaultFileName),
-    writeTextFile: (filePath, content) => fs.writeFile(filePath, content, "utf-8"),
-    showJsonExportNotice: (exportPath, fidelity) => nativeDialogs.showJsonExportNotice(exportPath, fidelity),
-  }));
-
-  disposeRegisteredIpc = combineIpcDisposers([
-    registerAutomationIpc({
-      ipc: ipcMain,
-      service: automationService,
-      send: (channel, payload) => mainWindow?.webContents.send(channel, payload),
-      pickDirectory: (defaultPath) => nativeDialogs.pickAutomationDirectory(defaultPath),
-      openEvaluationArtifact: async ({ runId, resultId }) => {
-        const run = await automationService!.evaluations.getRun(runId);
-        if (!run) throw new Error(`Evaluation run was not found: ${runId}`);
-        const experiment = (await automationService!.evaluations.listExperiments())
-          .find((item) => item.id === run.experimentId);
-        const filePath = await materializeEvaluationArtifactFile({
-          userDataPath: app.getPath("userData"),
-          run,
-          experimentName: experiment?.name || run.experimentId,
-          resultId,
-        });
-        const error = await shell.openPath(filePath);
-        if (error) throw new Error(`The evaluation artifact could not be opened: ${error}`);
-        return filePath;
-      },
-    }),
-    registerCoreIpc(ipcMain, {
-      store,
-      providerService,
-      remoteSessionAccess,
-      sessionAiService,
-      sessionMigration,
-      ensureRemoteEnvironmentLifecycle: () => indexingRuntime.ensureRemoteEnvironmentLifecycle(),
-      runSshHealthCommand,
-      getSettings,
-      applySettingsUpdate,
-      setInterfaceZoom: (factor) => interfaceZoomController.set(factor),
-      refreshApplicationMenuZoom,
-      openQuickSearchSession: async (sessionKey) => {
-        const session = await store.getSession(sessionKey);
-        if (!session) throw new Error("Session was not found.");
-        await store.markOpened(sessionKey);
-        quickSearchWindow.hide();
-        showWindow();
-        mainWindow?.webContents.send("open-session", sessionKey);
-      },
-      appDataPath: app.getPath("appData"),
-      userDataPath: app.getPath("userData"),
-      emitEnvironmentsUpdated: () => indexingRuntime.emitEnvironmentsUpdated(),
-    }),
-    registerLegacyMemoryDataIpc(ipcMain, new LegacyMemoryDataService({
-      dataDir: path.join(app.getPath("userData"), "openviking"),
-      pointerPath: legacyMemoryManifestPointerPath(app.getPath("home")),
-    })),
-    registerExperienceCardsIpc(ipcMain, experienceCardService),
-    registerAgentModelIpc(ipcMain, agentModelService),
-    registerInstructionsIpc(ipcMain, instructionCatalogService),
-    registerAgentMcpIpc(ipcMain, agentMcpCatalogService),
-    registerIslandIpc(ipcMain, islandService),
-    registerModelGatewayIpc(ipcMain, modelGatewayService),
-    registerTeamWorkspaceIpc(ipcMain, teamWorkspaceService),
-  ]);
-}
-
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on("second-instance", () => {
     // second-instance can fire before whenReady resolves; defer to avoid
     // creating a BrowserWindow before Electron is fully initialized.
-    app.whenReady().then(() => showWindow());
+    app.whenReady().then(() => mainWindow.show());
   });
 }
 
@@ -893,11 +601,7 @@ app.whenReady().then(async () => {
       rendererUrl: process.env.ELECTRON_RENDERER_URL,
       rendererHtmlPath: path.join(__dirname, "../renderer/island.html"),
     }),
-    broadcastSnapshot: (snapshot) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send(ISLAND_SNAPSHOT_CHANNEL, snapshot);
-      }
-    },
+    broadcastSnapshot: (snapshot) => mainWindow.send(ISLAND_SNAPSHOT_CHANNEL, snapshot),
     findSessionByRawId: (rawId) => store.findByRawId(rawId),
     refreshIndex: () => indexingRuntime.runIndexSync(true),
     loadLiveSessions: () => indexingRuntime.loadLocalLiveSessions({
@@ -905,14 +609,14 @@ app.whenReady().then(async () => {
       includeQoder: getSettings().includeQoder,
     }),
     openSessionInMain: (sessionKey) => {
-      showWindow();
-      mainWindow?.webContents.send("open-session", sessionKey);
+      mainWindow.show();
+      mainWindow.send("open-session", sessionKey);
     },
     shareSessionToTeamInMain: (sessionKey) => {
-      showWindow();
-      mainWindow?.webContents.send(SHARE_SESSION_TO_TEAM_CHANNEL, sessionKey);
+      mainWindow.show();
+      mainWindow.send(SHARE_SESSION_TO_TEAM_CHANNEL, sessionKey);
     },
-    openSessionsPageInMain: () => showWindow({ focusSearch: true }),
+    openSessionsPageInMain: () => mainWindow.show({ focusSearch: true }),
     onDisable: () => applySettingsUpdate({ islandEnabled: false }),
     logError: (message) => console.error(message),
   });
@@ -933,16 +637,56 @@ app.whenReady().then(async () => {
       void islandService?.ingestEvent(event);
     },
     onSnapshotChanged: (snapshot) => {
-      lastGatewayRunning = snapshot.status.running;
-      trayController.refreshMenu();
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send(GATEWAY_SNAPSHOT_CHANNEL, snapshot);
+      if (snapshot.status.running !== lastGatewayRunning) {
+        lastGatewayRunning = snapshot.status.running;
+        trayController.refreshMenu();
       }
+      mainWindow.send(GATEWAY_SNAPSHOT_CHANNEL, snapshot);
     },
     logError: (message) => console.error(message),
   });
 
-  registerIpc();
+  const registeredIpc = registerDesktopIpc({
+    mainDir: __dirname,
+    homePath: app.getPath("home"),
+    appDataPath: app.getPath("appData"),
+    userDataPath: app.getPath("userData"),
+    connectionUrl: databaseRuntime.connectionUrl,
+    appDatabase,
+    store,
+    automationService,
+    experienceCardService,
+    islandService,
+    modelGatewayService,
+    appUpdateService,
+    quotaService,
+    providerService,
+    skillService,
+    remoteSessionService,
+    remoteSessionAccess,
+    sessionAiService,
+    sessionMigration,
+    agentModelService,
+    instructionCatalogService,
+    agentMcpCatalogService,
+    indexingRuntime,
+    nativeDialogs,
+    mainWindow,
+    quickSearchWindow,
+    deepSeekWebWindow,
+    getSettings,
+    applySettingsUpdate,
+    setInterfaceZoom: (factor) => interfaceZoomController.set(factor),
+    listVisibleProjects,
+    visibleSearchOptions,
+    visibleStatsOptions,
+    visibleProjectOptions,
+    runSshSessionCommand,
+    runSshHealthCommand,
+  });
+  teamWorkspaceService = registeredIpc.teamWorkspaceService;
+  disposeRegisteredIpc = registeredIpc.dispose;
+
   islandService.start();
   void modelGatewayService.startIfEnabled().then((snapshot) => {
     lastGatewayRunning = snapshot.status.running;
@@ -954,17 +698,17 @@ app.whenReady().then(async () => {
   installApplicationMenu({
     productName: PRODUCT_NAME,
     openSettings: () => {
-      showWindow();
-      mainWindow?.webContents.send("open-settings");
+      mainWindow.show();
+      mainWindow.send("open-settings");
     },
     refresh: () => void indexingRuntime.runIndexSync(true),
   });
-  createWindow();
+  mainWindow.create();
   trayController.create();
   applyDockVisibility(getSettings().showInDock, __dirname);
   void appUpdateService.showPreviousUpdateResult();
   const shortcut = getSettings().globalShortcut;
-  if (!registerAppGlobalShortcut(shortcut)) {
+  if (!mainWindow.registerGlobalShortcut(shortcut)) {
     console.error(`Global shortcut ${globalShortcutLabel(shortcut)} could not be registered.`);
   }
 
@@ -1006,7 +750,7 @@ app.on("window-all-closed", () => {
 });
 
 app.on("activate", () => {
-  showWindow();
+  mainWindow.show();
 });
 
 app.on("before-quit", (event) => {
@@ -1024,7 +768,7 @@ app.on("before-quit", (event) => {
   quotaService?.stop();
   disposeRegisteredIpc?.();
   disposeRegisteredIpc = null;
-  globalShortcut.unregisterAll();
+  mainWindow.unregisterAllGlobalShortcuts();
   void Promise.allSettled([
     teamWorkspaceService?.close() ?? Promise.resolve(),
     appUpdateService.clearRunningProcess(),

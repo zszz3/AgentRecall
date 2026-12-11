@@ -1,4 +1,4 @@
-import { clipboard, shell, type IpcMainInvokeEvent } from "electron";
+import { clipboard, nativeTheme, shell, type IpcMainInvokeEvent } from "electron";
 import * as fs from "node:fs/promises";
 import type { AiChatMessage } from "../../core/ai-assistant";
 import { normalizeExternalLink } from "../../core/external-link";
@@ -19,7 +19,8 @@ import type { RemoteSessionAccess } from "../services/remote-session-access";
 import type { SessionMigrationCoordinator } from "../services/remote-session-migration";
 import type { SessionAiService } from "../services/session-ai-service";
 import { V1SessionImportService } from "../services/v1-session-import-service";
-import { combineIpcDisposers, type IpcMainRegistrar } from "./register-ipc-handler";
+import { APPEARANCE_IPC } from "../../shared/ipc/appearance";
+import { combineIpcDisposers, registerIpcHandler, type IpcMainRegistrar } from "./register-ipc-handler";
 
 function registerRawChannel<Args extends unknown[]>(
   ipc: IpcMainRegistrar,
@@ -135,6 +136,10 @@ export function registerCoreIpc(
       const result = deps.setInterfaceZoom(factor);
       deps.refreshApplicationMenuZoom();
       return result;
+    }),
+
+    registerIpcHandler(ipc, APPEARANCE_IPC.setThemeSource, (_event, source) => {
+      nativeTheme.themeSource = source;
     }),
 
     registerRawChannel(ipc, "v1-import:run", async () => {

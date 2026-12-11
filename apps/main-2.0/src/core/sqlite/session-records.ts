@@ -1,7 +1,9 @@
 import { cleanTitle } from "../format-adapters";
+import { mergeSessionModelUsages } from "../model-pricing";
 import type {
   EnvironmentKind,
   RuntimeInvocationSummary,
+  SessionModelUsage,
   SessionOriginFilter,
   SessionSearchResult,
   SessionSource,
@@ -72,6 +74,8 @@ export interface SqliteSessionRow extends Record<string, unknown> {
   cache_creation_input_tokens: number | string;
   reasoning_output_tokens: number | string;
   total_tokens: number | string;
+  estimated_cost_usd?: number | string | null;
+  model_usage_json?: string | null;
   indexed_at: number | string;
   is_subagent: number | boolean;
   parent_session_id: string | null;
@@ -79,7 +83,8 @@ export interface SqliteSessionRow extends Record<string, unknown> {
   forked_from_ordinal_exclusive: number | null;
   ai_summary: string | null;
   ai_summary_at: number | string | null;
-  ai_summary_basis: number | string | null;
+  summary_content_digest: string | null;
+  ai_summary_content_digest: string | null;
   tag_names: string | string[] | null;
   total_count?: number | string;
   best_turn_id?: string | null;
@@ -92,13 +97,11 @@ export interface SqliteSessionRow extends Record<string, unknown> {
   runtime_invocations: unknown;
 }
 
-export interface SqliteSessionTurnSummaryRow extends Record<string, unknown> {
+export interface SqliteSessionTurnBaseRow extends Record<string, unknown> {
   id: string;
   turn_index: number | string;
   source_message_index: number | string | null;
   source_turn_id: string | null;
-  agent_triggered: number | boolean;
-  subagent_execution_start: number | boolean;
   synthetic: number | boolean;
   status: SessionTurnStatus;
   started_at: number | string | null;
@@ -114,34 +117,24 @@ export interface SqliteSessionTurnSummaryRow extends Record<string, unknown> {
   cache_creation_input_tokens: number | string;
   reasoning_output_tokens: number | string;
   total_tokens: number | string;
+  estimated_cost_usd?: number | string | null;
+  models?: string | string[] | null;
   error_count: number | string;
   tool_names: string | string[] | null;
+}
+
+export interface SqliteSessionTurnSummaryRow extends SqliteSessionTurnBaseRow {
+  agent_triggered: number | boolean;
+  subagent_execution_start: number | boolean;
   message_count: number | string;
   span_count: number | string;
 }
 
-export const SQLITE_SESSION_TURN_SUMMARY_SQL = `
-  select
+export const SQLITE_SESSION_TURN_BASE_COLUMNS_SQL = `
     turns.id,
     turns.turn_index,
     turns.source_message_index,
     turns.source_turn_id,
-    exists (
-      select 1
-      from trace_spans trigger_spans
-      where trigger_spans.turn_id = turns.id
-        and json_extract(trigger_spans.attributes, '$.eventType') = 'codex.collaboration.message'
-        and json_extract(trigger_spans.attributes, '$.collaboration.triggerTurn') in (1, 'true')
-    ) as agent_triggered,
-    exists (
-      select 1
-      from trace_spans new_task_spans
-      where new_task_spans.turn_id = turns.id
-        and json_extract(new_task_spans.attributes, '$.eventType') = 'codex.collaboration.message'
-        and json_extract(new_task_spans.attributes, '$.collaboration.direction') = 'incoming'
-        and json_extract(new_task_spans.attributes, '$.collaboration.triggerTurn') in (1, 'true')
-        and json_extract(new_task_spans.attributes, '$.collaboration.messageType') = 'new_task'
-    ) as subagent_execution_start,
     turns.synthetic,
     turns.status,
     turns.started_at,
@@ -157,8 +150,37 @@ export const SQLITE_SESSION_TURN_SUMMARY_SQL = `
     turns.cache_creation_input_tokens,
     turns.reasoning_output_tokens,
     turns.total_tokens,
+    turns.estimated_cost_usd,
+    turns.models,
     turns.error_count,
-    turns.tool_names,
+    turns.tool_names
+`;
+
+export const SQLITE_SESSION_TURN_SUMMARY_SQL = `
+  select
+    ${SQLITE_SESSION_TURN_BASE_COLUMNS_SQL},
+    exists (
+      select 1
+      from trace_spans trigger_spans
+      where trigger_spans.turn_id = turns.id
+        and trigger_spans.kind = 'event'
+        and instr(trigger_spans.attributes, 'codex.collaboration.message') > 0
+        and json_extract(trigger_spans.attributes, '$.collaboration') is not null
+        and json_extract(trigger_spans.attributes, '$.eventType') = 'codex.collaboration.message'
+        and json_extract(trigger_spans.attributes, '$.collaboration.triggerTurn') in (1, 'true')
+    ) as agent_triggered,
+    exists (
+      select 1
+      from trace_spans new_task_spans
+      where new_task_spans.turn_id = turns.id
+        and new_task_spans.kind = 'event'
+        and instr(new_task_spans.attributes, 'codex.collaboration.message') > 0
+        and json_extract(new_task_spans.attributes, '$.collaboration') is not null
+        and json_extract(new_task_spans.attributes, '$.eventType') = 'codex.collaboration.message'
+        and json_extract(new_task_spans.attributes, '$.collaboration.direction') = 'incoming'
+        and json_extract(new_task_spans.attributes, '$.collaboration.triggerTurn') in (1, 'true')
+        and json_extract(new_task_spans.attributes, '$.collaboration.messageType') = 'new_task'
+    ) as subagent_execution_start,
     (
       select count(*)
       from turn_messages messages
@@ -426,6 +448,7 @@ export function stringArrayValue(value: unknown): string[] {
 }
 
 export function sessionTurnSummaryFromRow(row: SqliteSessionTurnSummaryRow): SessionTurnSummary {
+  const models = stringArrayValue(row.models).filter(Boolean);
   return {
     id: row.id,
     turnIndex: numberValue(row.turn_index),
@@ -450,6 +473,10 @@ export function sessionTurnSummaryFromRow(row: SqliteSessionTurnSummaryRow): Ses
       : {}),
     reasoningOutputTokens: numberValue(row.reasoning_output_tokens),
     totalTokens: numberValue(row.total_tokens),
+    ...(row.estimated_cost_usd !== null && row.estimated_cost_usd !== undefined
+      ? { estimatedCostUsd: numberValue(row.estimated_cost_usd) }
+      : {}),
+    ...(models.length > 0 ? { models } : {}),
     errorCount: numberValue(row.error_count),
     toolNames: stringArrayValue(row.tool_names),
     messageCount: numberValue(row.message_count),
@@ -571,6 +598,33 @@ function bestTurnFromRow(row: SqliteSessionRow, terms: readonly string[]): Sessi
   };
 }
 
+function sessionModelUsageValue(value: unknown): SessionModelUsage[] {
+  let entries: unknown = value;
+  if (typeof entries === "string") {
+    try {
+      entries = JSON.parse(entries);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(entries)) return [];
+  const parsed: SessionModelUsage[] = [];
+  for (const item of entries) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const record = item as Record<string, unknown>;
+    const model = typeof record.model === "string" ? record.model.trim() : "";
+    if (!model) continue;
+    const rawCost = record.estimatedCostUsd;
+    parsed.push({
+      model,
+      calls: numberValue(record.calls),
+      totalTokens: numberValue(record.totalTokens),
+      estimatedCostUsd: rawCost === null || rawCost === undefined ? null : numberValue(rawCost),
+    });
+  }
+  return mergeSessionModelUsages(parsed);
+}
+
 export function hydrateSqliteSession(
   row: SqliteSessionRow,
   queryTerms: readonly string[] = [],
@@ -578,6 +632,7 @@ export function hydrateSqliteSession(
   const displayTitle = row.custom_title || cleanTitle(row.original_title || row.first_question || "") || "Untitled Session";
   const bestTurn = bestTurnFromRow(row, queryTerms);
   const availableSources = stringArrayValue(row.available_sources) as SessionSource[];
+  const models = sessionModelUsageValue(row.model_usage_json);
   const result: SessionSearchResult = {
     sessionKey: row.session_key,
     rawId: row.raw_id,
@@ -605,7 +660,11 @@ export function hydrateSqliteSession(
         : {}),
       reasoningOutputTokens: numberValue(row.reasoning_output_tokens),
       totalTokens: numberValue(row.total_tokens),
+      ...(row.estimated_cost_usd !== null && row.estimated_cost_usd !== undefined
+        ? { estimatedCostUsd: numberValue(row.estimated_cost_usd) }
+        : {}),
     },
+    ...(models.length > 0 ? { models } : {}),
     customTitle: row.custom_title,
     displayTitle,
     favorited: Boolean(row.favorited),
@@ -622,8 +681,9 @@ export function hydrateSqliteSession(
     lastActivityAt: timeValue(row.last_activity_at),
     messageCount: numberValue(row.message_count),
     aiSummary: row.ai_summary?.trim() || null,
+    summaryContentDigest: row.summary_content_digest ?? null,
     aiSummaryStale: Boolean(row.ai_summary)
-      && numberValue(row.file_mtime_ms) > numberValue(row.ai_summary_basis),
+      && (row.summary_content_digest ?? null) !== (row.ai_summary_content_digest ?? null),
     matchHits: [],
     messageMatchCount: 0,
     metadataMatch: null,

@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 import type http from "node:http";
-import type { GatewayProviderProtocol } from "../shared/ipc/model-gateway";
+import type { GatewayProviderProtocol, GatewayWirePromptAttribution } from "../shared/ipc/model-gateway";
 import { buildChatCompletionRequest } from "./codex-chat-proxy";
 
 export interface GatewayTelemetry {
   inputTokens: number;
   cachedInputTokens: number;
+  cacheCreationInputTokens: number;
   outputTokens: number;
   stopReason: string | null;
   hasToolCall: boolean;
@@ -16,6 +17,7 @@ export function emptyGatewayTelemetry(): GatewayTelemetry {
   return {
     inputTokens: 0,
     cachedInputTokens: 0,
+    cacheCreationInputTokens: 0,
     outputTokens: 0,
     stopReason: null,
     hasToolCall: false,
@@ -810,6 +812,7 @@ export async function pipeAnthropicSseAsOpenAiChat(
       if (usage) {
         telemetry.inputTokens = readNum(usage.input_tokens);
         telemetry.cachedInputTokens = readNum(usage.cache_read_input_tokens);
+        telemetry.cacheCreationInputTokens = readNum(usage.cache_creation_input_tokens);
       }
     } else if (type === "content_block_start") {
       const block = asRecord(payload.content_block);
@@ -1202,6 +1205,7 @@ export async function pipeAnthropicSseAsResponses(
       if (usage) {
         telemetry.inputTokens = readNum(usage.input_tokens);
         telemetry.cachedInputTokens = readNum(usage.cache_read_input_tokens);
+        telemetry.cacheCreationInputTokens = readNum(usage.cache_creation_input_tokens);
       }
     } else if (type === "content_block_start") {
       const block = asRecord(payload.content_block);
@@ -1539,6 +1543,7 @@ function inspectSseLine(line: string, protocol: GatewayProviderProtocol, telemet
       if (usage) {
         telemetry.inputTokens = readNum(usage.input_tokens);
         telemetry.cachedInputTokens = readNum(usage.cache_read_input_tokens);
+        telemetry.cacheCreationInputTokens = readNum(usage.cache_creation_input_tokens);
       }
     } else if (type === "content_block_start" && asRecord(payload.content_block)?.type === "tool_use") {
       telemetry.hasToolCall = true;
@@ -1628,6 +1633,7 @@ function extractAnthropicTelemetry(payload: Record<string, unknown>): GatewayTel
   if (usage) {
     telemetry.inputTokens = readNum(usage.input_tokens);
     telemetry.cachedInputTokens = readNum(usage.cache_read_input_tokens);
+    telemetry.cacheCreationInputTokens = readNum(usage.cache_creation_input_tokens);
     telemetry.outputTokens = readNum(usage.output_tokens);
   }
   const blocks = asArray(payload.content).map(asRecord);
@@ -1677,4 +1683,128 @@ function flattenOpenAiContent(content: unknown): string {
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function estimateJsonChars(value: unknown, budget = 512_000): number {
+  if (value === null || value === undefined || budget <= 0) return 0;
+  if (typeof value === "string") return Math.min(budget, value.length);
+  if (typeof value === "number" || typeof value === "boolean") return Math.min(budget, String(value).length);
+  if (Array.isArray(value)) {
+    let total = 2;
+    for (const item of value) {
+      if (total >= budget) return budget;
+      total += estimateJsonChars(item, budget - total) + 1;
+    }
+    return Math.min(budget, total);
+  }
+  if (typeof value === "object") {
+    let total = 2;
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (total >= budget) return budget;
+      total += k.length + 2 + estimateJsonChars(v, budget - total);
+    }
+    return Math.min(budget, total);
+  }
+  return 0;
+}
+
+/**
+ * Computes a privacy-safe structural character breakdown of an incoming LLM request payload
+ * without retaining any raw prompt or tool output strings.
+ */
+export function extractWirePromptAttribution(
+  protocol: GatewayProviderProtocol,
+  body: Record<string, unknown>,
+): GatewayWirePromptAttribution {
+  const tools = asArray(body.tools);
+  const toolCount = tools.length;
+  const toolSchemaChars = toolCount > 0 ? estimateJsonChars(tools) : 0;
+  let systemChars = 0;
+  let toolResultChars = 0;
+  let dialogueChars = 0;
+  let messageCount = 0;
+
+  if (protocol === "anthropic") {
+    if (typeof body.system === "string") {
+      systemChars += body.system.length;
+    } else {
+      for (const block of asArray(body.system)) {
+        systemChars += readString(asRecord(block)?.text).length;
+      }
+    }
+    const messages = asArray(body.messages);
+    messageCount = messages.length;
+    for (const rawMsg of messages) {
+      const msg = asRecord(rawMsg);
+      if (!msg) continue;
+      if (typeof msg.content === "string") {
+        dialogueChars += msg.content.length;
+        continue;
+      }
+      for (const rawBlock of asArray(msg.content)) {
+        const block = asRecord(rawBlock);
+        if (!block) continue;
+        const type = readString(block.type);
+        if (type === "tool_result") {
+          toolResultChars += estimateJsonChars(block.content);
+        } else if (type === "tool_use") {
+          dialogueChars += readString(block.name).length + estimateJsonChars(block.input);
+        } else if (type === "thinking") {
+          dialogueChars += readString(block.thinking).length;
+        } else {
+          dialogueChars += readString(block.text).length || estimateJsonChars(block);
+        }
+      }
+    }
+  } else if (protocol === "openai_responses") {
+    systemChars += readString(body.instructions).length;
+    if (typeof body.input === "string") {
+      messageCount = body.input.length > 0 ? 1 : 0;
+      dialogueChars += body.input.length;
+    } else {
+      const inputs = asArray(body.input);
+      messageCount = inputs.length;
+      for (const rawItem of inputs) {
+        if (typeof rawItem === "string") {
+          dialogueChars += rawItem.length;
+          continue;
+        }
+        const item = asRecord(rawItem);
+        if (!item) continue;
+        const type = readString(item.type);
+        const role = readString(item.role);
+        if (type === "function_call_output") {
+          toolResultChars += estimateJsonChars(item.output);
+        } else if (role === "system" || role === "developer") {
+          systemChars += estimateJsonChars(item.content);
+        } else {
+          dialogueChars += estimateJsonChars(item.content ?? item.arguments ?? item);
+        }
+      }
+    }
+  } else {
+    const messages = asArray(body.messages);
+    messageCount = messages.length;
+    for (const rawMsg of messages) {
+      const msg = asRecord(rawMsg);
+      if (!msg) continue;
+      const role = readString(msg.role);
+      if (role === "system" || role === "developer") {
+        systemChars += estimateJsonChars(msg.content);
+      } else if (role === "tool" || role === "function") {
+        toolResultChars += estimateJsonChars(msg.content);
+      } else {
+        dialogueChars += estimateJsonChars(msg.content) + estimateJsonChars(msg.tool_calls);
+      }
+    }
+  }
+
+  return {
+    systemChars,
+    toolSchemaChars,
+    toolCount,
+    toolResultChars,
+    dialogueChars,
+    messageCount,
+  };
 }

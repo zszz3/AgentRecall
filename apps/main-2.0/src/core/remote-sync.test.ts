@@ -2,14 +2,18 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { inflateRawSync } from "node:zlib";
+import { DatabaseSync } from "node:sqlite";
+import { inflateRawSync, inflateSync, zstdCompressSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { createInMemoryStore } from "./sqlite/test-session-store";
+import { loadRemoteSessionDetailPayload } from "./remote-session-loader";
 import {
   buildRemoteInteractiveSshArgs,
   buildRemoteSyncSshArgs,
+  fetchRemoteSessionFilePayload,
   fetchRemoteSessionMessagePage,
   syncRemoteEnvironment,
+  type RemoteSyncOptions,
 } from "./remote-sync";
 import { remoteSessionKey } from "./session-environment";
 import type { SessionEnvironment } from "./types";
@@ -35,8 +39,41 @@ function executePythonScript(
     maxBuffer,
     env: mergedEnv,
     input: script,
+    stdio: ["pipe", "pipe", "pipe"],
     encoding: "utf8",
   });
+}
+
+async function withSshFixture(run: (fixture: {
+  store: ReturnType<typeof createInMemoryStore>;
+  ssh: SessionEnvironment;
+  home: string;
+  runSsh: (env: SessionEnvironment, command: string) => Promise<string>;
+}) => Promise<void>): Promise<void> {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "agentrecall-ssh-index-"));
+  const store = createInMemoryStore(path.join(home, "attachment-cache"));
+  try {
+    const ssh = await store.upsertEnvironment({ id: "fixture", kind: "ssh", label: "Fixture", hostAlias: "fixture", enabled: true });
+    await run({ store, ssh, home, runSsh: async (_env, command) =>
+      executePythonScript(decodeCollectorScript(command), { env: { HOME: home, USERPROFILE: home } }) });
+  } finally {
+    await store.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+}
+
+function codexLog(id: string, answers: string[]): Buffer {
+  const timestamp = "2026-10-01T00:00:00Z";
+  const rows = [
+    { type: "session_meta", timestamp, payload: { id, cwd: "/workspace", source: "cli" } },
+    ...["安装", ...answers].map((content, index) => ({
+      type: "response_item", timestamp, payload: {
+        type: "message", role: index === 0 ? "user" : "assistant",
+        content: [{ type: index === 0 ? "input_text" : "output_text", text: content }],
+      },
+    })),
+  ];
+  return Buffer.from(rows.map(row => JSON.stringify(row)).join("\n") + "\n");
 }
 
 describe("remote sync", () => {
@@ -536,4 +573,159 @@ db.close()
       fs.rmSync(tempHome, { recursive: true, force: true });
     }
   }, 30_000);
+  it("indexes only committed SSH message changes, retaining offline matches across interruptions", () =>
+    withSshFixture(async ({ store, ssh, home, runSsh }) => {
+      const dir = path.join(home, ".codex", "sessions");
+      fs.mkdirSync(dir, { recursive: true });
+      const file = path.join(dir, "conversation.jsonl");
+      const key = "ssh:fixture:codex-cli:search";
+      const transfers: Array<Array<[string, string]>> = [];
+      let interrupt = false;
+      const sync = () => syncRemoteEnvironment(store, ssh, { runSsh: async (env, command) => {
+        const output = await runSsh(env, command);
+        if (output.startsWith('{"offset":')) {
+          if (interrupt) throw new Error("test connection closed");
+          transfers.push(JSON.parse(inflateSync(Buffer.from(JSON.parse(output).messages, "base64")).toString("utf8")));
+        }
+        return output;
+      } });
+      fs.writeFileSync(file, codexLog("search", ["请先卸载旧工具"]));
+      await sync();
+      const [hit] = await store.searchSessions({ query: "卸载" });
+      expect(hit).toMatchObject({ sessionKey: key, matchHits: [expect.objectContaining({ messageIndex: 1, role: "assistant" })] });
+      await expect(store.getMessages(key, 1, 1)).resolves.toMatchObject([{ content: "请先卸载旧工具" }]);
+      await sync();
+      expect(transfers).toHaveLength(1);
+      fs.writeFileSync(file, codexLog("search", ["请先卸载旧工具", "append-marker"]));
+      interrupt = true;
+      await expect(sync()).rejects.toThrow("connection closed");
+      expect(await store.searchSessions({ query: "append-marker" })).toHaveLength(0);
+      interrupt = false;
+      await sync();
+      expect(transfers.at(-1)).toEqual([["assistant", "append-marker"]]);
+      expect(await store.searchSessions({ query: "append-marker" })).toHaveLength(1);
+      fs.writeFileSync(file, codexLog("search", ["新的回复"]));
+      await sync();
+      expect(await store.searchSessions({ query: "卸载" })).toHaveLength(0);
+      expect(await store.searchSessions({ query: "新的回复" })).toHaveLength(1);
+    }), 30_000);
+
+  it("prefers plain Codex logs by native id and opens the same search result after compression", () =>
+    withSshFixture(async ({ store, ssh, home, runSsh }) => {
+      const dir = path.join(home, ".codex", "sessions");
+      fs.mkdirSync(dir, { recursive: true });
+      const plain = path.join(dir, "rollout.jsonl");
+      const other = path.join(dir, "different-name.jsonl.zst");
+      const contents = codexLog("native-id", ["第二条", "第三条"]);
+      fs.writeFileSync(plain, contents);
+      fs.writeFileSync(other, zstdCompressSync(codexLog("native-id", ["older snapshot"])));
+      const compressedOnly = path.join(dir, "only.jsonl.zst");
+      fs.writeFileSync(compressedOnly, zstdCompressSync(codexLog("compressed-only", ["仅压缩日志"])));
+      await syncRemoteEnvironment(store, ssh, { runSsh });
+      expect(await store.searchSessions({ environmentId: ssh.id })).toHaveLength(2);
+      const [only] = await store.searchSessions({ query: "仅压缩" });
+      await expect(fetchRemoteSessionMessagePage(ssh, only, 1, 1, { runSsh })).resolves.toMatchObject([{ content: "仅压缩日志" }]);
+      const [session] = await store.searchSessions({ query: "第二条" });
+      expect(session).toMatchObject({ filePath: plain, messageCount: 3 });
+      fs.unlinkSync(other);
+      fs.renameSync(plain, plain + ".previous");
+      const firstLine = contents.indexOf(10) + 1;
+      fs.writeFileSync(plain + ".zst", Buffer.concat([
+        zstdCompressSync(contents.subarray(0, firstLine)), zstdCompressSync(contents.subarray(firstLine)),
+      ]));
+      await expect(fetchRemoteSessionMessagePage(ssh, session, 2, 1, { runSsh })).resolves.toMatchObject([{ index: 2, content: "第三条" }]);
+      const payload = await fetchRemoteSessionFilePayload(ssh, session, { runSsh });
+      expect(payload).toMatchObject({ path: plain + ".zst", content: contents.toString() });
+      const loaded = loadRemoteSessionDetailPayload(ssh, payload, session);
+      expect(loaded?.session.sessionKey).toBe(session.sessionKey);
+      expect(loaded?.messages.map(message => message.content)).toEqual(["安装", "第二条", "第三条"]);
+      await syncRemoteEnvironment(store, ssh, { runSsh });
+      const matches = await store.searchSessions({ query: "第二条" });
+      expect(matches).toMatchObject([{ sessionKey: session.sessionKey, filePath: plain + ".zst" }]);
+      await expect(fetchRemoteSessionMessagePage(ssh, matches[0], 0, 1, { runSsh })).resolves.toMatchObject([{ content: "安装" }]);
+      fs.writeFileSync(plain + ".zst", zstdCompressSync(codexLog("other-id", ["other text"])));
+      await expect(fetchRemoteSessionMessagePage(ssh, session, 0, 1, { runSsh })).rejects.toThrow();
+      fs.writeFileSync(plain + ".zst", Buffer.from("not a frame"));
+      await expect(syncRemoteEnvironment(store, ssh, { runSsh })).rejects.toThrow(/compressed Codex/);
+    }), 30_000);
+
+  it("retries a large appended message with the whole connection buffer and keeps the previous version on overflow", () =>
+    withSshFixture(async ({ store, ssh, home, runSsh }) => {
+      const environment = { ...ssh, collectionMaxBufferMiB: 1 };
+      const root = path.join(home, ".codex", "sessions");
+      fs.mkdirSync(root, { recursive: true });
+      const write = (id: string, answers: string[]) => fs.writeFileSync(path.join(root, id + ".jsonl"), codexLog(id, answers));
+      const sync = () => syncRemoteEnvironment(store, environment, { runSsh });
+      write("large", ["initial"]);
+      write("small", ["initial"]);
+      await sync();
+      const long = "完整消息".repeat(36_000);
+      write("large", ["initial", long]);
+      write("small", ["initial", "small change"]);
+      await sync();
+      const key = "ssh:fixture:codex-cli:large";
+      expect((await store.getMessages(key, 2, 1))[0]?.content).toBe(long);
+      write("large", ["initial", long, long.repeat(2)]);
+      await expect(sync()).rejects.toThrow(/exceeds the collection buffer/);
+      expect(await store.getMessages(key, 3, 1)).toEqual([]);
+      expect((await store.getMessages(key, 2, 1))[0]?.content).toBe(long);
+    }), 30_000);
+
+  it("indexes Antigravity desktop and CLI independently, with preferred transcripts, annotations and ordered messages", () =>
+    withSshFixture(async ({ store, ssh, home, runSsh }) => {
+      const id = "shared-conversation-id";
+      for (const source of ["antigravity", "antigravity-cli"]) {
+        const root = path.join(home, ".gemini", source);
+        const logs = path.join(root, "brain", id, ".system_generated", "logs");
+        fs.mkdirSync(logs, { recursive: true });
+        fs.mkdirSync(path.join(root, "annotations"));
+        fs.writeFileSync(path.join(root, "annotations", id + ".pbtxt"), 'title: "' + source + ' title"');
+        const image = path.join(logs, "image.png");
+        fs.writeFileSync(image, "synthetic file on the SSH host");
+        const rows = [
+          { step_index: 1, type: "PLANNER_RESPONSE", content: source + " 正文检索", created_at: "2026-11-01T01:01:01Z" },
+          { step_index: 0, type: "USER_INPUT", content: "<USER_REQUEST>建立索引</USER_REQUEST>", created_at: "2026-11-01T01:01:00Z",
+            media: [{ mime_type: "image/png", path: image }] },
+        ];
+        fs.writeFileSync(path.join(logs, "transcript.jsonl"), rows.map(row => JSON.stringify(row)).join("\n"));
+        if (source === "antigravity") {
+          fs.copyFileSync(path.join(logs, "transcript.jsonl"), path.join(logs, "transcript_full.jsonl"));
+          fs.writeFileSync(path.join(logs, "transcript.jsonl"), "{}");
+        }
+      }
+      await syncRemoteEnvironment(store, ssh, { runSsh });
+      expect(await store.searchSessions({ environmentId: ssh.id })).toHaveLength(0);
+      await syncRemoteEnvironment(store, ssh, { runSsh, enabledOptionalSources: ["antigravity-cli"] });
+      expect(await store.searchSessions({ query: "正文检索" })).toMatchObject([{ source: "antigravity-cli" }]);
+      const both = { runSsh, enabledOptionalSources: ["antigravity", "antigravity-cli"] } satisfies RemoteSyncOptions;
+      await syncRemoteEnvironment(store, ssh, both);
+      const results = await store.searchSessions({ query: "正文检索" });
+      expect(results).toHaveLength(2);
+      for (const result of results) {
+        expect(result).toMatchObject({ sessionKey: `ssh:fixture:${result.source}:${id}`, originalTitle: result.source + " title", messageCount: 2 });
+        await expect(store.getMessages(result.sessionKey)).resolves.toMatchObject([
+          { role: "user", content: "建立索引", attachments: [{ status: "missing" }] }, { role: "assistant" },
+        ]);
+        await expect(fetchRemoteSessionMessagePage(ssh, result, 1, 1, { runSsh })).resolves.toMatchObject([{ content: result.source + " 正文检索" }]);
+      }
+      await expect(syncRemoteEnvironment(store, ssh, both)).resolves.toMatchObject({ indexed: 0 });
+      const dbDir = path.join(home, ".gemini", "antigravity", "conversations");
+      fs.mkdirSync(dbDir);
+      const db = new DatabaseSync(path.join(dbDir, id + ".db"));
+      try {
+        db.exec("PRAGMA journal_mode=WAL; CREATE TABLE trajectory_metadata_blob (id TEXT PRIMARY KEY, data BLOB)");
+        // field 1 -> workspace, field 1 -> URI; field 5 -> parent conversation.
+        const uri = Buffer.from("file:///remote/project");
+        const parent = Buffer.from("desktop-parent");
+        const metadata = Buffer.concat([Buffer.from([10, uri.length + 2, 10, uri.length]), uri, Buffer.from([42, parent.length]), parent]);
+        db.prepare("INSERT INTO trajectory_metadata_blob VALUES ('main', ?)").run(metadata);
+        await expect(syncRemoteEnvironment(store, ssh, both)).resolves.toMatchObject({ indexed: 1 });
+        await expect(store.getSession(`ssh:fixture:antigravity:${id}`)).resolves.toMatchObject({
+          projectPath: "/remote/project", parentSessionId: "desktop-parent",
+        });
+      } finally {
+        db.close();
+      }
+    }), 30_000);
+
 });

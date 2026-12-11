@@ -1,25 +1,28 @@
-import { memo } from "react";
-import type { ReactElement, ReactNode } from "react";
+import { memo, useRef } from "react";
+import type { MouseEvent, ReactElement } from "react";
 import {
+  Activity,
   Beaker,
-  BrainCircuit,
-  Cpu,
-  KeyRound,
-  FileText,
   LayoutDashboard,
+  Library,
   MessagesSquare,
-  PackageSearch,
-  PlugZap,
+  Moon,
+  Radio,
+  Search,
   Settings,
+  Sun,
   UsersRound,
 } from "lucide-react";
 import type { LanguageMode } from "../language";
+import type { ResolvedTheme } from "../theme";
+import { sectionOfPage } from "./section-subnav";
 
 const BRAND_LOGO_URL = new URL("../../../../assets/logo.png", import.meta.url).href;
 
 export type AppPage =
   | "workbench"
   | "sessions"
+  | "observability"
   | "evaluation"
   | "runtimes"
   | "mcp"
@@ -29,109 +32,209 @@ export type AppPage =
   | "providers"
   | "team-space";
 
+const RAIL_ICON = { size: 19, strokeWidth: 1.75, "aria-hidden": true } as const;
+
+/**
+ * Icon rail. Library (Skills, MCP, Instructions, Memory) and Eval (Eval, Runtime) are single entries that
+ * reopen the section page used last; SectionSubnav switches pages inside the section.
+ */
 export const AppNavigation = memo(function AppNavigation({
   activePage,
   settingsOpen,
   signalUpdate,
   language,
+  platform = "darwin",
+  resolvedTheme = "dark",
+  liveSessionCount = 0,
+  gatewayRunning = false,
+  gatewayOffline = false,
+  indexingRunning = false,
   onNavigate,
   onOpenSettings,
+  onSelectTheme,
+  onOpenCommandPalette,
 }: {
   activePage: AppPage;
   settingsOpen: boolean;
   signalUpdate: boolean;
   language: LanguageMode;
+  platform?: NodeJS.Platform;
+  resolvedTheme?: ResolvedTheme;
+  liveSessionCount?: number;
+  gatewayRunning?: boolean;
+  /** The Gateway is enabled in settings but its local server is not running. */
+  gatewayOffline?: boolean;
+  indexingRunning?: boolean;
   onNavigate(page: AppPage): void;
   onOpenSettings(): void;
+  onSelectTheme?(theme: ResolvedTheme): void;
+  onOpenCommandPalette?(): void;
 }): ReactElement {
   const l = (en: string, zh: string): string => language === "zh" ? zh : en;
-  const item = (page: AppPage, icon: ReactElement, label: string): ReactElement => (
-    <NavigationItem page={page} activePage={activePage} onNavigate={onNavigate} language={language}>
-      {icon}<span className="truncate max-[1060px]:hidden">{label}</span>
-    </NavigationItem>
-  );
+  const shortcutHint = platform === "darwin" ? "⌘K" : "Ctrl+K";
+  const lastLibraryPageRef = useRef<AppPage>("skills");
+  const lastEvalPageRef = useRef<AppPage>("evaluation");
+  const section = sectionOfPage(activePage);
+  if (section === "library") lastLibraryPageRef.current = activePage;
+  if (section === "automation") lastEvalPageRef.current = activePage;
+  const isActive = (match: boolean): boolean => !settingsOpen && match;
+
   return (
-    <aside className="app-navigation relative z-[9] flex min-h-0 min-w-0 flex-col gap-1.5 bg-sidebar px-2 pt-10 pb-2.5 text-sidebar-foreground">
-      <button
-        className="mb-1 flex h-8 w-full cursor-pointer items-center gap-2 rounded-lg border-0 bg-transparent px-2 text-left text-foreground outline-none transition-colors hover:bg-sidebar-accent max-[1060px]:justify-center max-[1060px]:px-0"
-        onClick={() => onNavigate("workbench")}
-        aria-label="AgentRecall"
-      >
-        <span className="flex size-5 shrink-0 items-center justify-center overflow-hidden rounded-md bg-card shadow-(--control-shadow)" aria-hidden="true">
-          <svg viewBox="75 240 280 280" className="block size-4">
-            <image href={BRAND_LOGO_URL} width="1800" height="796" />
-          </svg>
-        </span>
-        <strong className="whitespace-nowrap text-sm font-semibold max-[1060px]:hidden">AgentRecall</strong>
+    <aside className="app-navigation nav-rail">
+      <button type="button" className="nav-rail-logo" onClick={() => onNavigate("workbench")} aria-label="AgentRecall" title="AgentRecall">
+        <svg viewBox="75 240 280 280" aria-hidden="true">
+          <image href={BRAND_LOGO_URL} width="1800" height="796" />
+        </svg>
       </button>
-      <nav aria-label={l("Main navigation", "主导航")} className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto [scrollbar-width:none]">
-        <GroupLabel first>{l("Workspace", "工作区")}</GroupLabel>
-        {item("workbench", <LayoutDashboard />, l("Workbench", "工作台"))}
-        {item("sessions", <MessagesSquare />, "Session")}
-        <GroupLabel>{l("Resources", "资源")}</GroupLabel>
-        {item("memories", <BrainCircuit />, "Memory")}
-        {item("instructions", <FileText />, l("Instructions", "指令"))}
-        {item("skills", <PackageSearch />, "Skills")}
-        {item("mcp", <PlugZap />, "MCP")}
-        {item("providers", <KeyRound />, l("Gateway", "网关"))}
-        <GroupLabel>{l("Collaboration", "协作")}</GroupLabel>
-        {item("team-space", <UsersRound />, l("Team Space", "团队空间"))}
-        <GroupLabel>{l("Automation", "自动化")}</GroupLabel>
-        {item("evaluation", <Beaker />, "Eval")}
-        {item("runtimes", <Cpu />, "Runtime")}
+
+      {onOpenCommandPalette ? (
+        <RailButton
+          label={l("Search", "搜索")}
+          title={l(`Search sessions or jump to a page (${shortcutHint})`, `搜索会话或跳转页面 (${shortcutHint})`)}
+          icon={<Search {...RAIL_ICON} />}
+          onClick={onOpenCommandPalette}
+        />
+      ) : null}
+
+      <nav aria-label={l("Main navigation", "主导航")} className="nav-rail-list">
+        <RailButton
+          page="workbench"
+          active={isActive(activePage === "workbench")}
+          label={l("Home", "工作台")}
+          title={l("Workbench", "工作台")}
+          icon={<LayoutDashboard {...RAIL_ICON} />}
+          onClick={() => onNavigate("workbench")}
+        />
+        <RailButton
+          page="sessions"
+          active={isActive(activePage === "sessions")}
+          label="Session"
+          title="Session"
+          icon={<MessagesSquare {...RAIL_ICON} />}
+          dot={liveSessionCount > 0 ? { tone: "success", label: l(`${liveSessionCount} live sessions`, `${liveSessionCount} 个活跃会话`) } : undefined}
+          onClick={() => onNavigate("sessions")}
+        />
+        <RailButton
+          page="observability"
+          active={isActive(activePage === "observability")}
+          label={l("Observe", "观测")}
+          title={l("Observability", "Agent 观测")}
+          icon={<Activity {...RAIL_ICON} />}
+          onClick={() => onNavigate("observability")}
+        />
+
+        <div className="nav-rail-divider" aria-hidden="true" />
+
+        <RailButton
+          page="providers"
+          active={isActive(activePage === "providers")}
+          label={l("Models", "模型")}
+          title={l("Models & Gateway", "模型与网关")}
+          icon={<Radio {...RAIL_ICON} />}
+          dot={gatewayRunning
+            ? { tone: "success", label: l("Gateway running", "网关运行中") }
+            : gatewayOffline
+              ? { tone: "warning", label: l("Local gateway is off", "本地网关未启动") }
+              : undefined}
+          onClick={() => onNavigate("providers")}
+        />
+        <RailButton
+          page={lastLibraryPageRef.current}
+          active={isActive(section === "library")}
+          label={l("Library", "资产库")}
+          title={l("Library (Skills, MCP, Instructions, Memory)", "资产库（Skills · MCP · 指令 · Memory）")}
+          icon={<Library {...RAIL_ICON} />}
+          onClick={() => onNavigate(lastLibraryPageRef.current)}
+        />
+
+        <div className="nav-rail-divider" aria-hidden="true" />
+
+        <RailButton
+          page="team-space"
+          active={isActive(activePage === "team-space")}
+          label={l("Team", "团队")}
+          title={l("Team Space", "团队空间")}
+          icon={<UsersRound {...RAIL_ICON} />}
+          onClick={() => onNavigate("team-space")}
+        />
+        <RailButton
+          page={lastEvalPageRef.current}
+          active={isActive(section === "automation")}
+          label={l("Eval", "评测")}
+          title={l("Eval & Runtime", "评测与 Runtime")}
+          icon={<Beaker {...RAIL_ICON} />}
+          onClick={() => onNavigate(lastEvalPageRef.current)}
+        />
       </nav>
-      <div className="mt-1 border-t border-sidebar-border pt-2">
-        <button
-          className={`app-navigation-settings ${ROW}`}
-          data-active={settingsOpen || undefined}
-          aria-label={l("Settings", "设置")}
+
+      <div className="nav-rail-footer">
+        {indexingRunning ? (
+          <div className="nav-rail-indexing" role="status" title={l("Indexing local sessions…", "正在索引本地会话…")}>
+            <i aria-hidden="true" />
+            <span>{l("Sync", "索引中")}</span>
+          </div>
+        ) : null}
+        {onSelectTheme ? (
+          <RailButton
+            label={resolvedTheme === "dark" ? l("Light", "浅色") : l("Dark", "深色")}
+            title={resolvedTheme === "dark" ? l("Switch to light theme", "切换到浅色外观") : l("Switch to dark theme", "切换到深色外观")}
+            icon={resolvedTheme === "dark" ? <Sun {...RAIL_ICON} /> : <Moon {...RAIL_ICON} />}
+            onClick={() => onSelectTheme(resolvedTheme === "dark" ? "light" : "dark")}
+          />
+        ) : null}
+        <RailButton
+          className="app-navigation-settings"
+          active={settingsOpen}
+          label={l("Settings", "设置")}
           title={l("Settings", "设置")}
-          onClick={onOpenSettings}
-        >
-          <Settings /><span className="truncate max-[1060px]:hidden">{l("Settings", "设置")}</span>
-          {signalUpdate ? <i className="ml-auto size-1.5 shrink-0 rounded-full bg-destructive" aria-label={l("Update available", "有新版本可用")} /> : null}
-        </button>
+          icon={<Settings {...RAIL_ICON} />}
+          dot={signalUpdate ? { tone: "danger", label: l("Update available", "有新版本可用") } : undefined}
+          onClick={(event) => {
+            // Escape must not reveal focus left behind by a pointer click.
+            if (event.detail > 0) event.currentTarget.blur();
+            onOpenSettings();
+          }}
+        />
       </div>
     </aside>
   );
 });
 
-/** A sleek macOS sidebar row. Icons only below 1060 px. */
-const ROW = "flex h-[30px] w-full cursor-pointer items-center gap-2 overflow-hidden rounded-lg border-0 bg-transparent px-2 text-left text-[13px] font-medium text-sidebar-foreground/75 outline-none transition-[background-color,color,box-shadow] hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring data-[active]:bg-card data-[active]:text-foreground data-[active]:shadow-(--card-shadow) max-[1060px]:justify-center max-[1060px]:px-0 [&>svg]:size-[14px] [&>svg]:shrink-0 [&>svg]:text-muted-foreground/85 data-[active]:[&>svg]:text-[var(--accent-indigo)]";
-
-function GroupLabel({ first = false, children }: { first?: boolean; children: string }): ReactElement {
-  return (
-    <div className={`app-navigation-label flex h-6 shrink-0 items-end px-2 pb-1 text-[11px] font-semibold text-muted-foreground/75 ${first ? "pt-0" : "pt-3"} max-[1060px]:mx-1.5 max-[1060px]:my-2 max-[1060px]:h-px max-[1060px]:overflow-hidden max-[1060px]:bg-sidebar-border max-[1060px]:p-0 max-[1060px]:text-transparent ${first ? "max-[1060px]:hidden" : ""}`}>
-      {children}
-    </div>
-  );
-}
-
-function NavigationItem({
+function RailButton({
   page,
-  activePage,
-  onNavigate,
-  language,
-  children,
+  active = false,
+  label,
+  title,
+  icon,
+  dot,
+  className,
+  onClick,
 }: {
-  page: AppPage;
-  activePage: AppPage;
-  onNavigate(page: AppPage): void;
-  language: LanguageMode;
-  children: ReactNode;
+  page?: AppPage;
+  active?: boolean;
+  label: string;
+  title: string;
+  icon: ReactElement;
+  dot?: { tone: "success" | "warning" | "danger"; label: string };
+  className?: string;
+  onClick(event: MouseEvent<HTMLButtonElement>): void;
 }): ReactElement {
-  const labels: Record<AppPage, string> = { workbench: language === "zh" ? "工作台" : "Workbench", sessions: "Session", evaluation: "Eval", runtimes: "Runtime", mcp: "MCP", memories: "Memory", skills: "Skills", instructions: language === "zh" ? "指令" : "Instructions", providers: language === "zh" ? "网关" : "Gateway", "team-space": language === "zh" ? "团队空间" : "Team Space" };
   return (
     <button
-      title={labels[page]}
-      aria-label={labels[page]}
+      type="button"
+      title={title}
+      aria-label={title}
       data-page={page}
-      aria-current={activePage === page ? "page" : undefined}
-      data-active={activePage === page || undefined}
-      className={ROW}
-      onClick={() => onNavigate(page)}
+      aria-current={page && active ? "page" : undefined}
+      data-active={active || undefined}
+      className={`nav-rail-item${className ? ` ${className}` : ""}`}
+      onClick={onClick}
     >
-      {children}
+      <span className="nav-rail-icon">
+        {icon}
+        {dot ? <i className={`nav-rail-dot is-${dot.tone}`} role="img" aria-label={dot.label} title={dot.label} /> : null}
+      </span>
+      <span className="nav-rail-label">{label}</span>
     </button>
   );
 }

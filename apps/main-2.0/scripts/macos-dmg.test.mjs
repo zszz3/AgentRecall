@@ -70,6 +70,24 @@ test("native DMG preserves its visible drag-install pair and hidden Finder prese
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
 
+test("DMG verification leaves a previously attached image alone", { skip: process.platform !== "darwin" }, async () => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "agentrecall-dmg-attached-")));
+  let device;
+  try {
+    const { dmgPath } = await createMacosDmg({ appPath: await syntheticApp(root), outputRoot: root });
+    const plist = execFileSync("/usr/bin/hdiutil", ["attach", dmgPath, "-nomount", "-plist"], { timeout: 30_000 });
+    const { "system-entities": entities } = JSON.parse(execFileSync("/usr/bin/plutil", ["-convert", "json", "-o", "-", "-"], { input: plist }));
+    device = entities.find(entity => /^\/dev\/disk\d+$/.test(entity["dev-entry"]))?.["dev-entry"];
+    assert.ok(device, "Synthetic attach must return a whole disk.");
+    await assert.rejects(verifyMacosDmg(dmgPath), /already attached DMG/);
+    const info = execFileSync("/usr/bin/hdiutil", ["info", "-plist"], { encoding: "utf8", timeout: 10_000 });
+    assert.ok(info.includes(dmgPath), "Verification must not detach a disk it did not attach.");
+  } finally {
+    if (device) execFileSync("/usr/bin/hdiutil", ["detach", device], { timeout: 30_000 });
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
 test("DMG content validation rejects unexpected files and detaches its failed mount", { skip: process.platform !== "darwin", timeout: 120_000 }, async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "agentrecall-dmg-invalid-"));
   try {

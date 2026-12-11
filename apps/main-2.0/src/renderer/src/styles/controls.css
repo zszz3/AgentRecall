@@ -22,6 +22,11 @@
   box-shadow: var(--control-shadow);
   transition: border-color var(--duration-fast), box-shadow var(--duration-fast);
 }
+:where(.pagination-jump input[type="number"]) {
+  border-color: var(--line-subtle);
+  background-color: var(--panel-subtle);
+  box-shadow: none;
+}
 :where(input:not([type]), input[type="text"], input[type="password"],
   input[type="search"], input[type="url"], input[type="email"], input[type="number"],
   input[type="date"], input[type="datetime-local"], select) {
@@ -64,7 +69,7 @@ button:disabled { cursor: not-allowed; }
   box-shadow: var(--focus-ring);
 }
 :where(.searchbox, .remote-search, .mcp-search, .runtime-provider-search,
-  .palette-input-row) input {
+  .palette-input-row, .trajectory-search, .cmd-palette-input-row) input {
   background: transparent;
   border: 0;
   outline: 0;
@@ -72,9 +77,10 @@ button:disabled { cursor: not-allowed; }
   min-height: 0;
   height: 100%;
 }
+.cmd-palette-input-row input { padding: 0; border-radius: 0; }
 /* The container shows focus, so the field inside must not add its own ring. */
 :where(.searchbox, .remote-search, .mcp-search, .runtime-provider-search,
-  .palette-input-row) input:focus-visible {
+  .palette-input-row, .trajectory-search, .cmd-palette-input-row) input:focus-visible {
   border: 0;
   box-shadow: none;
 }
@@ -151,6 +157,20 @@ button:disabled { cursor: not-allowed; }
 .supabase-setup-actions button, .remote-session-action, .remote-conflict-actions button):hover:not(:disabled) {
   background: var(--hover);
   color: var(--ink);
+}
+:where(.detail-actions > button, .detail-action-group > button):where(:not(.primary, .danger)) {
+  border-color: var(--line-subtle);
+  box-shadow: none;
+}
+:where(.bulk-result-actions > button.session-cleanup-button) {
+  border-color: var(--line-subtle);
+  background: var(--panel-subtle);
+  box-shadow: none;
+  color: var(--ink-muted);
+  font-size: var(--type-xs);
+}
+:where(.bulk-result-actions > button.session-cleanup-button):hover:not(:disabled) {
+  border-color: var(--line-strong);
 }
 :where(button.primary) {
   border-color: var(--brand);

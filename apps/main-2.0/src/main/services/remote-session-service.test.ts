@@ -196,8 +196,37 @@ function createHarness(options: {
     const index = bindings.findIndex((binding) => binding.remoteSessionId === remoteId);
     if (index >= 0) bindings.splice(index, 1);
   });
+  const findSessionsByRawId = vi.fn((rawId: string, environmentId?: string) =>
+    sessions.filter((session) =>
+      session.rawId === rawId && (!environmentId || session.environmentId === environmentId)));
+  const listDescendantSessions = vi.fn((sessionKey: string) => {
+    const root = sessions.find((session) => session.sessionKey === sessionKey);
+    if (!root) return [];
+    const descendants: SessionSearchResult[] = [];
+    const pending = [root.rawId];
+    const visited = new Set<string>([root.sessionKey]);
+    while (pending.length > 0) {
+      const parentId = pending.shift()!;
+      for (const candidate of sessions) {
+        if (
+          visited.has(candidate.sessionKey)
+          || candidate.isSubagent !== true
+          || candidate.hidden
+          || candidate.source !== root.source
+          || candidate.environmentId !== root.environmentId
+          || candidate.parentSessionId !== parentId
+        ) continue;
+        visited.add(candidate.sessionKey);
+        descendants.push(candidate);
+        pending.push(candidate.rawId);
+      }
+    }
+    return descendants;
+  });
   const store = {
     getSession,
+    findSessionsByRawId,
+    listDescendantSessions,
     getAllMessages: vi.fn(() => []),
     getTraceEvents: vi.fn(() => []),
     getAttachmentFile: vi.fn(async () => null),
@@ -514,6 +543,8 @@ describe("RemoteSessionService cloud orchestration", () => {
     expect(new Set(harness.ensureSessionDetails.mock.calls.map(([sessionKey]) => sessionKey))).toEqual(
       new Set(sessions.map((session) => session.sessionKey)),
     );
+    expect(harness.store.listDescendantSessions).toHaveBeenCalledWith(parent.sessionKey);
+    expect(harness.store.searchSessions).not.toHaveBeenCalled();
     expect(peakHydrations).toBe(4);
     expect(harness.buildUpload).toHaveBeenCalledOnce();
     expect(harness.client.uploadSession).toHaveBeenCalledOnce();
@@ -986,6 +1017,8 @@ describe("RemoteSessionService cloud orchestration", () => {
       completeTokenLimit: 120_000,
       deps: harness.localRestoreDependencies,
     }));
+    expect(harness.store.findSessionsByRawId).toHaveBeenCalledWith("restored-session", "local");
+    expect(harness.store.searchSessions).not.toHaveBeenCalled();
     expect(harness.store.upsertSessionSyncBinding).toHaveBeenCalledWith({
       localSessionKey: "local:restored",
       remoteSessionId: "remote-1",

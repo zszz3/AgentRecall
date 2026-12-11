@@ -6,7 +6,6 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { isReleaseContentPath, stageProductionDependencies } from "./macos-runtime-dependencies.mjs";
 import { generateIcnsFile } from "../bin/install-macos-app.cjs";
-import { restoreEmbeddedPostgresNativeLinks } from "../bin/staged-package-dependencies.cjs";
 
 export const MACOS_REVIEW_BUNDLE_ID = "dev.zszz3.agent-recall-v2.local-review";
 const machOMagic = new Set(["cffaedfe", "cefaedfe", "feedfacf", "feedface", "cafebabe", "bebafeca", "cafebabf", "bfbafeca"]);
@@ -88,7 +87,6 @@ export async function assembleMacosApp(packageRoot) {
     const runtimeManifest = Object.fromEntries(Object.entries(manifest).filter(([key]) => !["scripts", "devDependencies"].includes(key)));
     await fs.writeFile(path.join(appRoot, "package.json"), JSON.stringify({ ...runtimeManifest, productName: "AgentRecall" }, null, 2));
     const dependencies = await stageProductionDependencies(packageRoot, path.join(appRoot, "node_modules"));
-    await restoreEmbeddedPostgresNativeLinks(path.join(appRoot, "node_modules"));
     const executable = path.join(contents, "MacOS/AgentRecall");
     await fs.rename(path.join(contents, "MacOS/Electron"), executable);
     const plist = path.join(contents, "Info.plist");

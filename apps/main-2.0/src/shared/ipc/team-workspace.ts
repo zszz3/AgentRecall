@@ -5,7 +5,10 @@ import { configurationChangeSchema } from "../../../../../packages/workspace-cor
 import { reviewRulesChangeSchema } from "../../../../../packages/workspace-core/src/review-rules";
 import type { WorkspaceConfig, TeamAssetService, DirectoryConnection, TeamPullReport, TeamActivity } from "@agentrecall/workspace-core";
 import type { TeamSessionFetchState, TeamSessionPage, TeamSessionSnapshot, TeamSessionTurnsPage, TeamSessionPreview } from "../team-sessions";
-import { teamTurnSelectionSchema } from "../team-sessions";
+import { MAX_SHARED_TURNS } from "../team-sessions";
+
+export const teamTurnSelectionSchema = z.array(z.string().min(1).max(1024)).min(1).max(MAX_SHARED_TURNS)
+  .refine((ids) => new Set(ids).size === ids.length, "轮次不能重复");
 import { defineIpcRequest } from "./contract";
 
 const id = z.string().min(1).max(64).regex(/^[a-z][a-z0-9-]*$/);

@@ -37,6 +37,26 @@ async function missing(file) {
   await assert.rejects(fs.access(file), { code: "ENOENT" });
 }
 
+test("staged Claude entry points share equal binaries but retain different builds", {
+  skip: process.platform !== "darwin" || process.arch !== "arm64",
+}, async t => {
+  const names = ["claude-code-darwin-arm64", "claude-agent-sdk-darwin-arm64", "claude-code"].map(n => `@anthropic-ai/${n}`);
+  const f = await fixture(t, { dependencies: Object.fromEntries(names.map(n => [n, "1.0.0"])) });
+  const entries = [];
+  for (const [i, name] of names.entries()) {
+    const bin = i === 2 ? "bin/claude.exe" : "claude";
+    const dir = await f.add(`node_modules/${name}`, {}, { [bin]: i === 1 ? "different" : "identical" });
+    await fs.chmod(path.join(dir, bin), 0o755);
+    entries.push(path.join(f.destination, name, bin));
+  }
+  await stageProductionDependencies(f.source, f.destination);
+  const [platform, sdk, cli] = entries;
+  assert.equal(await fs.realpath(cli), await fs.realpath(platform));
+  assert.equal(path.isAbsolute(await fs.readlink(cli)), false);
+  assert.equal(await fs.readFile(sdk, "utf8"), "different");
+  assert.ok((await fs.lstat(sdk)).isFile());
+});
+
 test("stages the production closure with nested versions, peers and optional runtime packages", async t => {
   const f = await fixture(t, {
     dependencies: { app: "1.0.0", shared: "2.0.0", electron: "42.0.0" },

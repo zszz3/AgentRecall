@@ -112,6 +112,46 @@ describe("DetailPanel", () => {
     ));
   }
 
+  it("resets the conversation scroll when opening or switching sessions", async () => {
+    const flushFrame = () => act(async () => {
+      await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+    });
+    const scrollTo = vi.mocked(HTMLElement.prototype.scrollTo);
+    await renderPanel({ turns: [turn] });
+    await flushFrame();
+    const body = container.querySelector<HTMLDivElement>(".detail-body")!;
+    expect(scrollTo.mock.contexts.at(-1)).toBe(body);
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 0 });
+
+    scrollTo.mockClear();
+    await renderPanel({
+      session: { ...session, sessionKey: "pi:message-session" },
+      messages: [{ role: "user", content: "Start here", index: 0, timestamp: "2026-08-10T10:00:00.000Z" }],
+    });
+    await flushFrame();
+    expect(scrollTo.mock.contexts.at(-1)).toBe(body);
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 0 });
+  });
+
+  it("makes the parent label part of the button that opens the parent session", async () => {
+    const onOpenFamilySession = vi.fn();
+    await renderPanel({
+      onOpenFamilySession,
+      sessionFamily: {
+        parent: { ...session, sessionKey: "pi:parent", rawId: "parent", title: "Parent conversation" },
+        parentOriginTurnIndex: 2,
+        children: [],
+        truncated: false,
+      },
+    });
+
+    const button = [...container.querySelectorAll("button")]
+      .find((element) => element.textContent?.startsWith("Parent session · started in Turn 3"));
+    expect(button?.textContent).toContain("Parent conversation");
+    await act(async () => button?.querySelector<HTMLElement>(".subagent-relation-label")?.click());
+    expect(onOpenFamilySession).toHaveBeenCalledExactlyOnceWith("pi:parent");
+  });
+
   it("opens the fork origin separately from subagents and renders no link when it is unavailable", async () => {
     const onOpenFamilySession = vi.fn();
     const fork = { ...session, sessionKey: "codex:fork", rawId: "fork", source: "codex-cli" as const, forkedFromId: "origin" };
@@ -135,18 +175,26 @@ describe("DetailPanel", () => {
     expect(container.querySelector(".subagent-session-card")).toBeNull();
   });
 
-  it("renders More actions menu outside scroller, cleans up listeners on unmount, and keeps CodeWiz summary read-only", async () => {
+  it("shows every session action as a button, renders the export menu outside scroller, and keeps CodeWiz summary read-only", async () => {
     const onExportMarkdown = vi.fn();
+    const onDelete = vi.fn();
     await renderPanel({
       turns: Array.from({ length: 101 }, (_, i) => ({ ...turn, id: `turn-${i}`, turnIndex: i })),
       onExportMarkdown,
+      onDelete,
     });
-    const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!;
+    const actionButtons = () => [...container.querySelectorAll<HTMLButtonElement>(".detail-action-group > button")];
+    for (const label of ["Add Tag", "Migrate to…", "Markdown", "Export JSON", "Plain Text", "Delete"]) {
+      expect(actionButtons().some((button) => button.textContent?.includes(label))).toBe(true);
+    }
+    await act(async () => actionButtons().find((button) => button.textContent?.includes("Delete"))!.click());
+    expect(onDelete).toHaveBeenCalledTimes(1);
+    const trigger = container.querySelector<HTMLButtonElement>('button[title="Export Markdown"]')!;
     await act(async () => trigger.click());
-    const menu = document.querySelector<HTMLElement>('[role="menu"][aria-label="More actions"]')!;
+    const menu = document.querySelector<HTMLElement>('[role="menu"][aria-label="Export Markdown"]')!;
     expect(menu.closest(".detail-body")).toBeNull();
     const items = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
-    await act(async () => items[4]!.click());
+    await act(async () => items[1]!.click());
     expect(onExportMarkdown).toHaveBeenLastCalledWith(true);
 
     await renderPanel({
@@ -189,7 +237,10 @@ describe("DetailPanel", () => {
     expect(onOpenInvocationOwner).toHaveBeenCalledWith(expect.objectContaining({ invocationId: "inv-1" }));
     expect(buttons.find((b) => b.textContent?.includes("Workflow removed"))?.disabled).toBe(true);
 
-    expect(viewTab("Trajectory").getAttribute("aria-selected")).toBe("true");
+    expect([...container.querySelectorAll('[role="tablist"][aria-label="Session view"] [role="tab"]')]
+      .map((tab) => tab.textContent)).toEqual(["Turns", "Trajectory", "Context"]);
+    expect(viewTab("Turns").getAttribute("aria-selected")).toBe("true");
+    await act(async () => viewTab("Trajectory").click());
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true }));
     });
@@ -197,12 +248,144 @@ describe("DetailPanel", () => {
 
     await act(async () => viewTab("Context").click());
     expect(loadContext).toHaveBeenCalledWith(session.sessionKey);
-    expect(localStorage.getItem("agent-recall-session-detail-view")).toBe("context");
 
-    await act(async () => viewTab("Turns").click());
-    expect(localStorage.getItem("agent-recall-session-detail-view")).toBe("turns");
+    await renderPanel({ session: { ...session, sessionKey: "pi:another-session" }, turns: Array.from({ length: 101 }, (_, i) => ({ ...turn, id: `turn-${i}`, turnIndex: i })) });
+    expect(viewTab("Turns").getAttribute("aria-selected")).toBe("true");
     const turnList = container.querySelector(".turn-list");
     expect(turnList?.getAttribute("data-virtualized")).toBe("true");
     expect(turnList?.closest(".detail-body-chrome")).toBeNull();
+  });
+
+  it("shows pending indicator during Ctrl+F debounce, flushes on Enter, and scrolls to match in non-turn view", async () => {
+    vi.useFakeTimers();
+    try {
+      const scrollSpy = vi.fn();
+      Element.prototype.scrollIntoView = scrollSpy;
+      await renderPanel({
+        turns: null,
+        messages: [
+          { index: 0, role: "user", content: "alpha prompt", timestamp: "2026-07-02T09:00:00Z" },
+          { index: 1, role: "assistant", content: "needle answer here", timestamp: "2026-07-02T09:00:05Z" },
+        ],
+      });
+
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true }));
+      });
+      const input = container.querySelector<HTMLInputElement>(".panel-search-input")!;
+      expect(input).toBeTruthy();
+
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "needle");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      // Must NOT flash "No matches" while debounce is pending.
+      expect(container.querySelector(".panel-search-count")?.textContent).toBe("…");
+
+      // Pressing Enter before 180ms flushes the debounced search immediately.
+      await act(async () => {
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      });
+      expect(container.querySelector(".panel-search-count")?.textContent).toBe("1/1");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows estimated cost in the detail header, Turns view, and Context view while omitting it when unpriced", async () => {
+    const pricedSession: SessionSearchResult = {
+      ...session,
+      sessionKey: "claude:priced-detail",
+      source: "claude-cli",
+      tokenUsage: {
+        inputTokens: 100_000,
+        outputTokens: 20_000,
+        cachedInputTokens: 0,
+        reasoningOutputTokens: 0,
+        totalTokens: 120_000,
+        estimatedCostUsd: 1.86,
+      },
+      models: [
+        { model: "claude-sonnet-4-6", calls: 4, totalTokens: 100_000, estimatedCostUsd: 1.8 },
+        { model: "deepseek-flash", calls: 1, totalTokens: 20_000, estimatedCostUsd: 0.06 },
+      ],
+    };
+    const pricedTurn: SessionTurnSummary = {
+      ...turn,
+      totalTokens: 60_000,
+      estimatedCostUsd: 0.64,
+      models: ["claude-sonnet-4-6"],
+    };
+    await renderPanel({
+      session: pricedSession,
+      turns: [pricedTurn],
+      onLoadTrajectory: async () => [{ ...pricedTurn, messages: [], spans: [] }],
+      onLoadContext: async () => [
+        {
+          turnId: pricedTurn.id,
+          turnIndex: 0,
+          occurredAt: "2026-08-10T10:00:01.000Z",
+          inputTokens: 10_000,
+          cachedInputTokens: 40_000,
+          cacheCreationInputTokens: 0,
+          outputTokens: 1_000,
+          model: "claude-sonnet-4-6",
+          estimatedCostUsd: 0.057,
+        },
+      ],
+    });
+    expect(container.querySelector(".detail-meta-cost")?.textContent).toBe("~$1.86");
+    expect(container.querySelector(".detail-meta-cost")?.getAttribute("title")).toContain("claude-sonnet-4-6 $1.80 · deepseek-flash $0.06");
+    expect([...container.querySelectorAll(".detail-model-chip")].map((node) => node.textContent)).toEqual([
+      "claude-sonnet-4-6 · 1 prompt · 100K · $1.80 · 97%",
+      "deepseek-flash · 1 prompt · 20K · $0.06 · 3%",
+    ]);
+
+    await act(async () => viewTab("Turns").click());
+    expect(container.querySelector(".turn-card-meta")?.textContent).toContain("claude-sonnet-4-6");
+    expect(container.querySelector(".turn-card-cost")?.textContent).toBe("~$0.64");
+
+    // Clicking a model pill jumps straight to the Context & Model Spend tab
+    await act(async () => container.querySelector<HTMLButtonElement>(".detail-model-chip")!.click());
+    expect(viewTab("Context").getAttribute("aria-selected")).toBe("true");
+    expect(container.querySelector(".context-stats")?.textContent).toContain("Est. cost~$0.06");
+    expect(container.querySelector(".context-model-table")?.textContent).toContain("claude-sonnet-4-6");
+    const svg = container.querySelector<SVGSVGElement>(".context-chart svg")!;
+    svg.getBoundingClientRect = () => ({ left: 0, top: 0, right: 200, bottom: 300, width: 200, height: 300, x: 0, y: 0, toJSON: () => ({}) });
+    await act(async () => {
+      svg.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 1 }));
+    });
+    expect(container.querySelector(".context-tip")?.textContent).toContain("claude-sonnet-4-6 · ~$0.06");
+
+    // Alias model IDs (e.g. claude-opus-5.5 and claude-opus-5-5) merge into one telemetry pill with cache savings.
+    await renderPanel({
+      session: {
+        ...pricedSession,
+        tokenUsage: {
+          inputTokens: 100_000,
+          outputTokens: 20_000,
+          cachedInputTokens: 1_000_000,
+          cacheCreationInputTokens: 50_000,
+          reasoningOutputTokens: 0,
+          totalTokens: 1_170_000,
+          estimatedCostUsd: 1.09,
+        },
+        models: [
+          { model: "anthropic/claude-sonnet-4.6", calls: 2, totalTokens: 600_000, estimatedCostUsd: 0.55 },
+          { model: "claude-sonnet-4-6", calls: 2, totalTokens: 570_000, estimatedCostUsd: 0.54 },
+        ],
+      },
+      turns: [pricedTurn],
+    });
+    expect([...container.querySelectorAll(".detail-model-chip")].map((node) => node.textContent)).toEqual([
+      "claude-sonnet-4-6 · 1 prompt · 1.2M · $1.09",
+    ]);
+    expect(container.querySelector(".detail-telemetry-saved")?.textContent).toBe("Saved $2.70");
+    expect(container.querySelector(".detail-meta-cost")?.getAttribute("title")).toContain("Est. cache savings: $2.70");
+
+    // Unpriced sessions render no cost marker anywhere in header or telemetry strip.
+    await renderPanel({ session, turns: [turn] });
+    expect(container.querySelector(".detail-header")?.textContent).not.toContain("$");
+    expect(container.querySelector(".detail-telemetry-strip")).toBeNull();
   });
 });

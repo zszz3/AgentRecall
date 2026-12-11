@@ -107,10 +107,10 @@ export function mcpToolDefinitions(): McpToolDefinition[] {
     },
     {
       name: "search_resources",
-      description: "查找可复用的 Skill、文档和共享指令，返回摘要和 id；使用 get_resource 读取正文。",
+      description: "搜索可复用的操作说明：本机只有 AgentRecall 托管的 Skills，团队范围另含共享文档和指令。不含过往会话，查以前怎么做过用 search_sessions。返回摘要和 id，用 get_resource 读正文。",
       inputSchema: objectSchema({
         query: { type: "string", minLength: 1, maxLength: 1000 },
-        scope: { type: "string", enum: ["local", "team"], default: "local", description: "local 搜托管 Skills；team 搜本地团队工作副本。" },
+        scope: { type: "string", enum: ["local", "team"], default: "local", description: "team 搜本地团队工作副本。" },
         teamId: { type: "string", description: "团队范围必填。" },
         type: { type: "string", enum: ["skill", "document", "instruction"] },
         limit: { type: "integer", minimum: 1, maximum: 50 },

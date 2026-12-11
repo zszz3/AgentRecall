@@ -8,6 +8,8 @@ export interface QuickSearchWindowController {
   getWindow(): BrowserWindow | null;
 }
 
+const QUICK_SEARCH_IDLE_DESTROY_MS = 60_000;
+
 export function createQuickSearchWindowController(options: {
   preloadPath: string;
   rendererUrl?: string;
@@ -15,6 +17,30 @@ export function createQuickSearchWindowController(options: {
   onDidFinishLoad: (window: BrowserWindow) => void;
 }): QuickSearchWindowController {
   let quickSearchWindow: BrowserWindow | null = null;
+  let idleDestroyTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearIdleDestroyTimer = (): void => {
+    if (idleDestroyTimer !== null) {
+      clearTimeout(idleDestroyTimer);
+      idleDestroyTimer = null;
+    }
+  };
+
+  const scheduleIdleDestroy = (window: BrowserWindow): void => {
+    clearIdleDestroyTimer();
+    idleDestroyTimer = setTimeout(() => {
+      idleDestroyTimer = null;
+      if (quickSearchWindow === window && !window.isDestroyed() && !window.isVisible()) {
+        window.destroy();
+      }
+    }, QUICK_SEARCH_IDLE_DESTROY_MS);
+    idleDestroyTimer.unref();
+  };
+
+  const hideAndScheduleDestroy = (window: BrowserWindow): void => {
+    if (!window.isDestroyed()) window.hide();
+    scheduleIdleDestroy(window);
+  };
 
   const createWindow = (): BrowserWindow => {
     const window = new BrowserWindow({
@@ -40,20 +66,23 @@ export function createQuickSearchWindowController(options: {
     window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     window.webContents.on("will-navigate", (event) => event.preventDefault());
     window.webContents.on("did-finish-load", () => options.onDidFinishLoad(window));
-    window.on("blur", () => window.hide());
+    window.on("blur", () => hideAndScheduleDestroy(window));
     window.on("closed", () => {
+      clearIdleDestroyTimer();
       if (quickSearchWindow === window) quickSearchWindow = null;
     });
     if (options.rendererUrl) {
-      void window.loadURL(new URL("quick-search.html", options.rendererUrl).toString());
+      // Destroying the idle window while navigation is still in flight aborts the load (ERR_ABORTED).
+      void window.loadURL(new URL("quick-search.html", options.rendererUrl).toString()).catch(() => undefined);
     } else {
-      void window.loadFile(options.rendererHtmlPath);
+      void window.loadFile(options.rendererHtmlPath).catch(() => undefined);
     }
     return window;
   };
 
   return {
     show(): void {
+      clearIdleDestroyTimer();
       if (!quickSearchWindow || quickSearchWindow.isDestroyed()) {
         quickSearchWindow = createWindow();
       }
@@ -68,7 +97,9 @@ export function createQuickSearchWindowController(options: {
     },
 
     hide(): void {
-      quickSearchWindow?.hide();
+      if (quickSearchWindow && !quickSearchWindow.isDestroyed()) {
+        hideAndScheduleDestroy(quickSearchWindow);
+      }
     },
 
     getWindow(): BrowserWindow | null {

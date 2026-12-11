@@ -2,7 +2,7 @@ import type { SessionFamily, SubagentSessionNode, SubagentSessionSummary } from 
 import { sessionSourceDescriptor, SESSION_SOURCE_DESCRIPTORS } from "../session-sources";
 import type { SessionSource } from "../types";
 import type { SqliteDatabase } from "./database";
-import { SQLITE_SESSION_ACTIVITY_SQL, timeValue } from "./session-records";
+import { jsonValue, numberValue, SQLITE_SESSION_ACTIVITY_SQL, timeValue } from "./session-records";
 
 const MAX_FAMILY_DEPTH = 12;
 const MAX_FAMILY_NODES = 200;
@@ -20,7 +20,28 @@ interface SqliteSessionFamilyRow extends Record<string, unknown> {
   last_activity_at: number | string;
   ai_summary: string | null;
   parent_session_id: string | null;
-  origin_turn_index: number | string | null;
+  origin_turn_index?: number | string | null;
+}
+
+interface ParentCollabSpanRow extends Record<string, unknown> {
+  parent_session_key: string;
+  turn_id: string;
+  started_at: number | string | null;
+  attributes: string;
+}
+
+interface VisibleParentTurnRow extends Record<string, unknown> {
+  id: string;
+  session_key: string;
+  turn_index: number | string;
+  started_at: number | string | null;
+  visible_turn_index: number | string;
+}
+
+interface MatchedSpawnEvent {
+  parentSessionKey: string;
+  turnId: string;
+  spawnedAt: number | null;
 }
 
 const EMPTY_FAMILY: SessionFamily = {
@@ -46,128 +67,35 @@ export async function findSqliteSessionFamily(
   );
   if (!target) return EMPTY_FAMILY;
 
+  // Use materialized scope + cross join so SQLite probes sessions by primary key
+  // instead of scanning every visible row in the catalog.
   const rows = database.all<SqliteSessionFamilyRow>(
     `
       with recursive family_descendants as (
         select session_key, raw_id, parent_session_id
-        from local_sessions sessions
+        from local_sessions
         where session_key = ?
         union
         select child.session_key, child.raw_id, child.parent_session_id
-        from local_sessions child
-        inner join family_descendants ancestor
-          on child.parent_session_id = ancestor.raw_id
-        where child.source = ?
-          and child.environment_id = ?
+        from family_descendants ancestor
+        cross join local_sessions child
+        where child.environment_id = ?
+          and child.source = ?
+          and child.parent_session_id = ancestor.raw_id
           and child.hidden = 0
       ), family_parent as (
         select parent.session_key
         from local_sessions target
-        inner join local_sessions parent
-          on parent.raw_id = target.parent_session_id
-          and parent.source = target.source
-          and parent.environment_id = target.environment_id
+        cross join local_sessions parent
         where target.session_key = ?
-      ), family_scope as (
+          and target.parent_session_id is not null
+          and parent.environment_id = target.environment_id
+          and parent.raw_id = target.parent_session_id
+          and parent.source = target.source
+      ), family_scope as materialized (
         select session_key from family_descendants
         union
         select session_key from family_parent
-      ), visible_parent_turns as (
-        select
-          turns.*,
-          row_number() over (
-            partition by turns.session_key
-            order by turns.turn_index
-          ) - 1 as visible_turn_index
-        from session_turns turns
-        where turns.session_key in (select session_key from family_scope)
-          and (
-            turns.synthetic = 0
-            or exists (
-              select 1
-              from trace_spans trigger_spans
-              where trigger_spans.turn_id = turns.id
-                and json_extract(trigger_spans.attributes, '$.eventType') = 'codex.collaboration.message'
-                and json_extract(trigger_spans.attributes, '$.collaboration.triggerTurn') in (1, 'true')
-            )
-          )
-      ), ranked_spawn_events as (
-        select
-          child_sessions.session_key,
-          parent_sessions.session_key as parent_session_key,
-          spawn_turns.turn_index as spawn_turn_index,
-          spans.turn_id as spawn_turn_id,
-          spans.span_index as spawn_span_index,
-          spans.started_at as spawned_at,
-          row_number() over (
-            partition by child_sessions.session_key
-            order by spawn_turns.turn_index, spans.span_index
-          ) as spawn_rank
-        from local_sessions child_sessions
-        join family_descendants child_scope
-          on child_scope.session_key = child_sessions.session_key
-        join local_sessions parent_sessions
-          on parent_sessions.raw_id = child_sessions.parent_session_id
-          and parent_sessions.source = child_sessions.source
-          and parent_sessions.environment_id = child_sessions.environment_id
-        join session_turns spawn_turns
-          on spawn_turns.session_key = parent_sessions.session_key
-        join trace_spans spans
-          on spans.turn_id = spawn_turns.id
-        where child_sessions.source = ?
-          and child_sessions.environment_id = ?
-          and (
-            (
-              json_extract(spans.attributes, '$.eventType') = 'codex.collaboration.activity'
-              and json_extract(spans.attributes, '$.collaboration.kind') = 'started'
-              and json_extract(spans.attributes, '$.collaboration.agentThreadId') = child_sessions.raw_id
-            )
-            or (
-              (
-                json_extract(spans.attributes, '$.collaboration.tool') = 'spawn_agent'
-                or json_extract(spans.attributes, '$.codex.rawType') like 'collab_spawn%'
-              )
-              and (
-                json_extract(spans.attributes, '$.collaboration.newThreadId') = child_sessions.raw_id
-                or json_extract(spans.attributes, '$.collaboration.receiverThreadId') = child_sessions.raw_id
-                or (
-                  json_type(spans.attributes, '$.collaboration.receiverThreadIds') = 'array'
-                  and exists (
-                    select 1
-                    from json_each(spans.attributes, '$.collaboration.receiverThreadIds') receiver
-                    where receiver.value = child_sessions.raw_id
-                  )
-                )
-              )
-            )
-          )
-      ), spawn_events as (
-        select
-          session_key,
-          parent_session_key,
-          spawn_turn_index,
-          spawn_turn_id,
-          spawn_span_index,
-          spawned_at
-        from ranked_spawn_events
-        where spawn_rank = 1
-      ), spawn_origins as (
-        select
-          spawn_events.session_key,
-          coalesce(
-            exact_turn.visible_turn_index,
-            (
-              select candidate_turn.visible_turn_index
-              from visible_parent_turns candidate_turn
-              where candidate_turn.session_key = spawn_events.parent_session_key
-                and candidate_turn.started_at <= spawn_events.spawned_at
-              order by candidate_turn.started_at desc, candidate_turn.turn_index desc
-              limit 1
-            )
-          ) as origin_turn_index
-        from spawn_events
-        left join visible_parent_turns exact_turn
-          on exact_turn.id = spawn_events.spawn_turn_id
       )
       select
         sessions.session_key,
@@ -181,23 +109,17 @@ export async function findSqliteSessionFamily(
         sessions.message_count,
         sessions.ai_summary,
         sessions.parent_session_id,
-        origin.origin_turn_index,
         ${SQLITE_SESSION_ACTIVITY_SQL} as last_activity_at
-      from local_sessions sessions
+      from family_scope scope
+      cross join local_sessions sessions
       left join environments on environments.id = sessions.environment_id
-      left join spawn_origins origin on origin.session_key = sessions.session_key
-      where sessions.source = ?
-        and sessions.environment_id = ?
+      where sessions.session_key = scope.session_key
         and sessions.hidden = 0
     `,
     target.session_key,
-    target.source,
     target.environment_id,
+    target.source,
     target.session_key,
-    target.source,
-    target.environment_id,
-    target.source,
-    target.environment_id,
   );
 
   rows.sort(compareRows);
@@ -209,6 +131,11 @@ export async function findSqliteSessionFamily(
     const children = childrenByParentId.get(row.parent_session_id) ?? [];
     children.push(row);
     childrenByParentId.set(row.parent_session_id, children);
+  }
+
+  const originBySessionKey = resolveSpawnOrigins(database, rows, rowsByRawId);
+  for (const row of rows) {
+    row.origin_turn_index = originBySessionKey.get(row.session_key) ?? null;
   }
 
   let truncated = false;
@@ -259,6 +186,174 @@ export async function findSqliteSessionFamily(
     children: buildChildren(target.raw_id, 0, new Set([target.raw_id])),
     truncated,
   };
+}
+
+function resolveSpawnOrigins(
+  database: SqliteDatabase,
+  rows: readonly SqliteSessionFamilyRow[],
+  rowsByRawId: ReadonlyMap<string, SqliteSessionFamilyRow>,
+): Map<string, number> {
+  const childrenByParentKey = new Map<string, SqliteSessionFamilyRow[]>();
+  for (const row of rows) {
+    if (!row.parent_session_id) continue;
+    const parentRow = rowsByRawId.get(row.parent_session_id);
+    if (!parentRow) continue;
+    const list = childrenByParentKey.get(parentRow.session_key) ?? [];
+    list.push(row);
+    childrenByParentKey.set(parentRow.session_key, list);
+  }
+  const parentKeys = [...childrenByParentKey.keys()];
+  if (parentKeys.length === 0) return new Map();
+
+  const parentPlaceholders = parentKeys.map(() => "?").join(", ");
+  const collabSpans = database.all<ParentCollabSpanRow>(
+    `
+      select
+        turns.session_key as parent_session_key,
+        spans.turn_id,
+        spans.started_at,
+        spans.attributes
+      from session_turns turns
+      join trace_spans spans on spans.turn_id = turns.id
+      where turns.session_key in (${parentPlaceholders})
+        and spans.kind = 'event'
+        and json_extract(spans.attributes, '$.collaboration') is not null
+      order by turns.session_key, turns.turn_index, spans.span_index
+    `,
+    ...parentKeys,
+  );
+  if (collabSpans.length === 0) return new Map();
+
+  const spawnByChildKey = new Map<string, MatchedSpawnEvent>();
+  const matchedParentKeys = new Set<string>();
+  for (const span of collabSpans) {
+    const children = childrenByParentKey.get(span.parent_session_key);
+    if (!children) continue;
+    const spawnedIds = extractSpawnedThreadIds(jsonValue(span.attributes));
+    if (spawnedIds.size === 0) continue;
+    const spawnedAt = span.started_at === null || span.started_at === undefined
+      ? null
+      : timeValue(span.started_at);
+    for (const child of children) {
+      if (spawnByChildKey.has(child.session_key) || !spawnedIds.has(child.raw_id)) continue;
+      spawnByChildKey.set(child.session_key, {
+        parentSessionKey: span.parent_session_key,
+        turnId: span.turn_id,
+        spawnedAt,
+      });
+      matchedParentKeys.add(span.parent_session_key);
+    }
+  }
+  if (spawnByChildKey.size === 0) return new Map();
+
+  const matchedParents = [...matchedParentKeys];
+  const matchedPlaceholders = matchedParents.map(() => "?").join(", ");
+  const visibleTurns = database.all<VisibleParentTurnRow>(
+    `
+      select
+        turns.id,
+        turns.session_key,
+        turns.turn_index,
+        turns.started_at,
+        row_number() over (
+          partition by turns.session_key
+          order by turns.turn_index
+        ) - 1 as visible_turn_index
+      from session_turns turns
+      where turns.session_key in (${matchedPlaceholders})
+        and (
+          turns.synthetic = 0
+          or exists (
+            select 1
+            from trace_spans trigger_spans
+            where trigger_spans.turn_id = turns.id
+              and trigger_spans.kind = 'event'
+              and json_extract(trigger_spans.attributes, '$.collaboration') is not null
+              and json_extract(trigger_spans.attributes, '$.eventType') = 'codex.collaboration.message'
+              and json_extract(trigger_spans.attributes, '$.collaboration.triggerTurn') in (1, 'true')
+          )
+        )
+    `,
+    ...matchedParents,
+  );
+
+  const visibleTurnById = new Map<string, number>();
+  const visibleTurnsByParent = new Map<string, Array<{
+    turnIndex: number;
+    startedAt: number | null;
+    visibleTurnIndex: number;
+  }>>();
+  for (const turn of visibleTurns) {
+    const visibleTurnIndex = numberValue(turn.visible_turn_index);
+    visibleTurnById.set(turn.id, visibleTurnIndex);
+    const list = visibleTurnsByParent.get(turn.session_key) ?? [];
+    list.push({
+      turnIndex: numberValue(turn.turn_index),
+      startedAt: turn.started_at === null || turn.started_at === undefined ? null : timeValue(turn.started_at),
+      visibleTurnIndex,
+    });
+    visibleTurnsByParent.set(turn.session_key, list);
+  }
+
+  const origins = new Map<string, number>();
+  for (const [childKey, spawn] of spawnByChildKey) {
+    const exact = visibleTurnById.get(spawn.turnId);
+    if (exact !== undefined) {
+      origins.set(childKey, exact);
+      continue;
+    }
+    if (spawn.spawnedAt === null) continue;
+    const candidates = visibleTurnsByParent.get(spawn.parentSessionKey) ?? [];
+    let best: { startedAt: number; turnIndex: number; visibleTurnIndex: number } | null = null;
+    for (const candidate of candidates) {
+      if (candidate.startedAt === null || candidate.startedAt > spawn.spawnedAt) continue;
+      if (
+        !best
+        || candidate.startedAt > best.startedAt
+        || (candidate.startedAt === best.startedAt && candidate.turnIndex > best.turnIndex)
+      ) {
+        best = {
+          startedAt: candidate.startedAt,
+          turnIndex: candidate.turnIndex,
+          visibleTurnIndex: candidate.visibleTurnIndex,
+        };
+      }
+    }
+    if (best) origins.set(childKey, best.visibleTurnIndex);
+  }
+  return origins;
+}
+
+function extractSpawnedThreadIds(attributes: Record<string, unknown>): Set<string> {
+  const ids = new Set<string>();
+  const collaboration = attributes.collaboration;
+  if (!collaboration || typeof collaboration !== "object" || Array.isArray(collaboration)) {
+    return ids;
+  }
+  const collab = collaboration as Record<string, unknown>;
+  if (
+    attributes.eventType === "codex.collaboration.activity"
+    && collab.kind === "started"
+    && typeof collab.agentThreadId === "string"
+  ) {
+    ids.add(collab.agentThreadId);
+  }
+  const codex = attributes.codex;
+  const rawType = codex && typeof codex === "object" && !Array.isArray(codex)
+    ? (codex as Record<string, unknown>).rawType
+    : undefined;
+  const isSpawnTool = collab.tool === "spawn_agent"
+    || (typeof rawType === "string" && rawType.toLowerCase().startsWith("collab_spawn"));
+  if (isSpawnTool) {
+    if (typeof collab.newThreadId === "string") ids.add(collab.newThreadId);
+    if (typeof collab.receiverThreadId === "string") ids.add(collab.receiverThreadId);
+    if (Array.isArray(collab.receiverThreadIds)) {
+      for (const receiver of collab.receiverThreadIds) {
+        if (typeof receiver === "string") ids.add(receiver);
+      }
+    }
+  }
+  return ids;
 }
 
 function findForkOrigin(

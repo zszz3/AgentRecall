@@ -21,6 +21,7 @@ import type {
   SearchHistoryEntry,
   SessionFamily,
   SessionSyncBinding,
+  SkillPerformanceBaseline,
   SkillPerformanceSignals,
   SkillSyncBinding,
   SkillToolOutcome,
@@ -57,6 +58,8 @@ import type {
   SessionEnvironment,
   SessionMessage,
   SessionMessageEvent,
+  SshSearchCheckpoint,
+  SshSearchUpdate,
   SessionMigrationRecord,
   SessionSearchPage,
   SessionSearchResult,
@@ -139,11 +142,13 @@ export interface SessionRepository {
     sessionKey: string,
     attachmentId: string,
   ): Promise<(MaterializedAttachment & { cachePath: string }) | null>;
+  getSshSearchCheckpoint(sessionKey: string): Promise<SshSearchCheckpoint | null>;
   upsertIndexedSessionSummary(
     session: IndexedSession,
     messageCount: number,
     tokenEvents?: readonly TokenUsageEvent[],
     messageEvents?: readonly SessionMessageEvent[],
+    searchUpdate?: SshSearchUpdate | SshSearchCheckpoint,
   ): Promise<void>;
   isIndexedSessionFresh(session: IndexedSession): Promise<boolean>;
   isSessionContentFresh(sessionKey: string, fileMtimeMs: number, fileSize: number): Promise<boolean>;
@@ -182,10 +187,12 @@ export interface SessionRepository {
   ): Promise<string[]>;
   getSession(sessionKey: string): Promise<SessionSearchResult | null>;
   findByRawId(rawId: string): Promise<SessionSearchResult | null>;
+  findSessionsByRawId(rawId: string, environmentId?: string): Promise<SessionSearchResult[]>;
+  listDescendantSessions(sessionKey: string): Promise<SessionSearchResult[]>;
   resolveRuntimeInvocationSession(
     lookup: RuntimeInvocationLookup,
   ): Promise<RuntimeInvocationSessionResolution>;
-  setAiSummary(sessionKey: string, summary: string, model: string): Promise<boolean>;
+  setAiSummary(sessionKey: string, summary: string, model: string, contentDigest?: string | null): Promise<boolean>;
   listSessionsNeedingSummary(
     now: number,
     maxAgeMs: number,
@@ -231,7 +238,8 @@ export interface SkillRepository {
   listRecentSkillTriggers(options?: { skill?: string; limit?: number }): Promise<SkillTriggerLink[]>;
   listSkillTriggersForSession(sessionKey: string): Promise<string[]>;
   listSkillUsageOverview(): Promise<SkillUsageOverviewRow[]>;
-  getSkillPerformanceSignals(skill: string): Promise<SkillPerformanceSignals>;
+  getSkillPerformanceBaseline?(): Promise<SkillPerformanceBaseline>;
+  getSkillPerformanceSignals(skill: string, baseline?: SkillPerformanceBaseline): Promise<SkillPerformanceSignals>;
   listSkillVersionGroups(skill: string): Promise<SkillVersionGroup[]>;
   listSkillToolOutcomes(skill: string): Promise<SkillToolOutcome[]>;
   hasClaudeHookUsageEvents(): Promise<boolean>;

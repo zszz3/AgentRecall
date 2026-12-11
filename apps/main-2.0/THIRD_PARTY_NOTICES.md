@@ -79,3 +79,33 @@ SOFTWARE.
 - License: SIL Open Font License 1.1
 - Source: https://github.com/rsms/inter
 - License text: https://openfontlicense.org/open-font-license-official-text/
+
+## LobeHub Icons and Oh My Pi artwork
+
+- LobeHub Icons: bundled agent logos from https://github.com/lobehub/lobe-icons
+- Oh My Pi: [`assets/icon.svg`](https://github.com/can1357/oh-my-pi/blob/2be354322dee0cdd95bc42fc61c72ef9767b653b/assets/icon.svg), adapted for theme-aware rendering.
+
+MIT License
+
+Copyright (c) 2023 LobeHub (LobeHub Icons)
+Copyright (c) 2025 Mario Zechner (Oh My Pi)
+Copyright (c) 2025-2026 Can Bölük (Oh My Pi)
+Copyright (c) 2026 Stencil Labs, Inc. (Oh My Pi)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

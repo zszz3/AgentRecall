@@ -12,21 +12,25 @@ The command builds the current checkout, stages the installed production depende
 
 ## Application and data identity
 
-The visible App, Dock, and menu name is `AgentRecall`. The npm package, CLI commands, and Electron internal name remain `agent-recall-v2`. Before settings or PostgreSQL services start, the application pins its default data directory to `appData/agent-recall-v2`; an explicit `AGENT_RECALL_USER_DATA_DIR` still takes precedence. Changing the display name must not select a new database or migrate existing data.
+The visible App, Dock, and menu name is `AgentRecall`. Before settings or database services start, the application pins its default data directory to `appData/agent-recall-v2`; an explicit `AGENT_RECALL_USER_DATA_DIR` still takes precedence. Changing the display name must not select a new database or migrate existing data.
 
 The npm-generated launcher retains the filename `agent-recall-v2.app` and bundle ID `com.agent-recall-v2.launcher`, so refresh and uninstall continue to identify their own wrapper. These are distinct from the standalone App.
 
-The standalone candidate uses `dev.zszz3.agent-recall-v2.local-review`. A production bundle ID, V1/V2 installation coexistence policy, real-keychain acceptance, and native-app update policy require team decisions. The existing npm release/update channel does not distribute or update this DMG.
+The standalone preview uses `dev.zszz3.agent-recall-v2.local-review`. A production bundle ID, real-keychain acceptance, and native-app update policy remain separate from this preview. The npm update mechanism does not update the standalone App.
 
 ## Packaging and signing boundary
 
 The pipeline copies the Electron App, stages runtime resources and production dependencies, sets the plist/icon/executable, signs nested code inside-out, signs the outer App, verifies and audits its contents, then creates and verifies the DMG. Runtime staging excludes development dependencies, tests, local evidence, source maps, and native build intermediates while retaining runtime assets and license notices.
 
-Current signatures are ad-hoc, with timestamps disabled. No signing identity, certificate credentials, notarization, or stapling options are accepted. Developer ID, entitlements, hardened-runtime policy, notarization, Gatekeeper acceptance, and release publication remain separate production work. Ad-hoc verification alone does not establish that a downloaded App will pass Gatekeeper.
+AgentRecall uses the Claude Agent SDK's platform executable rather than installing a separate Claude Code CLI. Only the SDK executable has an exception for known upstream build paths; the audit still scans it for credentials and paths on the current build host.
+
+Current signatures are ad-hoc, with timestamps disabled. No signing identity, certificate credentials, notarization, or stapling options are accepted. Ad-hoc verification does not establish that a downloaded App will pass Gatekeeper.
+
+The daily release workflow uses the same packager on Apple Silicon, runs the isolated app smoke, and attaches the versioned DMG and its SHA-256 checksum to the GitHub Release alongside the npm package. Both assets are downloaded and checked before the draft is published. See [the install guide](../Install.md#macos-apple-silicondmg-预览版) for preview limitations.
 
 The DMG displays the App and an `Applications -> /Applications` shortcut with a generated bilingual arrow background. Hidden Finder metadata defines the fixed icon layout. Native `hdiutil` stores the root auto-open folder; packaging never scripts Finder windows or changes global Finder preferences.
 
-A private writable-image pass fills the existing layout with image-owned catalog identifiers, then removes only makehybrid-added FinderInfo attributes from the copied App without following symlinks or re-signing it. No files are added during that pass. The App signature is checked there and again from the final read-only image. Verification always ejects its owned mounts; if mount state or cleanup cannot be established, the backing image is retained for recovery.
+A private writable-image pass fills the existing layout with image-owned catalog identifiers, then removes only makehybrid-added FinderInfo attributes from the copied App without following symlinks or re-signing it. No files are added during that pass. The App signature is checked there and again from the final read-only image. Verification rejects images that were already attached and ejects only the device it attached. It verifies that both the image and mount are gone before cleanup. If it cannot confirm detachment, it retains the backing image for recovery.
 
 ## Isolated native verification
 
@@ -37,12 +41,14 @@ node scripts/verify-macos-upgrade.mjs <previous-generated-appPath> <candidate-ap
 
 Both commands accept generated temporary bundles only. They use synthetic HOME/application-data paths, a kernel sandbox denying access to the real home tree, loopback-only networking, a mock keychain, and disabled update checks. Chromium's nested sandbox is disabled only for these test launches because the outer sandbox owns process-tree isolation. Run these commands with the same `TMPDIR` used to package their inputs.
 
-Core smoke verifies application identity, renderer loading, a running PostgreSQL server in the owned temporary data directory, successful core IPC requests, settled automation/initial indexing, graceful quit, and server shutdown. It tests quitting a ready application, not interrupting startup. The unsupported `--ui-quality` option is rejected before bundle access or application launch; UI layout requires manual acceptance.
+Core smoke verifies application identity, renderer loading, SQLite initialization in the temporary data directory, successful core IPC requests, settled automation and initial indexing, and graceful shutdown. It tests quitting a ready application, not interrupting startup. The unsupported `--ui-quality` option is rejected before bundle access or application launch; UI layout requires manual acceptance.
+
+The standalone app uses Electron's bundled Node runtime for the session backend. The backend normally outlives desktop quit; the smoke test explicitly stops its isolated backend before removing the test data.
 
 Both probes remove the previous result when a validated run starts and publish a new PASS only after verification and cleanup finish. Surviving application helpers fail the run even if failure recovery subsequently terminates them; forced cleanup is not evidence of a successful ordinary quit.
 
-The upgrade probe protects the transition from the previous `agent-recall-v2` visible name to `AgentRecall`. It copies the previous App into a synthetic Applications-like directory, seeds a database/settings marker, replaces only that copy with the candidate, and reopens it twice. The check asserts that the default data path and markers survive, no duplicate `AgentRecall` data directory appears, and PostgreSQL stops after each run. It does not test arbitrary future release transitions, real credentials, quarantine, or the production updater.
+The upgrade probe protects the transition from the previous `agent-recall-v2` visible name to `AgentRecall`. It copies the previous App into a synthetic Applications-like directory, seeds a database and settings marker, replaces only that copy with the candidate, and reopens it twice. The check asserts that the default data path and markers survive, no duplicate `AgentRecall` data directory appears, and no application helpers survive ordinary quit. It does not test arbitrary future release transitions, real credentials, quarantine, or the production updater.
 
-For focused packaging regressions, run `node --test scripts/package-release-macos.test.mjs scripts/macos-runtime-dependencies.test.mjs scripts/macos-release-audit.test.mjs scripts/macos-dmg.test.mjs scripts/macos-finder-layout.test.mjs`. Native image tests require macOS and Command Line Tools and use synthetic signed fixtures only.
+For focused packaging regressions, run `node --test scripts/macos-runtime-dependencies.test.mjs scripts/macos-release-audit.test.mjs scripts/macos-dmg.test.mjs scripts/macos-finder-layout.test.mjs`. Native image tests require macOS and Command Line Tools and use synthetic signed fixtures only.
 
 Finder double-click, Dock appearance, menu appearance, Quit/reopen, and DMG presentation still require explicit manual acceptance in an isolated profile. Never use a real user profile or drag an unapproved candidate into the real Applications directory during unattended validation.

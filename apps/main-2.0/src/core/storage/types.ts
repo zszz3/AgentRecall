@@ -105,15 +105,18 @@ export interface SkillUsageOverviewRow {
   linkedTriggers: number;
 }
 
-export interface SkillPerformanceSignals {
-  sampleSize: number;
-  medianTotalTokens: number | null;
-  medianDurationMs: number | null;
-  errorTurnRatio: number | null;
+export interface SkillPerformanceBaseline {
   baselineTurnCount: number;
   baselineMedianTotalTokens: number | null;
   baselineMedianDurationMs: number | null;
   baselineErrorTurnRatio: number | null;
+}
+
+export interface SkillPerformanceSignals extends SkillPerformanceBaseline {
+  sampleSize: number;
+  medianTotalTokens: number | null;
+  medianDurationMs: number | null;
+  errorTurnRatio: number | null;
 }
 
 export interface SkillVersionGroup {

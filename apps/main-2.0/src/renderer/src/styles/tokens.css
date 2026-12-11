@@ -8,37 +8,39 @@
 :root {
   color-scheme: light;
 
-  /* Older page styles read these names; they follow the shadcn/ui theme in styles/theme.css. */
+  /* Layers, back to front: window frame (sidebar), page card, grouped surface, control.
+     Shared colors follow the shadcn/ui theme in styles/theme.css; the values below keep
+     the distinct hover, hairline, ink and brand steps that theme does not name. */
   --frame: var(--sidebar);
   --canvas: var(--background);
   --surface: var(--card);
   --inset: var(--muted);
   --control: var(--card);
-  --hover: var(--accent);
-  --selected: var(--accent);
+  --hover: #eef1f5;
+  --selected: #e5e7eb;
 
   --line: var(--border);
-  --line-subtle: color-mix(in oklab, var(--foreground) 5%, transparent);
+  --line-subtle: #e5e7eb;
   --line-strong: var(--input);
 
   --ink: var(--foreground);
-  --ink-2: color-mix(in oklab, var(--foreground) 82%, var(--background));
+  --ink-2: #374151;
   --ink-muted: var(--muted-foreground);
-  --ink-faint: color-mix(in oklab, var(--muted-foreground) 70%, var(--background));
+  --ink-faint: #8a94a6;
 
   --brand: var(--primary);
-  --brand-hover: color-mix(in oklab, var(--primary) 88%, var(--foreground));
-  --brand-soft: var(--accent);
-  --brand-line: var(--ring);
-  --brand-ring: color-mix(in oklab, var(--ring) 50%, transparent);
+  --brand-hover: #3d5af5;
+  --brand-soft: #eef1fe;
+  --brand-line: #4f6ef7;
+  --brand-ring: rgba(79, 110, 247, 0.12);
   --brand-contrast: var(--primary-foreground);
 
   --danger: var(--destructive);
-  --danger-hover: color-mix(in oklab, var(--destructive) 90%, var(--foreground));
-  --danger-soft: color-mix(in oklab, var(--destructive) 10%, transparent);
+  --danger-hover: #dc5a45;
+  --danger-soft: rgba(194, 65, 48, 0.1);
   --danger-contrast: #ffffff;
-  --warning-soft: color-mix(in oklab, var(--warning) 12%, transparent);
-  --success-soft: color-mix(in oklab, var(--success) 12%, transparent);
+  --warning-soft: rgba(214, 140, 18, 0.12);
+  --success-soft: rgba(18, 121, 90, 0.1);
 
   --claude: #d97928;
   --claude-badge-bg: #fbefe2;
@@ -111,7 +113,7 @@
   --control-sm: 26px;
   --control-md: 30px;
   --control-lg: 34px;
-  --navigation-width: 164px;
+  --navigation-width: 72px;
 
   /* Cards are flat; only popovers and dialogs float. */
   --elevation-xs: none;
@@ -126,7 +128,43 @@
   --motion-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --motion-ease-spring: cubic-bezier(0.2, 0, 0, 1);
 
-  --message-user-border: color-mix(in oklab, var(--primary) 20%, transparent);
+  --message-user-border: #bfdbfe;
+
+  /* Session list and detail palette — derived from styles/theme.css so Session, Detail, and Workbench share one surface hierarchy. */
+  --app-bg: var(--background);
+  --sidebar-bg: var(--sidebar);
+  --panel-bg: var(--card);
+  --panel-subtle: var(--muted);
+  --panel-hover: #eef1f7;
+  --panel-active: #e4e9f2;
+  --surface-raised: var(--panel-bg);
+  --surface-subtle: var(--panel-subtle);
+  --row-bg: var(--card);
+  --row-hover-bg: #f5f7fb;
+  --row-selected-bg: color-mix(in oklab, var(--primary) 8%, var(--card));
+  --message-user-bg: color-mix(in oklab, var(--primary) 6%, var(--card));
+  --border-subtle: var(--border);
+  --border-strong: var(--input);
+  --text: var(--foreground);
+  --text-dim: #334155;
+  --text-secondary: var(--text-dim);
+  --text-muted: var(--muted-foreground);
+  --text-faint: #8a94a6;
+  --accent-hover: #4338ca;
+  --accent-bright: var(--primary);
+  --accent-soft: color-mix(in oklab, var(--primary) 10%, transparent);
+  --accent-line: color-mix(in oklab, var(--primary) 45%, transparent);
+  --accent-ring: color-mix(in oklab, var(--primary) 16%, transparent);
+  --accent-contrast: #ffffff;
+  --tag-bg: #eef2f7;
+  --tag-text: #475569;
+  --running-bg: #fff7ed;
+  --running-text: #a45013;
+  --success-bg: #e6f4ef;
+  --success-text: #096b4b;
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.05);
+  --shadow-popover: 0 18px 48px rgba(0, 0, 0, 0.12);
+  --shadow-panel: -16px 0 48px rgba(0, 0, 0, 0.1);
 
   /* Tailwind sizes are in rem and assume a 16px root; body text is 14px. */
   font-family: var(--font-sans);
@@ -143,7 +181,55 @@ body {
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  --danger-contrast: #ffffff;
+  --app-bg: var(--background);
+  --sidebar-bg: var(--sidebar);
+  --panel-bg: var(--card);
+  --panel-subtle: var(--muted);
+  --panel-hover: rgba(255, 255, 255, 0.05);
+  --panel-active: rgba(255, 255, 255, 0.08);
+  --row-bg: var(--card);
+  --row-hover-bg: #181d28;
+  --row-selected-bg: color-mix(in oklab, var(--primary) 14%, var(--card));
+  --message-user-bg: rgba(99, 102, 241, 0.11);
+  --border-subtle: var(--border);
+  --border-strong: var(--input);
+  --text: var(--foreground);
+  --text-dim: #c8cedc;
+  --text-muted: var(--muted-foreground);
+  --text-faint: #5c6478;
+  --accent-hover: #818cf8;
+  --accent-bright: #818cf8;
+  --accent-soft: rgba(99, 102, 241, 0.15);
+  --accent-line: rgba(129, 140, 248, 0.48);
+  --accent-ring: rgba(99, 102, 241, 0.22);
+  --accent-contrast: #ffffff;
+  --tag-bg: rgba(255, 255, 255, 0.055);
+  --tag-text: #c8cedc;
+  --running-bg: rgba(251, 191, 36, 0.12);
+  --running-text: #fbbf24;
+  --success-bg: rgba(52, 211, 153, 0.14);
+  --success-text: #34d399;
+  --shadow-popover: 0 24px 60px rgba(0, 0, 0, 0.52);
+  --shadow-panel: -16px 0 48px rgba(0, 0, 0, 0.36);
+
+  --control: var(--secondary);
+  --hover: rgba(255, 255, 255, 0.055);
+  --selected: rgba(255, 255, 255, 0.085);
+  --line-subtle: var(--border);
+  --ink-2: #c8cedc;
+  --ink-faint: #5c6478;
+
+  --brand-hover: #4f46e5;
+  --brand-soft: rgba(99, 102, 241, 0.15);
+  --brand-line: #818cf8;
+  --brand-ring: rgba(99, 102, 241, 0.22);
+
+  --danger-hover: #f58c74;
+  --danger-soft: rgba(240, 121, 95, 0.13);
+  --danger-contrast: #1a0a07;
+  --warning-soft: rgba(240, 180, 100, 0.12);
+  --success-soft: rgba(76, 211, 168, 0.13);
+  --message-user-border: rgba(123, 147, 248, 0.24);
 
   --claude: #e8924a;
   --claude-badge-bg: rgba(232, 146, 74, 0.16);

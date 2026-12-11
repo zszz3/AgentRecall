@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { createHash } from "node:crypto";
 import type { AppSettings } from "../../core/platform";
 import type {
+  SkillPerformanceBaseline,
   SkillPerformanceSignals,
   SkillSyncBinding,
   SkillToolOutcome,
@@ -164,7 +165,8 @@ export interface SkillStorePort {
   pruneSkillUsageSources(activePaths: string[]): Promise<void>;
   listRecentSkillTriggers(options: { skill?: string; limit?: number }): Promise<SkillTriggerLink[]>;
   listSkillUsageOverview(): Promise<SkillUsageOverviewRow[]>;
-  getSkillPerformanceSignals(skill: string): Promise<SkillPerformanceSignals>;
+  getSkillPerformanceBaseline?(): Promise<SkillPerformanceBaseline>;
+  getSkillPerformanceSignals(skill: string, baseline?: SkillPerformanceBaseline): Promise<SkillPerformanceSignals>;
   listSkillVersionGroups(skill: string): Promise<SkillVersionGroup[]>;
   listSkillToolOutcomes(skill: string): Promise<SkillToolOutcome[]>;
   hasClaudeHookUsageEvents(): Promise<boolean>;
@@ -424,7 +426,7 @@ export class SkillService {
   async listDiscoveredSkills(input: { page: number; query: string }): Promise<SkillsShPage> {
     const client = this.requireSkillsShClient();
     const result = await client.list(input);
-    for (const entry of result.skills) this.discoveredSkills.set(entry.id, entry);
+    this.rememberDiscoveredSkills(result.skills);
     return result;
   }
 
@@ -437,8 +439,20 @@ export class SkillService {
       (skill) => client.getDetail(skill),
       (prompt) => this.dependencies.executeAiSearch!(prompt),
     );
-    for (const entry of result.skills) this.discoveredSkills.set(entry.id, entry);
+    this.rememberDiscoveredSkills(result.skills);
     return result;
+  }
+
+  private rememberDiscoveredSkills(entries: readonly SkillsShEntry[]): void {
+    const maxDiscoveredSkills = 500;
+    for (const entry of entries) {
+      this.discoveredSkills.delete(entry.id);
+      this.discoveredSkills.set(entry.id, entry);
+      if (this.discoveredSkills.size > maxDiscoveredSkills) {
+        const oldest = this.discoveredSkills.keys().next().value;
+        if (oldest !== undefined) this.discoveredSkills.delete(oldest);
+      }
+    }
   }
 
   getDiscoveredSkill(id: string): Promise<SkillsShDetail> {
@@ -928,18 +942,23 @@ export class SkillService {
     const name = skillName.trim();
     if (!name) throw new Error("A skill name is required.");
     const store = this.dependencies.getStore();
-    const [overview, signals, toolOutcomes] = await Promise.all([
+    const [overview, installedSnapshot] = await Promise.all([
       store.listSkillUsageOverview(),
-      store.getSkillPerformanceSignals(name),
-      store.listSkillToolOutcomes(name),
+      this.listSkills(),
     ]);
     const overviewItem = overview.find(
       (item) => item.skill.trim().toLowerCase() === name.toLowerCase(),
     ) ?? null;
-    const installedSnapshot = await this.listSkills();
     const installedSkill = installedSnapshot.skills.find(
       (item) => item.name.trim().toLowerCase() === name.toLowerCase(),
     );
+    const hasTriggers = Boolean(overviewItem && overviewItem.totalTriggers > 0);
+    const [signals, toolOutcomes] = hasTriggers
+      ? await Promise.all([
+        store.getSkillPerformanceSignals(name),
+        store.listSkillToolOutcomes(name),
+      ])
+      : [EMPTY_SKILL_PERFORMANCE_SIGNALS, []];
     return evaluateSkillFindings({
       skill: name,
       overviewItem: buildOverviewLike(overviewItem, installedSkill ?? null),
@@ -951,25 +970,36 @@ export class SkillService {
   async getSkillFindingCounts(): Promise<{ skill: string; low: number; medium: number }[]> {
     this.requireEvalEnabled();
     const store = this.dependencies.getStore();
-    const overview = await store.listSkillUsageOverview();
-    const installedSnapshot = await this.listSkills();
+    const [overview, installedSnapshot] = await Promise.all([
+      store.listSkillUsageOverview(),
+      this.listSkills(),
+    ]);
+    const overviewByName = new Map(
+      overview.map((row) => [row.skill.trim().toLowerCase(), row]),
+    );
     const installedByName = new Map(
       installedSnapshot.skills.map((s) => [s.name.trim().toLowerCase(), s]),
     );
     // Collect all skill names (triggered + installed-never-used).
     const allNames = new Set<string>();
-    for (const row of overview) allNames.add(row.skill.trim().toLowerCase());
+    for (const name of overviewByName.keys()) allNames.add(name);
     for (const name of installedByName.keys()) allNames.add(name);
+    let baseline: SkillPerformanceBaseline | undefined;
     const results: { skill: string; low: number; medium: number }[] = [];
     for (const name of allNames) {
-      const [signals, toolOutcomes] = await Promise.all([
-        store.getSkillPerformanceSignals(name),
-        store.listSkillToolOutcomes(name),
-      ]);
-      const overviewItem = overview.find(
-        (item) => item.skill.trim().toLowerCase() === name,
-      ) ?? null;
+      const overviewItem = overviewByName.get(name) ?? null;
       const installedSkill = installedByName.get(name) ?? null;
+      let signals = EMPTY_SKILL_PERFORMANCE_SIGNALS;
+      let toolOutcomes: SkillToolOutcome[] = [];
+      if (overviewItem && overviewItem.totalTriggers > 0) {
+        if (!baseline && store.getSkillPerformanceBaseline) {
+          baseline = await store.getSkillPerformanceBaseline();
+        }
+        [signals, toolOutcomes] = await Promise.all([
+          store.getSkillPerformanceSignals(name, baseline),
+          store.listSkillToolOutcomes(name),
+        ]);
+      }
       const findings = evaluateSkillFindings({
         skill: name,
         overviewItem: buildOverviewLike(overviewItem, installedSkill),
@@ -1490,6 +1520,17 @@ export class SkillService {
     await Promise.all(workers);
   }
 }
+
+const EMPTY_SKILL_PERFORMANCE_SIGNALS: SkillPerformanceSignals = {
+  sampleSize: 0,
+  medianTotalTokens: null,
+  medianDurationMs: null,
+  errorTurnRatio: null,
+  baselineTurnCount: 0,
+  baselineMedianTotalTokens: null,
+  baselineMedianDurationMs: null,
+  baselineErrorTurnRatio: null,
+};
 
 // Builds the overview-like object for the findings evaluator from an overview
 // row (if any) and an installed skill (if any). Observation is derived from

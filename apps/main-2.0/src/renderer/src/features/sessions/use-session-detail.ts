@@ -38,7 +38,14 @@ export function useSessionDetail(onLoadError: (error: unknown) => void) {
   const readSnapshot = useCallback((sessionKey: string) => cache.details.read(sessionKey, async () => {
     const fresh = await window.sessionSearch.getSession(sessionKey);
     if (!fresh) return null;
-    return { session: fresh, turns: await window.sessionSearch.listSessionTurns(sessionKey) };
+    const trajectoryKey = JSON.stringify([fresh.sessionKey, JSON.stringify([fresh.fileMtimeMs, fresh.fileSize])]);
+    const cachedTrajectory = cache.trajectories.peek(trajectoryKey);
+    if (cachedTrajectory) return { session: fresh, turns: cachedTrajectory };
+    const pendingTrajectory = cache.trajectories.peekPending(trajectoryKey);
+    const turns = pendingTrajectory
+      ? await pendingTrajectory.catch(() => window.sessionSearch.listSessionTurns(sessionKey))
+      : await window.sessionSearch.listSessionTurns(sessionKey);
+    return { session: fresh, turns };
   }, true), [cache]);
 
   const openLocal = useCallback(async (
@@ -51,7 +58,7 @@ export function useSessionDetail(onLoadError: (error: unknown) => void) {
     const cached = previous?.session.fileMtimeMs === session.fileMtimeMs && previous?.session.fileSize === session.fileSize ? previous : undefined;
     setDetail(cached?.session ?? session);
     setTurns(cached?.turns ?? []);
-    setMatchedTurnId(matchHit?.turnId ?? session.bestTurn?.turnId ?? null);
+    setMatchedTurnId(matchHit ? matchHit.turnId ?? session.bestTurn?.turnId ?? null : null);
     setMatchedMessageIndex(matchHit?.messageIndex ?? null);
     setTurnsLoading(!cached);
 
@@ -64,9 +71,16 @@ export function useSessionDetail(onLoadError: (error: unknown) => void) {
         return;
       }
       const { session: fresh, turns: loadedTurns } = snapshot;
+      let turnId = matchHit ? matchHit.turnId ?? fresh.bestTurn?.turnId ?? null : null;
+      if (matchHit && !turnId && fresh.environmentKind === "ssh") {
+        const key = JSON.stringify([fresh.sessionKey, JSON.stringify([fresh.fileMtimeMs, fresh.fileSize])]);
+        const trajectory = await cache.trajectories.read(key, () => window.sessionSearch.getSessionTrajectory(fresh.sessionKey));
+        if (requestId !== loadSequence.current || revision !== cache.details.revision) return;
+        turnId = trajectory.find(turn => turn.messages.some(message => message.sourceMessageIndex === matchHit.messageIndex))?.id ?? null;
+      }
       setDetail(fresh);
       setTurns(loadedTurns);
-      setMatchedTurnId(matchHit?.turnId ?? fresh.bestTurn?.turnId ?? null);
+      setMatchedTurnId(turnId);
       setMatchedMessageIndex(matchHit?.messageIndex ?? null);
       setTurnsLoading(false);
     } catch (error) {

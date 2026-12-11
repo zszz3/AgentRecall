@@ -932,4 +932,262 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
             OR last_error LIKE 'The model call failed: Request timed out%')`,
     ],
   },
+  {
+    version: 6,
+    name: "Add session family, collaboration span, and context query indexes",
+    statements: [
+      `CREATE INDEX IF NOT EXISTS sessions_family_parent_idx
+        ON sessions (environment_id, source, parent_session_id)
+        WHERE team_snapshot_key IS NULL AND parent_session_id IS NOT NULL`,
+      `CREATE INDEX IF NOT EXISTS sessions_family_raw_idx
+        ON sessions (environment_id, raw_id, source)
+        WHERE team_snapshot_key IS NULL`,
+      `CREATE INDEX IF NOT EXISTS trace_spans_turn_kind_idx
+        ON trace_spans (turn_id, kind)`,
+      `CREATE INDEX IF NOT EXISTS trace_spans_collab_idx
+        ON trace_spans (turn_id, kind, span_index)
+        WHERE kind = 'event' AND json_extract(attributes, '$.collaboration') IS NOT NULL`,
+      `CREATE INDEX IF NOT EXISTS token_events_session_time_idx
+        ON token_events (session_key, occurred_at, dedupe_key)`,
+    ],
+  },
+  {
+    version: 7,
+    name: "Add daily token usage rollup and turn activity covering index",
+    statements: [
+      `CREATE INDEX IF NOT EXISTS session_turns_activity_idx
+        ON session_turns (session_key, ended_at, started_at)`,
+      `CREATE TABLE IF NOT EXISTS daily_token_usage (
+        day_key TEXT PRIMARY KEY,
+        input_tokens INTEGER NOT NULL DEFAULT 0,
+        output_tokens INTEGER NOT NULL DEFAULT 0,
+        cached_input_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_creation_input_tokens INTEGER NOT NULL DEFAULT 0,
+        reasoning_output_tokens INTEGER NOT NULL DEFAULT 0,
+        total_tokens INTEGER NOT NULL DEFAULT 0
+      )`,
+      `CREATE TABLE IF NOT EXISTS daily_token_usage_dirty (
+        day_key TEXT PRIMARY KEY
+      )`,
+      `CREATE TABLE IF NOT EXISTS daily_token_usage_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      )`,
+      `CREATE TRIGGER IF NOT EXISTS token_events_daily_ai
+        AFTER INSERT ON token_events
+        BEGIN
+          INSERT OR IGNORE INTO daily_token_usage_dirty (day_key)
+          VALUES (date(NEW.occurred_at / 1000, 'unixepoch', 'localtime'));
+        END`,
+      `CREATE TRIGGER IF NOT EXISTS token_events_daily_au
+        AFTER UPDATE ON token_events
+        BEGIN
+          INSERT OR IGNORE INTO daily_token_usage_dirty (day_key)
+          VALUES (date(OLD.occurred_at / 1000, 'unixepoch', 'localtime'));
+          INSERT OR IGNORE INTO daily_token_usage_dirty (day_key)
+          VALUES (date(NEW.occurred_at / 1000, 'unixepoch', 'localtime'));
+        END`,
+      `CREATE TRIGGER IF NOT EXISTS token_events_daily_ad
+        AFTER DELETE ON token_events
+        BEGIN
+          INSERT OR IGNORE INTO daily_token_usage_dirty (day_key)
+          VALUES (date(OLD.occurred_at / 1000, 'unixepoch', 'localtime'));
+        END`,
+    ],
+  },
+  {
+    version: 8,
+    name: "Add covering index for skill evaluation turn baseline",
+    statements: [
+      `CREATE INDEX IF NOT EXISTS session_turns_baseline_idx
+        ON session_turns (synthetic, total_tokens, error_count, started_at, ended_at)
+        WHERE synthetic = 0`,
+    ],
+  },
+  {
+    version: 9,
+    name: "Add lookup indexes for turn derivation, runtime bindings, session paths, and skill queries",
+    statements: [
+      `CREATE INDEX IF NOT EXISTS session_turns_derivation_idx
+        ON session_turns (session_key, derivation_version)`,
+      `CREATE INDEX IF NOT EXISTS runtime_session_bindings_lookup_idx
+        ON runtime_session_bindings (environment_id, runtime_session_id, runtime_id, relation)`,
+      `CREATE INDEX IF NOT EXISTS sessions_file_path_idx
+        ON sessions (file_path)
+        WHERE team_snapshot_key IS NULL`,
+      `CREATE INDEX IF NOT EXISTS sessions_raw_id_idx
+        ON sessions (raw_id, file_mtime_ms DESC)
+        WHERE team_snapshot_key IS NULL`,
+      `CREATE INDEX IF NOT EXISTS sessions_mtime_idx
+        ON sessions (file_mtime_ms DESC)
+        WHERE team_snapshot_key IS NULL AND hidden = 0`,
+      `CREATE INDEX IF NOT EXISTS skill_usage_events_lower_skill_idx
+        ON skill_usage_events (lower(skill), occurred_at DESC)`,
+    ],
+  },
+  {
+    version: 10,
+    name: "Persist token model identifiers and estimated session and turn costs",
+    statements: [
+      "ALTER TABLE token_events ADD COLUMN model TEXT",
+      "ALTER TABLE token_events ADD COLUMN estimated_cost_usd REAL",
+      "ALTER TABLE sessions ADD COLUMN estimated_cost_usd REAL",
+      "ALTER TABLE session_turns ADD COLUMN estimated_cost_usd REAL",
+      // Re-read existing local token-bearing sessions once so token model names
+      // and estimated session/turn costs backfill without touching user state.
+      `UPDATE sessions SET content_indexed_mtime_ms = 0
+        WHERE storage_environment_id = 'local' AND team_snapshot_key IS NULL
+          AND total_tokens > 0`,
+    ],
+  },
+  {
+    version: 11,
+    name: "Refresh OMP images and reconcile preview migration history",
+    statements: [
+      // Preview v4 refreshed OMP images instead of usage. Preview v5 covered
+      // the missed usage refresh but occupied the released Memory retry version.
+      `UPDATE sessions SET content_indexed_mtime_ms = 0
+        WHERE storage_environment_id = 'local' AND team_snapshot_key IS NULL
+          AND source IN ('deepseek-cli', 'antigravity', 'antigravity-cli')
+          AND EXISTS (SELECT 1 FROM schema_migrations
+            WHERE version = 4 AND name = 'Refresh locally indexed OMP image attachments')
+          AND NOT EXISTS (SELECT 1 FROM schema_migrations
+            WHERE version = 5 AND name = 'Refresh OMP images and reconcile preview migration history')`,
+      `UPDATE sessions SET content_indexed_mtime_ms = 0
+        WHERE environment_id = 'local' AND storage_environment_id = 'local'
+          AND team_snapshot_key IS NULL AND source = 'omp-cli'
+          AND EXISTS (SELECT 1 FROM session_attachments
+            WHERE session_attachments.session_key = sessions.session_key AND preview_kind = 'image')
+          AND NOT EXISTS (SELECT 1 FROM schema_migrations
+            WHERE (version = 4 AND name = 'Refresh locally indexed OMP image attachments')
+               OR (version = 5 AND name = 'Refresh OMP images and reconcile preview migration history'))`,
+      `UPDATE memory_extraction_state
+        SET status = 'pending', attempts = 0, next_retry_at = NULL
+        WHERE status = 'failed'
+          AND (last_error LIKE 'The model call failed: 401%'
+            OR last_error LIKE 'The model call failed: 403%'
+            OR last_error LIKE 'The model call failed: 429%'
+            OR last_error LIKE 'The model call failed: Connection error%'
+            OR last_error LIKE 'The model call failed: Request timed out%')
+          AND EXISTS (SELECT 1 FROM schema_migrations
+            WHERE version = 5 AND name = 'Refresh OMP images and reconcile preview migration history')`,
+    ],
+  },
+  {
+    version: 12,
+    name: "Track indexed conversation content for AI summaries",
+    statements: [
+      "ALTER TABLE sessions ADD COLUMN summary_content_digest TEXT",
+      "ALTER TABLE sessions ADD COLUMN ai_summary_content_digest TEXT",
+    ],
+  },
+  {
+    version: 13,
+    name: "Use ON CONFLICT DO NOTHING in daily token dirty triggers and retry cost backfill",
+    statements: [
+      // SQLite overrides legacy `INSERT OR IGNORE` inside triggers with ABORT when
+      // fired by an outer `INSERT ... ON CONFLICT DO UPDATE` statement. Switching
+      // to `ON CONFLICT DO NOTHING` keeps token_events UPSERTs safe when updating
+      // existing rows in place (such as backfilling model names and costs).
+      "DROP TRIGGER IF EXISTS token_events_daily_ai",
+      "DROP TRIGGER IF EXISTS token_events_daily_au",
+      "DROP TRIGGER IF EXISTS token_events_daily_ad",
+      `CREATE TRIGGER token_events_daily_ai
+        AFTER INSERT ON token_events
+        BEGIN
+          INSERT INTO daily_token_usage_dirty (day_key)
+          VALUES (date(NEW.occurred_at / 1000, 'unixepoch', 'localtime'))
+          ON CONFLICT DO NOTHING;
+        END`,
+      `CREATE TRIGGER token_events_daily_au
+        AFTER UPDATE OF occurred_at, input_tokens, output_tokens, cached_input_tokens,
+          cache_creation_input_tokens, reasoning_output_tokens, total_tokens ON token_events
+        BEGIN
+          INSERT INTO daily_token_usage_dirty (day_key)
+          VALUES (date(OLD.occurred_at / 1000, 'unixepoch', 'localtime'))
+          ON CONFLICT DO NOTHING;
+          INSERT INTO daily_token_usage_dirty (day_key)
+          VALUES (date(NEW.occurred_at / 1000, 'unixepoch', 'localtime'))
+          ON CONFLICT DO NOTHING;
+        END`,
+      `CREATE TRIGGER token_events_daily_ad
+        AFTER DELETE ON token_events
+        BEGIN
+          INSERT INTO daily_token_usage_dirty (day_key)
+          VALUES (date(OLD.occurred_at / 1000, 'unixepoch', 'localtime'))
+          ON CONFLICT DO NOTHING;
+        END`,
+      `UPDATE sessions SET content_indexed_mtime_ms = 0
+        WHERE storage_environment_id = 'local' AND team_snapshot_key IS NULL
+          AND total_tokens > 0 AND estimated_cost_usd IS NULL`,
+    ],
+  },
+  {
+    version: 14,
+    name: "Persist per-session model usage breakdowns and per-turn model lists",
+    statements: [
+      "ALTER TABLE sessions ADD COLUMN model_usage_json TEXT",
+      "ALTER TABLE session_turns ADD COLUMN models TEXT",
+      // Populate session-level model breakdowns immediately from indexed token_events.
+      `UPDATE sessions
+        SET model_usage_json = (
+          SELECT json_group_array(
+            json_object(
+              'model', grouped.model,
+              'calls', grouped.calls,
+              'totalTokens', grouped.total_tokens,
+              'estimatedCostUsd', grouped.estimated_cost_usd
+            )
+            ORDER BY grouped.total_tokens DESC, grouped.calls DESC, grouped.model ASC
+          )
+          FROM (
+            SELECT
+              model,
+              count(*) AS calls,
+              sum(total_tokens) AS total_tokens,
+              CASE
+                WHEN count(estimated_cost_usd) > 0 THEN sum(estimated_cost_usd)
+                ELSE NULL
+              END AS estimated_cost_usd
+            FROM token_events
+            WHERE token_events.session_key = sessions.session_key
+              AND token_events.model IS NOT NULL
+              AND trim(token_events.model) <> ''
+            GROUP BY model
+          ) grouped
+        )
+        WHERE EXISTS (
+          SELECT 1
+          FROM token_events
+          WHERE token_events.session_key = sessions.session_key
+            AND token_events.model IS NOT NULL
+            AND trim(token_events.model) <> ''
+        )`,
+      // Re-derive per-turn model lists once in the background for local sessions that have model data.
+      `UPDATE sessions SET content_indexed_mtime_ms = 0
+        WHERE storage_environment_id = 'local' AND team_snapshot_key IS NULL
+          AND model_usage_json IS NOT NULL`,
+    ],
+  },
+  {
+    version: 15,
+    name: "Index searchable SSH message text independently of full session details",
+    statements: [
+      "ALTER TABLE sessions ADD COLUMN ssh_search_digest TEXT",
+      `CREATE TABLE ssh_search_messages (
+        session_key TEXT NOT NULL REFERENCES sessions(session_key) ON DELETE CASCADE ON UPDATE CASCADE,
+        message_index INTEGER NOT NULL,
+        role TEXT NOT NULL,
+        content TEXT NOT NULL,
+        PRIMARY KEY (session_key, message_index)
+      )`,
+      `CREATE VIRTUAL TABLE ssh_search_fts USING fts5(content, content='ssh_search_messages', tokenize='trigram')`,
+      `CREATE TRIGGER ssh_search_ai AFTER INSERT ON ssh_search_messages BEGIN
+        INSERT INTO ssh_search_fts(rowid, content) VALUES (new.rowid, new.content);
+      END`,
+      `CREATE TRIGGER ssh_search_ad AFTER DELETE ON ssh_search_messages BEGIN
+        INSERT INTO ssh_search_fts(ssh_search_fts, rowid, content) VALUES ('delete', old.rowid, old.content);
+      END`,
+    ],
+  },
 ];

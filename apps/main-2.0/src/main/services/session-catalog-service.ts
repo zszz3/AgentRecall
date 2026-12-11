@@ -131,6 +131,9 @@ export class SessionCatalogService {
       && !await this.dependencies.hasRemoteDetails(sessionKey)
     ) {
       if (session.messageCount <= 0) return [];
+      if (session.environmentKind === "ssh" && await this.dependencies.store.getSshSearchCheckpoint(sessionKey)) {
+        return this.dependencies.store.getMessages(sessionKey, offset, limit);
+      }
       const environment = session.environmentKind === "wsl"
         ? await this.dependencies.requireWslEnvironment(session)
         : await this.dependencies.requireSshEnvironment(session);

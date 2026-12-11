@@ -20,6 +20,55 @@ import {
 } from "../../bin/agent-recall-mcp.mjs";
 
 describe("V2 MCP user-message cleanup", () => {
+  it("reads an older SSH summary and pages its offline messages after search backfill", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agentrecall-ssh-mcp-"));
+    const dbPath = path.join(dir, "index.sqlite");
+    const session = {
+      sessionKey: "ssh:fixture:codex-cli:demo", rawId: "demo", source: "codex-cli" as const,
+      environmentId: "fixture", environmentKind: "ssh" as const, filePath: "/remote/demo.jsonl",
+      projectPath: "/remote", originalTitle: "安装", firstQuestion: "安装", timestamp: 1,
+      fileMtimeMs: 2, fileSize: 100, prUrl: null, prNumber: null,
+    };
+    try {
+      const old = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS.filter(m => m.version < 15) });
+      const before = new SessionStore(old, old.initialize());
+      try {
+        await before.upsertIndexedSessionSummary(session, 2);
+        await before.setFavorited(session.sessionKey, true);
+      } finally {
+        await before.close();
+      }
+      const legacyMcp = await openSqliteMcpDatabase(dbPath);
+      try {
+        expect(await searchSessions(legacyMcp, { query: "安装" })).toHaveLength(1);
+      } finally {
+        await legacyMcp.end();
+      }
+      const db = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS });
+      const store = new SessionStore(db, db.initialize());
+      try {
+        await store.upsertIndexedSessionSummary(session, 2, [], [], {
+          digest: "a".repeat(64), previousDigest: null, offset: 0,
+          messages: [{ role: "user", content: "安装" }, { role: "assistant", content: "先卸载 offline-marker" }],
+        });
+        expect((await store.getSession(session.sessionKey))?.favorited).toBe(true);
+      } finally {
+        await store.close();
+      }
+      const mcp = await openSqliteMcpDatabase(dbPath);
+      try {
+        expect(await searchSessions(mcp, { query: "卸载 offline-marker" })).toMatchObject([{ sessionKey: session.sessionKey }]);
+        expect(await getSession(mcp, { sessionKey: session.sessionKey, offset: 1, maxMessages: 1 })).toMatchObject({
+          totalMessages: 2, nextOffset: null, messages: [{ role: "assistant", content: "先卸载 offline-marker" }],
+        });
+      } finally {
+        await mcp.end();
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("removes injected notifications while retaining genuine input", () => {
     expect(cleanUserMessageContent(
       "<subagent_notification source=\"worker\">done</subagent_notification>\n真实输入",

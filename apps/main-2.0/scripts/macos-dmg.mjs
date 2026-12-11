@@ -31,10 +31,20 @@ async function mountedBackgroundAlias(mountPoint) {
   return createDmgBackgroundAlias({ volumeCreatedAtMs: volume.birthtimeMs, parentId: parent.ino, targetId: target.ino });
 }
 
-// Mount only at a fresh owned location. Verification failures must not leave a
-// mounted image behind; removing a directory is never a substitute for ejecting.
+function attachedImage(dmgPath) {
+  return plistResult("/usr/bin/hdiutil", ["info", "-plist"]).images.find(image => image["image-path"] === dmgPath);
+}
+
+function wholeDisk(entities) {
+  return entities.find(entity => /^\/dev\/disk\d+$/.test(entity["dev-entry"]))?.["dev-entry"];
+}
+
+// Mount only at a fresh owned location. Keep the device from attach: Disk
+// Arbitration can remove the mount point before the device is detached.
 async function withOwnedMount(dmgPath, readOnly, inspect) {
-  const scratch = await fs.mkdtemp(path.join(os.tmpdir(), "agentrecall-dmg-mount-"));
+  dmgPath = await fs.realpath(dmgPath);
+  assert.ok(!attachedImage(dmgPath), "Refusing to reuse an already attached DMG.");
+  const scratch = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "agentrecall-dmg-mount-")));
   const mountPoint = path.join(scratch, "volume");
   await fs.mkdir(mountPoint);
   const parentDevice = (await fs.stat(mountPoint)).dev;
@@ -45,42 +55,46 @@ async function withOwnedMount(dmgPath, readOnly, inspect) {
       throw error;
     }
   };
-  let mounted = false;
+  let device;
   let result;
   let failure;
   try {
-    execFileSync("/usr/bin/hdiutil", ["attach", dmgPath, readOnly ? "-readonly" : "-readwrite", "-nobrowse", "-noautoopen", "-mountpoint", mountPoint], {
-      stdio: "pipe", timeout: 60_000,
-    });
-    mounted = true;
+    const entities = plistResult("/usr/bin/hdiutil", ["attach", dmgPath, readOnly ? "-readonly" : "-readwrite",
+      "-nobrowse", "-noautoopen", "-mountpoint", mountPoint, "-plist"])["system-entities"];
+    assert.ok(entities.some(entity => entity["mount-point"] === mountPoint), "DMG did not attach at its owned mount point.");
+    device = wholeDisk(entities);
+    assert.ok(device && await isMounted(), "Could not identify the mounted DMG device.");
     result = await inspect(mountPoint);
   } catch (error) {
     failure = error;
   } finally {
-    // attach may have mounted the volume before its subprocess failed/timed out.
     try {
-      mounted ||= await isMounted();
-    } catch (probeError) {
-      const unknownMount = new AggregateError([failure, probeError].filter(Boolean), `Cannot establish mount state; backing image and owned mount retained at ${mountPoint}`);
-      unknownMount.mountRetained = true;
-      throw unknownMount;
-    }
-    if (mounted) {
-      try {
+      // A failed attach may still have mounted the image. Recover ownership
+      // only when hdiutil identifies both the backing image and our mount.
+      const image = attachedImage(dmgPath);
+      const entities = image?.["system-entities"] ?? [];
+      const attachedDevice = wholeDisk(entities);
+      if (!device && entities.some(entity => entity["mount-point"] === mountPoint)) device = attachedDevice;
+      if (image) {
+        assert.ok(device && attachedDevice === device, "Cannot establish ownership of attached DMG device.");
         try {
-          execFileSync("/usr/bin/hdiutil", ["detach", mountPoint], { stdio: "pipe", timeout: 30_000 });
-        } catch {
-          // Only the unique mount created above is eligible for a forced eject.
-          execFileSync("/usr/bin/hdiutil", ["detach", "-force", mountPoint], { stdio: "pipe", timeout: 30_000 });
+          execFileSync("/usr/bin/hdiutil", ["detach", device], { stdio: "pipe", timeout: 30_000 });
+        } catch (detachError) {
+          const stillAttached = attachedImage(dmgPath);
+          if (stillAttached) {
+            if (wholeDisk(stillAttached["system-entities"]) !== device) throw detachError;
+            execFileSync("/usr/bin/hdiutil", ["detach", device, "-force"], { stdio: "pipe", timeout: 30_000 });
+          }
         }
-        assert.equal(await isMounted(), false, "DMG mount remained after detach.");
-        mounted = false;
-      } catch (cleanupError) {
-        failure = failure ? new AggregateError([failure, cleanupError], `DMG operation and detach failed; owned mount retained at ${mountPoint}`) : cleanupError;
-        failure.mountRetained = true;
       }
+      assert.ok(!attachedImage(dmgPath) && !await isMounted(), "DMG remained attached after detach.");
+    } catch (cleanupError) {
+      const retained = new AggregateError([failure, cleanupError].filter(Boolean),
+        `Could not verify DMG detach; backing image and mount directory retained at ${mountPoint}: ${cleanupError.message}`);
+      retained.mountRetained = true;
+      throw retained;
     }
-    if (!mounted) await fs.rm(scratch, { recursive: true, force: true });
+    await fs.rm(scratch, { recursive: true, force: true });
   }
   if (failure) throw failure;
   return result;
@@ -174,7 +188,8 @@ export async function createMacosDmg({ appPath, outputRoot }) {
       execFileSync("/usr/bin/xattr", ["-r", "-s", "-d", "com.apple.FinderInfo", mountedApp], { stdio: "pipe", timeout: 60_000 });
       execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", mountedApp], { stdio: "pipe", timeout: 60_000 });
     });
-    execFileSync("/usr/bin/hdiutil", ["convert", writableImage, "-format", "UDZO", "-o", temporaryImage], {
+    // ULMO is readable on macOS 10.15+, below the App's deployment minimum.
+    execFileSync("/usr/bin/hdiutil", ["convert", writableImage, "-format", "ULMO", "-o", temporaryImage], {
       stdio: "pipe", timeout: 300_000,
     });
     const verification = await verifyMacosDmg(temporaryImage);

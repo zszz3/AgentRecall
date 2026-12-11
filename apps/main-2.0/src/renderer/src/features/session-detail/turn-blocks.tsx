@@ -80,35 +80,56 @@ function TurnSpanPayload({
   label,
   payload,
   previewLimit,
+  query = "",
+  target = false,
   language,
 }: {
   stateKey: string;
   label: string;
   payload: Record<string, unknown>;
   previewLimit?: number;
+  query?: string;
+  target?: boolean;
   language: LanguageMode;
 }): ReactElement {
   const [expanded, setExpanded] = useTurnExpansion(`${stateKey}:full`);
   const [open, setOpen] = useTurnExpansion(`${stateKey}:open`);
-  const text = payloadText(payload);
+  const text = useMemo(() => payloadText(payload), [payload]);
+  const terms = useMemo(() => (query ? searchHighlightTerms(query) : []), [query]);
   const truncated = previewLimit !== undefined && text.length > previewLimit;
-  const visibleText = truncated && !expanded
+  const matchInPayload = useMemo(() => {
+    if (terms.length === 0) return false;
+    const lowered = text.toLowerCase();
+    return terms.some((term) => lowered.includes(term));
+  }, [text, terms]);
+  const matchPastPreview = useMemo(() => {
+    if (!truncated || previewLimit === undefined || terms.length === 0) return false;
+    const tail = text.slice(previewLimit).toLowerCase();
+    return terms.some((term) => tail.includes(term));
+  }, [truncated, previewLimit, text, terms]);
+  const effectiveExpanded = expanded || (target && matchPastPreview);
+  const effectiveOpen = open || (target && matchInPayload);
+  const visibleText = truncated && !effectiveExpanded
     ? `${text.slice(0, previewLimit)}${localize(language, "...(truncated)", "...（已截断）")}`
     : text;
 
   return (
-    <details className="msg-tool-payload" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <details className="msg-tool-payload" open={effectiveOpen} onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>{label}</summary>
-      <pre>{visibleText}</pre>
+      <pre>
+        {terms.length > 0 && matchInPayload
+          ? <HighlightedSearchText text={visibleText} terms={terms} />
+          : visibleText}
+      </pre>
       {truncated ? (
         <button
           type="button"
           className="expand-toggle"
-          aria-expanded={expanded}
-          onClick={() => setExpanded(!expanded)}
+          aria-expanded={effectiveExpanded}
+          onClick={() => setExpanded(!effectiveExpanded)}
         >
-          {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-          {expanded
+          {effectiveExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+          {effectiveExpanded
             ? localize(language, "Collapse detail", "收起详情")
             : localize(language, "Show full detail", "展开详情")}
         </button>
@@ -237,11 +258,13 @@ function TurnMessageBlock({
 function TurnSpanBlock({
   span,
   children = [],
+  query = "",
   language,
   target = false,
 }: {
   span: SessionTraceSpan;
   children?: TurnTimelineSpanNode[];
+  query?: string;
   language: LanguageMode;
   target?: boolean;
 }): ReactElement {
@@ -257,8 +280,9 @@ function TurnSpanBlock({
   const evidenceClass = evidence === "static-only" || (evidence === "recorded-request" && !terminal)
     ? `evidence-${evidence}`
     : "";
+  const effectiveOpen = open || Boolean(target && query);
   return (
-    <details className={`msg tool ${span.status} ${children.length > 0 ? "msg-tool-group" : ""} ${evidenceClass} ${target ? "match-target" : ""}`} open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <details className={`msg tool ${span.status} ${children.length > 0 ? "msg-tool-group" : ""} ${evidenceClass} ${target ? "match-target" : ""}`} open={effectiveOpen} onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary className="msg-tool-summary">
         <span className="msg-avatar" aria-hidden>
           <SpanIcon size={agentRelated ? 13 : 11} />
@@ -296,7 +320,9 @@ function TurnSpanBlock({
             stateKey={`${span.id}:input`}
             label={localize(language, "Input", "输入")}
             payload={span.input}
-            previewLimit={eventType === "codex.context.compaction" ? SPAN_PAYLOAD_PREVIEW_LIMIT : undefined}
+            previewLimit={SPAN_PAYLOAD_PREVIEW_LIMIT}
+            query={query}
+            target={target}
             language={language}
           />
         ) : null}
@@ -305,7 +331,9 @@ function TurnSpanBlock({
             stateKey={`${span.id}:output`}
             label={localize(language, "Output", "输出")}
             payload={span.output}
-            previewLimit={eventType === "codex.context.compaction" ? SPAN_PAYLOAD_PREVIEW_LIMIT : undefined}
+            previewLimit={SPAN_PAYLOAD_PREVIEW_LIMIT}
+            query={query}
+            target={target}
             language={language}
           />
         ) : null}
@@ -336,7 +364,7 @@ function TurnSpanBlock({
             return (
               <div className="msg-tool-child-result" key={child.span.id}>
                 {!staticOnly ? (
-                  <TurnSpanBlock span={child.span} children={child.children} language={language} />
+                  <TurnSpanBlock span={child.span} children={child.children} query={query} language={language} target={target} />
                 ) : null}
                 <div className="msg-tool-parsed-result">
                   <span className="msg-tool-parsed-result-label">
@@ -403,7 +431,7 @@ export function TurnDetailTimeline({
                 target={target || (matchedMessageIndex !== null && item.message.sourceMessageIndex === matchedMessageIndex)}
               />
             ) : (
-              <TurnSpanBlock span={item.span} children={item.childSpans} language={language} target={target} />
+              <TurnSpanBlock span={item.span} children={item.childSpans} query={query} language={language} target={target} />
             )}
           </div>
         );

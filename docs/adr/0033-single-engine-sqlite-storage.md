@@ -15,6 +15,8 @@ AgentRecall 2.0 早期在单机桌面端内嵌了 `embedded-postgres` + `@embedd
 
 ## 决策
 
+SSH 正文搜索也由本机 SQLite 持有。同步以可见消息的内容摘要作为传输进度，搜索文本与进度在同一事务中更新，受会话删除规则约束。独立保存的搜索正文可以在远端离线时查询，完整轨迹仍使用原有详情加载与新鲜度标记。升级已有库时按下一次 SSH 同步补齐历史正文。协议与兼容规则见[会话索引规格](../spec/session-indexing.md#ssh-正文搜索)。
+
 1. **单引擎本地 SQLite（`node:sqlite` + WAL + FTS5 `trigram`）**：
    - 统一使用 Node.js / Electron 42 内置的 `node:sqlite`（`DatabaseSync`），零原生编译、零额外 C++ addon；
    - 默认数据文件为 `<userData>/agent-recall.sqlite`（发现指针 `~/.agent-recall-v2/database-url` 记录 `sqlite:<path>`），开启 `journal_mode=WAL`、`synchronous=NORMAL`、`foreign_keys=ON`、`busy_timeout=10000`、`temp_store=MEMORY`；

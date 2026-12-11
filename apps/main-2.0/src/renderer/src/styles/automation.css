@@ -1075,41 +1075,6 @@
   color: var(--ink-faint);
 }
 
-.mcp-gateway-overview {
-  display: flex;
-  gap: var(--space-1) var(--space-5);
-  padding: var(--space-2) var(--space-6);
-  border-bottom: 1px solid var(--line-subtle);
-  background: var(--canvas);
-  flex-wrap: wrap;
-}
-
-.mcp-gateway-overview > div {
-  display: flex;
-  min-width: 0;
-  gap: var(--space-2);
-  padding: 0;
-  border: 0;
-  background: none;
-  align-items: baseline;
-}
-
-.mcp-gateway-overview span {
-  color: var(--ink-muted);
-  font-size: var(--type-xs);
-  font-weight: 500;
-}
-
-.mcp-gateway-overview strong {
-  overflow: hidden;
-  color: var(--ink-2);
-  font-size: var(--type-xs);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: 400;
-  font-family: var(--font-mono);
-}
-
 .mcp-tool-table td { vertical-align: middle; }
 
 .mcp-tool-table tr.is-disabled td {
@@ -1527,10 +1492,6 @@
   .automation-page .runtime-provider-picker { animation: none; }
 
   .automation-runtime-content .runtime-config-disclosure > summary::after { transition: none; }
-}
-
-@media (max-width: 760px) {
-  .mcp-gateway-overview { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* Per-case evaluation graph inside the experiment run detail. */

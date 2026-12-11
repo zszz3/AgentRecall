@@ -27,6 +27,14 @@ function readStoredDetailWidth(): number {
   }
 }
 
+function persistDetailWidth(width: number): void {
+  try {
+    window.localStorage.setItem(DETAIL_WIDTH_STORAGE_KEY, String(Math.round(width)));
+  } catch {
+    // Width persistence is a convenience; private or unavailable storage should not affect resizing.
+  }
+}
+
 /**
  * Backdrop and resizable side sheet of the session detail view. The sheet owns
  * the persisted width and the pointer/keyboard resize lifecycle, so width
@@ -50,13 +58,23 @@ export function DetailSheet({
     onStop: () => void;
     previousUserSelect: string;
     previousCursor: string;
+    frameId: number | null;
+    pendingWidth: number | null;
   } | null>(null);
   const [detailWidth, setDetailWidth] = useState(readStoredDetailWidth);
+  const widthRef = useRef(detailWidth);
+  widthRef.current = detailWidth;
   const [resizing, setResizing] = useState(false);
 
   const stopResizing = () => {
     const activeResize = resizeRef.current;
     if (!activeResize) return;
+    if (activeResize.frameId !== null) window.cancelAnimationFrame(activeResize.frameId);
+    const finalWidth = activeResize.pendingWidth ?? widthRef.current;
+    if (activeResize.pendingWidth !== null) {
+      widthRef.current = finalWidth;
+      setDetailWidth(finalWidth);
+    }
     document.removeEventListener("pointermove", activeResize.onMove);
     document.removeEventListener("pointerup", activeResize.onStop);
     window.removeEventListener("blur", activeResize.onStop);
@@ -64,13 +82,27 @@ export function DetailSheet({
     setResizing(false);
     document.body.style.userSelect = activeResize.previousUserSelect;
     document.body.style.cursor = activeResize.previousCursor;
+    persistDetailWidth(finalWidth);
   };
 
   const startResizing = (event: ReactPointerEvent<HTMLDivElement>) => {
     event.preventDefault();
     const panelRight = detailRef.current?.getBoundingClientRect().right ?? window.innerWidth - 10;
     const onMove = (moveEvent: PointerEvent) => {
-      setDetailWidth(clampDetailWidth(panelRight - moveEvent.clientX));
+      const active = resizeRef.current;
+      if (!active) return;
+      active.pendingWidth = clampDetailWidth(panelRight - moveEvent.clientX);
+      if (active.frameId !== null) return;
+      active.frameId = window.requestAnimationFrame(() => {
+        const current = resizeRef.current;
+        if (!current) return;
+        current.frameId = null;
+        if (current.pendingWidth !== null) {
+          widthRef.current = current.pendingWidth;
+          setDetailWidth(current.pendingWidth);
+          current.pendingWidth = null;
+        }
+      });
     };
     const onStop = () => stopResizing();
     resizeRef.current = {
@@ -78,6 +110,8 @@ export function DetailSheet({
       onStop,
       previousUserSelect: document.body.style.userSelect,
       previousCursor: document.body.style.cursor,
+      frameId: null,
+      pendingWidth: null,
     };
     setResizing(true);
     document.body.style.userSelect = "none";
@@ -86,14 +120,6 @@ export function DetailSheet({
     document.addEventListener("pointerup", onStop, { once: true });
     window.addEventListener("blur", onStop, { once: true });
   };
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(DETAIL_WIDTH_STORAGE_KEY, String(Math.round(detailWidth)));
-    } catch {
-      // Width persistence is a convenience; private or unavailable storage should not affect resizing.
-    }
-  }, [detailWidth]);
 
   useEffect(() => {
     const handleViewportResize = () => setDetailWidth((current) => clampDetailWidth(current));
@@ -107,19 +133,26 @@ export function DetailSheet({
   const detailStyle = { "--detail-panel-width": `${detailWidth}px` } as CSSProperties;
   const detailWidthMax = detailWidthLimit();
 
+  const updateWidthByKeyboard = (nextWidth: number) => {
+    const clamped = clampDetailWidth(nextWidth);
+    widthRef.current = clamped;
+    setDetailWidth(clamped);
+    persistDetailWidth(clamped);
+  };
+
   const handleResizeKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.key === "ArrowLeft") {
       event.preventDefault();
-      setDetailWidth((current) => clampDetailWidth(current + DETAIL_WIDTH_KEYBOARD_STEP));
+      updateWidthByKeyboard(widthRef.current + DETAIL_WIDTH_KEYBOARD_STEP);
     } else if (event.key === "ArrowRight") {
       event.preventDefault();
-      setDetailWidth((current) => clampDetailWidth(current - DETAIL_WIDTH_KEYBOARD_STEP));
+      updateWidthByKeyboard(widthRef.current - DETAIL_WIDTH_KEYBOARD_STEP);
     } else if (event.key === "Home") {
       event.preventDefault();
-      setDetailWidth(MIN_DETAIL_WIDTH);
+      updateWidthByKeyboard(MIN_DETAIL_WIDTH);
     } else if (event.key === "End") {
       event.preventDefault();
-      setDetailWidth(detailWidthMax);
+      updateWidthByKeyboard(detailWidthMax);
     }
   };
 

@@ -1147,7 +1147,8 @@ async function ensureInstalledElectron(options = {}) {
     const path = require("node:path");
     const root = ${JSON.stringify(electronModulePath)};
     const executable = fs.readFileSync(path.join(root, "path.txt"), "utf8").trim();
-    if (executable !== ${JSON.stringify(relativeExecutable)}) throw new Error("Electron executable path is invalid.");
+    // Development setup may point path.txt at a branded copy of the bundle; it must stay inside dist.
+    if (!executable || path.isAbsolute(executable) || executable.split(/[\\\\/]/).includes("..")) throw new Error("Electron executable path is invalid.");
     process.stdout.write(path.join(root, "dist", executable));
   `;
   const distPath = path.join(electronModulePath, "dist");
@@ -1325,8 +1326,9 @@ function isElectronRuntimeReady(packagePath = packageRoot()) {
     const relativeExecutable = fs.readFileSync(path.join(electronModulePath, "path.txt"), "utf8").trim();
     if (!relativeExecutable) return false;
     const distPath = path.join(electronModulePath, "dist");
+    const bundlePath = path.dirname(path.dirname(path.dirname(relativeExecutable)));
     const defaultAppPath = process.platform === "darwin"
-      ? path.join(distPath, "Electron.app", "Contents", "Resources", "default_app.asar")
+      ? path.join(distPath, bundlePath, "Contents", "Resources", "default_app.asar")
       : path.join(distPath, "resources", "default_app.asar");
     return (
       fs.existsSync(path.join(distPath, relativeExecutable)) &&

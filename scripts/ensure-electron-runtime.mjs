@@ -1,12 +1,14 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { access, copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { constants, createReadStream } from "node:fs";
+import { access, copyFile, cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+const execFileAsync = promisify(execFile);
 const supportedPackageNames = new Set(["agent-recall"]);
 const defaultMirrors = [
   "https://github.com/electron/electron/releases/download/",
@@ -56,6 +58,69 @@ function run(command, args, options = {}) {
       else resolve();
     });
   });
+}
+
+const plistBuddyPath = "/usr/libexec/PlistBuddy";
+const macOSBundleNameKeys = ["CFBundleName", "CFBundleDisplayName", "CFBundleExecutable"];
+
+async function readBundleInfoValue(plistPath, key) {
+  try {
+    const { stdout } = await execFileAsync(plistBuddyPath, ["-c", `Print :${key}`, plistPath]);
+    return stdout.trim();
+  } catch (error) {
+    if (/Does Not Exist/.test(error?.stderr ?? "")) return null;
+    throw error;
+  }
+}
+
+export function developmentExecutable(platform, productName) {
+  if (platform !== "darwin" && platform !== "mas") return null;
+  return `${productName}.app/Contents/MacOS/${productName}`;
+}
+
+// macOS labels the Dock from the bundle directory, the executable and Info.plist, so a runtime
+// launched from Electron.app always shows "Electron". A branded copy keeps the downloaded bundle
+// intact for packaging while path.txt launches the renamed one.
+async function ensureDevelopmentBundle({ electronDirectory, executable, productName, platform }) {
+  const relativeExecutable = developmentExecutable(platform, productName);
+  if (!relativeExecutable) return;
+  if (typeof productName !== "string" || !/^[\w .-]+$/.test(productName)) {
+    throw new Error(`The Electron application package productName cannot label a macOS bundle: ${productName ?? "missing"}.`);
+  }
+  const distDirectory = path.join(electronDirectory, "dist");
+  const pathFile = path.join(electronDirectory, "path.txt");
+  const bundlePath = path.join(distDirectory, `${productName}.app`);
+  const executablePath = path.join(distDirectory, ...relativeExecutable.split("/"));
+  const plistPath = path.join(bundlePath, "Contents", "Info.plist");
+
+  const isBranded = async () => {
+    try {
+      await access(executablePath);
+      if ((await readFile(pathFile, "utf8")).trim() !== relativeExecutable) return false;
+    } catch {
+      return false;
+    }
+    for (const key of macOSBundleNameKeys) {
+      if ((await readBundleInfoValue(plistPath, key)) !== productName) return false;
+    }
+    return true;
+  };
+  if (await isBranded()) return;
+
+  const sourceBundlePath = path.join(distDirectory, path.dirname(path.dirname(path.dirname(executable))));
+  const sourceExecutablePath = path.join(distDirectory, executable);
+  try {
+    await access(sourceExecutablePath);
+  } catch {
+    throw new Error(`The Electron runtime bundle is incomplete: ${sourceExecutablePath} is missing. Delete node_modules/electron and run \`npm run setup\`.`);
+  }
+  await rm(bundlePath, { recursive: true, force: true });
+  await cp(sourceBundlePath, bundlePath, { recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE });
+  await rename(path.join(bundlePath, "Contents", "MacOS", path.basename(executable)), executablePath);
+  for (const key of macOSBundleNameKeys) {
+    await run(plistBuddyPath, ["-c", `Set :${key} "${productName}"`, plistPath], { stdio: ["ignore", "inherit", "pipe"] });
+  }
+  await writeFile(pathFile, relativeExecutable);
 }
 
 export function electronCacheRoot(environment = process.env, homeDir = os.homedir(), platform = process.platform) {
@@ -151,14 +216,14 @@ async function sha256(file) {
   return hash.digest("hex");
 }
 
-async function runtimeReady(electronDirectory, executable, expectedVersion) {
+async function runtimeReady(electronDirectory, expectedExecutables, expectedVersion) {
   try {
     const [storedPath, storedVersion] = await Promise.all([
       readFile(path.join(electronDirectory, "path.txt"), "utf8"),
       readFile(path.join(electronDirectory, "dist", "version"), "utf8"),
     ]);
-    if (storedPath !== executable || storedVersion.trim().replace(/^v/, "") !== expectedVersion) return false;
-    await access(path.join(electronDirectory, "dist", executable));
+    if (!expectedExecutables.includes(storedPath) || storedVersion.trim().replace(/^v/, "") !== expectedVersion) return false;
+    await access(path.join(electronDirectory, "dist", storedPath));
     return true;
   } catch {
     return false;
@@ -241,8 +306,21 @@ export async function ensureElectronRuntime(appDirectory, options = {}) {
     platform: runtimePlatform,
     arch: runtimeArch,
   });
+  const developmentBundle = {
+    electronDirectory,
+    executable,
+    productName: applicationPackage.productName,
+    platform: runtimePlatform,
+  };
+  const brandedExecutable = typeof applicationPackage.productName === "string"
+    ? developmentExecutable(runtimePlatform, applicationPackage.productName)
+    : null;
+  const expectedExecutables = [executable, brandedExecutable].filter(Boolean);
   await removeStaleStagingDirectories(electronDirectory);
-  if (await runtimeReady(electronDirectory, executable, packageJson.version)) return;
+  if (await runtimeReady(electronDirectory, expectedExecutables, packageJson.version)) {
+    await ensureDevelopmentBundle(developmentBundle);
+    return;
+  }
 
   const expectedChecksum = checksums[fileName];
   if (!expectedChecksum) throw new Error(`Electron checksum is unavailable for ${fileName}.`);
@@ -295,7 +373,7 @@ export async function ensureElectronRuntime(appDirectory, options = {}) {
     try {
       await renameWithRetry(stagedDist, currentDist, retryOptions);
       await writeFile(path.join(electronDirectory, "path.txt"), executable);
-      if (!(await runtimeReady(electronDirectory, executable, packageJson.version))) {
+      if (!(await runtimeReady(electronDirectory, expectedExecutables, packageJson.version))) {
         throw new Error("Electron runtime validation failed after installation.");
       }
       await rmWithRetry(backupDist, { recursive: true, force: true }, retryOptions);
@@ -308,6 +386,7 @@ export async function ensureElectronRuntime(appDirectory, options = {}) {
     // A transient AV scan lock on the staging container should not fail an already-installed runtime.
     await rmWithRetry(temporaryDirectory, { recursive: true, force: true }, retryOptions).catch(() => undefined);
   }
+  await ensureDevelopmentBundle(developmentBundle);
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);

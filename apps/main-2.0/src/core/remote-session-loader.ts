@@ -1,3 +1,4 @@
+import { loadAntigravitySessionRows, type AntigravitySidecars } from "./session-loaders/alternative-sources";
 import * as path from "node:path";
 import {
   loadClaudeCliSessionRows,
@@ -29,7 +30,8 @@ export type RemoteSessionFileKind =
   | "codewiz-session"
   | "opencode-session"
   | "qoder-project"
-  | "omp-session";
+  | "omp-session"
+  | "antigravity-session";
 
 export interface RemoteSessionFilePayload {
   kind: RemoteSessionFileKind;
@@ -38,6 +40,7 @@ export interface RemoteSessionFilePayload {
   mtimeMs: number;
   size: number;
   content: string;
+  antigravity?: AntigravitySidecars;
 }
 
 export function isExcludedRemoteSessionPayload(payload: RemoteSessionFilePayload): boolean {
@@ -55,7 +58,10 @@ export function loadRemoteSessionPayloads(environment: SessionEnvironment, paylo
   const loaded: LoadedSession[] = [];
 
   for (const payload of payloads) {
-    if (payload.kind === "codex-session") {
+    if (payload.kind === "antigravity-session") {
+      const loadedSession = loadRemoteAntigravity(environment, payload);
+      if (loadedSession) loaded.push(loadedSession);
+    } else if (payload.kind === "codex-session") {
       const source = payloadSource(payload);
       const rows = parseJsonlText(payload.content);
       const meta = rows.length > 0 ? parseCodexSessionMetaLine(rows[0] as CodexConversationLine) : null;
@@ -104,11 +110,21 @@ export function loadRemoteSessionPayloads(environment: SessionEnvironment, paylo
   return loaded;
 }
 
+export function loadRemoteAntigravity(environment: SessionEnvironment, payload: RemoteSessionFilePayload): LoadedSession | null {
+  const { source, antigravity } = payload;
+  if ((source !== "antigravity" && source !== "antigravity-cli") || !antigravity) throw new Error("Invalid SSH Antigravity snapshot.");
+  const id = payload.path.split(/[\\/]/u).at(-4);
+  if (!id) throw new Error("SSH Antigravity transcript has no conversation directory.");
+  const loaded = loadAntigravitySessionRows(payload.path, id, payload, source, parseJsonlText(payload.content), antigravity);
+  return loaded ? scopeRemoteSession(loaded, environment, source) : null;
+}
+
 export function loadRemoteSessionDetailPayload(
   environment: SessionEnvironment,
   payload: RemoteSessionFilePayload,
   summary: SessionSearchResult,
 ): LoadedSession | null {
+  if (payload.kind === "antigravity-session") return loadRemoteAntigravity(environment, payload);
   if (payload.kind === "codex-session") {
     const source = payloadSource(payload);
     const candidate = loadCodexSessionRows(payload.path, parseJsonlText(payload.content), {

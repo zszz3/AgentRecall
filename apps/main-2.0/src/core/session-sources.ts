@@ -73,7 +73,7 @@ export interface SessionSourceDescriptor {
   liveFamily: LiveSessionFamily | null;
   migrationAgent: MigrationSourceAgent | null;
   resumeTarget: MigrationTarget | null;
-  remoteFamily: "claude" | "codex" | "codebuddy" | "codewiz" | "opencode" | "qoder" | "omp" | null;
+  remoteFamily: "claude" | "codex" | "codebuddy" | "codewiz" | "opencode" | "qoder" | "omp" | "antigravity" | null;
   nativeAppFamily: "claude" | "codex" | "codebuddy" | null;
   capabilities: SessionSourceCapabilities;
 }
@@ -228,14 +228,14 @@ export const SESSION_SOURCE_REGISTRY = {
   },
   antigravity: {
     id: "antigravity", label: "Antigravity", format: "antigravity", family: "antigravity", uiFamily: "other", statsGroup: null,
-    optionalSetting: "includeAntigravity", pendingKey: "antigravity", remoteCollectorOptional: false, liveFamily: null, migrationAgent: "antigravity",
-    resumeTarget: null, remoteFamily: null, nativeAppFamily: null,
+    optionalSetting: "includeAntigravity", pendingKey: "antigravity", remoteCollectorOptional: true, liveFamily: null, migrationAgent: "antigravity",
+    resumeTarget: null, remoteFamily: "antigravity", nativeAppFamily: null,
     capabilities: { live: false, resume: false, migrate: true, sessionSync: false, openApp: false },
   },
   "antigravity-cli": {
     id: "antigravity-cli", label: "Antigravity CLI", format: "antigravity-cli", family: "antigravity-cli", uiFamily: "other", statsGroup: null,
-    optionalSetting: "includeAntigravityCli", pendingKey: "antigravity-cli", remoteCollectorOptional: false, liveFamily: null, migrationAgent: "antigravity",
-    resumeTarget: null, remoteFamily: null, nativeAppFamily: null,
+    optionalSetting: "includeAntigravityCli", pendingKey: "antigravity-cli", remoteCollectorOptional: true, liveFamily: null, migrationAgent: "antigravity",
+    resumeTarget: null, remoteFamily: "antigravity", nativeAppFamily: null,
     capabilities: { live: false, resume: true, migrate: true, sessionSync: false, openApp: false },
   },
   // omp (oh-my-pi) is a Pi fork with the same transcript schema, so it reuses the Pi format.

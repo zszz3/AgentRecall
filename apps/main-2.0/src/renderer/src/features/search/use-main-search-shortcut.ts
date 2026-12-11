@@ -5,7 +5,8 @@ export function useMainSearchShortcut(enabled: boolean, focusSearch: () => void)
     if (!enabled) return;
 
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "f") return;
+      const key = event.key.toLowerCase();
+      if (!(event.metaKey || event.ctrlKey) || key !== "f") return;
       event.preventDefault();
       focusSearch();
     };

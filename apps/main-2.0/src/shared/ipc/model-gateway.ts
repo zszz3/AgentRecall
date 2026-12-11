@@ -60,6 +60,21 @@ export interface GatewayAgentWiringStatus {
   snippet: string;
 }
 
+export interface GatewayWirePromptAttribution {
+  /** Character length of system / developer / instructions blocks on the wire. */
+  systemChars: number;
+  /** Character length of serialized tool / function JSON schemas on the wire. */
+  toolSchemaChars: number;
+  /** Number of tool / function definitions declared on the request. */
+  toolCount: number;
+  /** Character length of tool_result / function_call_output payloads in message history. */
+  toolResultChars: number;
+  /** Character length of user / assistant dialogue and tool call arguments. */
+  dialogueChars: number;
+  /** Total message / input items sent in the request. */
+  messageCount: number;
+}
+
 export interface GatewayRequestRecord {
   id: string;
   timestamp: number;
@@ -70,12 +85,20 @@ export interface GatewayRequestRecord {
   upstreamProviderName: string;
   upstreamModel: string;
   fallbackUsed: boolean;
+  /** Number of upstream route attempts executed before completion or failure. */
+  attemptCount?: number;
   statusCode: number;
   ttftMs: number | null;
   durationMs: number;
   inputTokens: number;
   cachedInputTokens: number;
+  /** Tokens written to provider prompt cache (e.g. Anthropic cache_creation_input_tokens). */
+  cacheCreationInputTokens?: number;
   outputTokens: number;
+  /** Streaming generation throughput after TTFT (outputTokens / generationSeconds). */
+  outputTokensPerSec?: number | null;
+  /** Privacy-safe structural character breakdown of the wire request payload. */
+  wirePrompt?: GatewayWirePromptAttribution | null;
   stopReason: string | null;
   error: string | null;
 }

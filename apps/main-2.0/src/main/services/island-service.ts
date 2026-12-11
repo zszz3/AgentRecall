@@ -50,6 +50,7 @@ export class IslandService {
   private readonly store: IslandTaskStore;
   private readonly monitor: LocalSessionActivityMonitor;
   private collapseTimer: NodeJS.Timeout | null = null;
+  private deferredDestroyTimer: NodeJS.Immediate | null = null;
   private hovering = false;
   private started = false;
   private stopped = false;
@@ -82,21 +83,31 @@ export class IslandService {
 
   stop(): void {
     this.stopped = true;
+    this.hovering = false;
+    this.clearDeferredDestroy();
     this.clearCollapseTimer();
     this.monitor.stop();
     this.deps.window.destroy();
   }
 
-  applyConfig(config: IslandStoreConfig): IslandSnapshot {
+  applyConfig(config: IslandStoreConfig, options: { deferDestroy?: boolean } = {}): IslandSnapshot {
     const snapshot = this.store.updateConfig(config);
     if (this.started && !this.stopped) {
       if (config.enabled) {
+        this.clearDeferredDestroy();
         this.deps.window.ensureCreated();
         this.monitor.start();
       } else {
+        this.hovering = false;
         this.clearCollapseTimer();
         this.monitor.stop();
         this.deps.window.hide();
+        if (options.deferDestroy) {
+          this.scheduleDeferredDestroy();
+        } else {
+          this.clearDeferredDestroy();
+          this.deps.window.destroy();
+        }
       }
     }
     this.publish(snapshot);
@@ -230,14 +241,32 @@ export class IslandService {
   }
 
   async close(): Promise<IslandSnapshot> {
+    // Defer BrowserWindow destruction until after ipcMain.handle settles the reply to the Island renderer.
     const snapshot = this.applyConfig({
       ...this.deps.getConfig(),
       enabled: false,
-    });
+    }, { deferDestroy: true });
     if (this.deps.onDisable) {
       await this.deps.onDisable();
     }
     return snapshot;
+  }
+
+  private clearDeferredDestroy(): void {
+    if (this.deferredDestroyTimer) {
+      clearImmediate(this.deferredDestroyTimer);
+      this.deferredDestroyTimer = null;
+    }
+  }
+
+  private scheduleDeferredDestroy(): void {
+    this.clearDeferredDestroy();
+    this.deferredDestroyTimer = setImmediate(() => {
+      this.deferredDestroyTimer = null;
+      if (!this.stopped && !this.store.snapshot().enabled) {
+        this.deps.window.destroy();
+      }
+    });
   }
 
   setInteractive(interactive: boolean): void {

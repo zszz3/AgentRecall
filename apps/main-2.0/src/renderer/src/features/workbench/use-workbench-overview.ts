@@ -46,6 +46,7 @@ export function useWorkbenchOverview(language: LanguageMode, active: boolean) {
   enabledRef.current = enabled;
   const statsPending = useRef<{ key: string; request: Promise<SessionStats> } | null>(null);
   const quotaPending = useRef<Promise<UsageQuotaSnapshot> | null>(null);
+  const hasQuotasRef = useRef(false);
   const feedbackTimers = useRef(new Set<number>());
 
   useEffect(() => {
@@ -174,7 +175,7 @@ export function useWorkbenchOverview(language: LanguageMode, active: boolean) {
     if (!enabledRef.current || !alive.current) return;
     const requestId = ++quotaLoadSequence.current;
     const background = mode === "background";
-    if (!background && (!quotas.generatedAt || mode === "manual")) setQuotaLoading(true);
+    if (!background && (!hasQuotasRef.current || mode === "manual")) setQuotaLoading(true);
     if (mode === "manual") {
       setQuotaFeedback({
         kind: "running",
@@ -190,6 +191,7 @@ export function useWorkbenchOverview(language: LanguageMode, active: boolean) {
       }
       const nextQuotas = await quotaPending.current;
       if (!alive.current || !enabledRef.current || requestId !== quotaLoadSequence.current) return;
+      if (nextQuotas.generatedAt) hasQuotasRef.current = true;
       setQuotas(nextQuotas);
       if (mode === "manual") {
         const message = t("Usage limits refreshed.", "额度已刷新。");
@@ -208,7 +210,7 @@ export function useWorkbenchOverview(language: LanguageMode, active: boolean) {
     } finally {
       if (!background && alive.current && enabledRef.current && requestId === quotaLoadSequence.current) setQuotaLoading(false);
     }
-  }, [quotas.generatedAt, t]);
+  }, [t]);
 
   const refreshLiveSessions = useCallback(
     () => liveSessionRefreshCoordinator.refresh(
@@ -223,7 +225,12 @@ export function useWorkbenchOverview(language: LanguageMode, active: boolean) {
     const initialTimer = window.setTimeout(() => void loadQuotas(), 100);
     const timer = window.setInterval(() => void loadQuotas("background"), QUOTA_REFRESH_INTERVAL_MS);
     const unsubscribe = window.sessionSearch.onQuotaUpdated((snapshot) => {
-      if (alive.current && enabledRef.current) { quotaLoadSequence.current++; setQuotas(snapshot); setQuotaLoading(false); }
+      if (alive.current && enabledRef.current) {
+        quotaLoadSequence.current++;
+        if (snapshot.generatedAt) hasQuotasRef.current = true;
+        setQuotas(snapshot);
+        setQuotaLoading(false);
+      }
     });
     return () => {
       window.clearTimeout(initialTimer);
@@ -233,6 +240,7 @@ export function useWorkbenchOverview(language: LanguageMode, active: boolean) {
   }, [enabled, loadQuotas]);
 
   useEffect(() => {
+    if (!visible) return;
     const initialTimer = window.setTimeout(() => void refreshLiveSessions(), 300);
     const timer = window.setInterval(
       () => void refreshLiveSessions(),
@@ -242,7 +250,7 @@ export function useWorkbenchOverview(language: LanguageMode, active: boolean) {
       window.clearTimeout(initialTimer);
       window.clearInterval(timer);
     };
-  }, [refreshLiveSessions]);
+  }, [visible, refreshLiveSessions]);
 
   useEffect(() => {
     if (!enabled) return;

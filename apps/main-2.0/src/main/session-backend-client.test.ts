@@ -52,6 +52,60 @@ describe("desktop session backend lease", () => {
     expect(backend.close).toHaveBeenCalledOnce();
   });
 
+  it("recovers refresh completion via /session/status when the long-running HTTP refresh socket times out across sleep/wake", async () => {
+    const userDataPath = await directory();
+    const packagePath = await directory();
+    await fs.mkdir(path.join(packagePath, "bin"));
+    await fs.writeFile(path.join(packagePath, "package.json"), JSON.stringify({ version: "2.5.0" }));
+    const clientPath = fileURLToPath(new URL("../../bin/session-backend-client.cjs", import.meta.url));
+    await fs.writeFile(
+      path.join(packagePath, "bin", "session-backend-client.cjs"),
+      `module.exports = require(${JSON.stringify(clientPath)});\n`,
+    );
+
+    let liveStatus = { running: true, indexed: 10, skipped: 20, total: 100, lastIndexedAt: null as number | null, error: null };
+    let resolveBackendRefresh!: (value: typeof liveStatus) => void;
+    const backend: SessionBackend = {
+      connectionUrl: `sqlite:${path.join(userDataPath, "agent-recall.sqlite")}`,
+      status: () => liveStatus,
+      refresh: vi.fn(() => new Promise<typeof liveStatus>((resolve) => { resolveBackendRefresh = resolve; })),
+      search: vi.fn(async () => []),
+      get: vi.fn(async () => ({ messages: [] })),
+      close: vi.fn(async () => undefined),
+    };
+    const host = await startSessionBackendHost({
+      userDataPath,
+      packagePath,
+      appVersion: "2.5.0",
+      createBackend: async () => backend,
+    });
+    cleanups.push(host.stop);
+
+    const desktop = await connectDesktopSessionBackend({
+      userDataPath,
+      packagePath,
+      homeDir: userDataPath,
+      refreshTimeoutMs: 80,
+      refreshStallTimeoutMs: 2_000,
+      onError: () => undefined,
+    });
+    cleanups.push(() => desktop.stop());
+
+    const progressUpdates: number[] = [];
+    const refreshPromise = desktop.refresh(false, (s) => progressUpdates.push(s.indexed));
+
+    // Let the initial 80ms HTTP `/session/refresh` call time out while indexing is still advancing.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    liveStatus = { running: true, indexed: 60, skipped: 20, total: 100, lastIndexedAt: null, error: null };
+    await new Promise((resolve) => setTimeout(resolve, 550));
+    const finishedStatus = { running: false, indexed: 80, skipped: 20, total: 100, lastIndexedAt: 999, error: null };
+    liveStatus = finishedStatus;
+    resolveBackendRefresh(finishedStatus);
+
+    await expect(refreshPromise).resolves.toEqual(finishedStatus);
+    expect(progressUpdates.length).toBeGreaterThan(0);
+  });
+
   it("reads persisted source/MCP settings and fails closed on malformed configuration", async () => {
     const userDataPath = await directory();
     await fs.writeFile(path.join(userDataPath, "config.json"), JSON.stringify({ includeDeepSeekCli: true, sessionSearchMcpEnabled: false }));

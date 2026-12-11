@@ -2,7 +2,7 @@ import type { ReactElement } from "react";
 import type { SessionSource } from "../../../../core/types";
 import { SOURCE_LABEL } from "../../session-ui";
 
-// Logos from LobeHub Icons (MIT); see THIRD_PARTY_NOTICES.md. The files are trusted build inputs.
+// Bundled artwork is a trusted build input; see THIRD_PARTY_NOTICES.md for sources.
 const FILES = import.meta.glob<string>("../../assets/agent-icons/*.svg", { query: "?raw", import: "default", eager: true });
 
 const ICON_FILE: Partial<Record<SessionSource, string>> = {
@@ -12,6 +12,8 @@ const ICON_FILE: Partial<Record<SessionSource, string>> = {
   "codex-app": "codex-color",
   "stepcode-claude": "stepfun-color",
   "stepcode-codex": "stepfun-color",
+  "tclaude-cli": "claudecode-color",
+  "tcodex-cli": "codex-color",
   "codebuddy-cli": "codebuddy-color",
   "workbuddy-cli": "workbuddy-color",
   openclaw: "openclaw-color",
@@ -23,8 +25,7 @@ const ICON_FILE: Partial<Record<SessionSource, string>> = {
   qoder: "qoder-color",
   "qoder-ide": "qoder-color",
   "pi-cli": "pi",
-  // omp (oh-my-pi) ships no logo of its own; it is a Pi fork.
-  "omp-cli": "pi",
+  "omp-cli": "oh-my-pi",
   "deepseek-cli": "deepseek-color",
   "kimi-cli": "kimi-color",
   "qwen-code": "qwen-color",
@@ -49,16 +50,17 @@ function iconMarkup(source: SessionSource): string | null {
 }
 
 /** The logo of the agent that wrote a Session; agents without a logo show their initial. */
-export function AgentIcon({ source, size = 16 }: { source: SessionSource; size?: number }): ReactElement {
+export function AgentIcon({ source, size = 16, decorative = false }: { source: SessionSource; size?: number; decorative?: boolean }): ReactElement {
   const label = SOURCE_LABEL[source] ?? source;
   const svg = iconMarkup(source);
   return (
     <span
       className="agent-icon inline-flex shrink-0 items-center justify-center text-foreground [&>svg]:size-full"
       style={{ width: size, height: size }}
-      role="img"
-      aria-label={label}
-      title={label}
+      aria-hidden={decorative || undefined}
+      role={decorative ? undefined : "img"}
+      aria-label={decorative ? undefined : label}
+      title={decorative ? undefined : label}
       dangerouslySetInnerHTML={svg ? { __html: svg } : undefined}
       data-agent={source}
     >

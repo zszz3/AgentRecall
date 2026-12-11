@@ -15,6 +15,8 @@ export interface AppShortcutsOptions {
   actionStatus: ActionStatus | null;
   anyOverlayOpen: boolean;
   modalOverlayOpen: boolean;
+  commandPaletteOpen: boolean;
+  onToggleCommandPalette: () => void;
   onOpenSettingsShortcut: () => void;
   onEscapeOverlay: () => boolean;
   onResumeSession: (session: SessionSearchResult) => void;
@@ -32,6 +34,8 @@ export function useAppShortcuts(options: AppShortcutsOptions): void {
     actionStatus,
     anyOverlayOpen,
     modalOverlayOpen,
+    commandPaletteOpen,
+    onToggleCommandPalette,
     onOpenSettingsShortcut,
     onEscapeOverlay,
     onResumeSession,
@@ -55,6 +59,15 @@ export function useAppShortcuts(options: AppShortcutsOptions): void {
       if ((event.metaKey || event.ctrlKey) && event.key === ",") {
         event.preventDefault();
         onOpenSettingsShortcut();
+        return;
+      }
+
+      // Cmd/Ctrl+K closes an open palette, but never stacks it over another overlay.
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        if (commandPaletteOpen || !anyOverlayOpen) {
+          event.preventDefault();
+          onToggleCommandPalette();
+        }
         return;
       }
 
@@ -113,6 +126,8 @@ export function useAppShortcuts(options: AppShortcutsOptions): void {
     setSelectedKey,
     actionStatus,
     anyOverlayOpen,
+    commandPaletteOpen,
+    onToggleCommandPalette,
     onOpenSettingsShortcut,
     onEscapeOverlay,
     onResumeSession,

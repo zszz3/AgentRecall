@@ -225,7 +225,9 @@ export class SqliteSessionSearchRepository {
 
     const bestTurnsCte = buildBestTurnsCte(clauses);
     const bestTurnJoin = clauses.length > 0
-      ? "left join best_turns best_turn on best_turn.session_key = sessions.session_key"
+      ? `left join best_turns best_turn on best_turn.session_key = sessions.session_key
+          and (sessions.ssh_search_digest is null or (sessions.content_indexed_mtime_ms = sessions.file_mtime_ms
+            and sessions.content_indexed_size = sessions.file_size))`
       : "";
 
     if (clauses.length > 0) {
@@ -241,8 +243,17 @@ export class SqliteSessionSearchRepository {
         )
       `;
       const metadataPredicates = clauses.map((clause) => {
+        if (canUseFts5Trigram(clause)) {
+          baseFilterParams.push(fts5TrigramQuery(clause));
+          baseFilterParams.push(fts5TrigramQuery(clause));
+          return `(sessions.session_rowid in (select rowid from sessions_fts where sessions_fts match ?)
+            or sessions.session_key in (select body.session_key from ssh_search_fts
+              join ssh_search_messages body on body.rowid = ssh_search_fts.rowid where ssh_search_fts match ?))`;
+        }
         baseFilterParams.push(`%${escapeLike(clause)}%`);
-        return `${metadataText} like ? escape '\\'`;
+        baseFilterParams.push(`%${escapeLike(clause)}%`);
+        return `(${metadataText} like ? escape '\\' or sessions.session_key in
+          (select session_key from ssh_search_messages where content like ? escape '\\'))`;
       });
       baseFilters.push(`(best_turn.id is not null or (${metadataPredicates.join(" and ")}))`);
     }
@@ -374,11 +385,15 @@ export class SqliteSessionSearchRepository {
         null as turn_match_count,
       `;
 
-    const buildFilteredSessionsSql = (activeFilters: readonly string[]): string => `
+    const buildFilteredSessionsSql = (
+      activeFilters: readonly string[],
+      includeAvailableSources: boolean,
+    ): string => `
       from (
         select
+          base_sessions.rowid as session_rowid,
           base_sessions.*,
-          ${sqliteAvailableSourcesSql("base_sessions")} as base_available_sources,
+          ${includeAvailableSources ? `${sqliteAvailableSourcesSql("base_sessions")} as base_available_sources,` : ""}
           row_number() over (
             partition by
               base_sessions.environment_id,
@@ -395,7 +410,11 @@ export class SqliteSessionSearchRepository {
               ${preferredSourceOrder}
               base_sessions.session_key
           ) as source_rank
-        from local_sessions base_sessions
+        from sessions base_sessions
+        where base_sessions.team_snapshot_key is null
+        ${options.excludeEmptyCodexSessions
+          ? "and (base_sessions.message_count > 0 or base_sessions.source not in ('codex-cli', 'codex-app', 'stepcode-codex', 'tcodex-cli'))"
+          : ""}
       ) sessions
       join environments on environments.id = sessions.environment_id
       ${bestTurnJoin}
@@ -403,9 +422,9 @@ export class SqliteSessionSearchRepository {
         and ${activeFilters.join(" and ")}
     `;
 
-    const filteredSessionsSql = buildFilteredSessionsSql(pageFilters);
-    const originFilteredSessionsSql = buildFilteredSessionsSql(baseFilters);
-    const invocationSurfaceFilteredSessionsSql = buildFilteredSessionsSql(baseFilters);
+    const needsAvailableSources = Boolean(options.source && options.source !== "all");
+    const filteredSessionsSql = buildFilteredSessionsSql(pageFilters, needsAvailableSources);
+    const countsFilteredSessionsSql = buildFilteredSessionsSql(baseFilters, needsAvailableSources);
 
     const rows = this.database.all<SqliteSessionRow>(
       `
@@ -428,32 +447,17 @@ export class SqliteSessionSearchRepository {
       offset,
     );
 
-    const originCountRow = this.database.get<{
-      ordinary_count: number | string;
-      agentrecall_count: number | string;
-      all_count: number | string;
-    }>(
+    const surfaceSelectParams: SQLInputValue[] = [...AGENT_RECALL_INVOCATION_SURFACES];
+    const countsRow = this.database.get<Record<string, number | string>>(
       `
         ${bestTurnsCte.sql}
         select
           count(*) filter (where not (${SQLITE_AGENTRECALL_CREATED_SESSION_SQL})) as ordinary_count,
           count(*) filter (where ${SQLITE_AGENTRECALL_CREATED_SESSION_SQL}) as agentrecall_count,
-          count(*) as all_count
-        ${originFilteredSessionsSql}
-      `,
-      ...bestTurnsCte.params,
-      ...baseFilterParams,
-    );
-
-    const surfaceSelectParams: SQLInputValue[] = [...AGENT_RECALL_INVOCATION_SURFACES];
-    const invocationSurfaceCountRow = this.database.get<Record<string, number | string>>(
-      `
-        ${bestTurnsCte.sql}
-        select
+          count(*) as all_count,
           ${AGENT_RECALL_INVOCATION_SURFACES.map((surface) =>
-            `count(*) filter (where ${agentRecallCreatedSurfaceSql()}) as ${surface}_count`).join(",\n          ")},
-          count(*) filter (where ${SQLITE_AGENTRECALL_CREATED_SESSION_SQL}) as all_count
-        ${invocationSurfaceFilteredSessionsSql}
+            `count(*) filter (where ${agentRecallCreatedSurfaceSql()}) as ${surface}_count`).join(",\n          ")}
+        ${countsFilteredSessionsSql}
       `,
       ...bestTurnsCte.params,
       ...surfaceSelectParams,
@@ -463,31 +467,38 @@ export class SqliteSessionSearchRepository {
     const sessions = rows.map((row) => hydrateSqliteSession(row, terms));
     if (clauses.length > 0) this.attachMessageHits(sessions, clauses, terms, query);
 
+    const hasSurfaceFilter = Boolean(options.invocationSurface && options.invocationSurface !== "all");
     const totalCount = rows.length > 0
       ? numberValue(rows[0].total_count)
-      : numberValue(this.database.get<{ total_count: number | string }>(
-          `${bestTurnsCte.sql} select count(*) as total_count ${filteredSessionsSql}`,
-          ...bestTurnsCte.params,
-          ...pageFilterParams,
-        )?.total_count);
+      : !hasSurfaceFilter
+        ? options.origin === "ordinary"
+          ? numberValue(countsRow?.ordinary_count)
+          : options.origin === "agentrecall"
+            ? numberValue(countsRow?.agentrecall_count)
+            : numberValue(countsRow?.all_count)
+        : numberValue(this.database.get<{ total_count: number | string }>(
+            `${bestTurnsCte.sql} select count(*) as total_count ${buildFilteredSessionsSql(pageFilters, needsAvailableSources)}`,
+            ...bestTurnsCte.params,
+            ...pageFilterParams,
+          )?.total_count);
 
     return {
       sessions,
       totalCount,
       hasMore: offset + sessions.length < totalCount,
       originCounts: {
-        ordinary: numberValue(originCountRow?.ordinary_count),
-        agentRecall: numberValue(originCountRow?.agentrecall_count),
-        all: numberValue(originCountRow?.all_count),
+        ordinary: numberValue(countsRow?.ordinary_count),
+        agentRecall: numberValue(countsRow?.agentrecall_count),
+        all: numberValue(countsRow?.all_count),
       },
       invocationSurfaceCounts: {
-        workflow: numberValue(invocationSurfaceCountRow?.workflow_count),
-        evaluation: numberValue(invocationSurfaceCountRow?.evaluation_count),
-        team_chat: numberValue(invocationSurfaceCountRow?.team_chat_count),
-        agent: numberValue(invocationSurfaceCountRow?.agent_count),
-        skill: numberValue(invocationSurfaceCountRow?.skill_count),
-        system: numberValue(invocationSurfaceCountRow?.system_count),
-        all: numberValue(invocationSurfaceCountRow?.all_count),
+        workflow: numberValue(countsRow?.workflow_count),
+        evaluation: numberValue(countsRow?.evaluation_count),
+        team_chat: numberValue(countsRow?.team_chat_count),
+        agent: numberValue(countsRow?.agent_count),
+        skill: numberValue(countsRow?.skill_count),
+        system: numberValue(countsRow?.system_count),
+        all: numberValue(countsRow?.agentrecall_count),
       },
     };
   }
@@ -499,7 +510,8 @@ export class SqliteSessionSearchRepository {
     query: string,
   ): void {
     const turnMatched = sessions.filter((session) => session.bestTurn);
-    if (turnMatched.length === 0) return;
+    const sshSessions = sessions.filter((session) => session.environmentKind === "ssh" && !session.bestTurn);
+    if (turnMatched.length === 0 && sshSessions.length === 0) return;
 
     const params: SQLInputValue[] = [JSON.stringify(turnMatched.map((session) => session.sessionKey))];
     const matchingTurnQueries = clauses.map((clause) => {
@@ -517,8 +529,8 @@ export class SqliteSessionSearchRepository {
 
     const rows = this.database.all<{
       session_key: string;
-      turn_id: string;
-      turn_index: number | string;
+      turn_id: string | null;
+      turn_index: number | string | null;
       source_message_index: number | string;
       role: SessionMessage["role"];
       content: string;
@@ -543,9 +555,16 @@ export class SqliteSessionSearchRepository {
         join turn_messages messages on messages.turn_id = turns.id
         where messages.role in ('user', 'assistant')
           and (${messagePredicates.join(" or ")})
-        order by turns.session_key, turns.turn_index, messages.message_index
+        union all
+        select messages.session_key, null, null, messages.message_index, messages.role, messages.content, events.occurred_at
+        from ssh_search_messages messages
+        left join session_message_events events on events.session_key = messages.session_key and events.message_index = messages.message_index
+        where messages.session_key in (select value from json_each(?)) and (${messagePredicates.join(" or ")})
+        order by session_key, turn_index, source_message_index
       `,
       ...params,
+      JSON.stringify(sshSessions.map((session) => session.sessionKey)),
+      ...clauses.map((clause) => `%${escapeLike(clause)}%`),
     );
 
     const sessionsByKey = new Map(sessions.map((session) => [session.sessionKey, session]));
@@ -589,10 +608,15 @@ export class SqliteSessionSearchRepository {
         right.rank - left.rank
         || right.matchedTerms.length - left.matchedTerms.length
         || numberValue(left.source_message_index) - numberValue(right.source_message_index));
-      const bestPerTurn = sessionRows.filter((row, index) =>
-        sessionRows.findIndex((other) => other.turn_id === row.turn_id) === index);
+      const seenTurnIds = new Set<string>();
+      const bestPerTurn: typeof sessionRows = [];
+      for (const row of sessionRows) {
+        if (row.turn_id && seenTurnIds.has(row.turn_id)) continue;
+        if (row.turn_id) seenTurnIds.add(row.turn_id);
+        bestPerTurn.push(row);
+        if (bestPerTurn.length >= MAX_TURN_HITS) break;
+      }
       const shown = bestPerTurn
-        .slice(0, MAX_TURN_HITS)
         .sort((left, right) => numberValue(left.source_message_index) - numberValue(right.source_message_index));
       for (const row of shown) {
         const hit: SessionMatchHit = {
@@ -601,8 +625,7 @@ export class SqliteSessionSearchRepository {
           timestamp: isoValue(row.occurred_at),
           snippet: row.snippet,
           matchedTerms: row.matchedTerms,
-          turnId: row.turn_id,
-          turnIndex: numberValue(row.turn_index),
+          ...(row.turn_id ? { turnId: row.turn_id, turnIndex: numberValue(row.turn_index) } : {}),
         };
         session.matchHits?.push(hit);
       }

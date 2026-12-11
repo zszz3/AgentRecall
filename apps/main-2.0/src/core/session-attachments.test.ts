@@ -1,9 +1,15 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { materializeSessionAttachment } from "./session-attachments";
+import { loadOmpSessionRows } from "./session-loaders/alternative-sources";
+import { SqliteDatabase } from "./sqlite/database";
+import { SQLITE_MIGRATIONS } from "./sqlite/schema";
+import { SqliteSessionRepository } from "./sqlite/session-repository";
+import { SqliteSessionTurnRepository } from "./sqlite/session-turn-repository";
 
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
@@ -41,6 +47,69 @@ describe("session attachments (V2)", () => {
       expect(readFileSync(result.cachePath!, "utf8")).toBe("image bytes");
     } finally {
       rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("indexes OMP's referenced PNG bytes and reports unknown or corrupt blobs as missing", async () => {
+    const homeDir = mkdtempSync(path.join(os.tmpdir(), "agent-recall-v2-omp-attachments-"));
+    const db = SqliteDatabase.open(":memory:", { migrations: SQLITE_MIGRATIONS });
+    try {
+      vi.mocked(os.homedir).mockReturnValue(homeDir);
+      const agentRoot = path.join(homeDir, ".omp", "agent");
+      const sessionFilePath = path.join(agentRoot, "sessions", "--project--", "session.jsonl");
+      const blobsRoot = path.join(agentRoot, "blobs");
+      const time = "2026-06-01T12:00:00.000Z";
+      const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jPVsAAAAASUVORK5CYII=", "base64");
+      const digest = createHash("sha256").update(png).digest("hex");
+      const missing = "a".repeat(64);
+      const corrupt = "b".repeat(64);
+      const rows = [
+        { type: "session", version: 3, id: "omp-with-image", cwd: homeDir, timestamp: time },
+        {
+          type: "message", id: "u1", parentId: null, timestamp: time,
+          message: {
+            role: "user", content: [
+              { type: "text", text: "Screenshot" },
+              ...[digest, missing, corrupt, "../outside"].map((ref) => ({
+                type: "image", mimeType: "image/png", data: `blob:sha256:${ref}`,
+              })),
+            ],
+          },
+        },
+      ];
+      mkdirSync(path.dirname(sessionFilePath), { recursive: true });
+      mkdirSync(blobsRoot, { recursive: true });
+      writeFileSync(sessionFilePath, rows.map((row) => JSON.stringify(row)).join("\n"));
+      writeFileSync(path.join(blobsRoot, digest), png);
+      writeFileSync(path.join(blobsRoot, corrupt), png);
+      const stat = { mtimeMs: Date.parse(time), size: 1024 };
+      const loaded = loadOmpSessionRows(sessionFilePath, rows, stat)!;
+      const cacheRoot = path.join(homeDir, "cache");
+      const repo = new SqliteSessionRepository(db, cacheRoot);
+      await db.initialize();
+      await repo.upsertIndexedSession(loaded.session, loaded.messages);
+      const { sessionKey } = loaded.session;
+      const attachment = await repo.getAttachmentFile(sessionKey, "0-0-attachment-1");
+      expect(attachment).toMatchObject({ status: "available", mimeType: "image/png", sizeBytes: png.length });
+      expect(readFileSync(attachment!.cachePath)).toEqual(png);
+      const messages = await new SqliteSessionTurnRepository(db).getAllMessages(sessionKey);
+      expect(messages[0].attachments?.map(({ status, sizeBytes }) => [status, sizeBytes]))
+        .toEqual([["available", png.length], ["missing", undefined], ["missing", undefined], ["missing", undefined]]);
+
+      const source = loaded.messages[0].attachments![0];
+      const options = { cacheRoot, sessionFilePath, attachmentId: "blob", remainingSessionBytes: png.length - 1 };
+      expect(materializeSessionAttachment(source, options).status).toBe("missing");
+      expect(materializeSessionAttachment(source, { ...options, allowOmpBlob: true }).status).toBe("too_large");
+      if (process.platform !== "win32") {
+        const targetPath = path.join(homeDir, digest);
+        writeFileSync(targetPath, png);
+        rmSync(path.join(blobsRoot, digest));
+        symlinkSync(targetPath, path.join(blobsRoot, digest));
+        expect(materializeSessionAttachment(source, { ...options, allowOmpBlob: true }).status).toBe("unsafe");
+      }
+    } finally {
+      await db.close();
+      rmSync(homeDir, { recursive: true, force: true });
     }
   });
 

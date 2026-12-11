@@ -6,11 +6,11 @@
 
 | 单元 | 职责 | 数据边界 |
 | --- | --- | --- |
-| AgentRecall 桌面端（`apps/main-2.0`） | 会话索引与轨迹、本地模型网关、灵动岛、Runtime、Agent、Eval、Skill 库与团队空间 | PostgreSQL（`<appData>/agent-recall-v2`）；不隐式导入遗留 V1 SQLite 数据 |
+| AgentRecall 桌面端（`apps/main-2.0`） | 会话索引与轨迹、本地模型网关、灵动岛、Runtime、Agent、Eval、Skill 库与团队空间 | 本地 SQLite（`<appData>/agent-recall-v2/agent-recall.sqlite`，WAL + FTS5）；不隐式导入遗留 V1 SQLite 数据 |
 | 统一 CLI（`apps/main-2.0/src/cli` + `bin/agent-recall.cjs`） | 随主包提供 `agent-recall` / `agentrecall` 命令：桌面启动与更新、环境诊断、团队配置与资产同步、以及会话/资源检索 | 资产与配置通过 `workspace-core` 读写 `~/.agentrecall-cli`；本机会话检索优先桌面桥接并支持进程内回退至无窗口搜索后台 |
 | `packages/workspace-core` | 团队配置、Git 资产、安装归属和分发 | 不依赖 Electron；由统一 CLI 与桌面主进程共同调用 |
 
-架构演进见 [ADR 0027](../adr/0027-unified-v2-product.md) 与 [ADR 0029](../adr/0029-unified-cli-in-main-package.md)。
+架构演进见 [ADR 0027](../adr/0027-unified-v2-product.md)、[ADR 0029](../adr/0029-unified-cli-in-main-package.md) 与 [ADR 0033](../adr/0033-single-engine-sqlite-storage.md)。
 
 ## 一次桌面操作的路径
 
@@ -76,5 +76,9 @@ flowchart LR
 主窗口通过 `apps/main-2.0/src/renderer/src/app-styles.css` 加载样式。`pages` 层保留各页布局，后置的 `controls` 层统一输入框、下拉框、文本域、操作按钮和分段选项的外观。新增页面沿用 `styles/controls.css` 的控件规则与主题变量，不再单独定义一套高度、圆角和焦点颜色。
 
 普通输入框为 36px，操作按钮为 32px；画布与分页等紧凑位置通过 `--field-height` 调整尺寸。搜索栏由外层提供背景和焦点环，内部输入框保持透明；文本域保留多行高度，开关保留其开关形状，导航项与可点击列表行不套用操作按钮尺寸。主操作、次要操作与危险操作分别使用强调色、中性背景和危险色，禁用态与键盘焦点随主题变化。独立的全局快速搜索窗口保留其浮窗布局。
+
+点击主导航的“设置”后按 Esc 关闭弹窗，不会让焦点留在设置按钮上；通过键盘打开时保留按钮的焦点。
+
+会话详情打开时默认显示对话，视图依次为「对话」「轨迹」「上下文」。
 
 前端组件测试位于 `apps/main-2.0/src/renderer/src`。视觉验收需在实际窗口检查各页表单、搜索筛选、弹窗、焦点和禁用态，同时复核深浅主题。

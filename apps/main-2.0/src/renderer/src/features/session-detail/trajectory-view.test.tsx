@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { SessionContextSample, SessionTraceSpan, SessionTurnDetail, SessionTurnMessage } from "../../../../core/types";
+import { contextChart, sampleContextIndices } from "./context-chart";
 import { TrajectoryView } from "./trajectory-view";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -253,5 +254,154 @@ describe("TrajectoryView", () => {
     await render();
     expect(host!.querySelector(".trajectory-context")).toBeNull();
     expect(host!.querySelector(".trajectory-overview")).toBeNull();
+  });
+
+  it("reuses cached trajectory and context across remounts and delays the loading text on cold reads", async () => {
+    vi.useFakeTimers();
+    try {
+      let resolveTrajectory!: (value: SessionTurnDetail[]) => void;
+      const api = {
+        getSessionTrajectory: vi.fn(() => new Promise<SessionTurnDetail[]>((resolve) => {
+          resolveTrajectory = resolve;
+        })),
+        getSessionContext: vi.fn(async () => []),
+      };
+      Object.defineProperty(window, "sessionSearch", { configurable: true, value: api });
+
+      host = document.createElement("div");
+      document.body.append(host);
+      root = createRoot(host);
+      await act(async () => {
+        root!.render(
+          <TrajectoryView
+            sessionKey="deepseek:cached"
+            version='[1,100]'
+            language="en"
+            matchedTurnId={null}
+            findRequest={0}
+            onLoadTurn={async () => fullFirstTurn}
+          />,
+        );
+      });
+      // Fast loads should not flash a loading message before the delay elapses.
+      expect(host.textContent).not.toContain("Loading the trajectory");
+      await act(async () => { vi.advanceTimersByTime(150); });
+      expect(host.textContent).toContain("Loading the trajectory");
+
+      await act(async () => {
+        resolveTrajectory(preview);
+        await Promise.resolve();
+      });
+      expect(host.querySelector(".trajectory-count")?.textContent).toBe("2 Turns · 3 calls");
+
+      // Unmount and remount the same session version: renders synchronously from cache with no new IPC.
+      await act(async () => { root!.unmount(); });
+      root = createRoot(host);
+      await act(async () => {
+        root!.render(
+          <TrajectoryView
+            sessionKey="deepseek:cached"
+            version='[1,100]'
+            language="en"
+            matchedTurnId={null}
+            findRequest={0}
+            onLoadTurn={async () => fullFirstTurn}
+          />,
+        );
+      });
+      expect(host.querySelector(".trajectory-count")?.textContent).toBe("2 Turns · 3 calls");
+      expect(api.getSessionTrajectory).toHaveBeenCalledTimes(1);
+      expect(api.getSessionContext).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+      Reflect.deleteProperty(window, "sessionSearch");
+    }
+  });
+
+  it("shows model name and estimated cost on Turn dividers when available", async () => {
+    const pricedTurns = preview.map((turn, index) => (
+      index === 0 ? { ...turn, estimatedCostUsd: 0.64, models: ["claude-opus-5.5"] } : turn
+    ));
+    const { host: element } = await render({ loadTrajectory: async () => pricedTurns });
+    expect(rowTexts(element)[0]).toMatch(/^Turn 1 .*claude-opus-5-5 12K tokens ~\$0\.64$/);
+    expect(element.querySelector(".trajectory-turn-cost")?.textContent).toBe("~$0.64");
+    expect(rowTexts(element)[5]).not.toContain("$");
+  });
+
+  it("downsamples dense context charts while preserving endpoints and compaction points", () => {
+    const samples = Array.from({ length: 5000 }, (_, index) => ({
+      turnId: `t-${Math.floor(index / 50)}`,
+      turnIndex: Math.floor(index / 50),
+      occurredAt: new Date(1_700_000_000_000 + index * 1000).toISOString(),
+      inputTokens: index === 2500 ? 100 : 10_000 + (index % 50) * 100,
+      cachedInputTokens: index === 2500 ? 100 : 90_000,
+      cacheCreationInputTokens: 0,
+      outputTokens: 500,
+    }));
+    const chart = contextChart(samples);
+    const sampled = sampleContextIndices(chart.points, 400);
+    expect(sampled[0]).toBe(0);
+    expect(sampled[sampled.length - 1]).toBe(4999);
+    expect(sampled).toContain(2500);
+    expect(sampled.length).toBeLessThanOrEqual(410);
+  });
+
+  it("switches to the execution waterfall flamegraph, flags doom loops, and opens bottleneck spans in the inspector", async () => {
+    const thrashTurn: SessionTurnDetail = turn(
+      "t-thrash",
+      0,
+      [
+        message(0, "user", "Fix parser", "2026-01-01T00:00:00Z"),
+        message(1, "assistant", "Still debugging", "2026-01-01T00:00:20Z"),
+      ],
+      [
+        call("b1", 0, {
+          name: "Bash",
+          status: "failed",
+          startedAt: "2026-01-01T00:00:02Z",
+          endedAt: "2026-01-01T00:00:05Z",
+          input: { command: "npm test" },
+          error: "FAIL 1",
+        }),
+        call("b2", 1, {
+          name: "Bash",
+          status: "failed",
+          startedAt: "2026-01-01T00:00:06Z",
+          endedAt: "2026-01-01T00:00:09Z",
+          input: { command: "npm test" },
+          error: "FAIL 2",
+        }),
+        call("b3", 2, {
+          name: "Bash",
+          status: "failed",
+          startedAt: "2026-01-01T00:00:10Z",
+          endedAt: "2026-01-01T00:00:16Z",
+          input: { command: "npm test" },
+          error: "FAIL 3",
+        }),
+      ],
+    );
+
+    const { host: element, onLoadTurn } = await render({
+      loadTrajectory: async () => [thrashTurn],
+      onLoadTurn: vi.fn(async () => thrashTurn),
+    });
+
+    const diag = element.querySelector<HTMLElement>(".trajectory-diagnostics")!;
+    expect(diag).not.toBeNull();
+    expect(diag.textContent).toContain("Doom loop");
+    expect(diag.textContent).toContain("Bottleneck");
+
+    // Switch to Flamegraph view and click the bottleneck span bar.
+    await act(async () => button(element, "Flamegraph").click());
+    expect(element.querySelector(".trajectory-waterfall")).not.toBeNull();
+    const bottleneckBar = element.querySelector<HTMLButtonElement>(".trajectory-wf-bar[data-bottleneck='true']")!;
+    expect(bottleneckBar).not.toBeNull();
+    await act(async () => bottleneckBar.click());
+
+    expect(onLoadTurn).toHaveBeenCalledWith("t-thrash");
+    const inspector = element.querySelector<HTMLElement>(".trajectory-inspector")!;
+    expect(inspector.textContent).toContain("Doom loop");
+    expect(inspector.textContent).toContain("FAIL 3");
   });
 });
