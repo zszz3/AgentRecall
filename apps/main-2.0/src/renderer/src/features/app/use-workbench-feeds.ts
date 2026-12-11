@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { McpServerDefinition } from "../../../../automation/contracts";
 import type { AgentModelImport } from "../../../../core/agent-model-config";
 import type { InstalledSkill, InstalledSkillsSnapshot } from "../../../../core/skill-manager";
@@ -8,12 +8,6 @@ import type { GatewaySnapshot } from "../../../../shared/ipc/model-gateway";
 import type { SavedProvider } from "../../../../shared/ipc/providers";
 import type { PoolAccountQuotaSnapshot } from "../../../../shared/ipc/quota";
 import type { AppPage } from "../../components/app-navigation";
-
-export interface EvalFindingCount {
-  skill: string;
-  low: number;
-  medium: number;
-}
 
 export interface WorkbenchFeeds {
   gatewaySnapshot: GatewaySnapshot | null;
@@ -30,24 +24,13 @@ export interface WorkbenchFeeds {
   poolQuotaLoading: boolean;
   refreshPoolQuotas: () => Promise<void>;
   experienceCardStatus: ExperienceCardStatus | null;
-  evalFindingCounts: EvalFindingCount[];
-}
-
-function skillsSignature(snapshot: InstalledSkillsSnapshot | null | undefined): string | null {
-  if (!snapshot || snapshot.scannedAt === 0) return null;
-  return snapshot.skills
-    .map((skill) => `${skill.name}\0${skill.path}\0${skill.usageCount ?? 0}`)
-    .sort()
-    .join("\n");
 }
 
 export function useWorkbenchFeeds(options: {
   activePage: AppPage;
   listMcpServers: () => Promise<McpServerDefinition[]>;
-  evalEnabled: boolean;
-  skillsSnapshot: InstalledSkillsSnapshot;
 }): WorkbenchFeeds {
-  const { activePage, listMcpServers, evalEnabled, skillsSnapshot } = options;
+  const { activePage, listMcpServers } = options;
   const [workbenchMcpServers, setWorkbenchMcpServers] = useState<McpServerDefinition[] | null>(null);
   const [workbenchSkillsSnapshot, setWorkbenchSkillsSnapshot] = useState<InstalledSkillsSnapshot | null>(null);
   const [islandSnapshot, setIslandSnapshot] = useState<IslandSnapshot | null>(null);
@@ -77,10 +60,6 @@ export function useWorkbenchFeeds(options: {
       setPoolQuotaLoading(false);
     }
   }, []);
-  const [evalFindingCounts, setEvalFindingCounts] = useState<EvalFindingCount[]>([]);
-  const evalCountsFetchedRef = useRef(false);
-  const evalCountsLastSigRef = useRef<string | null>(null);
-
   const workbenchSkills = useMemo(
     () => workbenchSkillsSnapshot?.skills ?? null,
     [workbenchSkillsSnapshot],
@@ -200,44 +179,6 @@ export function useWorkbenchFeeds(options: {
     };
   }, [activePage, listMcpServers]);
 
-  const currentSkillsSig = useMemo(
-    () => skillsSignature(skillsSnapshot.scannedAt > 0 ? skillsSnapshot : workbenchSkillsSnapshot),
-    [skillsSnapshot, workbenchSkillsSnapshot],
-  );
-
-  useEffect(() => {
-    if (!evalEnabled) {
-      evalCountsFetchedRef.current = false;
-      evalCountsLastSigRef.current = null;
-      setEvalFindingCounts([]);
-      return;
-    }
-    if (evalCountsFetchedRef.current) {
-      if (currentSkillsSig === null) return;
-      if (evalCountsLastSigRef.current === null) {
-        evalCountsLastSigRef.current = currentSkillsSig;
-        return;
-      }
-      if (evalCountsLastSigRef.current === currentSkillsSig) return;
-    }
-    let cancelled = false;
-    void (async () => {
-      try {
-        const counts = await window.sessionSearch.getSkillEvalFindingCounts();
-        if (!cancelled) {
-          evalCountsFetchedRef.current = true;
-          evalCountsLastSigRef.current = currentSkillsSig;
-          setEvalFindingCounts(counts);
-        }
-      } catch {
-        // Eval is opt-in; failures here are non-fatal.
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [evalEnabled, currentSkillsSig]);
-
   return {
     gatewaySnapshot,
     gatewaySnapshotError,
@@ -252,6 +193,5 @@ export function useWorkbenchFeeds(options: {
     poolQuotaLoading,
     refreshPoolQuotas,
     experienceCardStatus,
-    evalFindingCounts,
   };
 }

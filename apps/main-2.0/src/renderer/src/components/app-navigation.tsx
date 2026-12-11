@@ -2,7 +2,6 @@ import { memo, useRef } from "react";
 import type { MouseEvent, ReactElement } from "react";
 import {
   Activity,
-  Beaker,
   LayoutDashboard,
   Library,
   MessagesSquare,
@@ -23,8 +22,6 @@ export type AppPage =
   | "workbench"
   | "sessions"
   | "observability"
-  | "evaluation"
-  | "runtimes"
   | "mcp"
   | "memories"
   | "skills"
@@ -35,8 +32,8 @@ export type AppPage =
 const RAIL_ICON = { size: 19, strokeWidth: 1.75, "aria-hidden": true } as const;
 
 /**
- * Icon rail. Library (Skills, MCP, Instructions, Memory) and Eval (Eval, Runtime) are single entries that
- * reopen the section page used last; SectionSubnav switches pages inside the section.
+ * Icon rail. Library (Skills, MCP, Instructions, Memory) is a single entry that reopens the section page
+ * used last; SectionSubnav switches pages inside the section.
  */
 export const AppNavigation = memo(function AppNavigation({
   activePage,
@@ -73,10 +70,8 @@ export const AppNavigation = memo(function AppNavigation({
   const l = (en: string, zh: string): string => language === "zh" ? zh : en;
   const shortcutHint = platform === "darwin" ? "⌘K" : "Ctrl+K";
   const lastLibraryPageRef = useRef<AppPage>("skills");
-  const lastEvalPageRef = useRef<AppPage>("evaluation");
   const section = sectionOfPage(activePage);
   if (section === "library") lastLibraryPageRef.current = activePage;
-  if (section === "automation") lastEvalPageRef.current = activePage;
   const isActive = (match: boolean): boolean => !settingsOpen && match;
 
   return (
@@ -156,14 +151,6 @@ export const AppNavigation = memo(function AppNavigation({
           title={l("Team Space", "团队空间")}
           icon={<UsersRound {...RAIL_ICON} />}
           onClick={() => onNavigate("team-space")}
-        />
-        <RailButton
-          page={lastEvalPageRef.current}
-          active={isActive(section === "automation")}
-          label={l("Eval", "评测")}
-          title={l("Eval & Runtime", "评测与 Runtime")}
-          icon={<Beaker {...RAIL_ICON} />}
-          onClick={() => onNavigate(lastEvalPageRef.current)}
         />
       </nav>
 

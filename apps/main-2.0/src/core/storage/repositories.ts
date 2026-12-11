@@ -1,17 +1,7 @@
 import type { McpServerDefinition, McpToolDefinition } from "../../automation/engine/shared/mcp/types";
 import type {
-  EvaluationDataset,
-  EvaluationEvaluator,
-  EvaluationExperiment,
-  EvaluationRun,
-  EvaluationRunPage,
-  ListEvaluationRunsRequest,
-} from "../../automation/engine/shared/evaluation/types";
-import type {
   ApiProviderKeyTarget,
   AssistantTextPosition,
-  EvaluationTrajectoryResult,
-  EvaluationTrajectorySubject,
   MemoryCard,
   MemoryCardOperation,
   MemoryExtractionInput,
@@ -21,10 +11,8 @@ import type {
   SearchHistoryEntry,
   SessionFamily,
   SessionSyncBinding,
-  SkillPerformanceBaseline,
   SkillPerformanceSignals,
   SkillSyncBinding,
-  SkillToolOutcome,
   SkillTriggerLink,
   SkillUsageOverviewRow,
   SkillVersionGroup,
@@ -238,10 +226,8 @@ export interface SkillRepository {
   listRecentSkillTriggers(options?: { skill?: string; limit?: number }): Promise<SkillTriggerLink[]>;
   listSkillTriggersForSession(sessionKey: string): Promise<string[]>;
   listSkillUsageOverview(): Promise<SkillUsageOverviewRow[]>;
-  getSkillPerformanceBaseline?(): Promise<SkillPerformanceBaseline>;
-  getSkillPerformanceSignals(skill: string, baseline?: SkillPerformanceBaseline): Promise<SkillPerformanceSignals>;
+  getSkillPerformanceSignals(skill: string): Promise<SkillPerformanceSignals>;
   listSkillVersionGroups(skill: string): Promise<SkillVersionGroup[]>;
-  listSkillToolOutcomes(skill: string): Promise<SkillToolOutcome[]>;
   hasClaudeHookUsageEvents(): Promise<boolean>;
   getSkillUsageSnapshot(): Promise<SkillUsageSnapshot>;
   upsertSkillSyncBinding(binding: SkillSyncBinding): Promise<void>;
@@ -299,23 +285,4 @@ export interface TeamSessionRepository {
   ): Promise<TeamSessionSnapshot>;
   turns(key: string, record: number, offset: number): Promise<TeamSessionTurnsPage>;
   turn(key: string, record: number, id: string): Promise<SessionTurnDetail | null>;
-}
-
-export interface EvaluationRepository {
-  listDatasets(): Promise<EvaluationDataset[]>;
-  saveDataset(value: EvaluationDataset): Promise<EvaluationDataset>;
-  deleteDataset(id: string): Promise<boolean>;
-  listEvaluators(): Promise<EvaluationEvaluator[]>;
-  saveEvaluator(value: EvaluationEvaluator): Promise<EvaluationEvaluator>;
-  deleteEvaluator(id: string): Promise<boolean>;
-  listExperiments(): Promise<EvaluationExperiment[]>;
-  saveExperiment(value: EvaluationExperiment): Promise<EvaluationExperiment>;
-  deleteExperiment(id: string): Promise<boolean>;
-  listRuns(input?: ListEvaluationRunsRequest): Promise<EvaluationRunPage>;
-  getRun(id: string): Promise<EvaluationRun | undefined>;
-  deleteRun(id: string): Promise<boolean>;
-  saveRun(value: EvaluationRun): Promise<EvaluationRun>;
-  saveTrajectoryResult(value: EvaluationTrajectoryResult): Promise<EvaluationTrajectoryResult>;
-  listTrajectoryResults(subject: EvaluationTrajectorySubject): Promise<EvaluationTrajectoryResult[]>;
-  close(): void;
 }

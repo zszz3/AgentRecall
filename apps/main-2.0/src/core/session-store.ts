@@ -49,10 +49,8 @@ import type {
   SearchHistoryEntry,
   SessionFamily as SessionFamilyResult,
   SessionSyncBinding,
-  SkillPerformanceBaseline,
   SkillPerformanceSignals,
   SkillSyncBinding,
-  SkillToolOutcome,
   SkillTriggerLink,
   SkillUsageOverviewRow,
   SkillVersionGroup,
@@ -105,7 +103,6 @@ export type {
   SkillPerformanceSignals,
   SkillSyncBinding,
   SkillSyncDirection,
-  SkillToolOutcome,
   SkillTriggerLink,
   SkillTriggerLinkState,
   SkillUsageOverviewRow,
@@ -623,36 +620,14 @@ export class SessionStore {
     return this.skills.listSkillUsageOverview();
   }
 
-  async getSkillPerformanceBaseline(): Promise<SkillPerformanceBaseline> {
+  async getSkillPerformanceSignals(skill: string): Promise<SkillPerformanceSignals> {
     await this.ready;
-    if (this.skills.getSkillPerformanceBaseline) {
-      return this.skills.getSkillPerformanceBaseline();
-    }
-    const signals = await this.skills.getSkillPerformanceSignals("");
-    return {
-      baselineTurnCount: signals.baselineTurnCount,
-      baselineMedianTotalTokens: signals.baselineMedianTotalTokens,
-      baselineMedianDurationMs: signals.baselineMedianDurationMs,
-      baselineErrorTurnRatio: signals.baselineErrorTurnRatio,
-    };
-  }
-
-  async getSkillPerformanceSignals(
-    skill: string,
-    baseline?: SkillPerformanceBaseline,
-  ): Promise<SkillPerformanceSignals> {
-    await this.ready;
-    return this.skills.getSkillPerformanceSignals(skill, baseline);
+    return this.skills.getSkillPerformanceSignals(skill);
   }
 
   async listSkillVersionGroups(skill: string): Promise<SkillVersionGroup[]> {
     await this.ready;
     return this.skills.listSkillVersionGroups(skill);
-  }
-
-  async listSkillToolOutcomes(skill: string): Promise<SkillToolOutcome[]> {
-    await this.ready;
-    return this.skills.listSkillToolOutcomes(skill);
   }
 
   async hasClaudeHookUsageEvents(): Promise<boolean> {

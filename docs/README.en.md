@@ -61,12 +61,10 @@ On Ubuntu, run `agent-recall` again to reopen the window. Tray and global shortc
 
 AgentRecall stores its local session index in SQLite. Upgrading does not overwrite your V1 data: import it manually from **Settings → About → V1 data migration**. The unified app reuses data from an existing V2 preview installation.
 
-## Workbench and Automation
+## Workbench, MCP, Memory, and Skills
 
 - **Workbench and Sessions**: View usage, model quotas, daily Token trends over the last 7, 30, or 90 days, and recent activity. Search, filter, and organize sessions from different sources. The detail page supports in-session search, Resume, migration, export, AI summaries, and remote restore.
-- **Runtime and Agents**: Prepare execution configurations for Codex, Claude Code, API, Hermes, OpenCode, OpenClaw, or DeepSeek Harness, then save reusable Agents for chat and Eval. Runtimes that support MCP injection can also bind custom MCP Servers.
-- **Eval**: Run an Agent repeatedly against a fixed dataset and evaluators, then review average scores, pass rates, failed cases, evaluation reasons, and historical results.
-- **MCP**: Register and test STDIO or HTTP MCP Servers, inspect their tool lists, and bind the services you need to new sessions for selected Agents.
+- **MCP**: Register and test STDIO or HTTP MCP Servers, inspect their tool lists, and expose them to Codex and Claude Code through the AgentRecall Gateway.
 - **Directory Memory**: Create isolated long-term memory for each project directory you select. Import past sessions, maintain manual memories, and enable automatic recall for Codex, Claude Code, or OpenCode.
 - **Skills and Provider**: View local Skills or discover Skills from public repositories, add them to the Skill library, and install them for coding agents such as Codex and Claude Code. The Provider page separately manages the services used by local Codex, Claude Code, and session AI features.
 

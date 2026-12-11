@@ -25,9 +25,6 @@ export type {
   McpToolDefinition,
   McpTransport,
 } from "./mcp/types";
-export type { EvaluationCaseResult, EvaluationDataset, EvaluationDatasetItem, EvaluationEvaluator, EvaluationExperiment, EvaluationRun, EvaluationRunPage, EvaluationRunSummary, EvaluationScore, EvaluatorKind, ListEvaluationRunsRequest } from "./evaluation/types";
-export type { EvaluationDimensionScore, EvaluationScoringConfig } from "./evaluation/types";
-export type { EvaluationExperimentGraph, EvaluationFailureAttribution, EvaluationFailureType, EvaluationGraphNodeSpec, EvaluationGraphSpec, EvaluationInputBinding, EvaluationNodeRecord, EvaluationPendingReason, EvaluationRecordStatus, EvaluationStageBoundaryKind, EvaluationStageDefinition, EvaluationVerdict, EvaluationVerdictStatus } from "./evaluation/types";
 
 export type AgentId = RuntimeId;
 

@@ -11,18 +11,14 @@ import type {
   McpExternalClientUpdate,
 } from "../../automation/contracts";
 import {
-  BuiltinEvalMcpServer,
   BuiltinSessionSearchServer,
   BuiltinSkillMcpServer,
   type McpBuiltinRuntime,
 } from "../../automation/engine/main/mcp-builtin-server";
-import { createJudgeScriptRunner } from "../../core/evaluation/judge-script-runner";
 import type { AppSettings } from "../../core/platform";
-import type { SessionStore } from "../../core/session-store";
 import { getMcpSkill, listMcpSkills } from "../../mcp/skill-entry";
 import { requestLocalSessionBackend } from "../session-backend-client";
 import { NativeAutomationService } from "./automation-service";
-import type { EvaluationArtifactReader } from "./evaluation-artifact-reader";
 import { KnowledgeSearchService } from "./knowledge-search-service";
 import {
   McpCredentialService,
@@ -31,7 +27,6 @@ import {
 } from "./mcp-credential-service";
 import { DEFAULT_MCP_HUB_PORT } from "./mcp-http-hub";
 import { McpOAuthService } from "./mcp-oauth-service";
-import type { SkillService } from "./skill-service";
 import type { SqliteDatabase } from "../../core/sqlite/database";
 import type { TeamWorkspaceService } from "./team-workspace-service";
 
@@ -191,9 +186,6 @@ export function createConfiguredAutomationService(deps: {
   homePath: string;
   appDataPath: string;
   skillLibraryRoot: string;
-  store: SessionStore;
-  skillService: SkillService;
-  evaluationArtifacts: EvaluationArtifactReader;
   getTeamWorkspaceService: () => TeamWorkspaceService | null;
   getSettings: () => AppSettings;
   setSetting: <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => void;
@@ -201,7 +193,6 @@ export function createConfiguredAutomationService(deps: {
   mcpClients: McpClientManager;
   credentialEncryption?: McpCredentialEncryption;
   openExternal?: (url: string) => Promise<void> | void;
-  chooseEvaluationDatasetDirectory: (mode: "read" | "write") => Promise<string | null>;
 }): NativeAutomationService {
   // Runtime state (discovered tools, per-tool toggles, last test result) for built-in
   // MCP servers stays apart from AppSettings so internal state never leaks into user settings.
@@ -211,10 +202,6 @@ export function createConfiguredAutomationService(deps: {
   });
   const skillMcpRuntimeStore = new Store<McpBuiltinRuntime>({
     name: "skill-mcp-runtime",
-    defaults: { tools: [], disabledTools: [], status: "untested", createdAt: 0, updatedAt: 0 },
-  });
-  const evalMcpRuntimeStore = new Store<McpBuiltinRuntime>({
-    name: "eval-mcp-runtime",
     defaults: { tools: [], disabledTools: [], status: "untested", createdAt: 0, updatedAt: 0 },
   });
 
@@ -297,34 +284,6 @@ export function createConfiguredAutomationService(deps: {
       searchResources: (value) => knowledge.searchResources(value),
       getResource: (value) => knowledge.getResource(value),
     },
-    readEvaluationSkill: (skillName) => deps.skillService.readSkillInstructions(skillName),
-    resolveEvaluationSession: async (reference) => {
-      if (!reference.invocationId) return null;
-      const resolution = await deps.store.resolveRuntimeInvocationSession({
-        invocationId: reference.invocationId,
-        surface: "evaluation",
-      });
-      return resolution.status === "found"
-        ? {
-            sessionKey: resolution.session.sessionKey,
-            source: resolution.session.source,
-            rawId: resolution.session.rawId,
-          }
-        : null;
-    },
-    readEvaluationTrajectory: (sessionKey) => deps.evaluationArtifacts.readTrajectory(sessionKey),
-    readEvaluationSessionArtifact: (sessionKey) => deps.evaluationArtifacts.readSessionArtifact(sessionKey),
-    readEvaluationArtifactFiles: (sessionKey) => deps.evaluationArtifacts.readArtifactFiles(sessionKey),
-    readEvaluationStageTrace: (sessionKey) => deps.evaluationArtifacts.readStageTrace(sessionKey),
-    readEvaluationStageTexts: (sessionKey) => deps.evaluationArtifacts.readStageTexts(sessionKey),
-    readEvaluationFolderArtifact: (directory) => deps.evaluationArtifacts.readFolderArtifact(directory),
-    chooseEvaluationDatasetDirectory: (mode) => deps.chooseEvaluationDatasetDirectory(mode),
-    // Inline JS judges always run, sandboxed. A command judge is a real process,
-    // so it is read from the setting on every call rather than captured here.
-    runEvaluationJudgeScript: createJudgeScriptRunner({
-      commandsEnabled: () => deps.getSettings().evalScriptCommandsEnabled,
-      defaultCwd: deps.userDataPath,
-    }),
     builtinSessionSearch: new BuiltinSessionSearchServer({
       isEnabled: () => deps.getSettings().sessionSearchMcpEnabled,
       setEnabled: async (next) => {
@@ -367,28 +326,6 @@ export function createConfiguredAutomationService(deps: {
       readRuntime: () => skillMcpRuntimeStore.store,
       writeRuntime: (runtime) => {
         skillMcpRuntimeStore.store = runtime;
-      },
-    }),
-    builtinEval: new BuiltinEvalMcpServer({
-      isEnabled: () => deps.getSettings().evalMcpEnabled,
-      setEnabled: async (next) => {
-        deps.setSetting("evalMcpEnabled", next);
-        return next;
-      },
-      launchConfig: () => ({
-        id: "agent-recall-eval",
-        name: "AgentRecall Eval",
-        description: "读写评测数据集，并查看评分器、执行图与运行结果。",
-        command: "node",
-        args: [path.join(deps.mainDir, "..", "..", "bin", "agent-recall-eval-mcp.mjs")],
-      }),
-      testEnv: (): Record<string, string> => {
-        const url = deps.connectionUrl();
-        return url ? { AGENT_RECALL_DATABASE_URL: url } : {};
-      },
-      readRuntime: () => evalMcpRuntimeStore.store,
-      writeRuntime: (runtime) => {
-        evalMcpRuntimeStore.store = runtime;
       },
     }),
   });

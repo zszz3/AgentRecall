@@ -166,14 +166,3 @@ export class BuiltinSkillMcpServer extends ManagedMcpServer {
     super(deps);
   }
 }
-
-/**
- * The app-managed Eval source: dataset authoring plus read access to evaluators,
- * graphs and run reports, so an agent can prepare and inspect an evaluation
- * without the app UI.
- */
-export class BuiltinEvalMcpServer extends ManagedMcpServer {
-  constructor(deps: ManagedMcpDeps) {
-    super(deps);
-  }
-}

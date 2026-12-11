@@ -1,62 +1,27 @@
 import { describe, expect, it, vi } from "vitest";
 import path from "node:path";
-import type { AppSnapshot } from "../../automation/contracts";
-import type { AgentHub, AgentHubChange } from "../../automation/engine/main/hub/agent-hub";
+import type { AgentHub } from "../../automation/engine/main/hub/agent-hub";
 import type { StartMcpBridgeOptions } from "../../automation/engine/main/bridges/mcp-bridge";
-import type { EvaluationService } from "./evaluation-service";
 import type { SqliteDatabase } from "../../core/sqlite/database";
 import type { McpRegistryRepository } from "../../core/storage/repositories";
 import { BuiltinSkillMcpServer } from "../../automation/engine/main/mcp-builtin-server";
 import { NativeAutomationService, type AutomationServiceOptions } from "./automation-service";
 
-function snapshot(workDir = "/repo"): AppSnapshot {
-  return {
-    detectedAt: 0,
-    activeChatId: undefined,
-    workDir,
-    runtimes: [],
-    channels: [],
-    configuredAgents: [],
-    chats: [],
-  };
-}
-
 function fixture(optionOverrides: Partial<AutomationServiceOptions> = {}) {
   const calls: string[] = [];
-  let current = snapshot();
-  let listener: ((value: AgentHubChange) => void) | undefined;
   const hub = {
     loadModelChannels: vi.fn(async () => { calls.push("channels"); }),
     loadPersistedState: vi.fn(async () => { calls.push("database"); }),
     setMcpServers: vi.fn(() => { calls.push("mcp"); }),
     initialize: vi.fn(async () => { calls.push("runtime"); }),
     refreshDiscoverableModelCatalogs: vi.fn(async () => undefined),
-    snapshot: vi.fn(() => current),
-    onChange: vi.fn((next: (value: AgentHubChange) => void) => {
-      listener = next;
-      next({ kind: "snapshot", snapshot: current });
-      return () => { listener = undefined; };
-    }),
-    getWorkDir: vi.fn(() => current.workDir),
-    askConfiguredAgent: vi.fn(async () => ({
-      content: "runtime output",
-      runtimeConversation: undefined,
-    })),
-    configuredAgentDeletionReferences: vi.fn(() => []),
-    updateConfiguredAgents: vi.fn((agents) => {
-      current = { ...current, configuredAgents: agents };
-      return current;
-    }),
+    snapshot: vi.fn(() => ({ channels: [] })),
     shutdown: vi.fn(async () => { calls.push("hub-stop"); }),
   } as unknown as AgentHub;
   const registry = {
     list: vi.fn(async () => []),
     close: vi.fn(() => { calls.push("registry-close"); }),
   } as unknown as McpRegistryRepository;
-  const evaluations = {
-    configuredAgentReferences: vi.fn(async () => []),
-    close: vi.fn(async () => { calls.push("evaluations-close"); }),
-  } as unknown as EvaluationService;
   const database = {
     run: vi.fn(() => ({ changes: 0, lastInsertRowid: 0 })),
   } as unknown as SqliteDatabase;
@@ -81,7 +46,6 @@ function fixture(optionOverrides: Partial<AutomationServiceOptions> = {}) {
     {
       hub,
       registry,
-      evaluations,
       startRouter: vi.fn(async () => {
         calls.push("router");
         return { host: "127.0.0.1", port: 1, baseUrl: "http://127.0.0.1:1", stop: async () => { calls.push("router-stop"); } };
@@ -90,19 +54,7 @@ function fixture(optionOverrides: Partial<AutomationServiceOptions> = {}) {
       startBridge,
     },
   );
-  return {
-    service,
-    calls,
-    hub,
-    registry,
-    evaluations,
-    startBridge,
-    database,
-    emit: (value: AppSnapshot) => {
-      current = value;
-      listener?.({ kind: "snapshot", snapshot: value });
-    },
-  };
+  return { service, calls, hub, registry, startBridge, database };
 }
 
 describe("NativeAutomationService", () => {
@@ -126,15 +78,6 @@ describe("NativeAutomationService", () => {
     ]);
   });
 
-  it("prepares the persisted snapshot without starting execution infrastructure", async () => {
-    const { service, calls } = fixture();
-
-    await Promise.all([service.requirePrepared(), service.requirePrepared()]);
-
-    expect(calls).toEqual(["channels", "database", "mcp"]);
-    expect(service.health()).toEqual({ state: "idle" });
-  });
-
   it("initializes the native engine once in dependency order", async () => {
     const { service, calls, hub, startBridge } = fixture();
 
@@ -145,62 +88,17 @@ describe("NativeAutomationService", () => {
     expect(hub.loadPersistedState).toHaveBeenCalledWith(expect.any(Object));
     expect(startBridge).toHaveBeenCalledOnce();
     expect(hub.refreshDiscoverableModelCatalogs).not.toHaveBeenCalled();
-    expect(service.health()).toEqual({ state: "ready" });
-  });
-
-  it("publishes hub snapshots without creating another engine", async () => {
-    const { service, emit } = fixture();
-    const received: AppSnapshot[] = [];
-    const unsubscribe = service.subscribe((value) => received.push(value));
-
-    emit(snapshot("/next"));
-    unsubscribe();
-    emit(snapshot("/ignored"));
-
-    expect(received.map((value) => value.workDir)).toEqual(["/repo", "/next"]);
-  });
-
-  it("blocks Agent deletion and reports references from every owning module", async () => {
-    const { service, hub, evaluations, emit } = fixture();
-    const worker = {
-      id: "worker", name: "Worker", description: "", runtimeAgentId: "codex" as const,
-      channelId: "codex-openai", modelId: "default", tags: [], createdAt: 1, updatedAt: 1,
-    };
-    emit({ ...snapshot(), configuredAgents: [worker] });
-    vi.mocked(hub.configuredAgentDeletionReferences).mockReturnValue([
-      { agentId: "worker", agentName: "Worker", location: "Chat Support" },
-    ]);
-    vi.mocked(evaluations.configuredAgentReferences).mockResolvedValue([
-      { agentId: "worker", location: "Evaluation experiment Regression" },
-    ]);
-
-    await expect(service.deleteConfiguredAgent("worker")).rejects.toThrow(/Chat Support.*Evaluation experiment Regression/);
-    expect(hub.updateConfiguredAgents).not.toHaveBeenCalled();
-  });
-
-  it("deletes an unreferenced Agent by id without replacing unrelated Agents", async () => {
-    const { service, hub, emit } = fixture();
-    const worker = {
-      id: "worker", name: "Worker", description: "", runtimeAgentId: "codex" as const,
-      channelId: "codex-openai", modelId: "default", tags: [], createdAt: 1, updatedAt: 1,
-    };
-    const reviewer = { ...worker, id: "reviewer", name: "Reviewer" };
-    emit({ ...snapshot(), configuredAgents: [worker, reviewer] });
-
-    await expect(service.deleteConfiguredAgent("worker"))
-      .resolves.toMatchObject({ configuredAgents: [reviewer] });
-    expect(hub.updateConfiguredAgents).toHaveBeenCalledWith([reviewer], { detectDeletedManagedAgents: true });
+    await expect(service.requireReady()).resolves.toBeUndefined();
   });
 
   it("flushes runtime state before bridge and registry shutdown", async () => {
-    const { service, calls, evaluations } = fixture();
+    const { service, calls } = fixture();
     await service.initialize();
 
     await service.shutdown();
     await service.shutdown();
 
-    expect(calls.slice(-5)).toEqual([ "evaluations-close", "hub-stop", "bridge-stop", "router-stop", "registry-close"]);
-    expect(service.evaluations).toBe(evaluations);
+    expect(calls.slice(-4)).toEqual(["hub-stop", "bridge-stop", "router-stop", "registry-close"]);
     await expect(service.requireReady()).rejects.toThrow(/stopped/i);
   });
 });

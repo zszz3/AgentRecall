@@ -126,14 +126,6 @@ export interface SkillVersionGroup {
   lastTriggeredAt: number;
 }
 
-export interface SkillToolOutcome {
-  toolName: string;
-  callCount: number;
-  failureCount: number;
-  sampleSpanIds: string[];
-  sampleErrors: string[];
-}
-
 export interface SkillSyncBinding {
   localSkillPath: string;
   portableIdentity?: string;
@@ -227,23 +219,4 @@ export interface MemoryExtractionOverview {
   inputTokens: number | null;
   outputTokens: number | null;
   failures: MemoryExtractionFailure[];
-}
-
-export type EvaluationTrajectorySubject =
-  | { type: "session"; sessionKey: string }
-  | { type: "turn"; turnId: string }
-  | { type: "span"; spanId: string };
-
-export interface EvaluationTrajectoryResult {
-  id: string;
-  subject: EvaluationTrajectorySubject;
-  evaluatorId?: string;
-  metric: string;
-  score?: number;
-  label?: string;
-  passed?: boolean;
-  explanation?: string;
-  evidence?: Record<string, unknown>;
-  evaluatorVersion?: string;
-  createdAt: number;
 }

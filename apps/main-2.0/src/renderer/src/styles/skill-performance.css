@@ -1,0 +1,321 @@
+.skill-perf-skills-layout {
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr);
+  gap: var(--space-3);
+  flex: 1;
+  min-height: 0;
+}
+
+.skill-perf-skill-list,
+.skill-perf-trigger-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  min-height: 0;
+  padding: var(--space-2);
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--corner-card);
+  background: var(--surface);
+  overflow-y: auto;
+}
+
+.skill-perf-skill-list > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: var(--type-sm);
+  font-weight: 500;
+  color: var(--ink-muted);
+  min-height: var(--control-md);
+  padding: 0 var(--space-1) var(--space-1) var(--space-2);
+}
+
+.skill-perf-skill-list > header button {
+  display: flex;
+  align-items: center;
+  border: none;
+  background: none;
+  color: var(--ink-2);
+  padding: 4px;
+  border-radius: var(--corner-sm);
+}
+
+.skill-perf-skill-list > header button:hover:not(:disabled) {
+  color: var(--ink);
+}
+
+.skill-perf-skill-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 6px var(--space-2);
+  border: 0;
+  border-radius: var(--corner-sm);
+  background: none;
+  text-align: left;
+}
+
+.skill-perf-skill-item:hover {
+  background: var(--hover);
+}
+
+.skill-perf-skill-item.active {
+  background: var(--selected);
+}
+
+.skill-perf-skill-name {
+  font-size: var(--type-base);
+  font-weight: 500;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.skill-perf-skill-meta,
+.skill-perf-muted,
+.skill-perf-trigger-time,
+.skill-perf-trigger-agent {
+  font-size: var(--type-sm);
+  color: var(--ink-muted);
+}
+
+.skill-perf-trigger-panel > header {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: var(--space-2) var(--space-2) var(--space-3);
+}
+
+.skill-perf-trigger-panel > header h3 {
+  margin: 0;
+  font-size: var(--type-md);
+}
+
+.skill-perf-trigger-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-y: auto;
+}
+
+.skill-perf-trigger-list li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 0;
+  border-radius: 0;
+  border: 0;
+}
+
+.skill-perf-trigger-list li:hover {
+  background: var(--hover);
+}
+
+.skill-perf-trigger-time {
+  flex: 0 0 82px;
+}
+
+.skill-perf-trigger-agent {
+  flex: 0 0 70px;
+  text-transform: capitalize;
+}
+
+.skill-perf-trigger-session {
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--brand);
+  font-size: var(--type-sm);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.skill-perf-trigger-session:hover {
+  text-decoration: underline;
+}
+
+.skill-perf-trigger-unlinked {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--type-sm);
+  color: var(--ink-2);
+}
+
+.skill-perf-error {
+  margin: 0;
+  font-size: var(--type-sm);
+  color: var(--danger);
+}
+
+.skill-perf-observability-note {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--corner-sm);
+  background: var(--inset);
+  color: var(--ink-2);
+  font-size: var(--type-sm);
+}
+
+.skill-perf-observability-note > span {
+  flex: 1;
+}
+
+.skill-perf-observability-note > button {
+  flex: 0 0 auto;
+  min-height: var(--control-sm);
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--corner-sm);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: var(--type-sm);
+  font-weight: 600;
+}
+
+.skill-perf-observability-note > button:hover:not(:disabled) {
+  border-color: var(--brand);
+  color: var(--ink);
+}
+
+/* Badges carry a fill so unused, unobserved and current read apart at a glance. */
+.skill-perf-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-size: var(--type-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* Installed but never used. */
+.skill-perf-badge-warn {
+  border-color: color-mix(in srgb, var(--danger) 26%, transparent);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+/* Unobserved by the collection pipeline. */
+.skill-perf-badge-dim {
+  background: var(--inset);
+  color: var(--ink-2);
+}
+
+/* The installed version. */
+.skill-perf-badge-current {
+  border-color: color-mix(in srgb, var(--brand) 30%, transparent);
+  background: var(--selected);
+  color: var(--ink);
+}
+
+.skill-perf-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-2);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  border-top: 1px solid var(--line-subtle);
+}
+
+.skill-perf-card > p {
+  margin: 0;
+}
+
+.skill-perf-card > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.skill-perf-card > header h4 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: var(--type-base);
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.skill-perf-evidence-tag {
+  padding: 1px 8px;
+  border: 1px dashed var(--line-subtle);
+  border-radius: 999px;
+  color: var(--ink-2);
+  font-size: var(--type-xs);
+  font-weight: 600;
+  cursor: help;
+}
+
+.skill-perf-signal-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.skill-perf-signal-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-size: var(--type-sm);
+}
+
+.skill-perf-signal-list li > span:first-child {
+  flex: 1;
+  color: var(--ink-2);
+}
+
+.skill-perf-signal-list strong {
+  font-size: var(--type-base);
+  font-variant-numeric: tabular-nums;
+}
+
+.skill-perf-baseline {
+  color: var(--ink-2);
+  font-size: var(--type-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.skill-perf-version-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.skill-perf-version-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--type-sm);
+}
+
+.skill-perf-version-list code {
+  padding: 1px 6px;
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--corner-sm);
+  font-size: var(--type-xs);
+}
+
+.skill-perf-version-meta {
+  color: var(--ink-2);
+  font-size: var(--type-sm);
+}

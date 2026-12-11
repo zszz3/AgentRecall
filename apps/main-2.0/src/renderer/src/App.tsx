@@ -32,7 +32,6 @@ import { sessionReadCache } from "./features/sessions/session-read-cache";
 import { useSessionDetail } from "./features/sessions/use-session-detail";
 import type { SettingsSection } from "./features/settings/settings-dialog";
 import { useWorkbenchOverview } from "./features/workbench/use-workbench-overview";
-import { useAutomation } from "./features/automation/automation-provider";
 import { useSessionTreeState } from "./features/sessions/use-session-tree-state";
 import { buildSessionScopeFilters } from "./features/sessions/session-scope-filters";
 import { displayTagName, resumeActionLabel, resumeRouteMessage } from "./session-ui";
@@ -47,7 +46,6 @@ const OPTIONAL_SOURCE_SETTINGS = OPTIONAL_SESSION_SOURCE_DESCRIPTORS.map((descri
 }));
 
 export function App(): ReactElement {
-  const automation = useAutomation();
   const { theme, resolvedTheme, setTheme, language, setLanguage, messageFontSize, setMessageFontSize, t } = useAppPreferences();
 
   const skills = useSkillsController(language);
@@ -58,7 +56,6 @@ export function App(): ReactElement {
     open: openPage,
     request: pageRequest,
     consumeRequest: consumePageRequest,
-    setGuard: setPageNavigationGuard,
   } = usePageNavigation();
   const [visitedPages, setVisitedPages] = useState<ReadonlySet<AppPage>>(() => new Set<AppPage>(["workbench"]));
   useEffect(() => {
@@ -72,8 +69,8 @@ export function App(): ReactElement {
 
   const [teamPushDrafts, setTeamPushDrafts] = useState<TeamPushDraft[]>([]);
   const [teamUploadKeys, setTeamUploadKeys] = useState<string[] | null>(null);
-  const openTeamSpace = useCallback(() => { void navigateToPage("team-space"); }, [navigateToPage]);
-  const openAgentModel = useCallback(() => { void openPage({ page: "providers", view: "gateway-overview" }); }, [openPage]);
+  const openTeamSpace = useCallback(() => { navigateToPage("team-space"); }, [navigateToPage]);
+  const openAgentModel = useCallback(() => { openPage({ page: "providers", view: "gateway-overview" }); }, [openPage]);
 
   const workbench = useWorkbenchOverview(language, activePage === "workbench");
   const [tags, setTags] = useState<string[]>([]);
@@ -143,9 +140,7 @@ export function App(): ReactElement {
 
   const feeds = useWorkbenchFeeds({
     activePage,
-    listMcpServers: automation.api.listMcpServers,
-    evalEnabled: Boolean(appSettings?.evalEnabled),
-    skillsSnapshot: skills.snapshot,
+    listMcpServers: window.sessionSearch.automation.listMcpServers,
   });
 
   const actionStatusSetterRef = useRef<(status: { kind: "error"; message: string }) => void>(() => undefined);
@@ -305,11 +300,6 @@ export function App(): ReactElement {
   useEffect(() => {
     if (activePage === "skills") skills.ensureLoaded();
   }, [activePage, skills.ensureLoaded]);
-
-  useEffect(() => {
-    if (!settingsOpen) return;
-    void automation.ensureDetailsLoaded().catch(() => undefined);
-  }, [automation.ensureDetailsLoaded, settingsOpen]);
 
   useEffect(() => {
     if (!appSettings) return;
@@ -483,14 +473,14 @@ export function App(): ReactElement {
         gatewayRunning={Boolean(feeds.gatewaySnapshot?.status.running)}
         gatewayOffline={Boolean(feeds.gatewaySnapshot?.config.enabled && !feeds.gatewaySnapshot.status.running)}
         indexingRunning={Boolean(indexStatus?.running)}
-        onNavigate={(page) => void navigateToPage(page)}
+        onNavigate={(page) => navigateToPage(page)}
         onOpenSettings={() => { setSettingsInitialSection(appUpdate.signal ? "about" : "terminal"); setSettingsOpen(true); }}
         onSelectTheme={setTheme}
         onOpenCommandPalette={() => setCommandPaletteOpen(true)}
       />
 
       <section className="app-workspace">
-        <SectionSubnav activePage={activePage} language={language} onNavigate={(page) => void navigateToPage(page)} />
+        <SectionSubnav activePage={activePage} language={language} onNavigate={(page) => navigateToPage(page)} />
         <AppPageHost
           platform={RUNTIME_PLATFORM}
           language={language}
@@ -501,8 +491,6 @@ export function App(): ReactElement {
           pageRequest={pageRequest}
           consumePageRequest={consumePageRequest}
           navigateToPage={navigateToPage}
-          openPage={openPage}
-          setPageNavigationGuard={setPageNavigationGuard}
           appSettings={appSettings}
           updateSettings={updateSettings}
           settingsOpen={settingsOpen}
@@ -547,7 +535,7 @@ export function App(): ReactElement {
         familyRefreshVersion={sessionFamilyRefreshVersion} t={t} reportSessionDetailError={reportSessionDetailError}
         onMigrate={migration.begin} onDeleteSession={sessionDelete.requestDelete}
         setTeamPushDrafts={setTeamPushDrafts} setTeamUploadKeys={setTeamUploadKeys}
-        navigateToPage={navigateToPage} openPage={openPage} setActionStatus={sessionActions.setActionStatus}
+        setActionStatus={sessionActions.setActionStatus}
       />
 
       <SessionOverlaysHost
@@ -566,7 +554,7 @@ export function App(): ReactElement {
         messageFontSize={messageFontSize} setMessageFontSize={setMessageFontSize}
         sessionHookStatus={sessionSyncHook.status} sessionHookBusy={sessionSyncHook.busy}
         toggleSessionSyncHook={sessionSyncHook.toggle} gatewayBuiltInModelLabel={feeds.gatewayBuiltInModelLabel}
-        onOpenProviders={() => void navigateToPage("providers")} onOpenAgentModel={openAgentModel}
+        onOpenProviders={() => navigateToPage("providers")} onOpenAgentModel={openAgentModel}
         sshDialogOpen={sshDialogOpen} setSshDialogOpen={setSshDialogOpen}
         wslDialogOpen={wslDialogOpen} setWslDialogOpen={setWslDialogOpen}
         remoteSessionsOpen={remoteSessionsOpen} setRemoteSessionsOpen={setRemoteSessionsOpen}
@@ -577,7 +565,7 @@ export function App(): ReactElement {
         language={language}
         sessions={workbench.sessions}
         onClose={() => setCommandPaletteOpen(false)}
-        onNavigate={(page) => void navigateToPage(page)}
+        onNavigate={(page) => navigateToPage(page)}
         onOpenSettings={() => { setSettingsInitialSection("terminal"); setSettingsOpen(true); }}
         onOpenSession={(session) => void sessionDetail.openLocal(session)}
       />

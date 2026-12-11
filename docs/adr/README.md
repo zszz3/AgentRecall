@@ -7,7 +7,7 @@ ADR 记录重要边界的背景、取舍和后果，当前行为由 [功能规�
 | 0001 | [V1/V2 产品数据隔离](0001-product-data-isolation.md) | 已被 0027 替代 |
 | 0002 | [团队资产按归属更新并保留冲突](0002-owned-team-asset-updates.md) | 已采用，补录现有实现 |
 | 0003 | [特权操作由主进程持有](0003-electron-operation-ownership.md) | 已采用，补录现有实现 |
-| 0004 | [Runtime 调用与原生会话分开记录](0004-runtime-invocation-ledger.md) | 已采用，补录现有实现 |
+| 0004 | [Runtime 调用与原生会话分开记录](0004-runtime-invocation-ledger.md) | 已由 0034 修订：不再新增调用，历史记录只读保留 |
 | 0005 | [Workflow 恢复绑定现场证据](0005-workflow-recovery-evidence.md) | 已被 0021 替代 |
 | 0006 | [长期记忆按目录明确启用](0006-directory-memory-opt-in.md) | 已被 0022 替代 |
 | 0007 | [团队会话内容块与分享归属分离](0007-team-session-blocks.md) | 已采用 |
@@ -37,5 +37,6 @@ ADR 记录重要边界的背景、取舍和后果，当前行为由 [功能规�
 | 0031 | [统一产品后的五层文档体系与 ADR 治理规则](0031-documentation-system-and-adr-governance.md) | 已采用 |
 | 0032 | [标准 Streamable HTTP MCP Hub、双暴露模式与多客户端接入](0032-streamable-http-mcp-hub-and-exposure-modes.md) | 已采用 |
 | 0033 | [统一使用单引擎本地 SQLite 存储并移除内置 PostgreSQL](0033-single-engine-sqlite-storage.md) | 已采用 |
+| 0034 | [移除 Runtime、Agent 与 Eval，保留历史数据](0034-remove-runtime-agent-eval.md) | 已采用 |
 
 新增记录包含：状态、背景、决策、影响、考虑的替代方案、关联规格和实现。编号不复用；废弃决策保留并指向替代记录。只在进程边界、数据归属、持久化兼容或团队冲突策略发生重要变化时新增或修订，不为每次修复创建 ADR。维护规则见 [文档约定](../AGENTS.md)。

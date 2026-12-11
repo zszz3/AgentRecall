@@ -2,7 +2,7 @@
 
 ## 状态
 
-已采用，补录当前 RuntimeRouter 与 recorder 契约。
+已采用，补录当前 RuntimeRouter 与 recorder 契约。已由 [ADR 0034](0034-remove-runtime-agent-eval.md) 修订：Runtime 移除后不再新增调用，历史记录只读保留。
 
 ## 背景
 

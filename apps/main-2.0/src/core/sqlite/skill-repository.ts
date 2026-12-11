@@ -11,7 +11,6 @@ import type {
   SkillPerformanceSignals,
   SkillSyncBinding,
   SkillSyncDirection,
-  SkillToolOutcome,
   SkillTriggerLink,
   SkillUsageOverviewRow,
   SkillVersionGroup,
@@ -318,7 +317,7 @@ export class SqliteSkillRepository {
     }));
   }
 
-  async getSkillPerformanceBaseline(): Promise<SkillPerformanceBaseline> {
+  private getSkillPerformanceBaseline(): SkillPerformanceBaseline {
     const baselineTurns = this.database.all<{
       total_tokens: number;
       error_count: number;
@@ -354,10 +353,7 @@ export class SqliteSkillRepository {
     };
   }
 
-  async getSkillPerformanceSignals(
-    skill: string,
-    baseline?: SkillPerformanceBaseline,
-  ): Promise<SkillPerformanceSignals> {
+  async getSkillPerformanceSignals(skill: string): Promise<SkillPerformanceSignals> {
     const sampleTurns = this.database.all<{
       total_tokens: number;
       error_count: number;
@@ -413,7 +409,7 @@ export class SqliteSkillRepository {
       skill,
     );
 
-    const resolvedBaseline = baseline ?? await this.getSkillPerformanceBaseline();
+    const resolvedBaseline = this.getSkillPerformanceBaseline();
 
     const sampleTokens = sampleTurns.map((row) => Number(row.total_tokens));
     const sampleDurations = sampleTurns
@@ -458,112 +454,6 @@ export class SqliteSkillRepository {
       firstTriggeredAt: timeValue(row.first_triggered_at),
       lastTriggeredAt: timeValue(row.last_triggered_at),
     }));
-  }
-
-  async listSkillToolOutcomes(skill: string): Promise<SkillToolOutcome[]> {
-    const rows = this.database.all<{
-      tool_name: string;
-      span_id: string;
-      span_status: string;
-      span_error: string | null;
-    }>(
-      `
-        with matched_events as (
-          select
-            events.occurred_at,
-            (
-              select matched.session_key
-              from (
-                select sessions.session_key, sessions.file_mtime_ms
-                from local_sessions sessions
-                where events.session_id is not null
-                  and sessions.raw_id = events.session_id
-                  and sessions.source in ('claude-cli', 'claude-app', 'codex-cli', 'codex-app')
-                  and sessions.storage_environment_id = 'local'
-                union all
-                select sessions.session_key, sessions.file_mtime_ms
-                from local_sessions sessions
-                where sessions.file_path = events.source_path
-              ) matched
-              order by matched.file_mtime_ms desc
-              limit 1
-            ) as linked_session_key
-          from skill_usage_events events
-          where lower(events.skill) = lower(?)
-        ),
-        matched_turn_ids as (
-          select
-            (
-              select turns.id
-              from session_turns turns
-              where turns.session_key = matched_events.linked_session_key
-                and turns.started_at is not null
-                and turns.ended_at is not null
-                and turns.started_at <= matched_events.occurred_at
-                and turns.ended_at >= matched_events.occurred_at
-              order by turns.turn_index
-              limit 1
-            ) as turn_id
-          from matched_events
-          where matched_events.linked_session_key is not null
-        )
-        select
-          coalesce(
-            nullif(json_extract(spans.attributes, '$.tool.canonicalName'), ''),
-            spans.name
-          ) as tool_name,
-          spans.id as span_id,
-          spans.status as span_status,
-          spans.error as span_error
-        from matched_turn_ids
-        join trace_spans spans
-          on spans.turn_id = matched_turn_ids.turn_id
-          and spans.kind = 'tool'
-          and spans.status in ('completed', 'failed')
-          and coalesce(
-            nullif(json_extract(spans.attributes, '$.tool.executionEvidence'), ''),
-            'legacy'
-          ) <> 'static-only'
-      `,
-      skill,
-    );
-
-    const byTool = new Map<string, {
-      callCount: number;
-      failureCount: number;
-      failedSpanIds: string[];
-      failedErrors: Set<string>;
-    }>();
-    for (const row of rows) {
-      const entry = byTool.get(row.tool_name) ?? {
-        callCount: 0,
-        failureCount: 0,
-        failedSpanIds: [],
-        failedErrors: new Set<string>(),
-      };
-      entry.callCount += 1;
-      if (row.span_status === "failed") {
-        entry.failureCount += 1;
-        entry.failedSpanIds.push(row.span_id);
-        if (row.span_error !== null) {
-          entry.failedErrors.add(row.span_error.slice(0, 200));
-        }
-      }
-      byTool.set(row.tool_name, entry);
-    }
-
-    return [...byTool.entries()]
-      .map<SkillToolOutcome>(([toolName, entry]) => ({
-        toolName,
-        callCount: entry.callCount,
-        failureCount: entry.failureCount,
-        sampleSpanIds: entry.failedSpanIds.sort().slice(0, 5),
-        sampleErrors: [...entry.failedErrors].sort().slice(0, 3),
-      }))
-      .sort((left, right) =>
-        right.failureCount - left.failureCount
-        || right.callCount - left.callCount
-        || (left.toolName < right.toolName ? -1 : left.toolName > right.toolName ? 1 : 0));
   }
 
   async hasClaudeHookUsageEvents(): Promise<boolean> {

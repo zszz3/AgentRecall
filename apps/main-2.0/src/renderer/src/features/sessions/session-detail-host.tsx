@@ -2,11 +2,9 @@ import type { Dispatch, ReactElement, SetStateAction } from "react";
 import type { SessionSearchResult } from "../../../../core/types";
 import type { TeamPushDraft } from "../../../../shared/team-push";
 import type { ActionStatus } from "../../app-types";
-import type { AppPage } from "../../components/app-navigation";
 import type { LanguageMode } from "../../language";
 import { getLiveSessionState } from "../../live-filter";
 import { resumeActionLabel, resumeRouteMessage } from "../../session-ui";
-import type { PageRequest } from "../navigation/use-page-navigation";
 import { SessionDetails } from "./session-details";
 import type { useSessionActions } from "./use-session-actions";
 import type { useSessionDetail } from "./use-session-detail";
@@ -28,8 +26,6 @@ export interface SessionDetailHostProps {
   onDeleteSession: (session: SessionSearchResult) => void;
   setTeamPushDrafts: Dispatch<SetStateAction<TeamPushDraft[]>>;
   setTeamUploadKeys: Dispatch<SetStateAction<string[] | null>>;
-  navigateToPage: (page: AppPage) => Promise<boolean>;
-  openPage: (request: PageRequest) => Promise<boolean>;
   setActionStatus: Dispatch<SetStateAction<ActionStatus | null>>;
 }
 
@@ -50,8 +46,6 @@ export function SessionDetailHost(props: SessionDetailHostProps): ReactElement {
     onDeleteSession,
     setTeamPushDrafts,
     setTeamUploadKeys,
-    navigateToPage,
-    openPage,
     setActionStatus,
   } = props;
 
@@ -146,28 +140,6 @@ export function SessionDetailHost(props: SessionDetailHostProps): ReactElement {
           t("Plain text copied.", "纯文本已复制。"),
         ),
         deleteSession: onDeleteSession,
-        openInvocationOwner: (invocation) => {
-          sessionDetail.closeLocal();
-          const owner = invocation.ownerReference;
-          if (invocation.surface === "evaluation") {
-            void openPage({ page: "evaluation", runId: owner.runId, caseId: owner.caseId, evaluatorId: owner.evaluatorId });
-            return;
-          }
-          if (invocation.surface === "system") {
-            void openPage({ page: "runtimes", channelId: owner.channelId });
-            return;
-          }
-          if (invocation.surface === "agent") {
-            if (owner.agentId) void openPage({ page: "runtimes", agentId: owner.agentId });
-            else void navigateToPage("workbench");
-            return;
-          }
-          if (invocation.surface === "skill") {
-            void openPage({ page: "skills", discovery: true });
-            return;
-          }
-          void navigateToPage("workbench");
-        },
         reveal: (session) => void sessionActions.runAction(
           `Opening ${revealLabel}`,
           () => window.sessionSearch.revealSession(session.sessionKey),

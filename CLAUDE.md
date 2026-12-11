@@ -51,7 +51,7 @@ Electron 42 + React 19 + TypeScript 5.7, pure ESM, built by `electron-vite`. Nod
 - **DB path discovery for out-of-process tools**: the app writes a pointer file (`~/.agent-recall-v2/database-url`). Standalone MCP servers in `bin/` re-implement the resolution logic so they run without a build step.
 - **`bin/*.cjs` are dependency-free CommonJS with no build output** (launcher, self-updater, statusline, session-sync and memory hooks, MCP setup). All honor `AGENT_RECALL_TEST_HOME` so tests never touch real user config.
 - **MCP bundle**: `npm run build:mcp` (esbuild → `out/mcp/`) bundles typed `src/core` code for standalone `bin/` entrypoints.
-- **`src/automation/`** is a vendored upstream engine (~430 files; provenance in `upstream-manifest.json`). `src/automation/contracts.ts` is the declared stable seam.
+- **`src/automation/`** is a vendored upstream engine kept for the MCP Gateway (~180 files; provenance in `upstream-manifest.json`). `src/automation/contracts.ts` is the declared stable seam.
 - **Data layer**: `src/main/postgres/managed-postgres.ts` spawns `embedded-postgres` into `<userData>/postgres` (or defers to `AGENT_RECALL_DATABASE_URL`). `src/core/postgres/schema.ts` holds `POSTGRES_MIGRATIONS` — **numbered, append-only; never edit an existing migration**. Tests use `createInMemoryStore()` backed by `PGliteTestPool`.
 
 ## Test conventions

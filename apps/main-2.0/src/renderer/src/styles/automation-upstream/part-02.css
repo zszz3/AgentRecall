@@ -94,15 +94,6 @@
   line-height: 1.6;
 }
 
-.empty-state {
-  padding: 16px;
-  color: var(--auto-muted);
-  font-size: var(--type-base);
-  border: 1px dashed var(--line);
-  border-radius: 10px;
-  background: var(--panel-soft);
-}
-
 .agent-content {
   min-height: 0;
 }
@@ -115,44 +106,4 @@
   gap: 14px;
 }
 
-.config-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 13px 14px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--panel);
-  box-shadow: var(--shadow);
-}
-
-.config-header h2 {
-  margin: 0;
-}
-
-.config-header h2 {
-  font-size: var(--type-lg);
-  line-height: 1.25;
-}
-
-.config-header p {
-  margin: 4px 0 0;
-  color: var(--auto-muted);
-  font-size: var(--type-sm);
-}
-
-.runtime-page {
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-  min-height: 0;
-  gap: 14px;
-}
-
-.runtime-layout {
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-  min-height: 0;
-  gap: 10px;
-}
 }

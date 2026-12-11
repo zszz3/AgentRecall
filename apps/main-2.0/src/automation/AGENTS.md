@@ -1,10 +1,8 @@
 # Automation development
 
-Read the [Runtime spec](../../../../docs/spec/runtime.md) for Runtime and Agent work. These rules also guide Eval integration with Runtime.
+Runtime, Agent and Eval are removed ([ADR 0034](../../../../docs/adr/0034-remove-runtime-agent-eval.md)). This vendored engine now serves the MCP Gateway: the MCP client, built-in MCP servers, and the AgentHub that holds the MCP server list and the local MCP bridge. Read the [MCP spec](../../../../docs/spec/mcp.md) before changing them.
 
-- Route backend execution through RuntimeRouter and registered drivers. Declare supported surfaces, execution modes and continuation policies; reject unsupported requests rather than silently switching backend or mode.
-- Keep backend protocol handling, state codecs and resource cleanup in the owning driver. Extend owning tests when changing cancellation, continuation, event ordering or persisted invocation state.
-- Agent and execution-config deletion checks run before changing hub state. Inspect all current consumers and persistence paths; renderer validation alone cannot enforce reference integrity.
-- Preserve explicit Agent selection. Historical reference migration must not become an implicit runtime fallback.
-- Stop, interrupt, detach and shutdown have different lifecycle meanings. Preserve cancellation/failure distinctions and ensure native process exit and durable invocation status agree before reporting completion.
-- Use synthetic runtime state and fake drivers for targeted checks. Real provider credentials and personal session/configuration directories are not test fixtures.
+- Keep `src/automation/contracts.ts` as the stable seam for main-process consumers. Do not import engine internals from the renderer outside the MCP page it already hosts.
+- Delete engine code once no production entry point reaches it; `npm run typecheck` runs the reachability check.
+- Do not reintroduce Runtime execution, Agent configuration or Eval entry points without a new decision record. Historical `runtime_*` and `evaluation_*` tables stay readable; never drop or rewrite them in a migration.
+- Use synthetic MCP servers and fixtures for targeted checks. Real provider credentials and personal session or configuration directories are not test fixtures.
