@@ -54,7 +54,6 @@ import {
   buildQuotaPoolRows,
   buildWorkbenchModelSpendRows,
   computeWorkbenchEconomics,
-  estimateSessionContextPercent,
   estimateSessionCostUsd,
   formatUsd,
   formatWorkbenchSessionModel,
@@ -81,51 +80,6 @@ const EMPTY_USAGE_STATS: SessionStats = {
 };
 
 const PERIODS: SessionStatsPeriod[] = ["today", "sevenDay", "thirtyDay", "allTime"];
-
-export const DEFAULT_WORKBENCH_CARD_ORDER = [
-  "sessions",
-  "models",
-  "mcp",
-  "skills",
-] as const;
-
-export type WorkbenchCardId = typeof DEFAULT_WORKBENCH_CARD_ORDER[number];
-
-export function normalizeWorkbenchCardOrder(value: unknown): WorkbenchCardId[] {
-  const known = new Set<WorkbenchCardId>();
-  const normalized: WorkbenchCardId[] = [];
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      if (
-        typeof item === "string"
-        && DEFAULT_WORKBENCH_CARD_ORDER.includes(item as WorkbenchCardId)
-        && !known.has(item as WorkbenchCardId)
-      ) {
-        known.add(item as WorkbenchCardId);
-        normalized.push(item as WorkbenchCardId);
-      }
-    }
-  }
-  for (const item of DEFAULT_WORKBENCH_CARD_ORDER) {
-    if (!known.has(item)) normalized.push(item);
-  }
-  return normalized;
-}
-
-export function reorderWorkbenchCard(
-  order: readonly WorkbenchCardId[],
-  source: WorkbenchCardId,
-  target: WorkbenchCardId,
-): WorkbenchCardId[] {
-  const normalized = normalizeWorkbenchCardOrder(order);
-  if (source === target) return normalized;
-  const sourceIndex = normalized.indexOf(source);
-  const targetIndex = normalized.indexOf(target);
-  if (sourceIndex < 0 || targetIndex < 0) return normalized;
-  normalized.splice(sourceIndex, 1);
-  normalized.splice(normalized.indexOf(target), 0, source);
-  return normalized;
-}
 
 type PoolFilter = "all" | QuotaPoolGroup;
 type AnalyticsTab = "models" | "harness" | "trend" | "daily";
@@ -320,16 +274,6 @@ export function WorkbenchPage({
     return { poolVisibleRowCap: 5, poolScrollMaxHeight: 176 };
   }, [activeAnalyticsTab, modelSpendRows.length]);
 
-  const bloatedSession = useMemo(() => {
-    for (const session of visibleSessions) {
-      const pct = estimateSessionContextPercent(session);
-      if (pct !== null && pct >= 75) {
-        return { session, pct, costUsd: estimateSessionCostUsd(session) };
-      }
-    }
-    return null;
-  }, [visibleSessions]);
-
   const visibleIslandTasks = (islandSnapshot?.tasks ?? []).slice(0, 2);
   const primaryIslandTask: IslandTask | null = visibleIslandTasks[0] ?? null;
 
@@ -409,7 +353,7 @@ export function WorkbenchPage({
       </header>
 
       <div className="workbench-page-content">
-        {/* Band 1: 4 Single-Purpose Period-Bound Metric Cards */}
+        {/* Period-bound usage metrics. */}
         <section className="workbench-kpi-grid" aria-label={l("Agent usage overview", "Agent 使用总览")}>
           <article className="workbench-surface-card workbench-kpi-card">
             <div className="workbench-kpi-top">
@@ -503,8 +447,234 @@ export function WorkbenchPage({
           </article>
         </section>
 
-        {/* Band 2: Global Per-Model Spend Overview (with Heatmap toggle) + Multi-Account Quota Pool */}
-        <section className="workbench-mid-grid">
+        {/* Live Dynamic Island task, when one is running. */}
+        {primaryIslandTask ? (
+          <section className="workbench-alert-banner is-live" aria-label={l("Live agent activity", "实时任务状态")}>
+            <div className="workbench-alert-copy">
+              <AgentIcon source={primaryIslandTask.source} size={15} />
+              <span className="workbench-pill is-emerald">
+                {islandTaskStatusLabel(primaryIslandTask, language)}
+              </span>
+              <span className="workbench-alert-text" title={primaryIslandTask.summary || primaryIslandTask.title}>
+                <strong>{primaryIslandTask.agentLabel} · {primaryIslandTask.projectName}</strong>
+                {" — "}
+                {primaryIslandTask.summary || primaryIslandTask.title}
+              </span>
+            </div>
+            <div className="workbench-alert-actions">
+              {onFocusIslandTask ? (
+                <button type="button" className="workbench-inline-btn" onClick={() => onFocusIslandTask(primaryIslandTask.id)}>
+                  <ExternalLink size={12} />
+                  <span>{l("Focus", "切回应用")}</span>
+                </button>
+              ) : null}
+              {(primaryIslandTask.sessionKey || primaryIslandTask.sessionId) && onOpenIslandTrajectory ? (
+                <button type="button" className="workbench-inline-btn" onClick={() => onOpenIslandTrajectory(primaryIslandTask.id)}>
+                  <Route size={12} />
+                  <span>{l("Trajectory", "看轨迹")}</span>
+                </button>
+              ) : null}
+              {(primaryIslandTask.sessionKey || primaryIslandTask.sessionId) && onShareIslandTaskToTeam ? (
+                <button type="button" className="workbench-inline-btn" onClick={() => onShareIslandTaskToTeam(primaryIslandTask.id)}>
+                  <Share2 size={12} />
+                  <span>{l("Share", "分享")}</span>
+                </button>
+              ) : null}
+            </div>
+          </section>
+        ) : null}
+
+        {/* Continue work: recent sessions beside local agents and shared configuration. */}
+        <section className="workbench-work-grid" aria-label={l("Continue work", "继续工作")}>
+          <section className="workbench-surface-card workbench-sessions">
+            <header className="workbench-panel-head">
+              <div className="workbench-panel-title-group">
+                <strong>{l("Recent sessions", "最近会话")}</strong>
+              </div>
+              <div className="workbench-sessions-toolbar">
+                <div className="workbench-session-search">
+                  <SearchBox
+                    platform={platform}
+                    placeholder={l("Search sessions or project…", "搜索会话标题或项目路径…")}
+                    recentLabel={l("Recent searches", "最近搜索")}
+                    clearRecentLabel={l("Clear", "清空")}
+                    deleteRecentLabel={l("Delete recent search", "删除最近搜索")}
+                    submittedValue={sessionQuery}
+                    onSearch={onSearchSessions}
+                  />
+                </div>
+                <button
+                  type="button"
+                  className="workbench-inline-btn"
+                  onClick={() => onShowSessions(sessionQuery)}
+                >
+                  {totalSessionCount && totalSessionCount > 0
+                    ? l(`All ${formatCompactNumber(totalSessionCount)}`, `全部 ${totalSessionCount.toLocaleString()}`)
+                    : l("View all", "查看全部")}
+                  <ArrowRight size={12} />
+                </button>
+              </div>
+            </header>
+
+            <div className="workbench-session-list">
+              {visibleSessions.length > 0 ? visibleSessions.slice(0, 8).map((session) => {
+                const canResume = supportsResumeSource(session.source) && !isRemoteSession(session);
+                const liveState = getLiveSessionState(session, liveSessionKeys, liveDetectionFailed);
+                const live = liveState === "open";
+                const branchTag = session.tags.find(isBranchTag);
+                const branchName = branchTag ? displayTagName(branchTag) : null;
+                const sessionModels = (session as { models?: readonly WorkbenchSessionModelEntry[] }).models;
+                const modelBadge = formatWorkbenchSessionModel(sessionModels, language);
+                const sessionCost = estimateSessionCostUsd(session);
+
+                return (
+                  <article
+                    key={session.sessionKey}
+                    className={`workbench-session-row${live ? " live" : ""}`}
+                    data-source={sourceUiFamily(session.source)}
+                    onClick={() => onOpenSession(session)}
+                  >
+                    <i className="session-trajectory" aria-hidden="true" />
+                    <div className="workbench-session-copy">
+                      <strong title={session.displayTitle}>{session.displayTitle}</strong>
+                      <span title={session.projectPath}>
+                        <span className="workbench-session-meta-text">
+                          {SOURCE_LABEL[session.source] ?? session.source} · {projectName(session.projectPath)}
+                        </span>
+                        {modelBadge ? (
+                          <code className="workbench-session-model" title={modelBadge.tooltip}>
+                            {modelBadge.label}
+                            {modelBadge.extraCount > 0 ? ` +${modelBadge.extraCount}` : ""}
+                          </code>
+                        ) : null}
+                        {branchName ? <code className="workbench-session-branch">{branchName}</code> : null}
+                        <span>· {formatRelativeTime(session.lastActivityAt, language)}</span>
+                        {live ? (
+                          <span className="workbench-session-live-tag">
+                            <i aria-hidden="true" />
+                            {l("Live", "运行中")}
+                          </span>
+                        ) : null}
+                      </span>
+                    </div>
+
+                    <span className="workbench-session-cost">
+                      {sessionCost > 0 ? formatUsd(sessionCost) : "—"}
+                    </span>
+
+                    {canResume ? (
+                      <button
+                        type="button"
+                        className="workbench-resume"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          onResumeSession(session);
+                        }}
+                      >
+                        Resume
+                      </button>
+                    ) : <span />}
+                  </article>
+                );
+              }) : (
+                <div className="workbench-section-empty">
+                  {sessionQuery
+                    ? l("No matching sessions.", "没有匹配的会话。")
+                    : l("No recent sessions yet.", "暂无最近会话。")}
+                </div>
+              )}
+            </div>
+
+            {recentProjects.length > 0 ? (
+              <footer className="workbench-project-trace">
+                <span className="workbench-project-trace-label">
+                  {l("Active projects", "活跃项目")}
+                </span>
+                <div className="workbench-project-chips">
+                  {recentProjects.map((proj) => (
+                    <button
+                      key={proj.name}
+                      type="button"
+                      className="workbench-project-chip"
+                      onClick={() => onShowSessions(proj.name)}
+                      title={l(`Show sessions in ${proj.name}`, `查看 ${proj.name} 的会话`)}
+                    >
+                      <span>{proj.name}</span>
+                      <b>{proj.count}</b>
+                    </button>
+                  ))}
+                </div>
+              </footer>
+            ) : null}
+          </section>
+
+          <div className="workbench-side-stack">
+            <LocalAgentsCard gatewaySnapshot={gatewaySnapshot ?? null} loadError={gatewaySnapshotError} language={language} onShowGateway={onShowGateway} />
+            <section className="workbench-surface-card workbench-config-card" aria-label={l("Shared configuration", "共用配置")}>
+              <header className="workbench-panel-head">
+                <strong>{l("Shared configuration", "共用配置")}</strong>
+                <span className="workbench-head-caption">{l("Used by every agent", "各 Agent 共用")}</span>
+              </header>
+
+              <div className="workbench-config-grid">
+                {onShowGateway ? (
+                  <button type="button" className="workbench-config-tile" onClick={onShowGateway}>
+                    <strong>{l("Models & gateway", "模型与网关")}</strong>
+                    <small>
+                      {defaultRouteTarget
+                        ? l(
+                            `Default ${defaultRouteProvider ? `${defaultRouteProvider.name} · ` : ""}${defaultRouteTarget.model}`,
+                            `默认 ${defaultRouteProvider ? `${defaultRouteProvider.name} · ` : ""}${defaultRouteTarget.model}`,
+                          )
+                        : l(
+                            `${gatewayProviders.length} services · ${wiredGatewayAgentCount} agents wired`,
+                            `${gatewayProviders.length} 个服务 · 接入 ${wiredGatewayAgentCount} 个 Agent`,
+                          )}
+                    </small>
+                  </button>
+                ) : null}
+
+                <button type="button" className="workbench-config-tile" onClick={onShowSkills}>
+                  <strong>Skills</strong>
+                  <small>
+                    {skillsLoading
+                      ? l("Loading…", "正在加载…")
+                      : l(
+                          `${skills.length} installed · ${formatCompactNumber(totalSkillUses)} uses`,
+                          `${skills.length} 个 · 触发 ${formatCompactNumber(totalSkillUses)} 次`,
+                        )}
+                  </small>
+                </button>
+
+                <button type="button" className="workbench-config-tile" onClick={onShowMcp}>
+                  <strong>MCP</strong>
+                  <small>
+                    {mcpServers === null
+                      ? l("Loading…", "正在加载…")
+                      : l(
+                          `${enabledMcpCount}/${mcpServers.length} on · ${totalMcpTools} tools`,
+                          `${enabledMcpCount}/${mcpServers.length} 启用 · ${totalMcpTools} 个工具`,
+                        )}
+                  </small>
+                </button>
+
+                {onShowMemories ? (
+                  <button type="button" className="workbench-config-tile" onClick={onShowMemories}>
+                    <strong>{l("Memory", "Memory 经验卡")}</strong>
+                    <small>
+                      {experienceCardStatus
+                        ? l(`${experienceCardStatus.activeCards} active cards`, `${experienceCardStatus.activeCards} 张有效经验卡`)
+                        : l("Lessons distilled from sessions", "从会话提炼的经验")}
+                    </small>
+                  </button>
+                ) : null}
+              </div>
+            </section>
+          </div>
+        </section>
+
+        {/* Usage and quota: spend analytics beside the account pool. */}
+        <section className="workbench-usage-grid" aria-label={l("Usage and quotas", "用量与额度")}>
           {(() => {
             const analyticsSwitcher = (
               <div className="workbench-pool-tabs" role="tablist" aria-label={l("Usage breakdown view", "用量分析视图")}>
@@ -862,290 +1032,6 @@ export function WorkbenchPage({
           </section>
         </section>
 
-        {/* Band 3: Calm Single-Line Context Warning or Live Island Task Banner */}
-        {primaryIslandTask ? (
-          <section className="workbench-alert-banner is-live" aria-label={l("Live agent activity", "实时任务状态")}>
-            <div className="workbench-alert-copy">
-              <AgentIcon source={primaryIslandTask.source} size={15} />
-              <span className="workbench-pill is-emerald">
-                {islandTaskStatusLabel(primaryIslandTask, language)}
-              </span>
-              <span className="workbench-alert-text" title={primaryIslandTask.summary || primaryIslandTask.title}>
-                <strong>{primaryIslandTask.agentLabel} · {primaryIslandTask.projectName}</strong>
-                {" — "}
-                {primaryIslandTask.summary || primaryIslandTask.title}
-              </span>
-            </div>
-            <div className="workbench-alert-actions">
-              {onFocusIslandTask ? (
-                <button type="button" className="workbench-inline-btn" onClick={() => onFocusIslandTask(primaryIslandTask.id)}>
-                  <ExternalLink size={12} />
-                  <span>{l("Focus", "切回应用")}</span>
-                </button>
-              ) : null}
-              {(primaryIslandTask.sessionKey || primaryIslandTask.sessionId) && onOpenIslandTrajectory ? (
-                <button type="button" className="workbench-inline-btn" onClick={() => onOpenIslandTrajectory(primaryIslandTask.id)}>
-                  <Route size={12} />
-                  <span>{l("Trajectory", "看轨迹")}</span>
-                </button>
-              ) : null}
-              {(primaryIslandTask.sessionKey || primaryIslandTask.sessionId) && onShareIslandTaskToTeam ? (
-                <button type="button" className="workbench-inline-btn" onClick={() => onShareIslandTaskToTeam(primaryIslandTask.id)}>
-                  <Share2 size={12} />
-                  <span>{l("Share", "分享")}</span>
-                </button>
-              ) : null}
-            </div>
-          </section>
-        ) : bloatedSession ? (
-          <section className="workbench-alert-banner is-warning" aria-label={l("Context window warning", "上下文水位预警")}>
-            <div className="workbench-alert-copy">
-              <span className="workbench-pill is-amber">
-                {l(`Context warning · ${bloatedSession.pct}%`, `上下文预警 · ${bloatedSession.pct}%`)}
-              </span>
-              <span className="workbench-alert-text" title={bloatedSession.session.displayTitle}>
-                <strong>{SOURCE_LABEL[bloatedSession.session.source]} · {projectName(bloatedSession.session.projectPath)}</strong>
-                {" "}
-                {l(
-                  `(${bloatedSession.session.messageCount} msgs · ${formatUsd(bloatedSession.costUsd)}) is nearing the 200k degradation zone.`,
-                  `（${bloatedSession.session.messageCount} 条交互 · 已耗 ${formatUsd(bloatedSession.costUsd)}）接近 200k 降智阈值，建议查看轨迹或迁移续接`,
-                )}
-              </span>
-            </div>
-            <div className="workbench-alert-actions">
-              <button
-                type="button"
-                className="workbench-inline-btn is-amber"
-                onClick={() => onOpenSession(bloatedSession.session)}
-              >
-                {l("Inspect & handoff", "查看轨迹与迁移")}
-              </button>
-            </div>
-          </section>
-        ) : null}
-
-        {/* Band 4: Spacious Recent Sessions + Unified Resource & Project Overview */}
-        <section className="workbench-bottom-grid" aria-label={l("Continue work", "继续工作")}>
-          <section className="workbench-surface-card workbench-sessions">
-            <header className="workbench-panel-head">
-              <div className="workbench-panel-title-group">
-                <strong>{l("Recent sessions", "最近会话")}</strong>
-              </div>
-              <div className="workbench-sessions-toolbar">
-                <div className="workbench-session-search">
-                  <SearchBox
-                    platform={platform}
-                    placeholder={l("Search sessions or project…", "搜索会话标题或项目路径…")}
-                    recentLabel={l("Recent searches", "最近搜索")}
-                    clearRecentLabel={l("Clear", "清空")}
-                    deleteRecentLabel={l("Delete recent search", "删除最近搜索")}
-                    submittedValue={sessionQuery}
-                    onSearch={onSearchSessions}
-                  />
-                </div>
-                <button
-                  type="button"
-                  className="workbench-inline-btn"
-                  onClick={() => onShowSessions(sessionQuery)}
-                >
-                  {totalSessionCount && totalSessionCount > 0
-                    ? l(`All ${formatCompactNumber(totalSessionCount)}`, `全部 ${totalSessionCount.toLocaleString()}`)
-                    : l("View all", "查看全部")}
-                  <ArrowRight size={12} />
-                </button>
-              </div>
-            </header>
-
-            <div className="workbench-session-list">
-              {visibleSessions.length > 0 ? visibleSessions.slice(0, 8).map((session) => {
-                const canResume = supportsResumeSource(session.source) && !isRemoteSession(session);
-                const liveState = getLiveSessionState(session, liveSessionKeys, liveDetectionFailed);
-                const live = liveState === "open";
-                const branchTag = session.tags.find(isBranchTag);
-                const branchName = branchTag ? displayTagName(branchTag) : null;
-                const sessionModels = (session as { models?: readonly WorkbenchSessionModelEntry[] }).models;
-                const modelBadge = formatWorkbenchSessionModel(sessionModels, language);
-                const ctxPercent = estimateSessionContextPercent(session);
-                const sessionCost = estimateSessionCostUsd(session);
-                const ctxTone = ctxPercent === null
-                  ? "neutral"
-                  : ctxPercent >= 75
-                    ? "is-amber"
-                    : ctxPercent <= 45
-                      ? "is-emerald"
-                      : "is-neutral";
-
-                return (
-                  <article
-                    key={session.sessionKey}
-                    className={`workbench-session-row${live ? " live" : ""}`}
-                    data-source={sourceUiFamily(session.source)}
-                    onClick={() => onOpenSession(session)}
-                  >
-                    <i className="session-trajectory" aria-hidden="true" />
-                    <div className="workbench-session-copy">
-                      <strong title={session.displayTitle}>{session.displayTitle}</strong>
-                      <span title={session.projectPath}>
-                        <span className="workbench-session-meta-text">
-                          {SOURCE_LABEL[session.source] ?? session.source} · {projectName(session.projectPath)}
-                        </span>
-                        {modelBadge ? (
-                          <code className="workbench-session-model" title={modelBadge.tooltip}>
-                            {modelBadge.label}
-                            {modelBadge.extraCount > 0 ? ` +${modelBadge.extraCount}` : ""}
-                          </code>
-                        ) : null}
-                        {branchName ? <code className="workbench-session-branch">{branchName}</code> : null}
-                        <span>· {formatRelativeTime(session.lastActivityAt, language)}</span>
-                        {live ? (
-                          <span className="workbench-session-live-tag">
-                            <i aria-hidden="true" />
-                            {l("Live", "运行中")}
-                          </span>
-                        ) : null}
-                      </span>
-                    </div>
-
-                    {ctxPercent !== null ? (
-                      <span className={`workbench-pill is-compact ${ctxTone}`}>
-                        Ctx {ctxPercent}%
-                      </span>
-                    ) : <span />}
-
-                    <span className="workbench-session-cost">
-                      {sessionCost > 0 ? formatUsd(sessionCost) : "—"}
-                    </span>
-
-                    {canResume ? (
-                      <button
-                        type="button"
-                        className="workbench-resume"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          onResumeSession(session);
-                        }}
-                      >
-                        Resume
-                      </button>
-                    ) : <span />}
-                  </article>
-                );
-              }) : (
-                <div className="workbench-section-empty">
-                  {sessionQuery
-                    ? l("No matching sessions.", "没有匹配的会话。")
-                    : l("No recent sessions yet.", "暂无最近会话。")}
-                </div>
-              )}
-            </div>
-          </section>
-
-          <div className="workbench-side-stack">
-            <LocalAgentsCard gatewaySnapshot={gatewaySnapshot ?? null} loadError={gatewaySnapshotError} language={language} onShowGateway={onShowGateway} />
-            <section className="workbench-surface-card workbench-overview-card" aria-label={l("Resources and projects", "资源与项目概览")}>
-              <header className="workbench-panel-head">
-                <strong>{l("Resources & projects", "资源与项目概览")}</strong>
-                <span className="workbench-head-caption">{l("Quick access", "快速直达")}</span>
-              </header>
-
-              <div className="workbench-resource-list">
-                <button type="button" className="workbench-resource-row" onClick={onShowMcp}>
-                  <div>
-                    <strong>{l("MCP Hub", "MCP 工具枢纽")}</strong>
-                    <small>
-                      {mcpServers === null
-                        ? l("Loading MCP servers…", "正在加载 MCP 服务…")
-                        : l(
-                            `${enabledMcpCount} / ${mcpServers.length} enabled · ${totalMcpTools} ${totalMcpTools === 1 ? "tool" : "tools"}`,
-                            `${enabledMcpCount} / ${mcpServers.length} 服务已启用 · ${totalMcpTools} 个工具在线`,
-                          )}
-                    </small>
-                  </div>
-                  <span className="workbench-resource-go">{l("Manage", "管理")} →</span>
-                </button>
-
-                <button type="button" className="workbench-resource-row" onClick={onShowSkills}>
-                  <div>
-                    <strong>{l("Managed Skills", "托管 Skills 技能库")}</strong>
-                    <small>
-                      {skillsLoading
-                        ? l("Loading Skills…", "正在加载 Skills…")
-                        : l(
-                            `${skills.length} installed · ${formatCompactNumber(totalSkillUses)} uses`,
-                            `已安装 ${skills.length} 个 · 累计触发 ${formatCompactNumber(totalSkillUses)} 次`,
-                          )}
-                    </small>
-                  </div>
-                  <span className="workbench-resource-go">{l("Open", "查看")} →</span>
-                </button>
-
-                {onShowMemories ? (
-                  <button type="button" className="workbench-resource-row" onClick={onShowMemories}>
-                    <div>
-                      <strong>{l("Memory cards", "Memory 项目经验卡")}</strong>
-                      <small>
-                        {experienceCardStatus
-                          ? l(
-                              `${experienceCardStatus.activeCards} active cards across projects`,
-                              `累计提炼 ${experienceCardStatus.activeCards} 张有效项目经验卡`,
-                            )
-                          : l("Reusable lessons distilled from sessions", "从历史会话自动提炼的项目踩坑与规范")}
-                      </small>
-                    </div>
-                    {experienceCardStatus && experienceCardStatus.processedToday > 0 ? (
-                      <span className="workbench-pill is-accent">
-                        {l(`${experienceCardStatus.processedToday} today`, `今日处理 ${experienceCardStatus.processedToday}`)}
-                      </span>
-                    ) : (
-                      <span className="workbench-resource-go">{l("Browse", "浏览")} →</span>
-                    )}
-                  </button>
-                ) : null}
-
-                {onShowGateway ? (
-                  <button type="button" className="workbench-resource-row" onClick={onShowGateway}>
-                    <div>
-                      <strong>{l("Model Gateway", "模型网关路由")}</strong>
-                      <small>
-                        {defaultRouteTarget
-                          ? l(
-                              `Default: ${defaultRouteProvider ? `${defaultRouteProvider.name} · ` : ""}${defaultRouteTarget.model}`,
-                              `默认路由：${defaultRouteProvider ? `${defaultRouteProvider.name} · ` : ""}${defaultRouteTarget.model}`,
-                            )
-                          : l(
-                              `${gatewayProviders.length} services · ${wiredGatewayAgentCount} agents connected`,
-                              `${gatewayProviders.length} 个服务 · 已接管 ${wiredGatewayAgentCount} 个客户端`,
-                            )}
-                      </small>
-                    </div>
-                    <span className="workbench-resource-go">{l("Route", "配置")} →</span>
-                  </button>
-                ) : null}
-              </div>
-
-              {recentProjects.length > 0 ? (
-                <div className="workbench-project-trace">
-                  <span className="workbench-project-trace-label">
-                    {l("Recent active projects", "近期高频活跃项目")}
-                  </span>
-                  <div className="workbench-project-chips">
-                    {recentProjects.map((proj) => (
-                      <button
-                        key={proj.name}
-                        type="button"
-                        className="workbench-project-chip"
-                        onClick={() => onShowSessions(proj.name)}
-                      >
-                        <span>{proj.name}</span>
-                        <b>{proj.count}</b>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
-            </section>
-          </div>
-        </section>
       </div>
     </div>
   );

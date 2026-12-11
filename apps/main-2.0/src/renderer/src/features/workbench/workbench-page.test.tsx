@@ -8,7 +8,6 @@ import type { SavedProvider } from "../../../../shared/ipc/providers";
 import {
   buildQuotaPoolRows,
   computeWorkbenchEconomics,
-  estimateSessionContextPercent,
 } from "./workbench-economics";
 import { WorkbenchPage } from "./workbench-page";
 
@@ -67,22 +66,10 @@ describe("workbench economics and multi-account quota pool", () => {
     host.remove();
   });
 
-  it("computes real USD cost, cache savings, and per-turn context fill percentage", () => {
+  it("computes real USD cost and cache savings", () => {
     const econ = computeWorkbenchEconomics(sampleStats);
     expect(econ.costUsd).toBeGreaterThan(30);
     expect(econ.cacheSavedUsd).toBeGreaterThan(50);
-
-    const bloatedPct = estimateSessionContextPercent({
-      messageCount: 4,
-      tokenUsage: {
-        inputTokens: 40_000,
-        cachedInputTokens: 300_000,
-        outputTokens: 4_000,
-        reasoningOutputTokens: 0,
-        totalTokens: 344_000,
-      },
-    });
-    expect(bloatedPct).toBe(85);
   });
 
   it("aggregates 6+ accounts into a scrollable pool and filters by provider group", async () => {
