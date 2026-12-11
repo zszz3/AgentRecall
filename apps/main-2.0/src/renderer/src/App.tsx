@@ -482,7 +482,6 @@ export function App(): ReactElement {
       <section className="app-workspace">
         <SectionSubnav activePage={activePage} language={language} onNavigate={(page) => navigateToPage(page)} />
         <AppPageHost
-          platform={RUNTIME_PLATFORM}
           language={language}
           revealLabel={FILE_MANAGER_LABEL}
           t={t}

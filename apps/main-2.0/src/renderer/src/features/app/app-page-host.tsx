@@ -7,7 +7,6 @@ import type { SessionMatchHit, SessionSearchResult, SessionSourceFilter } from "
 import type { TeamPushDraft } from "../../../../shared/team-push";
 import type { AppPage } from "../../components/app-navigation";
 import { localize, type LanguageMode } from "../../language";
-import { resumeActionLabel, resumeRouteMessage } from "../../session-ui";
 import { KeepAlivePane } from "../navigation/keep-alive-pane";
 import type { PageNavigation, PageRequest } from "../navigation/use-page-navigation";
 import { SessionsPage, type SessionScopeFilter, type SessionSidebarGroup } from "../sessions/sessions-page";
@@ -39,7 +38,6 @@ const ProviderPage = lazy(() =>
   import("../providers/provider-page").then((module) => ({ default: module.ProviderPage })));
 
 export interface AppPageHostProps {
-  platform: NodeJS.Platform;
   language: LanguageMode;
   revealLabel: string;
   t: (en: string, zh: string) => string;
@@ -86,7 +84,6 @@ export interface AppPageHostProps {
 
 /** Renders the active top-level page and keeps visited pages mounted for instant switching. */
 export function AppPageHost({
-  platform,
   language,
   revealLabel,
   t,
@@ -159,20 +156,13 @@ export function AppPageHost({
             quotaLoading={workbench.quotaLoading || feeds.poolQuotaLoading}
             quotaFeedback={workbench.quotaFeedback}
             sessions={workbench.sessions}
-            totalSessionCount={catalog.sessionTotalCount}
-            sessionQuery={workbench.query}
-            liveSessionKeys={catalog.liveSessionKeys}
-            liveDetectionFailed={catalog.liveDetectionFailed}
-            platform={platform}
             language={language}
             onStatsPeriodChange={workbench.setStatsPeriod}
             onRefreshStats={() => void workbench.refreshStats()}
             onRefreshQuotas={() => { void workbench.loadQuotas("manual"); void feeds.refreshPoolQuotas(); }}
             onOpenSettings={() => { setSettingsInitialSection("usage"); setSettingsOpen(true); }}
-            onSearchSessions={workbench.setQuery}
-            onOpenSession={(session) => void sessionDetail.openLocal(session)}
-            onResumeSession={(session) => void sessionActions.runAction(resumeActionLabel(session.source, language), () => window.sessionSearch.resumeSession(session.sessionKey), (result) => resumeRouteMessage(result, language))}
             onShowSessions={showSessionsByQuery}
+            onOpenSessionByKey={openIndexedSessionByKey}
             onFilterSessionsBySource={filterSessionsBySource}
             onSelectTrendDay={(day) => {
               catalog.setQuery(""); catalog.setSource("all"); catalog.selectEnvironment("all"); catalog.clearProjectFilter();

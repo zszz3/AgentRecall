@@ -1,7 +1,6 @@
 import { useMemo, useState } from "react";
 import type { CSSProperties, ReactElement } from "react";
 import {
-  ArrowRight,
   ExternalLink,
   RefreshCw,
   Route,
@@ -9,7 +8,6 @@ import {
 } from "lucide-react";
 import type { McpServerDefinition } from "../../../../automation/contracts";
 import type { AgentModelImport } from "../../../../core/agent-model-config";
-import { formatRelativeTime } from "../../../../core/format-session";
 import type { InstalledSkill } from "../../../../core/skill-manager";
 import type {
   SessionDailyTokenUsage,
@@ -28,25 +26,16 @@ import type { QuotaFeedback, StatsFeedback } from "../../app-types";
 import { formatCompactNumber, formatTokenCount } from "../../format-count";
 import type { LanguageMode } from "../../language";
 import { localize } from "../../language";
-import { getLiveSessionState } from "../../live-filter";
 import {
-  SOURCE_LABEL,
-  displayTagName,
   formatUsageDelta,
-  isBranchTag,
-  isRemoteSession,
-  selectWorkbenchSessions,
-  sourceUiFamily,
   statsPeriodLabel,
-  supportsResumeSource,
   usageCacheRate,
   usageDelta,
   usageStatsDisplayRows,
-  WORKBENCH_SESSION_LIMIT,
 } from "../../session-ui";
-import { SearchBox } from "../search/search-box";
 import { AgentIcon } from "../sessions/agent-icon";
 import { HarnessObservabilityPanel } from "./harness-observability-panel";
+import { WorkbenchObservabilityCard } from "./workbench-observability-card";
 import { DailyBarChart } from "./daily-bar-chart";
 import { LocalAgentsCard } from "./local-agents-card";
 import { TokenTrendChart } from "./token-trend-chart";
@@ -54,11 +43,8 @@ import {
   buildQuotaPoolRows,
   buildWorkbenchModelSpendRows,
   computeWorkbenchEconomics,
-  estimateSessionCostUsd,
   formatUsd,
-  formatWorkbenchSessionModel,
   type QuotaPoolGroup,
-  type WorkbenchSessionModelEntry,
 } from "./workbench-economics";
 
 // Rendered while usage is being collected, or while it belongs to a previous period.
@@ -93,20 +79,13 @@ export interface WorkbenchPageProps {
   quotaLoading: boolean;
   quotaFeedback: QuotaFeedback;
   sessions: SessionSearchResult[];
-  totalSessionCount?: number;
-  sessionQuery: string;
-  liveSessionKeys: Set<string>;
-  liveDetectionFailed: boolean;
-  platform: NodeJS.Platform;
   language: LanguageMode;
   onStatsPeriodChange: (period: SessionStatsPeriod) => void;
   onRefreshStats: () => void;
   onRefreshQuotas: () => void;
   onOpenSettings: () => void;
-  onSearchSessions: (query: string) => void;
-  onOpenSession: (session: SessionSearchResult) => void;
-  onResumeSession: (session: SessionSearchResult) => void;
   onShowSessions: (query: string) => void;
+  onOpenSessionByKey: (sessionKey: string) => void;
   onFilterSessionsBySource?: (source: SessionSourceFilter) => void;
   onSelectTrendDay: (day: SessionDailyTokenUsage) => void;
   mcpServers: McpServerDefinition[] | null;
@@ -139,20 +118,13 @@ export function WorkbenchPage({
   quotaLoading,
   quotaFeedback,
   sessions,
-  totalSessionCount,
-  sessionQuery,
-  liveSessionKeys,
-  liveDetectionFailed,
-  platform,
   language,
   onStatsPeriodChange,
   onRefreshStats,
   onRefreshQuotas,
   onOpenSettings,
-  onSearchSessions,
-  onOpenSession,
-  onResumeSession,
   onShowSessions,
+  onOpenSessionByKey,
   onFilterSessionsBySource,
   onSelectTrendDay,
   mcpServers,
@@ -207,13 +179,6 @@ export function WorkbenchPage({
   const tokenDelta = usageLoading || usageFailed
     ? null
     : usageDelta(usage.total.totalTokens, previousTotal?.totalTokens ?? null);
-
-  const visibleSessions = useMemo(
-    () => (sessionQuery.trim()
-      ? sessions.slice(0, WORKBENCH_SESSION_LIMIT)
-      : selectWorkbenchSessions(sessions, liveSessionKeys, liveDetectionFailed)),
-    [liveDetectionFailed, liveSessionKeys, sessionQuery, sessions],
-  );
 
   const recentProjects = useMemo(() => {
     const counts = new Map<string, { name: string; count: number }>();
@@ -306,19 +271,9 @@ export function WorkbenchPage({
       <header className="app-page-head workbench-page-head">
         <div className="workbench-head-title">
           <h2>{l("Workbench", "工作台")}</h2>
-          <p>{l("Usage cost, multi-account quota pool, and recent sessions.", "用量花费、配额水位与最近编码会话")}</p>
+          <p>{l("Usage cost, agent health, and quota pool.", "用量花费、Agent 健康与配额水位")}</p>
         </div>
         <div className="workbench-head-controls">
-          {onOpenObservability ? (
-            <button
-              type="button"
-              className="workbench-inline-btn"
-              onClick={onOpenObservability}
-            >
-              <span>{l("Observability", "Agent 观测")}</span>
-              <ArrowRight size={12} />
-            </button>
-          ) : null}
           <div
             className="workbench-period-segmented"
             role="group"
@@ -484,129 +439,15 @@ export function WorkbenchPage({
           </section>
         ) : null}
 
-        {/* Continue work: recent sessions beside local agents and shared configuration. */}
-        <section className="workbench-work-grid" aria-label={l("Continue work", "继续工作")}>
-          <section className="workbench-surface-card workbench-sessions">
-            <header className="workbench-panel-head">
-              <div className="workbench-panel-title-group">
-                <strong>{l("Recent sessions", "最近会话")}</strong>
-              </div>
-              <div className="workbench-sessions-toolbar">
-                <div className="workbench-session-search">
-                  <SearchBox
-                    platform={platform}
-                    placeholder={l("Search sessions or project…", "搜索会话标题或项目路径…")}
-                    recentLabel={l("Recent searches", "最近搜索")}
-                    clearRecentLabel={l("Clear", "清空")}
-                    deleteRecentLabel={l("Delete recent search", "删除最近搜索")}
-                    submittedValue={sessionQuery}
-                    onSearch={onSearchSessions}
-                  />
-                </div>
-                <button
-                  type="button"
-                  className="workbench-inline-btn"
-                  onClick={() => onShowSessions(sessionQuery)}
-                >
-                  {totalSessionCount && totalSessionCount > 0
-                    ? l(`All ${formatCompactNumber(totalSessionCount)}`, `全部 ${totalSessionCount.toLocaleString()}`)
-                    : l("View all", "查看全部")}
-                  <ArrowRight size={12} />
-                </button>
-              </div>
-            </header>
-
-            <div className="workbench-session-list">
-              {visibleSessions.length > 0 ? visibleSessions.slice(0, 8).map((session) => {
-                const canResume = supportsResumeSource(session.source) && !isRemoteSession(session);
-                const liveState = getLiveSessionState(session, liveSessionKeys, liveDetectionFailed);
-                const live = liveState === "open";
-                const branchTag = session.tags.find(isBranchTag);
-                const branchName = branchTag ? displayTagName(branchTag) : null;
-                const sessionModels = (session as { models?: readonly WorkbenchSessionModelEntry[] }).models;
-                const modelBadge = formatWorkbenchSessionModel(sessionModels, language);
-                const sessionCost = estimateSessionCostUsd(session);
-
-                return (
-                  <article
-                    key={session.sessionKey}
-                    className={`workbench-session-row${live ? " live" : ""}`}
-                    data-source={sourceUiFamily(session.source)}
-                    onClick={() => onOpenSession(session)}
-                  >
-                    <i className="session-trajectory" aria-hidden="true" />
-                    <div className="workbench-session-copy">
-                      <strong title={session.displayTitle}>{session.displayTitle}</strong>
-                      <span title={session.projectPath}>
-                        <span className="workbench-session-meta-text">
-                          {SOURCE_LABEL[session.source] ?? session.source} · {projectName(session.projectPath)}
-                        </span>
-                        {modelBadge ? (
-                          <code className="workbench-session-model" title={modelBadge.tooltip}>
-                            {modelBadge.label}
-                            {modelBadge.extraCount > 0 ? ` +${modelBadge.extraCount}` : ""}
-                          </code>
-                        ) : null}
-                        {branchName ? <code className="workbench-session-branch">{branchName}</code> : null}
-                        <span>· {formatRelativeTime(session.lastActivityAt, language)}</span>
-                        {live ? (
-                          <span className="workbench-session-live-tag">
-                            <i aria-hidden="true" />
-                            {l("Live", "运行中")}
-                          </span>
-                        ) : null}
-                      </span>
-                    </div>
-
-                    <span className="workbench-session-cost">
-                      {sessionCost > 0 ? formatUsd(sessionCost) : "—"}
-                    </span>
-
-                    {canResume ? (
-                      <button
-                        type="button"
-                        className="workbench-resume"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          onResumeSession(session);
-                        }}
-                      >
-                        Resume
-                      </button>
-                    ) : <span />}
-                  </article>
-                );
-              }) : (
-                <div className="workbench-section-empty">
-                  {sessionQuery
-                    ? l("No matching sessions.", "没有匹配的会话。")
-                    : l("No recent sessions yet.", "暂无最近会话。")}
-                </div>
-              )}
-            </div>
-
-            {recentProjects.length > 0 ? (
-              <footer className="workbench-project-trace">
-                <span className="workbench-project-trace-label">
-                  {l("Active projects", "活跃项目")}
-                </span>
-                <div className="workbench-project-chips">
-                  {recentProjects.map((proj) => (
-                    <button
-                      key={proj.name}
-                      type="button"
-                      className="workbench-project-chip"
-                      onClick={() => onShowSessions(proj.name)}
-                      title={l(`Show sessions in ${proj.name}`, `查看 ${proj.name} 的会话`)}
-                    >
-                      <span>{proj.name}</span>
-                      <b>{proj.count}</b>
-                    </button>
-                  ))}
-                </div>
-              </footer>
-            ) : null}
-          </section>
+        {/* Agent health for the selected period beside local agents and shared configuration. */}
+        <section className="workbench-work-grid" aria-label={l("Agent health", "Agent 健康")}>
+          <WorkbenchObservabilityCard
+            stats={usageLoading || usageFailed ? null : usage}
+            loadFailed={usageFailed}
+            language={language}
+            onOpenObservability={onOpenObservability}
+            onOpenSessionByKey={onOpenSessionByKey}
+          />
 
           <div className="workbench-side-stack">
             <LocalAgentsCard gatewaySnapshot={gatewaySnapshot ?? null} loadError={gatewaySnapshotError} language={language} onShowGateway={onShowGateway} />

@@ -23,7 +23,6 @@ const EMPTY_LIVE_SESSIONS: LiveSessionSnapshot = {
 };
 
 export function useWorkbenchOverview(language: LanguageMode, active: boolean) {
-  const [query, setQuery] = useState("");
   const [sessions, setSessions] = useState<SessionSearchResult[]>([]);
   // Null until the first statistics request resolves, so the workbench can show
   // a pending state instead of reporting zero usage that was never measured.
@@ -85,19 +84,6 @@ export function useWorkbenchOverview(language: LanguageMode, active: boolean) {
   const loadSessions = useCallback(async (): Promise<void> => {
     if (!enabledRef.current || !alive.current) return;
     const requestId = ++sessionsLoadSequence.current;
-    if (query.trim()) {
-      const page = await window.sessionSearch.searchSessionPage({
-        query,
-        source: "all",
-        visibility: "default",
-        sortBy: "smart",
-        origin: "all",
-        limit: WORKBENCH_SESSION_LIMIT,
-      });
-      if (alive.current && enabledRef.current && requestId === sessionsLoadSequence.current) setSessions(page.sessions);
-      return;
-    }
-
     const recentRequest = window.sessionSearch.searchSessionPage({
       query: "",
       source: "all",
@@ -128,7 +114,7 @@ export function useWorkbenchOverview(language: LanguageMode, active: boolean) {
       sessionsByKey.set(session.sessionKey, session);
     }
     setSessions([...sessionsByKey.values()]);
-  }, [liveDetectionFailed, liveSearchKeys, query]);
+  }, [liveDetectionFailed, liveSearchKeys]);
 
   const loadStats = useCallback(async (fresh = false): Promise<void> => {
     if (!enabledRef.current || !alive.current) return;
@@ -137,7 +123,7 @@ export function useWorkbenchOverview(language: LanguageMode, active: boolean) {
     // A completed index/mutation must not reuse a query started before it.
     if (fresh || statsPending.current?.key !== key) {
       const request = Promise.resolve().then(() => window.sessionSearch.getStats({
-        period: statsPeriod, origin: "all", dailyHistoryDays: 365,
+        period: statsPeriod, origin: "all", dailyHistoryDays: 365, includeObservability: true,
       })).finally(() => {
         if (statsPending.current?.request === request) statsPending.current = null;
       });
@@ -272,8 +258,6 @@ export function useWorkbenchOverview(language: LanguageMode, active: boolean) {
   }, [enabled, loadSessions]);
 
   return {
-    query,
-    setQuery,
     sessions,
     stats,
     statsPeriod,

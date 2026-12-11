@@ -222,18 +222,12 @@ describe("workbench economics and multi-account quota pool", () => {
               aiSummaryStale: false,
             },
           ]}
-          sessionQuery=""
-          liveSessionKeys={new Set()}
-          liveDetectionFailed={false}
-          platform="darwin"
           language="zh"
           onStatsPeriodChange={vi.fn()}
           onRefreshStats={vi.fn()}
           onRefreshQuotas={vi.fn()}
           onOpenSettings={vi.fn()}
-          onSearchSessions={vi.fn()}
-          onOpenSession={vi.fn()}
-          onResumeSession={vi.fn()}
+          onOpenSessionByKey={vi.fn()}
           onShowSessions={vi.fn()}
           onSelectTrendDay={vi.fn()}
           mcpServers={[
@@ -267,7 +261,6 @@ describe("workbench economics and multi-account quota pool", () => {
     const scrollContainer = host.querySelector(".workbench-pool-scroll");
     expect(scrollContainer?.classList.contains("is-scrollable")).toBe(true);
     expect(host.querySelectorAll(".workbench-pool-scroll .workbench-pool-row")).toHaveLength(6);
-    expect(host.querySelector(".workbench-session-model")?.textContent).toBe("claude-opus-4-6 +1");
 
     const claudeTab = [...host.querySelectorAll<HTMLButtonElement>(".workbench-pool-tabs button")]
       .find((btn) => btn.textContent?.includes("Claude"));
@@ -399,18 +392,12 @@ describe("workbench economics and multi-account quota pool", () => {
           quotaLoading={false}
           quotaFeedback={null}
           sessions={[]}
-          sessionQuery=""
-          liveSessionKeys={new Set()}
-          liveDetectionFailed={false}
-          platform="darwin"
           language="zh"
           onStatsPeriodChange={vi.fn()}
           onRefreshStats={vi.fn()}
           onRefreshQuotas={vi.fn()}
           onOpenSettings={vi.fn()}
-          onSearchSessions={vi.fn()}
-          onOpenSession={vi.fn()}
-          onResumeSession={vi.fn()}
+          onOpenSessionByKey={vi.fn()}
           onShowSessions={onShowSessions}
           onFilterSessionsBySource={onFilterSessionsBySource}
           onSelectTrendDay={vi.fn()}
