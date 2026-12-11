@@ -119,10 +119,6 @@ export interface WorkbenchModelSpendRow extends SessionPeriodModelStats {
   tone: ModelSpendTone;
   costSharePercent: number;
   cacheHitPercent: number | null;
-  avgCostPerPromptUsd: number | null;
-  avgStepsPerPrompt: number | null;
-  cleanTurnPercent: number | null;
-  gatewayAvgTokPerSec: number | null;
   gatewayP50TtftMs: number | null;
 }
 
@@ -134,19 +130,15 @@ export function buildWorkbenchModelSpendRows(
   const totalCost = byModel.reduce((sum, item) => sum + Math.max(0, item.estimatedCostUsd), 0);
   const totalTokens = byModel.reduce((sum, item) => sum + Math.max(0, item.totalTokens), 0);
 
-  const gatewayByModel = new Map<string, { ttfts: number[]; speeds: number[] }>();
+  const gatewayByModel = new Map<string, number[]>();
   for (const req of gatewaySnapshot?.requests ?? []) {
     if (req.statusCode >= 400) continue;
     const model = canonicalModelName(req.upstreamModel) ?? canonicalModelName(req.requestedModel);
     if (!model) continue;
-    const bucket = gatewayByModel.get(model) ?? { ttfts: [], speeds: [] };
-    if (typeof req.ttftMs === "number" && Number.isFinite(req.ttftMs) && req.ttftMs >= 0) {
-      bucket.ttfts.push(req.ttftMs);
-    }
-    if (typeof req.outputTokensPerSec === "number" && Number.isFinite(req.outputTokensPerSec) && req.outputTokensPerSec > 0) {
-      bucket.speeds.push(req.outputTokensPerSec);
-    }
-    gatewayByModel.set(model, bucket);
+    if (typeof req.ttftMs !== "number" || !Number.isFinite(req.ttftMs) || req.ttftMs < 0) continue;
+    const ttfts = gatewayByModel.get(model) ?? [];
+    ttfts.push(req.ttftMs);
+    gatewayByModel.set(model, ttfts);
   }
 
   return [...byModel]
@@ -168,30 +160,11 @@ export function buildWorkbenchModelSpendRows(
       const cacheHitPercent = promptDenom > 0
         ? Math.round((Math.max(0, item.cachedInputTokens) / promptDenom) * 100)
         : null;
-      const avgCostPerPromptUsd = item.callCount > 0 && item.estimatedCostUsd > 0
-        ? item.estimatedCostUsd / item.callCount
-        : null;
-      const evaluated = item.evaluatedTurnCount ?? 0;
-      const avgStepsPerPrompt = evaluated > 0
-        ? Math.round(((item.toolCallCount ?? 0) / evaluated) * 10) / 10
-        : null;
-      const cleanTurnPercent = evaluated > 0
-        ? Math.round(((item.cleanTurnCount ?? 0) / evaluated) * 100)
-        : null;
-
-      const gw = gatewayByModel.get(item.model);
+      const ttfts = gatewayByModel.get(item.model);
       let gatewayP50TtftMs: number | null = null;
-      let gatewayAvgTokPerSec: number | null = null;
-      if (gw) {
-        if (gw.ttfts.length > 0) {
-          const sorted = [...gw.ttfts].sort((a, b) => a - b);
-          gatewayP50TtftMs = Math.round(sorted[Math.max(0, Math.ceil(sorted.length * 0.5) - 1)]!);
-        }
-        if (gw.speeds.length > 0) {
-          gatewayAvgTokPerSec = Math.round(
-            (gw.speeds.reduce((sum, v) => sum + v, 0) / gw.speeds.length) * 10,
-          ) / 10;
-        }
+      if (ttfts && ttfts.length > 0) {
+        const sorted = [...ttfts].sort((a, b) => a - b);
+        gatewayP50TtftMs = Math.round(sorted[Math.max(0, Math.ceil(sorted.length * 0.5) - 1)]!);
       }
 
       return {
@@ -199,10 +172,6 @@ export function buildWorkbenchModelSpendRows(
         tone: classifyModelSpendTone(item.model),
         costSharePercent: Math.round(shareRatio * 1000) / 10,
         cacheHitPercent,
-        avgCostPerPromptUsd,
-        avgStepsPerPrompt,
-        cleanTurnPercent,
-        gatewayAvgTokPerSec,
         gatewayP50TtftMs,
       };
     });

@@ -62,7 +62,6 @@ import { AgentMcpCatalogService } from "./services/agent-mcp-catalog-service";
 import { scanAgentModelImports } from "../core/agent-model-imports";
 import { ExperienceCardService } from "./services/experience-card-service";
 import type { NativeAutomationService } from "./services/automation-service";
-import { createEvaluationArtifactReader } from "./services/evaluation-artifact-reader";
 import { createConfiguredAutomationService, createMcpClientManager, type McpSetup } from "./services/automation-bootstrap";
 import { createSessionAiService } from "./services/session-ai-service";
 import { createSessionIndexingRuntime, enabledRemoteOptionalSources } from "./services/session-indexing-runtime";
@@ -227,16 +226,6 @@ async function applySettingsUpdate(settings: AppSettingsUpdate): Promise<AppSett
     );
   }
   if ("remoteSyncEnabled" in settings && !next.remoteSyncEnabled) remoteSessionService.disableSync();
-  if ("evalEnabled" in settings && next.evalEnabled && !previous.evalEnabled) {
-    try {
-      if (skillService.getUsageHookStatus()) {
-        skillService.uninstallUsageHook();
-        skillService.installUsageHook();
-      }
-    } catch (error) {
-      console.error(`Failed to refresh the skill usage hook for Eval: ${error instanceof Error ? error.message : String(error)}`);
-    }
-  }
   await providerService.persistKeysFromUpdate(settings, next);
   settingsStore.set(providerService.removeStoredKeys(next));
   if ("wslPollingIntervalMs" in settings) indexingRuntime.updateWslPollingInterval(next.wslPollingIntervalMs);
@@ -383,10 +372,6 @@ const skillService = new SkillService({
   getStore: () => store,
   getSettings,
   getHookSetup: loadSkillUsageHookSetup,
-  getEvaluationService: () => {
-    if (!automationService) throw new Error("Runtime is not ready.");
-    return automationService.evaluations;
-  },
   libraryRoot: skillLibraryRoot,
   skillsShCachePath: path.join(app.getPath("userData"), "cache", "skills-sh.json"),
   homeDir: app.getPath("home"),
@@ -458,11 +443,6 @@ const remoteSessionService = new RemoteSessionService({
   copyText: (text) => clipboard.writeText(text),
   now: () => Date.now(),
   logError: (message) => console.error(message),
-});
-
-const evaluationArtifacts = createEvaluationArtifactReader({
-  getStore: () => store,
-  isSkillUsageObservable: () => skillService.getUsageHookStatus(),
 });
 
 function createQuotaService(): QuotaService {
@@ -575,9 +555,6 @@ app.whenReady().then(async () => {
     homePath: app.getPath("home"),
     appDataPath: app.getPath("appData"),
     skillLibraryRoot,
-    store,
-    skillService,
-    evaluationArtifacts,
     getTeamWorkspaceService: () => teamWorkspaceService,
     getSettings,
     setSetting: (key, value) => settingsStore.set(key, value),
@@ -585,7 +562,6 @@ app.whenReady().then(async () => {
     mcpClients,
     credentialEncryption: safeStorage,
     openExternal: (url) => shell.openExternal(url),
-    chooseEvaluationDatasetDirectory: (mode) => nativeDialogs.chooseEvaluationDatasetDirectory(mode),
   });
   experienceCardService = new ExperienceCardService({
     repository: () => store.memoryCardRepository(),

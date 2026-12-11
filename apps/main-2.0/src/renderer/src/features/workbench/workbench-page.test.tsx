@@ -442,17 +442,6 @@ describe("workbench economics and multi-account quota pool", () => {
     await act(async () => modelRows[0]?.click());
     expect(onShowSessions).toHaveBeenCalledWith("claude-opus-5-5");
 
-    // Switches to the cross-model engineering efficiency benchmark tab
-    const efficiencyTab = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
-      .find((tab) => tab.textContent?.includes("效能评测"));
-    expect(efficiencyTab).toBeDefined();
-    await act(async () => efficiencyTab?.click());
-    expect(host.textContent).toContain("模型工程效能评测");
-    expect(host.textContent).toContain("$0.23/问");
-    expect(host.textContent).toContain("4 步");
-    expect(host.textContent).toContain("95%");
-    expect(host.textContent).toContain("15s");
-
     // Switches to the Harness architecture & counterfactual replay tuning tab
     const harnessTab = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
       .find((tab) => tab.textContent?.includes("Harness 观测"));

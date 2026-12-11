@@ -1,9 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import {
   Activity,
-  Beaker,
   BrainCircuit,
-  Cpu,
   FileText,
   LayoutDashboard,
   MessagesSquare,
@@ -92,8 +90,6 @@ export function CommandPalette({
       page("instructions", l("Library · Instructions", "资产库 · 指令"), "library instructions agents claude md", <FileText size={14} aria-hidden="true" />),
       page("memories", l("Library · Memory", "资产库 · Memory"), "library memory experience cards", <BrainCircuit size={14} aria-hidden="true" />),
       page("team-space", l("Team Space", "团队空间"), "team workspace share", <UsersRound size={14} aria-hidden="true" />),
-      page("evaluation", "Eval", "eval evaluation benchmark", <Beaker size={14} aria-hidden="true" />),
-      page("runtimes", "Runtime", "runtime channels execution", <Cpu size={14} aria-hidden="true" />),
       { id: "settings", title: l("Settings", "设置"), keywords: "settings preferences theme terminal", icon: <Settings size={14} aria-hidden="true" />, run: onOpenSettings },
     ];
     const pageItems: CommandItem[] = pages

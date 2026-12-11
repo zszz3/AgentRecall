@@ -51,7 +51,6 @@ export interface AppSettings {
   includeAntigravity: boolean;
   includeAntigravityCli: boolean;
   includeOmp: boolean;
-  evalEnabled: boolean;
   hideCodexQuota: boolean;
   hideClaudeQuota: boolean;
   autoCheckUpdates: boolean;
@@ -79,13 +78,6 @@ export interface AppSettings {
   summaryReasoningEffort: SummaryReasoningEffort;
   sessionSearchMcpEnabled: boolean;
   skillMcpEnabled: boolean;
-  evalMcpEnabled: boolean;
-  /**
-   * Whether an evaluation script judge may spawn an external command. Inline JS
-   * judges run sandboxed and are always allowed; a command is a real process with
-   * the user's own privileges, so it stays off until it is turned on.
-   */
-  evalScriptCommandsEnabled: boolean;
   /** The model AgentRecall calls for its own tasks: experience cards and AI Skill exploration. */
   agentModel: AgentModelConfig;
   /** Background extraction of experience cards from completed Turns; it calls a model, so it starts off. */
@@ -159,7 +151,6 @@ export const defaultSettings: AppSettings = {
   includeAntigravity: false,
   includeAntigravityCli: false,
   includeOmp: false,
-  evalEnabled: false,
   hideCodexQuota: false,
   hideClaudeQuota: false,
   autoCheckUpdates: true,
@@ -181,8 +172,6 @@ export const defaultSettings: AppSettings = {
   summaryReasoningEffort: "medium",
   sessionSearchMcpEnabled: true,
   skillMcpEnabled: true,
-  evalMcpEnabled: false,
-  evalScriptCommandsEnabled: false,
   agentModel: defaultAgentModelConfig,
   experienceCardsEnabled: false,
   experienceCardsEnabledAt: "",
@@ -220,12 +209,19 @@ export function mergeAppSettings(previous: AppSettings, updates: AppSettingsUpda
     // Runtime channels these features used before they called the AgentRecall model.
     skillAiRuntimeId: _legacySkillAiRuntime,
     experienceCardsChannelId: _legacyExperienceCardsChannel,
+    // Eval settings, kept by settings files written before Eval was removed.
+    evalEnabled: _legacyEvalEnabled,
+    evalMcpEnabled: _legacyEvalMcpEnabled,
+    evalScriptCommandsEnabled: _legacyEvalScriptCommandsEnabled,
     ...combined
   } = { ...previous, ...updates } as AppSettings & {
     hideSubagentSessions?: unknown;
     providerLibrary?: unknown;
     skillAiRuntimeId?: unknown;
     experienceCardsChannelId?: unknown;
+    evalEnabled?: unknown;
+    evalMcpEnabled?: unknown;
+    evalScriptCommandsEnabled?: unknown;
   };
   // Settings files written while directory Memory existed still carry its `openViking*` keys.
   // They are dropped here so the next save no longer persists them.
@@ -243,8 +239,6 @@ export function mergeAppSettings(previous: AppSettings, updates: AppSettingsUpda
     compressionConcurrency: normalizeCompressionConcurrency(merged.compressionConcurrency),
     migrationCompleteTokenLimit: normalizeMigrationCompleteTokenLimit(merged.migrationCompleteTokenLimit),
     autoCheckUpdates: Boolean(merged.autoCheckUpdates),
-    evalEnabled: Boolean(merged.evalEnabled),
-    evalScriptCommandsEnabled: Boolean(merged.evalScriptCommandsEnabled),
     showInDock: merged.showInDock !== false,
     islandEnabled: Boolean(merged.islandEnabled),
     islandSoundEnabled: merged.islandSoundEnabled !== false,

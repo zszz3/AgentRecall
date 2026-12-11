@@ -17,7 +17,6 @@ const initialSettings = {
   includeOpenCode: false,
   hideCodexQuota: false,
   hideClaudeQuota: false,
-  evalEnabled: false,
   remoteSyncEnabled: false,
   remoteSyncSupabaseUrl: "",
   remoteSyncSupabaseAnonKey: "",
@@ -111,7 +110,7 @@ describe("useAppSettings", () => {
     let second!: Promise<void>;
     await act(async () => {
       first = controller.update({ hideCodexQuota: true });
-      second = controller.update({ evalEnabled: true });
+      second = controller.update({ autoCheckUpdates: true });
     });
     expect(api.setSettings).toHaveBeenCalledOnce();
     expect(controller.feedback).toEqual({ kind: "running", message: "Saving settings..." });
@@ -120,8 +119,8 @@ describe("useAppSettings", () => {
       firstSave.reject(new Error("Settings file is read-only."));
       await Promise.all([first, second]);
     });
-    expect(api.setSettings).toHaveBeenLastCalledWith({ evalEnabled: true });
-    expect(controller.settings).toMatchObject({ hideCodexQuota: false, evalEnabled: true });
+    expect(api.setSettings).toHaveBeenLastCalledWith({ autoCheckUpdates: true });
+    expect(controller.settings).toMatchObject({ hideCodexQuota: false, autoCheckUpdates: true });
     expect(loadQuotas).not.toHaveBeenCalled();
     expect(controller.feedback).toEqual({ kind: "success", message: "Settings saved." });
 
@@ -227,7 +226,7 @@ describe("useAppSettings", () => {
     };
     const environments = [{ id: "ssh:box", kind: "ssh", label: "box" } as SessionEnvironment];
     api.importV1Data.mockResolvedValueOnce(result);
-    api.getSettings.mockResolvedValueOnce({ ...initialSettings, evalEnabled: true });
+    api.getSettings.mockResolvedValueOnce({ ...initialSettings, autoCheckUpdates: true });
     api.listEnvironments.mockResolvedValueOnce(environments);
 
     let returned: V1ImportResult | undefined;
@@ -236,7 +235,7 @@ describe("useAppSettings", () => {
     });
 
     expect(returned).toBe(result);
-    expect(controller.settings?.evalEnabled).toBe(true);
+    expect(controller.settings?.autoCheckUpdates).toBe(true);
     expect(setEnvironments).toHaveBeenCalledWith(environments);
     expect(reloadSessions).toHaveBeenCalledOnce();
     expect(invalidateRemoteSessions).toHaveBeenCalledOnce();

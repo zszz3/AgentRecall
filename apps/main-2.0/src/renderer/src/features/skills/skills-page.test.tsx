@@ -123,10 +123,10 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-it("unifies local Skills under My Skills, Team, and Discover tabs without Cloud noise and folds undetected agents", async () => {
+it("unifies local Skills under My Skills, Team, Performance, and Discover tabs without Cloud noise and folds undetected agents", async () => {
   await render();
   const tabs = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].filter((node) => node.closest('[aria-label="Skills view"]'));
-  expect(tabs.map((node) => node.textContent)).toEqual(["My Skills3", "Team2", "Discover"]);
+  expect(tabs.map((node) => node.textContent)).toEqual(["My Skills3", "Team2", "Performance", "Discover"]);
   expect(groups()).toEqual(["Active in agents", "System & plugins"]);
   expect(items()).toEqual(["alpha", "beta", "system-tool"]);
   expect(meta("beta")).toBe("Codex");
@@ -425,7 +425,7 @@ it("collapses large Skill file lists by default and supports expanding and filte
   expect([...container.querySelectorAll('.skill-files-scroll [role="tab"]')].map((node) => node.textContent)).toEqual(["assets/sample-12.svg"]);
 });
 
-it("disambiguates multi-level project paths, shows Eval findings on project rows, and keeps library metadata distinct from system copies", async () => {
+it("disambiguates multi-level project paths and keeps library metadata distinct from system copies", async () => {
   library = [managed("dual-name")];
   listSkillImportCandidates.mockResolvedValue(snapshot(
     skill("dual-name", "codex-system"),
@@ -442,7 +442,7 @@ it("disambiguates multi-level project paths, shows Eval findings on project rows
       rootPath: "/org-b/packages/web/.claude/skills",
     },
   ));
-  await render(undefined, [{ skill: "pi-repo-skill", low: 1, medium: 2 }]);
+  await render();
 
   // Inactive library skill sharing a name with codex-system must stay labeled as library, not Read-only.
   expect(meta("dual-name")).toBe("In library · Not enabled");
@@ -451,7 +451,6 @@ it("disambiguates multi-level project paths, shows Eval findings on project rows
   await act(async () => scopeTabs[1]!.click());
   expect(groups()).toEqual(["org-a/packages/web", "org-b/packages/web"]);
   expect(container.querySelector('section[aria-label="org-a/packages/web"] .catalog-item-meta')?.textContent).toBe(".pi/agent");
-  expect(container.querySelector('section[aria-label="org-a/packages/web"] .catalog-item-trailing')?.textContent).toContain("3 findings");
 });
 
 it("handles Windows drive-root, UNC, cross-drive, and mixed-separator project Skill paths cleanly", async () => {
@@ -511,13 +510,7 @@ it("handles Windows drive-root, UNC, cross-drive, and mixed-separator project Sk
   expect(container.querySelector('section[aria-label="C:/work/web"] .catalog-item-meta')?.textContent).toBe(".pi/agent");
 });
 
-function Harness({
-  onOpenTeamSpace,
-  evalBadgeCounts,
-}: {
-  onOpenTeamSpace?(): void;
-  evalBadgeCounts?: { skill: string; low: number; medium: number }[];
-}) {
+function Harness({ onOpenTeamSpace }: { onOpenTeamSpace?(): void }) {
   const skills = useSkillsController("en");
   const { ensureLoaded } = skills;
   useEffect(() => { ensureLoaded(); }, [ensureLoaded]);
@@ -525,7 +518,7 @@ function Harness({
     snapshot={skills.snapshot} syncSnapshot={skills.syncSnapshot} loading={skills.loading} feedback={skills.feedback}
     localSnapshot={skills.localSnapshot} localLoading={skills.localLoading} localError={skills.localError}
     language="en" revealLabel="Finder" teamApi={teamApi as never} onOpenTeamSpace={onOpenTeamSpace}
-    evalBadgeCounts={evalBadgeCounts}
+    onOpenSession={() => undefined}
     onRefresh={() => void skills.load({ refreshUsage: true })} onEnsureLocalLoaded={skills.ensureLocalLoaded}
     onRefreshLoadedLocal={skills.refreshLoadedLocal} onRefreshLocal={skills.refreshLocal}
     onUpload={async () => null} onInstallRemote={async () => undefined} onFetchVersion={async () => { throw new Error("Not used by this test."); }}
@@ -534,11 +527,8 @@ function Harness({
   />;
 }
 
-async function render(
-  onOpenTeamSpace?: () => void,
-  evalBadgeCounts?: { skill: string; low: number; medium: number }[],
-) {
-  await act(async () => root.render(<Harness onOpenTeamSpace={onOpenTeamSpace} evalBadgeCounts={evalBadgeCounts} />));
+async function render(onOpenTeamSpace?: () => void) {
+  await act(async () => root.render(<Harness onOpenTeamSpace={onOpenTeamSpace} />));
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 }
 const groups = () => [...container.querySelectorAll(".catalog-group-title")].map((node) => node.textContent);

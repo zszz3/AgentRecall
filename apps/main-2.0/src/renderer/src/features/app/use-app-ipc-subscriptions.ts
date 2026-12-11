@@ -14,7 +14,7 @@ export interface AppIpcSubscriptionsOptions {
   loadSidebarMetadata: () => Promise<void>;
   loadStats: (force?: boolean) => Promise<void>;
   loadWorkbenchSessions: () => Promise<void>;
-  navigateToPage: (page: AppPage) => Promise<boolean>;
+  navigateToPage: (page: AppPage) => void;
   openDetail: (session: SessionSearchResult) => Promise<void>;
   refreshDetail: () => Promise<void>;
   reportSessionDetailError: (error: unknown) => void;
@@ -64,15 +64,14 @@ export function useAppIpcSubscriptions(options: AppIpcSubscriptionsOptions) {
 
     const offFocus = window.sessionSearch.onFocusSearch(() => {
       const current = handlersRef.current;
-      void current.navigateToPage("sessions").then((navigated) => {
-        if (navigated) window.requestAnimationFrame(() => current.searchRef.current?.focus());
-      });
+      current.navigateToPage("sessions");
+      window.requestAnimationFrame(() => current.searchRef.current?.focus());
     });
 
     const offOpenSession = window.sessionSearch.onOpenSession((sessionKey) => {
       const current = handlersRef.current;
       void (async () => {
-        if (!(await current.navigateToPage("sessions"))) return;
+        current.navigateToPage("sessions");
         current.setSelectedKey(sessionKey);
         const session = await window.sessionSearch.getSession(sessionKey);
         if (session) await current.openDetail(session);
@@ -81,11 +80,9 @@ export function useAppIpcSubscriptions(options: AppIpcSubscriptionsOptions) {
 
     const offShareToTeam = window.sessionSearch.onShareSessionToTeam?.((sessionKey) => {
       const current = handlersRef.current;
-      void (async () => {
-        if (!(await current.navigateToPage("sessions"))) return;
-        current.setSelectedKey(sessionKey);
-        current.setTeamUploadKeys([sessionKey]);
-      })().catch(current.reportSessionDetailError);
+      current.navigateToPage("sessions");
+      current.setSelectedKey(sessionKey);
+      current.setTeamUploadKeys([sessionKey]);
     }) ?? (() => undefined);
 
     const offOpenSettings = window.sessionSearch.onOpenSettings(() => {

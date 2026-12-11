@@ -1,7 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import {
-  Beaker,
   Cloud,
   Folder,
   Gauge,
@@ -29,7 +28,6 @@ import { AboutSettings, useV1Import } from "./about-settings";
 import { AiSummarySettings, useSummaryBatch } from "./ai-summary-settings";
 import { AppearanceSettings } from "./appearance-settings";
 import { ConnectionsSettings } from "./connections-settings";
-import { EvalSettings } from "./eval-settings";
 import { LegacyMemoryDataSettings } from "./legacy-memory-data-settings";
 import { settlePendingSettings } from "./pending-settings";
 import { RemoteSyncSettings } from "./remote-sync-settings";
@@ -50,7 +48,6 @@ export type SettingsSection =
   | "ai"
   | "remote"
   | "skills"
-  | "eval"
   | "appearance"
   | "about";
 
@@ -208,10 +205,6 @@ export function SettingsDialog({
               <PackageSearch size={15} />
               <span>{l("Skills", "Skills")}</span>
             </button>
-            <button className={activeSection === "eval" ? "active" : ""} onClick={() => setActiveSection("eval")}>
-              <Beaker size={15} />
-              <span>{l("Eval", "Eval")}</span>
-            </button>
             <button className={activeSection === "appearance" ? "active" : ""} onClick={() => setActiveSection("appearance")}>
               <Sun size={15} />
               <span>{l("Appearance", "外观")}</span>
@@ -273,14 +266,6 @@ export function SettingsDialog({
               />
             ) : null}
             {activeSection === "ai" ? <LegacyMemoryDataSettings language={language} /> : null}
-            {activeSection === "eval" ? (
-              <EvalSettings
-                language={language}
-                settings={settings}
-                saving={hasPendingSetting("evalEnabled")}
-                onSettingsChange={onSettingsChange}
-              />
-            ) : null}
             {activeSection === "remote" ? (
               <RemoteSyncSettings
                 language={language}

@@ -8,7 +8,7 @@ import { useMainSearchShortcut } from "../search/use-main-search-shortcut";
 export interface AppShortcutsOptions {
   platform: NodeJS.Platform;
   searchRef: RefObject<HTMLInputElement | null>;
-  navigateToPage: (page: AppPage) => Promise<boolean>;
+  navigateToPage: (page: AppPage) => void;
   displayedResults: SessionSearchResult[];
   selectedKey: string | null;
   setSelectedKey: (sessionKey: string) => void;
@@ -43,12 +43,10 @@ export function useAppShortcuts(options: AppShortcutsOptions): void {
   } = options;
 
   const focusMainSearch = useCallback(() => {
-    void navigateToPage("sessions").then((navigated) => {
-      if (!navigated) return;
-      window.requestAnimationFrame(() => {
-        searchRef.current?.focus();
-        searchRef.current?.select();
-      });
+    navigateToPage("sessions");
+    window.requestAnimationFrame(() => {
+      searchRef.current?.focus();
+      searchRef.current?.select();
     });
   }, [navigateToPage, searchRef]);
 

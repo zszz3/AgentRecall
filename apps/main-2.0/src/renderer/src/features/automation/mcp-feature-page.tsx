@@ -3,8 +3,6 @@ import type { McpServerDefinition } from "../../../../automation/contracts";
 import { McpPage } from "../../../../automation/engine/renderer/src/pages/mcp/McpPage";
 import type { LanguageMode } from "../../language";
 import { Segmented } from "../../ui/primitives";
-import { AutomationPageState } from "./automation-page-state";
-import { useAutomationDetails } from "./automation-provider";
 import { ConfiguredMcpCatalog } from "./configured-mcp-catalog";
 import { McpCallLogsPanel } from "./mcp-call-logs-panel";
 
@@ -23,7 +21,7 @@ export function McpFeaturePage({
   onOpenTeamSpace?(): void;
   initialServers?: readonly McpServerDefinition[] | null;
 }): ReactElement {
-  const { api, loading, error, refresh } = useAutomationDetails();
+  const api = window.sessionSearch.automation;
   const [view, setView] = useState<McpView>("gateway");
   const [visitedViews, setVisitedViews] = useState<ReadonlySet<McpView>>(() => new Set<McpView>(["gateway"]));
   const selectView = (next: McpView) => {
@@ -50,9 +48,7 @@ export function McpFeaturePage({
     <>
       <div className="app-page-slot" hidden={view !== "gateway"}>
         <div className="automation-page automation-mcp-page" data-page="mcp">
-          <AutomationPageState loading={loading} error={error} language={language} onRetry={() => void refresh()}>
-            <McpPage language={language} headerExtra={switcher} initialServers={initialServers} />
-          </AutomationPageState>
+          <McpPage language={language} headerExtra={switcher} initialServers={initialServers} />
         </div>
       </div>
       {visitedViews.has("logs") || view === "logs" ? (
