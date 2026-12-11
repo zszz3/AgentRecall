@@ -23,7 +23,7 @@ import {
 import type { AppSettings } from "../../core/platform";
 import type { ResumeRouteResult } from "../../core/resume-router";
 import { localize, type LanguageMode } from "./language";
-import { getLiveSessionState, liveStateLabel, type LiveSessionState, type LiveStatusFilter } from "./live-filter";
+import { liveStateLabel, type LiveSessionState, type LiveStatusFilter } from "./live-filter";
 import { isLocalSessionEnvironment } from "../../core/session-environment";
 
 export const SOURCE_LABEL = Object.fromEntries(
@@ -128,21 +128,6 @@ export function usageCacheRate(
 }
 
 export const WORKBENCH_SESSION_LIMIT = 30;
-
-export function selectWorkbenchSessions<
-  T extends Pick<SessionSearchResult, "sessionKey" | "source" | "rawId" | "lastActivityAt">,
->(sessions: readonly T[], liveSessionKeys: Set<string>, liveDetectionFailed: boolean): T[] {
-  const ordered = [...sessions].sort((a, b) => b.lastActivityAt - a.lastActivityAt);
-  const liveKeys = new Set(
-    ordered
-      .filter((session) => getLiveSessionState(session, liveSessionKeys, liveDetectionFailed) === "open")
-      .map((session) => session.sessionKey),
-  );
-  return [
-    ...ordered.filter((session) => liveKeys.has(session.sessionKey)),
-    ...ordered.filter((session) => !liveKeys.has(session.sessionKey)),
-  ].slice(0, WORKBENCH_SESSION_LIMIT);
-}
 
 const BASE_SOURCE_FILTERS: Array<{ label: string; value: SearchOptions["source"] }> = [
   { label: "All", value: "all" },

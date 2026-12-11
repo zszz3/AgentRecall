@@ -168,7 +168,7 @@ export function KpiGrid({ report, language }: { report: ObservabilityReport; lan
   );
 }
 
-function findingText(finding: Finding, language: LanguageMode): { category: string; text: ReactNode } {
+export function findingText(finding: Finding, language: LanguageMode): { category: string; text: ReactNode } {
   const l = (en: string, zh: string) => localize(language, en, zh);
   switch (finding.kind) {
     case "near-window":
