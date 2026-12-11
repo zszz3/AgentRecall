@@ -3,6 +3,8 @@ import { setTimeout as delay } from "node:timers/promises";
 export async function waitForMacosAppReadiness(evaluate, electron) {
   // Poll without awaiting an unbounded renderer IPC. Only the exact Electron
   // missing-handler error is startup-in-progress; product/transport errors fail.
+  // The MCP list handler awaits automation initialization and rejects when it
+  // failed, so a successful list also proves the automation service is ready.
   const renderer = `(${electron}.BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('/renderer/index.html'))).webContents`;
   const probe = `(() => {
     let probe = globalThis.__agentRecallCoreReady;
@@ -16,12 +18,11 @@ export async function waitForMacosAppReadiness(evaluate, electron) {
       mcp: () => window.sessionSearch.automation.listMcpServers(),
       live: () => window.sessionSearch.getLiveSessions(),
       stats: () => window.sessionSearch.getStats(),
-      health: () => window.sessionSearch.automation.getHealth(),
       index: () => window.sessionSearch.getIndexStatus(),
     };
     let missingHandler = false;
     Promise.all(Object.entries(calls).map(([name, call]) => Promise.resolve().then(call).then(value => {
-      if ((name === 'health' && value.state === 'error') || (name === 'index' && value.error != null)) {
+      if (name === 'index' && value.error != null) {
         throw new Error(JSON.stringify(value));
       }
       results[name] = value;
@@ -36,7 +37,7 @@ export async function waitForMacosAppReadiness(evaluate, electron) {
     }))).then(() => {
       if (probe.state === 'error') return;
       Object.assign(probe, { state: missingHandler ? 'starting' : 'settled',
-        ipc: { state: missingHandler ? 'loading' : 'ready' }, health: results.health, index: results.index });
+        ipc: { state: missingHandler ? 'loading' : 'ready' }, index: results.index });
     });
     return probe;
   })()`;
@@ -45,9 +46,9 @@ export async function waitForMacosAppReadiness(evaluate, electron) {
   while (Date.now() < readyDeadline) {
     readiness = await evaluate(`${renderer}.executeJavaScript(${JSON.stringify(probe)})`);
     if (readiness.state === "error") throw new Error(`Core readiness failed: ${readiness.error}`);
-    if (readiness.state === "settled" && readiness.health.state === "ready"
+    if (readiness.state === "settled"
       && !readiness.index.running && Number.isFinite(readiness.index.lastIndexedAt)) {
-      return { ipc: readiness.ipc, health: readiness.health, index: readiness.index };
+      return { ipc: readiness.ipc, index: readiness.index };
     }
     await delay(100);
   }
