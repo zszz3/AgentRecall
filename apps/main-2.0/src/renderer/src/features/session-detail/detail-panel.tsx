@@ -5,7 +5,6 @@ import { canonicalModelName, estimateTokenCostBreakdown, lookupModelPrice } from
 import { tracePresentation } from "../../../../core/trace-presentation";
 import type {
   SessionMessage,
-  RuntimeInvocationSummary,
   SessionSearchResult,
   SessionTraceEvent,
   SessionContextSample,
@@ -41,7 +40,7 @@ import { ConversationToolbar } from "./conversation-toolbar";
 import { DetailActions } from "./detail-actions";
 import { DetailHeader, PanelSearchBar } from "./detail-header";
 import { DetailSheet } from "./detail-sheet";
-import { RuntimeInvocationHistory } from "./invocation-owner";
+import { RuntimeInvocationHistory } from "./invocation-history";
 import { MessageBlock, TraceEventBlock } from "./message-blocks";
 import { ContextView } from "./context-view";
 import { TrajectoryView } from "./trajectory-view";
@@ -107,7 +106,6 @@ export function DetailPanel({
   onOpenFamilySession,
   sessionFamilyLoadFailed = false,
   onRetrySessionFamily,
-  onOpenInvocationOwner,
 }: {
   session: SessionSearchResult;
   turns: SessionTurnSummary[] | null;
@@ -161,7 +159,6 @@ export function DetailPanel({
   onOpenFamilySession?: (sessionKey: string) => void;
   sessionFamilyLoadFailed?: boolean;
   onRetrySessionFamily?: () => void;
-  onOpenInvocationOwner?: (invocation: RuntimeInvocationSummary) => void;
 }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
   const traceCount = useMemo(() => (turns === null
@@ -529,7 +526,6 @@ export function DetailPanel({
               onExportJson={onExportJson}
               onCopyPlain={onCopyPlain}
               onDelete={onDelete}
-              onOpenInvocationOwner={onOpenInvocationOwner}
             />
           ) : null}
 

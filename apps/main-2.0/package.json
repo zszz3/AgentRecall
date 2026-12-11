@@ -18,7 +18,6 @@
     "agent-recall-setup-session-sync-hook": "bin/setup-session-sync-hook.cjs",
     "agent-recall-mcp": "bin/agent-recall-mcp.mjs",
     "agent-recall-skill-mcp": "bin/agent-recall-skill-mcp.mjs",
-    "agent-recall-eval-mcp": "bin/agent-recall-eval-mcp.mjs",
     "agent-recall-setup-mcp": "bin/setup-mcp.cjs"
   },
   "engines": {

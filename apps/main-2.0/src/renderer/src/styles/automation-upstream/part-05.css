@@ -261,15 +261,6 @@
   outline: none;
 }
 
-.evaluator-prompt-editor {
-  min-height: 420px;
-  resize: vertical;
-  font-family: var(--font-mono);
-  font-size: var(--type-xs);
-  line-height: 1.55;
-  tab-size: 2;
-}
-
 .mcp-agent-bindings {
   display: flex;
   min-width: 0;

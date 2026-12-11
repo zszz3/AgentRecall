@@ -1,6 +1,6 @@
 # Repository instructions
 
-AgentRecall is a local Electron application that indexes, displays, and resumes coding-agent sessions, alongside local SQLite (`node:sqlite` + WAL + FTS5) storage, model Gateway, Dynamic Island alerts, Runtime, Agents, Eval, MCP, Memory, Team workspaces, and a managed Skill library. Read [README.md](README.md) for the product surface and [CONTRIBUTING.md](CONTRIBUTING.md) for the contributor workflow.
+AgentRecall is a local Electron application that indexes, displays, and resumes coding-agent sessions, alongside local SQLite (`node:sqlite` + WAL + FTS5) storage, model Gateway, Dynamic Island alerts, MCP, Memory, Team workspaces, and a managed Skill library. Read [README.md](README.md) for the product surface and [CONTRIBUTING.md](CONTRIBUTING.md) for the contributor workflow.
 
 ## Repository map
 
@@ -11,7 +11,7 @@ apps/main-2.0/   Unified AgentRecall 2.0 desktop Electron app and CLI (`agent-re
   src/renderer/    React UI; browser-safe code only
   src/core/        Domain logic, loaders, persistence, and shared application types
   src/cli/         Unified headless CLI (team workspace, diagnostics, session/resource search)
-  src/automation/  Agent, Eval, and runtime engine
+  src/automation/  Vendored engine behind the MCP Gateway
   tests/cli/       Isolated CLI and workspace-core integration tests
 scripts/         Repository setup, release-note, packaging, and release checks
 packages/workspace-core/ Shared headless configuration and Git project resolution

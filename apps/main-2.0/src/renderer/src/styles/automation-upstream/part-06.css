@@ -206,67 +206,6 @@
 
 .workbench-table .mono { font-family: var(--font-mono);}
 
-.dataset-case-table {
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  overflow: hidden;
-}
-
-.dataset-case-head,
-.dataset-case-row {
-  display: grid;
-  grid-template-columns: 34px minmax(180px, 1fr) minmax(180px, 1fr) 34px;
-  gap: 8px;
-  align-items: start;
-}
-
-.dataset-case-head {
-  padding: 7px 8px;
-  border-bottom: 1px solid var(--line);
-  background: var(--panel-soft);
-  color: var(--auto-muted);
-  font-size: var(--type-xs);
-  font-weight: 600;
-}
-
-.dataset-case-row {
-  padding: 8px;
-  border-bottom: 1px solid var(--line-faint);
-}
-
-.dataset-case-row:last-child { border-bottom: 0; }
-
-.dataset-case-row > span { padding-top: 8px; color: var(--subtle); font-size: var(--type-xs);
-  font-variant-numeric: tabular-nums;
-}
-
-.dataset-case-row textarea { width: 100%; min-height: 66px; resize: vertical; }
-
-.evaluator-kind-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 7px;
-}
-
-.evaluator-kind-grid button {
-  padding: 9px 10px;
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  background: var(--panel-raised);
-  text-align: left;
-}
-
-.evaluator-kind-grid button:hover { border-color: var(--line-strong); }
-
-.evaluator-kind-grid button.is-active { border-color: var(--ink); background: var(--selected); }
-
-.evaluator-kind-grid strong,
-.evaluator-kind-grid small { display: block; }
-
-.evaluator-kind-grid strong { color: var(--ink); font-size: var(--type-xs); }
-
-.evaluator-kind-grid small { margin-top: 3px; color: var(--auto-muted); font-size: var(--type-xs); }
-
 .mcp-env-list {
   display: flex;
   flex-direction: column;
@@ -304,9 +243,6 @@
   .workbench-metrics { grid-template-columns: repeat(2, 1fr); }
   .workbench-metrics > div:nth-child(2) { border-right: 0; }
   .workbench-metrics > div:nth-child(-n + 2) { border-bottom: 1px solid var(--line); }
-  .dataset-case-table { overflow-x: auto; }
-  .dataset-case-head,
-  .dataset-case-row { min-width: 620px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

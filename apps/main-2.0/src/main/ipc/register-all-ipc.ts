@@ -29,7 +29,6 @@ import type { AgentMcpCatalogService } from "../services/agent-mcp-catalog-servi
 import type { AgentModelService } from "../services/agent-model-service";
 import type { AppUpdateService } from "../services/app-update-service";
 import type { NativeAutomationService } from "../services/automation-service";
-import { materializeEvaluationArtifactFile } from "../services/evaluation-artifact-file";
 import type { ExperienceCardService } from "../services/experience-card-service";
 import type { InstructionCatalogService } from "../services/instruction-catalog-service";
 import type { IslandService } from "../services/island-service";
@@ -301,22 +300,6 @@ export function registerDesktopIpc(deps: RegisterDesktopIpcDependencies): Regist
       ipc: ipcMain,
       service: automationService,
       send: (channel, payload) => mainWindow.send(channel, payload),
-      pickDirectory: (defaultPath) => nativeDialogs.pickAutomationDirectory(defaultPath),
-      openEvaluationArtifact: async ({ runId, resultId }) => {
-        const run = await automationService.evaluations.getRun(runId);
-        if (!run) throw new Error(`Evaluation run was not found: ${runId}`);
-        const experiment = (await automationService.evaluations.listExperiments())
-          .find((item) => item.id === run.experimentId);
-        const filePath = await materializeEvaluationArtifactFile({
-          userDataPath,
-          run,
-          experimentName: experiment?.name || run.experimentId,
-          resultId,
-        });
-        const error = await shell.openPath(filePath);
-        if (error) throw new Error(`The evaluation artifact could not be opened: ${error}`);
-        return filePath;
-      },
     }),
     registerCoreIpc(ipcMain, {
       store,

@@ -13,25 +13,14 @@ type FakeBuiltin = {
   testEnv: () => Record<string, string>;
 };
 
-function setup(
-  pickDirectory?: (defaultPath?: string) => Promise<string | undefined>,
-  builtins?: FakeBuiltin[],
-  openEvaluationArtifact?: (request: { runId: string; resultId: string }) => Promise<string>,
-) {
+function setup(builtins?: FakeBuiltin[]) {
   const handlers = new Map<string, (...args: any[]) => unknown>();
   const send = vi.fn();
   const ipc = {
     handle: vi.fn((channel: string, handler: (...args: any[]) => unknown) => handlers.set(channel, handler)),
   };
   const hub = {
-    saveModelChannels: vi.fn(async (value) => ({ channels: value })),
-    updateConfiguredAgents: vi.fn((value, _options?: { detectDeletedManagedAgents?: boolean }) => ({ configuredAgents: value })),
-    importRuntimeLocalConfig: vi.fn(async (runtimeId: string, channelId?: string) => ({
-      runtimeId,
-      channelId: channelId ?? `${runtimeId}-default`,
-      source: `${runtimeId} settings`,
-      snapshot: { channels: [] },
-    })),
+    updateConfiguredAgents: vi.fn((value) => ({ configuredAgents: value })),
     setMcpServers: vi.fn(),
     flushPersistence: vi.fn(async () => undefined),
     listConfiguredAgents: vi.fn(() => [{
@@ -44,21 +33,6 @@ function setup(
     list: vi.fn(async (): Promise<McpServerDefinition[]> => []),
     recordTest: vi.fn(),
     delete: vi.fn(async () => true),
-  };
-  const evaluations = {
-    listDatasets: vi.fn(async () => []),
-    saveDataset: vi.fn(async (value) => value),
-    deleteDataset: vi.fn(async () => true),
-    listEvaluators: vi.fn(async () => []),
-    saveEvaluator: vi.fn(async (value) => value),
-    deleteEvaluator: vi.fn(async () => true),
-    listExperiments: vi.fn(async () => []),
-    saveExperiment: vi.fn(async (value) => value),
-    deleteExperiment: vi.fn(async () => true),
-    listRuns: vi.fn(async () => ({ items: [], total: 0, offset: 0, limit: 50 })),
-    getRun: vi.fn(async () => undefined),
-    deleteRun: vi.fn(async () => true),
-    runExperiment: vi.fn(async (experimentId) => ({ experimentId })),
   };
   const mcpClients = {
     snapshot: vi.fn(() => ({ clients: [] })),
@@ -73,72 +47,19 @@ function setup(
     clients: mcpClients,
   });
   const service = {
-    requirePrepared: vi.fn(async () => undefined),
     requireReady: vi.fn(async () => undefined),
-    health: vi.fn(() => ({ state: "ready" })),
-    snapshot: vi.fn(() => ({ workDir: "/repo" })),
-    subscribe: vi.fn((_listener: (snapshot: unknown) => void) => vi.fn()),
-    runtime: hub,
-    updateConfiguredAgents: vi.fn((value, options) => hub.updateConfiguredAgents(value, options)),
-    deleteConfiguredAgent: vi.fn(async (agentId: string) => ({ configuredAgents: hub.listConfiguredAgents().filter((agent) => agent.id !== agentId) })),
     mcp,
-    evaluations,
   } as unknown as NativeAutomationService;
-  const dispose = registerAutomationIpc({
-    ipc: ipc as never,
-    service,
-    send,
-    pickDirectory,
-    openEvaluationArtifact,
-  });
+  const dispose = registerAutomationIpc({ ipc: ipc as never, service, send });
   const invoke = (channel: string, ...args: unknown[]) => handlers.get(channel)?.({}, ...args);
-  return {
-    handlers,
-    invoke,
-    hub,
-    registry,
-    evaluations,
-    service,
-    discoverTools,
-    mcpClients,
-    send,
-    dispose,
-  };
+  return { handlers, invoke, hub, registry, service, discoverTools, mcpClients, send, dispose };
 }
 
 describe("registerAutomationIpc", () => {
-  it("validates and opens one concrete evaluation artifact", async () => {
-    const openEvaluationArtifact = vi.fn(async () => "/data/evaluation-artifacts/result.md");
-    const { invoke } = setup(undefined, undefined, openEvaluationArtifact);
-
-    await expect(invoke(AUTOMATION_CHANNELS.evaluationArtifactOpen, {
-      runId: "run-1",
-      resultId: "result-1",
-    })).resolves.toBe("/data/evaluation-artifacts/result.md");
-    expect(openEvaluationArtifact).toHaveBeenCalledWith({ runId: "run-1", resultId: "result-1" });
-    await expect(invoke(AUTOMATION_CHANNELS.evaluationArtifactOpen, {
-      runId: "../run",
-      resultId: "",
-    })).rejects.toThrow();
-  });
-
-  it("forwards full snapshots to the renderer and unsubscribes on cleanup", () => {
-    const { send, dispose, service } = setup();
-    const listener = vi.mocked(service.subscribe).mock.calls[0]![0];
-    const unsubscribe = vi.mocked(service.subscribe).mock.results[0]!.value as () => void;
-    const snapshot = { workDir: "/repo" } as never;
-
-    listener(snapshot);
-    expect(send).toHaveBeenCalledWith(AUTOMATION_CHANNELS.snapshotChanged, snapshot);
-
-    dispose();
-    expect(unsubscribe).toHaveBeenCalledOnce();
-  });
-
-  it("registers only AgentRecall-prefixed automation channels", () => {
+  it("registers only AgentRecall-prefixed MCP channels", () => {
     const { handlers } = setup();
-    expect([...handlers.keys()].length).toBeGreaterThan(30);
-    expect([...handlers.keys()].every((channel) => channel.startsWith("automation:"))).toBe(true);
+    expect([...handlers.keys()].length).toBeGreaterThan(10);
+    expect([...handlers.keys()].every((channel) => channel.startsWith("automation:mcp:"))).toBe(true);
   });
 
   it("keeps HTTP header references through the IPC schema for save and test", async () => {
@@ -180,95 +101,6 @@ describe("registerAutomationIpc", () => {
       key: "bad-env-name",
       value: "secret",
     })).rejects.toThrow(/Environment variable/i);
-  });
-
-  it("loads the overview snapshot without starting the execution engine", async () => {
-    const { invoke, service } = setup();
-
-    await expect(invoke(AUTOMATION_CHANNELS.snapshot)).resolves.toEqual({ workDir: "/repo" });
-
-    expect(service.requirePrepared).toHaveBeenCalledOnce();
-    expect(service.requireReady).not.toHaveBeenCalled();
-  });
-
-  it("opens the directory picker without a default when Chat passes an empty work directory", async () => {
-    const pickDirectory = vi.fn(async () => "/repo");
-    const { invoke } = setup(pickDirectory);
-
-    await expect(invoke(AUTOMATION_CHANNELS.directoryPick, "")).resolves.toBe("/repo");
-    expect(pickDirectory).toHaveBeenCalledWith(undefined);
-  });
-
-  it("validates and delegates runtime channel saves", async () => {
-    const { invoke, hub } = setup();
-    const channels = [{ id: "dsh-default", label: "DeepSeek Harness", agentId: "dsh", models: [] }];
-
-    await expect(invoke(AUTOMATION_CHANNELS.runtimeSaveChannels, channels)).resolves.toEqual({ channels });
-    expect(hub.saveModelChannels).toHaveBeenCalledWith(channels, { validateDeletedChannelReferences: true });
-    await expect(invoke(AUTOMATION_CHANNELS.runtimeSaveChannels, [{ id: "" }])).rejects.toThrow(/id/i);
-    await expect(invoke(AUTOMATION_CHANNELS.runtimeSaveChannels, [{
-      ...channels[0],
-      agentId: "unsupported-runtime",
-    }])).rejects.toThrow();
-  });
-
-  it("validates Agent instructions and MCP bindings before saving", async () => {
-    const { invoke, service } = setup();
-    const agent = {
-      id: "agent-1",
-      agentType: "execution",
-      name: "Agent",
-      description: "",
-      instructions: "Follow project policy.",
-      runtimeAgentId: "codex",
-      channelId: "codex-openai",
-      modelId: "default",
-      tags: [],
-      mcpBindings: [{ serverId: "docs", toolAllowlist: ["search"] }],
-      createdAt: 1,
-      updatedAt: 1,
-    };
-
-    await expect(invoke(AUTOMATION_CHANNELS.runtimeSaveAgents, [agent]))
-      .resolves.toEqual({ configuredAgents: [agent] });
-    expect(service.updateConfiguredAgents).toHaveBeenCalledWith([agent], { detectDeletedManagedAgents: true });
-
-    await expect(invoke(AUTOMATION_CHANNELS.runtimeSaveAgents, [{
-      ...agent,
-      mcpBindings: "not-an-array",
-    }])).rejects.toThrow(/array/i);
-    await expect(invoke(AUTOMATION_CHANNELS.runtimeSaveAgents, [{
-      ...agent,
-      runtimeAgentId: "unsupported-runtime",
-    }])).rejects.toThrow();
-  });
-
-  it("accepts DeepSeek Harness local imports and rejects unknown runtime ids", async () => {
-    const { invoke, hub } = setup();
-
-    await expect(invoke(AUTOMATION_CHANNELS.runtimeImportLocal, {
-      runtimeId: "dsh",
-      channelId: "dsh-default",
-    })).resolves.toMatchObject({
-      runtimeId: "dsh",
-      channelId: "dsh-default",
-    });
-    expect(hub.importRuntimeLocalConfig).toHaveBeenCalledWith("dsh", "dsh-default");
-
-    await expect(invoke(AUTOMATION_CHANNELS.runtimeImportLocal, {
-      runtimeId: "unsupported-runtime",
-    })).rejects.toThrow();
-    expect(hub.importRuntimeLocalConfig).toHaveBeenCalledOnce();
-  });
-
-  it("validates and delegates deletion using the concrete Agent id", async () => {
-    const { invoke, service } = setup();
-
-    await expect(invoke(AUTOMATION_CHANNELS.runtimeDeleteAgent, "agent-1"))
-      .resolves.toEqual({ configuredAgents: [] });
-    expect(service.deleteConfiguredAgent).toHaveBeenCalledWith("agent-1");
-    await expect(invoke(AUTOMATION_CHANNELS.runtimeDeleteAgent, ""))
-      .rejects.toThrow(/too small/i);
   });
 
   it("rejects unsafe MCP URLs before touching the registry", async () => {
@@ -349,46 +181,6 @@ describe("registerAutomationIpc", () => {
     expect(mcpClients.setEnabled).not.toHaveBeenCalled();
   });
 
-  it("validates and delegates Evaluation datasets", async () => {
-    const { invoke, evaluations } = setup();
-    const dataset = {
-      id: "dataset-1",
-      name: "Regression",
-      description: "Core cases",
-      items: [{ id: "case-1", input: "Explain this", metadata: {}, sequence: 0 }],
-      createdAt: 1,
-      updatedAt: 1,
-    };
-
-    await expect(invoke(AUTOMATION_CHANNELS.evaluationDatasetSave, dataset)).resolves.toEqual(dataset);
-    expect(evaluations.saveDataset).toHaveBeenCalledWith(dataset);
-
-    await expect(invoke(AUTOMATION_CHANNELS.evaluationDatasetSave, {
-      ...dataset,
-      items: [{ ...dataset.items[0], input: "x".repeat(200_001) }],
-    })).rejects.toThrow(/too big|too long|maximum/i);
-    expect(evaluations.saveDataset).toHaveBeenCalledTimes(1);
-  });
-
-  it("bounds Evaluation repetitions and runs only saved experiments", async () => {
-    const { invoke, evaluations } = setup();
-    const experiment = {
-      id: "experiment-1",
-      name: "Regression",
-      datasetId: "dataset-1",
-      agentId: "agent-1",
-      evaluatorIds: ["evaluator-1"],
-      repetitions: 6,
-      createdAt: 1,
-      updatedAt: 1,
-    };
-
-    await expect(invoke(AUTOMATION_CHANNELS.evaluationExperimentSave, experiment)).rejects.toThrow(/less than or equal|maximum|too big/i);
-    expect(evaluations.saveExperiment).not.toHaveBeenCalled();
-
-    await expect(invoke(AUTOMATION_CHANNELS.evaluationExperimentRun, { experimentId: "experiment-1" })).resolves.toEqual({ experimentId: "experiment-1" });
-    expect(evaluations.runExperiment).toHaveBeenCalledWith("experiment-1");
-  });
 });
 
 const BUILTIN_ID = "agent-recall-session-search";
@@ -434,7 +226,7 @@ function createBuiltin() {
 describe("registerAutomationIpc with built-in session-search server", () => {
   it("merges the built-in server into the server list", async () => {
     const builtin = createBuiltin();
-    const { invoke } = setup(undefined, [builtin]);
+    const { invoke } = setup([builtin]);
     const servers = await invoke(AUTOMATION_CHANNELS.mcpList) as McpServerDefinition[];
     expect(builtin.resolve).toHaveBeenCalled();
     expect(servers).toEqual([expect.objectContaining({ id: BUILTIN_ID, managed: true })]);
@@ -442,7 +234,7 @@ describe("registerAutomationIpc with built-in session-search server", () => {
 
   it("routes saves for the built-in server to settings, never the user registry", async () => {
     const builtin = createBuiltin();
-    const { invoke, registry } = setup(undefined, [builtin]);
+    const { invoke, registry } = setup([builtin]);
     const saved = await invoke(AUTOMATION_CHANNELS.mcpSave, {
       ...builtinServer(),
       enabled: false,
@@ -456,14 +248,14 @@ describe("registerAutomationIpc with built-in session-search server", () => {
 
   it("tests the built-in server against its fixed launch config", async () => {
     const builtin = createBuiltin();
-    const { invoke } = setup(undefined, [builtin]);
+    const { invoke } = setup([builtin]);
     await invoke(AUTOMATION_CHANNELS.mcpTest, builtinServer());
     expect(builtin.recordTest).toHaveBeenCalled();
   });
 
   it("rejects deleting the built-in server", async () => {
     const builtin = createBuiltin();
-    const { invoke, registry } = setup(undefined, [builtin]);
+    const { invoke, registry } = setup([builtin]);
     await expect(invoke(AUTOMATION_CHANNELS.mcpDelete, BUILTIN_ID)).rejects.toThrow(/cannot be deleted/i);
     expect(registry.delete).not.toHaveBeenCalled();
   });

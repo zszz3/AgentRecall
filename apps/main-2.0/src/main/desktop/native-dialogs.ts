@@ -6,7 +6,6 @@ import type { CodexRequestFidelity } from "../../core/codex-request-export";
 import type { SessionJsonExportFormat } from "../../core/format-session";
 
 export interface NativeDialogs {
-  pickAutomationDirectory(defaultPath?: string): Promise<string | undefined>;
   chooseMarkdownExportPath(defaultFileName: string): Promise<string | null>;
   chooseJsonExportFormat(): Promise<SessionJsonExportFormat | null>;
   chooseJsonExportPath(defaultFileName: string): Promise<string | null>;
@@ -16,7 +15,6 @@ export interface NativeDialogs {
     target: "codex" | "claude" | "summary",
     defaultPath?: string,
   ): Promise<string | null>;
-  chooseEvaluationDatasetDirectory(mode: "read" | "write"): Promise<string | null>;
   saveFromOwnerWindow(
     owner: number,
     bytes: Uint8Array,
@@ -60,15 +58,6 @@ export function createNativeDialogs(options: {
   };
 
   return {
-    async pickAutomationDirectory(defaultPath?: string): Promise<string | undefined> {
-      const result = await showOpenDialog({
-        title: "Choose working directory",
-        defaultPath: defaultPath || app.getPath("home"),
-        properties: ["openDirectory", "createDirectory"],
-      });
-      return result.canceled ? undefined : result.filePaths[0];
-    },
-
     async chooseMarkdownExportPath(defaultFileName: string): Promise<string | null> {
       const result = await showSaveDialog({
         title: "Export Markdown",
@@ -143,22 +132,6 @@ export function createNativeDialogs(options: {
         properties: ["openDirectory", "createDirectory"],
         ...(defaultPath?.trim() ? { defaultPath: defaultPath.trim() } : {}),
       });
-      if (result.canceled) return null;
-      return result.filePaths[0] ?? null;
-    },
-
-    async chooseEvaluationDatasetDirectory(mode: "read" | "write"): Promise<string | null> {
-      // The titles deliberately avoid the word "import" before a quote: the CommonJS
-      // shim electron-vite appends is placed after the last thing its regex reads as
-      // a static import, and `to import", properties: ["` matches that shape closely
-      // enough to get the shim spliced into the middle of this function.
-      const dialogOptions: Electron.OpenDialogOptions = mode === "read"
-        ? { title: "Choose the dataset folder to read", properties: ["openDirectory"] }
-        : {
-            title: "Choose where to write the dataset folder",
-            properties: ["openDirectory", "createDirectory"],
-          };
-      const result = await showOpenDialog(dialogOptions);
       if (result.canceled) return null;
       return result.filePaths[0] ?? null;
     },

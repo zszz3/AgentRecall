@@ -2,11 +2,10 @@ import type { ReactElement, ReactNode } from "react";
 import { ArrowRightLeft, ChevronDown, CloudUpload, Copy, Download, FolderOpen, Play, Sparkles, Tag, Terminal as TerminalIcon, Trash2 } from "lucide-react";
 import { canDeleteSessionLocally } from "../../../../core/session-environment";
 import { isSessionSource, sessionSourceDescriptor, supportsAiSummarySource } from "../../../../core/session-sources";
-import type { RuntimeInvocationSummary, SessionSearchResult } from "../../../../core/types";
+import type { SessionSearchResult } from "../../../../core/types";
 import { localize, type LanguageMode } from "../../language";
 import { isRemoteSession, remoteRevealTitle } from "../../session-ui";
 import { MenuButton } from "../../ui/menu";
-import { InvocationOwnerActions } from "./invocation-owner";
 
 /**
  * Session action bar: every action is a visible button grouped by purpose; only the
@@ -37,7 +36,6 @@ export function DetailActions({
   onExportJson,
   onCopyPlain,
   onDelete,
-  onOpenInvocationOwner,
   trailing,
 }: {
   session: SessionSearchResult;
@@ -63,7 +61,6 @@ export function DetailActions({
   onExportJson: () => void;
   onCopyPlain: () => void;
   onDelete: () => void;
-  onOpenInvocationOwner?: (invocation: RuntimeInvocationSummary) => void;
   trailing?: ReactNode;
 }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
@@ -139,9 +136,6 @@ export function DetailActions({
         </button>
         <button onClick={onCopyPlain} disabled={actionRunning}>{l("Plain Text", "纯文本")}</button>
       </div>
-      {onOpenInvocationOwner ? (
-        <InvocationOwnerActions session={session} language={language} onOpen={onOpenInvocationOwner} />
-      ) : null}
       {canDelete ? (
         <div className="detail-action-group detail-action-group-end">
           <button className="danger" onClick={onDelete} disabled={actionRunning} title={session.sourceAvailable === false ? l("Delete Cache", "删除缓存") : l("Delete", "删除会话")}>

@@ -18,69 +18,12 @@ export interface LibrarySkillDraft { id: string; description: string; body: stri
 /** `conflict`: the library already has a different Skill with this ID; nothing was written. */
 export interface LibrarySkillCreateResult { status: "imported" | "existing" | "conflict"; managedId: string }
 
-export interface SkillEvalSuiteCase {
-  input: string;
-  expectedOutput?: string;
-  /** Source material supplied to the agent and judge separately from the task. */
-  context?: string;
-}
-
-export interface CreateSkillEvalSuiteInput {
-  skill: string;
-  name: string;
-  agentId: string;
-  evaluatorIds: string[];
-  // When true the service provisions (or reuses) the built-in LLM judge bound
-  // to the execution agent's channel, so users never need to configure a
-  // judge runtime before their first run.
-  useBuiltinJudge: boolean;
-  repetitions: number;
-  cases: SkillEvalSuiteCase[];
-}
-
-export interface UpdateSkillEvalSuiteInput {
-  id: string;
-  name: string;
-  agentId: string;
-  evaluatorIds: string[];
-  useBuiltinJudge: boolean;
-  repetitions: number;
-  cases: SkillEvalSuiteCase[];
-}
-
-export interface SkillEvalSuiteLastRun {
-  id: string;
-  startedAt: number;
-  status: string;
-  passRate: number | null;
-  averageScore: number | null;
-}
-
-export interface SkillEvalSuite {
-  id: string;
-  name: string;
-  skill: string;
-  // SKILL.md hash captured at the most recent run; null before the first run.
-  skillHash: string | null;
-  // Current installed SKILL.md hash; null when the skill is no longer readable.
-  currentHash: string | null;
-  drifted: boolean;
-  agentId: string;
-  evaluatorIds: string[];
-  repetitions: number;
-  caseCount: number;
-  stages: Array<{ id: string; name: string }>;
-  createdAt: number;
-  updatedAt: number;
-  lastRun: SkillEvalSuiteLastRun | null;
-}
-
-// Evidence-ladder state for a skill in the Eval overview. "unobserved" means
-// the collection pipeline cannot see this skill yet, which must never be
+// Evidence-ladder state for a skill in the performance overview. "unobserved"
+// means the collection pipeline cannot see this skill yet, which must never be
 // presented as "never used".
-export type SkillEvalObservation = "exercised" | "never-used" | "unobserved";
+export type SkillPerformanceObservation = "exercised" | "never-used" | "unobserved";
 
-export interface SkillEvalOverviewItem {
+export interface SkillPerformanceOverviewItem {
   skill: string;
   // Agent of the most recent trigger; null when the skill has none yet.
   agent: SkillUsageAgent | null;
@@ -90,27 +33,28 @@ export interface SkillEvalOverviewItem {
   triggers30d: number;
   lastTriggeredAt: number | null;
   linkedTriggers: number;
-  observation: SkillEvalObservation;
+  observation: SkillPerformanceObservation;
 }
 
-export interface SkillEvalOverview {
+export interface SkillPerformanceOverview {
   hookInstalled: boolean;
   // Whether the claude hook pipeline has demonstrably produced records.
   claudeHookObservable: boolean;
-  skills: SkillEvalOverviewItem[];
+  skills: SkillPerformanceOverviewItem[];
 }
 
-export interface SkillEvalVersionGroup extends SkillVersionGroup {
+export interface SkillPerformanceVersionGroup extends SkillVersionGroup {
   current: boolean;
 }
 
-export interface SkillEvalDetail {
+export interface SkillPerformanceDetail {
   skill: string;
   signals: SkillPerformanceSignals;
-  versions: SkillEvalVersionGroup[];
+  versions: SkillPerformanceVersionGroup[];
   currentHash: string | null;
   remoteVersion: number | null;
 }
+
 const librarySkillDraftInput = z.object({
   id: z.string().trim().min(1).max(80).regex(/^[a-z0-9][a-z0-9._-]*$/),
   description: z.string().trim().min(1).max(1024),
@@ -166,41 +110,6 @@ const triggersQueryInput = z
     }).strict().optional()]),
   ])
   .transform((input): [{ skill?: string; limit?: number }] => [input[0] ?? {}]);
-const evalSuiteCreateInput = z.tuple([
-  z.object({
-    skill: z.string().trim().min(1).max(200),
-    name: z.string().trim().min(1).max(200),
-    agentId: z.string().trim().min(1).max(512),
-    evaluatorIds: z.array(z.string().trim().min(1).max(512)).max(20),
-    useBuiltinJudge: z.boolean(),
-    repetitions: z.number().int().min(1).max(5),
-    cases: z.array(
-      z.object({
-        input: z.string().trim().min(1).max(32_768),
-        expectedOutput: z.string().max(32_768).optional(),
-      }).strict(),
-    ).min(1).max(50),
-  }).strict(),
-]);
-const evalSuiteUpdateInput = z.tuple([
-  z.object({
-    id: z.string().trim().min(1).max(512),
-    name: z.string().trim().min(1).max(200),
-    agentId: z.string().trim().min(1).max(512),
-    evaluatorIds: z.array(z.string().trim().min(1).max(512)).max(20),
-    useBuiltinJudge: z.boolean(),
-    repetitions: z.number().int().min(1).max(5),
-    cases: z.array(
-      z.object({
-        input: z.string().trim().min(1).max(32_768),
-        expectedOutput: z.string().max(32_768).optional(),
-      }).strict(),
-    ).min(1).max(50),
-  }).strict(),
-]);
-const skillNameInput = z.tuple([z.string().trim().min(1).max(200)]);
-const evalIdInput = z.tuple([z.string().trim().min(1).max(512)]);
-
 export const SKILLS_IPC = {
   list: defineIpcRequest("skills:list", noInput),
   listImportCandidates: defineIpcRequest("skills:import-candidates", optionalRefreshInput),
@@ -233,17 +142,6 @@ export const SKILLS_IPC = {
   installUsageHook: defineIpcRequest("skills:install-usage-hook", noInput),
   uninstallUsageHook: defineIpcRequest("skills:uninstall-usage-hook", noInput),
   listTriggers: defineIpcRequest("skills:list-triggers", triggersQueryInput),
-  getEvalOverview: defineIpcRequest("skills:eval-overview", noInput),
-  getEvalDetail: defineIpcRequest("skills:eval-detail", z.tuple([z.string().trim().min(1).max(200)])),
-  getEvalFindings: defineIpcRequest("skills:eval-findings", z.tuple([z.string().trim().min(1).max(200)])),
-  getEvalFindingCounts: defineIpcRequest("skills:eval-finding-counts", noInput),
-  listEvalSuites: defineIpcRequest("skills:eval-suites", skillNameInput),
-  createEvalSuite: defineIpcRequest("skills:eval-suite-create", evalSuiteCreateInput),
-  updateEvalSuite: defineIpcRequest("skills:eval-suite-update", evalSuiteUpdateInput),
-  deleteEvalSuite: defineIpcRequest("skills:eval-suite-delete", evalIdInput),
-  getEvalSuiteCases: defineIpcRequest("skills:eval-suite-cases", evalIdInput),
-  runEvalSuite: defineIpcRequest("skills:eval-suite-run", evalIdInput),
-  getEvalSuiteRuns: defineIpcRequest("skills:eval-suite-runs", evalIdInput),
-  getEvalRun: defineIpcRequest("skills:eval-run-get", evalIdInput),
-  cancelEvalRun: defineIpcRequest("skills:eval-run-cancel", evalIdInput),
+  getPerformanceOverview: defineIpcRequest("skills:performance-overview", noInput),
+  getPerformanceDetail: defineIpcRequest("skills:performance-detail", z.tuple([z.string().trim().min(1).max(200)])),
 } as const;

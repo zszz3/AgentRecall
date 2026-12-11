@@ -128,7 +128,7 @@ export function reorderWorkbenchCard(
 }
 
 type PoolFilter = "all" | QuotaPoolGroup;
-type AnalyticsTab = "models" | "harness" | "efficiency" | "trend" | "daily";
+type AnalyticsTab = "models" | "harness" | "trend" | "daily";
 
 export interface WorkbenchPageProps {
   stats: SessionStats | null;
@@ -529,15 +529,6 @@ export function WorkbenchPage({
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={activeAnalyticsTab === "efficiency"}
-                  className={activeAnalyticsTab === "efficiency" ? "is-active" : ""}
-                  onClick={() => setAnalyticsTab("efficiency")}
-                >
-                  {l("Efficiency", "效能评测")}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
                   aria-selected={activeAnalyticsTab === "trend"}
                   className={activeAnalyticsTab === "trend" ? "is-active" : ""}
                   onClick={() => setAnalyticsTab("trend")}
@@ -591,126 +582,6 @@ export function WorkbenchPage({
                   headerAction={analyticsSwitcher}
                   onSelectDay={onSelectTrendDay}
                 />
-              );
-            }
-
-            if (activeAnalyticsTab === "efficiency") {
-              const totalEvaluated = modelSpendRows.reduce((sum, item) => sum + (item.evaluatedTurnCount ?? 0), 0);
-              const totalClean = modelSpendRows.reduce((sum, item) => sum + (item.cleanTurnCount ?? 0), 0);
-              const overallCleanPct = totalEvaluated > 0 ? Math.round((totalClean / totalEvaluated) * 100) : null;
-
-              return (
-                <section
-                  className="workbench-surface-card workbench-model-spend"
-                  aria-label={l("Model engineering efficiency", "模型工程效能评测")}
-                >
-                  <header className="workbench-panel-head">
-                    <div className="workbench-panel-title-group">
-                      <strong>{l("Model engineering efficiency", "模型工程效能评测")}</strong>
-                      {overallCleanPct !== null ? (
-                        <span className={`workbench-pill is-compact ${overallCleanPct >= 85 ? "is-emerald" : "is-amber"}`}>
-                          {l(`${overallCleanPct}% clean`, `无错率 ${overallCleanPct}%`)}
-                        </span>
-                      ) : null}
-                    </div>
-                    <div className="workbench-panel-actions">
-                      {analyticsSwitcher}
-                    </div>
-                  </header>
-
-                  {modelSpendRows.length > 0 ? (
-                    <div className="workbench-model-table">
-                      <div className="workbench-model-row is-efficiency is-head" aria-hidden="true">
-                        <span>{l("Model", "模型名称")}</span>
-                        <span>{l("Cost / Prompt", "单问均耗")}</span>
-                        <span>{l("Steps / Prompt", "平均步数")}</span>
-                        <span>{l("Clean Rate", "一次无错率")}</span>
-                        <span className="is-end">{l("Avg Turn", "均耗时 / 速度")}</span>
-                      </div>
-
-                      <div
-                        className={`workbench-model-scroll${modelSpendRows.length > 5 ? " is-scrollable" : ""}`}
-                        role="list"
-                      >
-                        {modelSpendRows.map((row) => {
-                          const healthTone = row.cleanTurnPercent === null
-                            ? "muted"
-                            : row.cleanTurnPercent >= 85
-                              ? "emerald"
-                              : row.cleanTurnPercent >= 65
-                                ? "amber"
-                                : "danger";
-                          const avgDurText = formatWorkbenchTurnDuration(row.avgTurnDurationMs);
-                          return (
-                            <button
-                              key={row.model}
-                              type="button"
-                              className="workbench-model-row is-efficiency is-interactive"
-                              role="listitem"
-                              onClick={() => onShowSessions(row.model)}
-                              title={l(
-                                `Filter sessions by ${row.model}`,
-                                `查看使用 ${row.model} 的会话`,
-                              )}
-                            >
-                              <span className="workbench-model-name">
-                                <i className="workbench-model-dot" data-tone={row.tone} aria-hidden="true" />
-                                <code>{row.model}</code>
-                              </span>
-
-                              <span className="workbench-model-cell">
-                                {row.avgCostPerPromptUsd !== null
-                                  ? l(`${formatUsd(row.avgCostPerPromptUsd)}/p`, `${formatUsd(row.avgCostPerPromptUsd)}/问`)
-                                  : "—"}
-                              </span>
-
-                              <span className="workbench-model-cell">
-                                {row.avgStepsPerPrompt !== null
-                                  ? l(`${row.avgStepsPerPrompt} steps`, `${row.avgStepsPerPrompt} 步`)
-                                  : "—"}
-                              </span>
-
-                              <span className="workbench-model-health" data-health={healthTone}>
-                                {row.cleanTurnPercent !== null ? (
-                                  <>
-                                    <span className="workbench-model-share-track" aria-hidden="true">
-                                      <i
-                                        className="workbench-health-fill"
-                                        data-health={healthTone}
-                                        style={{ width: `${Math.max(4, row.cleanTurnPercent)}%` } as CSSProperties}
-                                      />
-                                    </span>
-                                    <strong>{`${row.cleanTurnPercent}%`}</strong>
-                                  </>
-                                ) : (
-                                  <span>—</span>
-                                )}
-                              </span>
-
-                              <span className="workbench-model-cell is-end">
-                                {avgDurText ?? "—"}
-                                {row.gatewayAvgTokPerSec !== null ? (
-                                  <em className="workbench-model-cache">{` · ${row.gatewayAvgTokPerSec}t/s`}</em>
-                                ) : null}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="workbench-pool-empty">
-                      <span>
-                        {usageLoading
-                          ? l("Evaluating per-model engineering efficiency…", "正在统计各模型工程效能指标…")
-                          : l(
-                              "No turn-level model telemetry recorded in this period yet.",
-                              "当前统计周期暂无模型轮次效能数据，可切换时间范围查看。",
-                            )}
-                      </span>
-                    </div>
-                  )}
-                </section>
               );
             }
 
@@ -1291,13 +1162,4 @@ function islandTaskStatusLabel(task: IslandTask, language: LanguageMode): string
 function projectName(projectPath: string): string {
   const normalized = projectPath.replace(/[\\/]+$/, "");
   return normalized.split(/[\\/]/).pop() || projectPath;
-}
-
-function formatWorkbenchTurnDuration(ms: number | null | undefined): string | null {
-  if (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0) return null;
-  if (ms < 1_000) return `${Math.round(ms)}ms`;
-  if (ms < 60_000) return `${(ms / 1_000).toFixed(ms < 10_000 ? 1 : 0)}s`;
-  const mins = Math.floor(ms / 60_000);
-  const secs = Math.round((ms % 60_000) / 1_000);
-  return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
 }

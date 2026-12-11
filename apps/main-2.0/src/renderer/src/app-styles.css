@@ -23,7 +23,7 @@
 @import "./styles/observability.css" layer(pages);
 @import "./styles/skills-page.css" layer(pages);
 @import "./styles/memory.css" layer(pages);
-@import "./styles/eval.css" layer(pages);
+@import "./styles/skill-performance.css" layer(pages);
 @import "./styles/automation-upstream/part-01.css" layer(pages);
 @import "./styles/automation-upstream/part-02.css" layer(pages);
 @import "./styles/automation-upstream/part-03.css" layer(pages);

@@ -49,12 +49,14 @@ import { isManagedSkill } from "./managed-skill";
 import { SkillCreateDialog } from "./skill-create-dialog";
 import { SkillDiscoveryPane } from "./skill-discovery-pane";
 import { SkillFileTabs } from "./skill-file-tabs";
+import { SkillPerformanceView } from "./skill-performance-view";
 import { SkillSyncPanel } from "./skill-sync-panel";
 import { SkillTargetDialog } from "./skill-target-dialog";
+import { useSkillPerformance } from "./use-skill-performance";
 import { ipcErrorText } from "../status/status-messages";
 
 type Team = TeamCatalogEntry["team"];
-type SkillsView = "mine" | "team" | "discover";
+type SkillsView = "mine" | "team" | "performance" | "discover";
 type MineScope = "global" | "project";
 type GlobalFilter = "all" | "inactive" | "system" | "cloud" | `agent:${string}`;
 type Place =
@@ -517,7 +519,7 @@ function partitionInstallations(installations: ManagedSkillInstallation[]): {
 export function SkillsPage({
   snapshot, syncSnapshot, loading, feedback, localSnapshot, localLoading, localError, language, revealLabel,
   onRefresh, onEnsureLocalLoaded, onRefreshLoadedLocal, onRefreshLocal, onUpload, onInstallRemote, onFetchVersion,
-  onRefreshRemote, onCopySetupSql, onOpenSqlEditor, onCopyPath, onReveal, onDelete, evalBadgeCounts, onNavigateToEval,
+  onRefreshRemote, onCopySetupSql, onOpenSqlEditor, onCopyPath, onReveal, onDelete, onOpenSession,
   initialDiscoveryOpen, onInitialDiscoveryConsumed, onOpenTeamSpace, teamApi = window.sessionSearch.teamWorkspace,
 }: {
   snapshot: InstalledSkillsSnapshot;
@@ -542,8 +544,7 @@ export function SkillsPage({
   onCopyPath: (skillPath: string) => void;
   onReveal: (skillPath: string) => void;
   onDelete: (skill: InstalledSkill) => Promise<void>;
-  evalBadgeCounts?: { skill: string; low: number; medium: number }[];
-  onNavigateToEval?: (skillName: string) => void;
+  onOpenSession: (sessionKey: string) => void;
   initialDiscoveryOpen?: boolean;
   onInitialDiscoveryConsumed?: () => void;
   onOpenTeamSpace?: () => void;
@@ -613,10 +614,7 @@ export function SkillsPage({
     return items.sort((left, right) => left.team.name.localeCompare(right.team.name) || left.id.localeCompare(right.id));
   }, [team.teams]);
 
-  const findings = useMemo(
-    () => new Map((evalBadgeCounts ?? []).map((item) => [item.skill.trim().toLowerCase(), item.low + item.medium])),
-    [evalBadgeCounts],
-  );
+  const performance = useSkillPerformance({ enabled: view === "performance" });
 
   // Detected targets on this machine (derived from any managed Skill snapshot, falling back to modern defaults).
   const detectedTargets = useMemo<SkillInstallTarget[]>(() => {
@@ -1135,7 +1133,6 @@ export function SkillsPage({
   }
 
   const renderGlobalItem = (entry: LocalEntry) => {
-    const count = findings.get(entry.key) ?? 0;
     const icon = isCloudGlobalOnly(entry) ? <Cloud size={13} />
       : isSystemGlobalOnly(entry) ? <Shield size={13} />
       : <Package size={13} />;
@@ -1152,20 +1149,13 @@ export function SkillsPage({
           setNotice(null);
           setConfirmingDelete(null);
         }}
-        trailing={count > 0 ? <Badge tone="warning">{l(`${count} findings`, `${count} 个发现`)}</Badge> : undefined}
       />
     );
   };
 
   const renderProjectItem = (projectKey: string, entry: LocalEntry, agentFolders: string[]) => {
-    const count = findings.get(entry.key) ?? 0;
     const alsoGlobal = hasGlobalPresence(entry);
-    const trailing = count > 0 || alsoGlobal ? (
-      <>
-        {count > 0 ? <Badge tone="warning">{l(`${count} findings`, `${count} 个发现`)}</Badge> : null}
-        {alsoGlobal ? <Badge tone="accent">{l("Global", "全局已有")}</Badge> : null}
-      </>
-    ) : undefined;
+    const trailing = alsoGlobal ? <Badge tone="accent">{l("Global", "全局已有")}</Badge> : undefined;
     return (
       <CatalogItem
         key={`${projectKey}:${entry.key}`}
@@ -1384,13 +1374,11 @@ export function SkillsPage({
       ...new Set(currentLocal.projectRefs.map((ref) => projectDisplayByKey.get(ref.projectKey) ?? ref.projectName)),
     ];
     const hasConflict = skill.installations.some((installation) => installation.state === "conflict");
-    const count = findings.get(currentLocal.key) ?? 0;
     const cloudSyncVisible = cloudConfigured || showSyncSetup;
     const more: MenuItem[] = [
       { key: "reveal", label: revealLabel, icon: <FolderOpen size={14} />, onSelect: () => onReveal(skill.path) },
       { key: "copy", label: l("Copy path", "复制路径"), icon: <Copy size={14} />, onSelect: () => onCopyPath(skill.path) },
       ...(hasConflict ? [{ key: "resolve", label: l("Resolve conflicts…", "处理路径冲突…"), icon: <AlertTriangle size={14} />, onSelect: () => setTargetSkill(skill) }] : []),
-      ...(onNavigateToEval ? [{ key: "eval", label: count ? l(`View ${count} findings in Eval`, `在 Eval 查看 ${count} 个发现`) : l("Evaluate in Eval", "在 Eval 中评测"), onSelect: () => onNavigateToEval(skill.name) }] : []),
       ...(!cloudSyncVisible ? [{ key: "cloud-sync", label: l("Personal cloud sync…", "个人云端同步…"), icon: <Cloud size={14} />, onSelect: () => setShowSyncSetup(true) }] : []),
       { key: "delete", label: l("Delete Skill", "删除 Skill"), icon: <Trash2 size={14} />, danger: true, onSelect: () => setConfirmingDelete(skill) },
     ];
@@ -1709,6 +1697,7 @@ export function SkillsPage({
   const viewOptions: Array<{ value: SkillsView; label: string; count?: number }> = [
     { value: "mine", label: l("My Skills", "我的 Skills"), count: localEntries.length },
     ...(hasTeamTab ? [{ value: "team" as const, label: l("Team", "团队 Skills"), count: teamSkills.length }] : []),
+    { value: "performance", label: l("Performance", "表现") },
     { value: "discover", label: l("Discover", "发现市场") },
   ];
 
@@ -1748,7 +1737,7 @@ export function SkillsPage({
     <CatalogPage
       title="Skills"
       meta={metaSummary}
-      search={activeView !== "discover" ? (
+      search={activeView !== "discover" && activeView !== "performance" ? (
         <CatalogSearch
           value={query}
           onChange={setQuery}
@@ -1783,7 +1772,9 @@ export function SkillsPage({
         </Notice>
       ))}
 
-      {activeView === "discover" ? (
+      {activeView === "performance" ? (
+        <SkillPerformanceView language={language} performance={performance} onOpenSession={onOpenSession} />
+      ) : activeView === "discover" ? (
         <SkillDiscoveryPane
           language={language}
           availableTargets={detectedTargets}

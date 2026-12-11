@@ -21,7 +21,6 @@ const productionEntries = [
   "src/mcp/migration-entry.ts",
   "src/mcp/skill-entry.ts",
   "src/mcp/gateway-entry.ts",
-  "src/mcp/eval-entry.ts",
   "src/cli/index.ts",
 ];
 const testSupportModules = new Set([

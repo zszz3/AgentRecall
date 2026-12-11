@@ -1,10 +1,4 @@
-import type { AppSnapshot, ConfiguredAgent } from "../../automation/contracts";
-import {
-  AgentHub,
-  configuredAgentReferenceError,
-  type AgentHubChange,
-  type ConfiguredAgentReference,
-} from "../../automation/engine/main/hub/agent-hub";
+import { AgentHub } from "../../automation/engine/main/hub/agent-hub";
 import type { AgentHubPersistedStore } from "../../automation/engine/main/hub/persisted/persisted-store";
 import { SqliteAppStore } from "../../automation/engine/main/hub/persisted/sqlite-store";
 import {
@@ -20,15 +14,11 @@ import {
 import { SqliteMcpRegistryStore } from "../../automation/engine/main/sqlite-mcp-registry-store";
 import type {
   BuiltinSessionSearchServer,
-  BuiltinEvalMcpServer,
   BuiltinSkillMcpServer,
   ManagedMcp,
 } from "../../automation/engine/main/mcp-builtin-server";
-import { SqliteEvaluationStore } from "../../automation/engine/main/sqlite-evaluation-store";
-import { ConfiguredAgentExecutionService } from "../../automation/engine/main/platform/configured-agent-execution-service";
 import type { AutomationHealth } from "../../shared/ipc/automation";
 import { resolveAutomationPaths, type AutomationPaths } from "./automation-paths";
-import { EvaluationService, type EvaluationServiceDependencies } from "./evaluation-service";
 import type { SqliteDatabase } from "../../core/sqlite/database";
 import { SqliteRuntimeInvocationRepository } from "../../core/sqlite/runtime-invocation-repository";
 import type { McpRegistryRepository } from "../../core/storage/repositories";
@@ -70,75 +60,33 @@ export interface AutomationServiceOptions {
   gatewayDirect?: Pick<McpBridgeGateway, "listSkills" | "getSkill" | "searchSessions" | "getSession" | "searchResources" | "getResource">;
   builtinSessionSearch?: BuiltinSessionSearchServer;
   builtinSkills?: BuiltinSkillMcpServer;
-  builtinEval?: BuiltinEvalMcpServer;
-  /**
-   * Evaluation graph hooks owned by the host: reading an installed skill's
-   * instructions, and linking a finished run to the session it produced. Left
-   * unset, an experiment still runs — it just injects no skill and records no
-   * session link.
-   */
-  readEvaluationSkill?: EvaluationServiceDependencies["readSkill"];
-  resolveEvaluationSession?: EvaluationServiceDependencies["resolveSession"];
-  readEvaluationTrajectory?: EvaluationServiceDependencies["readTrajectory"];
-  readEvaluationSessionArtifact?: EvaluationServiceDependencies["readSessionArtifact"];
-  readEvaluationFolderArtifact?: EvaluationServiceDependencies["readFolderArtifact"];
-  readEvaluationArtifactFiles?: EvaluationServiceDependencies["readArtifactFiles"];
-  readEvaluationStageTrace?: EvaluationServiceDependencies["readStageTrace"];
-  readEvaluationStageTexts?: EvaluationServiceDependencies["readStageTexts"];
-  runEvaluationJudgeScript?: EvaluationServiceDependencies["runJudgeScript"];
-  chooseEvaluationDatasetDirectory?: EvaluationServiceDependencies["chooseDatasetDirectory"];
 }
 
 interface AutomationServiceDependencies {
   hub?: AgentHub;
   registry?: McpRegistryRepository;
-  evaluations?: EvaluationService;
   startBridge?: typeof startMcpBridge;
   startHttpHub?: typeof startMcpHttpHub;
   startRouter?: typeof startCodexChatRouter;
   setRouterBaseUrl?: typeof setCodexChatRouterBaseUrl;
 }
 
-type SnapshotListener = (snapshot: AppSnapshot) => void;
-
-export type RuntimeAutomationModule = Pick<
-  AgentHub,
-  | "saveModelChannels"
-  | "updateConfiguredAgents"
-  | "testRuntimeChannel"
-  | "testConfiguredAgent"
-  | "queryRuntimeChannelBalance"
-  | "importRuntimeLocalConfig"
-  | "refreshModelCatalog"
-  | "listCodexPluginCatalog"
-  | "setWorkDir"
-  | "getWorkDir"
-  | "snapshot"
->;
-
 export class NativeAutomationService {
   readonly paths: AutomationPaths;
-  readonly runtime: RuntimeAutomationModule;
   readonly mcp: McpAutomationModule;
-  readonly evaluations: EvaluationService;
   private readonly hubInstance: AgentHub;
   private readonly runtimeInvocations: SqliteRuntimeInvocationRepository;
   private readonly appStore: AgentHubPersistedStore;
-  private readonly configuredAgentExecutor: ConfiguredAgentExecutionService;
   private readonly registryInstance: McpRegistryRepository;
   private readonly startBridgeService: typeof startMcpBridge;
   private readonly startHttpHubService: typeof startMcpHttpHub;
   private readonly startRouterService: typeof startCodexChatRouter;
   private readonly setRouterBaseUrl: typeof setCodexChatRouterBaseUrl;
-  private readonly listeners = new Set<SnapshotListener>();
-  private readonly unsubscribeHub: () => void;
   private unsubscribeMcpTools: (() => void) | undefined;
-  private currentSnapshot: AppSnapshot;
   private bridge: McpBridgeServer | undefined;
   private mcpHttpHub: McpHttpHubServer | undefined;
   private mcpHttpHubError: string | undefined;
   private router: CodexChatRouterServer | undefined;
-  private preparePromise: Promise<void> | undefined;
   private initializePromise: Promise<void> | undefined;
   private shutdownPromise: Promise<void> | undefined;
   private shutdownRequested = false;
@@ -163,62 +111,6 @@ export class NativeAutomationService {
     this.startHttpHubService = dependencies.startHttpHub ?? startMcpHttpHub;
     this.startRouterService = dependencies.startRouter ?? startCodexChatRouter;
     this.setRouterBaseUrl = dependencies.setRouterBaseUrl ?? setCodexChatRouterBaseUrl;
-    this.configuredAgentExecutor = new ConfiguredAgentExecutionService({
-      agents: () => this.hubInstance.snapshot().configuredAgents,
-      channels: () => this.hubInstance.snapshot().channels,
-      defaultWorkDir: () => this.hubInstance.getWorkDir(),
-      execute: (request, onEvent, signal) => this.hubInstance.askConfiguredAgent(request, onEvent, signal),
-    });
-    this.evaluations = dependencies.evaluations ?? new EvaluationService({
-      store: new SqliteEvaluationStore(options.database),
-      agents: () => this.hubInstance.snapshot().configuredAgents,
-      executeAgent: (input, signal) =>
-        this.configuredAgentExecutor.runOneShot(
-          {
-            configuredAgentId: input.configuredAgentId,
-            prompt: input.prompt,
-            invocation: {
-              surface: "evaluation",
-              role: input.role,
-              ownerReference: input.ownerReference,
-            },
-            ...(input.developerInstructions
-              ? { developerInstructions: input.developerInstructions }
-              : {}),
-          },
-          undefined,
-          signal,
-        ),
-      ...(options.readEvaluationSkill ? { readSkill: options.readEvaluationSkill } : {}),
-      ...(options.resolveEvaluationSession
-        ? { resolveSession: options.resolveEvaluationSession }
-        : {}),
-      ...(options.readEvaluationTrajectory
-        ? { readTrajectory: options.readEvaluationTrajectory }
-        : {}),
-      ...(options.readEvaluationSessionArtifact
-        ? { readSessionArtifact: options.readEvaluationSessionArtifact }
-        : {}),
-      ...(options.readEvaluationFolderArtifact
-        ? { readFolderArtifact: options.readEvaluationFolderArtifact }
-        : {}),
-      ...(options.readEvaluationArtifactFiles
-        ? { readArtifactFiles: options.readEvaluationArtifactFiles }
-        : {}),
-      ...(options.readEvaluationStageTrace
-        ? { readStageTrace: options.readEvaluationStageTrace }
-        : {}),
-      ...(options.readEvaluationStageTexts
-        ? { readStageTexts: options.readEvaluationStageTexts }
-        : {}),
-      ...(options.runEvaluationJudgeScript
-        ? { runJudgeScript: options.runEvaluationJudgeScript }
-        : {}),
-      ...(options.chooseEvaluationDatasetDirectory
-        ? { chooseDatasetDirectory: options.chooseEvaluationDatasetDirectory }
-        : {}),
-    });
-    this.runtime = this.hubInstance;
     this.mcp = new McpAutomationModule({
       registry: this.registryInstance,
       runtime: this.hubInstance,
@@ -226,11 +118,9 @@ export class NativeAutomationService {
       ...(options.mcpCredentials ? { credentials: options.mcpCredentials } : {}),
       ...(options.mcpOAuth ? { oauth: options.mcpOAuth } : {}),
       ...(options.mcpClients ? { clients: options.mcpClients } : {}),
-      builtins: [options.builtinSessionSearch, options.builtinSkills, options.builtinEval]
+      builtins: [options.builtinSessionSearch, options.builtinSkills]
         .filter((item): item is NonNullable<typeof item> => Boolean(item)) as ManagedMcp[],
     });
-    this.currentSnapshot = this.hubInstance.snapshot();
-    this.unsubscribeHub = this.hubInstance.onChange((change) => this.handleHubChange(change));
   }
 
   initialize(): Promise<void> {
@@ -256,31 +146,10 @@ export class NativeAutomationService {
     return this.initializePromise;
   }
 
-  prepare(): Promise<void> {
-    if (this.shutdownRequested) {
-      return Promise.reject(new Error("AgentRecall automation has stopped."));
-    }
-    if (this.preparePromise) return this.preparePromise;
-    this.preparePromise = this.prepareInternal().catch((error) => {
-      if (!this.shutdownRequested) {
-        this.healthState = {
-          state: "error",
-          error: error instanceof Error ? error.message : String(error),
-        };
-      }
-      throw error;
-    });
-    return this.preparePromise;
-  }
-
-  private async prepareInternal(): Promise<void> {
+  private async initializeInternal(): Promise<void> {
     await this.hubInstance.loadModelChannels(this.paths.channelsPath);
     await this.hubInstance.loadPersistedState(this.appStore);
     this.hubInstance.setMcpServers(await this.registryInstance.list());
-  }
-
-  private async initializeInternal(): Promise<void> {
-    await this.prepare();
     await this.runtimeInvocations.recoverPending(Date.now());
     this.router = await this.startRouterService({ channels: () => this.hubInstance.snapshot().channels });
     this.setRouterBaseUrl(this.router.baseUrl);
@@ -392,74 +261,12 @@ export class NativeAutomationService {
     };
   }
 
-  async requirePrepared(): Promise<void> {
-    await this.prepare();
-    if (this.shutdownRequested) throw new Error("AgentRecall automation has stopped.");
-    if (this.healthState.state === "error") {
-      throw new Error(this.healthState.error ?? "AgentRecall automation could not load its saved state.");
-    }
-  }
-
   async requireReady(): Promise<void> {
     await this.initialize();
     if (this.shutdownRequested) throw new Error("AgentRecall automation has stopped.");
     if (this.healthState.state === "error") {
       throw new Error(this.healthState.error ?? "AgentRecall automation failed to initialize.");
     }
-  }
-
-  snapshot(): AppSnapshot {
-    return this.currentSnapshot;
-  }
-
-  async updateConfiguredAgents(
-    agents: ConfiguredAgent[],
-    options: { detectDeletedManagedAgents?: boolean } = {},
-  ): Promise<AppSnapshot> {
-    const currentAgents = this.hubInstance.snapshot().configuredAgents;
-    const nextAgentIds = new Set(agents.map((agent) => agent.id));
-    const removedAgents = currentAgents.filter((agent) => !nextAgentIds.has(agent.id));
-    const removedAgentIds = new Set(removedAgents.map((agent) => agent.id));
-    const agentNames = new Map(removedAgents.map((agent) => [agent.id, agent.name || agent.id]));
-    const evaluationReferences = await this.evaluations.configuredAgentReferences(removedAgentIds);
-    const externalReferences: ConfiguredAgentReference[] = evaluationReferences
-      .map((reference) => ({
-        ...reference,
-        agentName: agentNames.get(reference.agentId) ?? reference.agentId,
-      }));
-    const references = [
-      ...this.hubInstance.configuredAgentDeletionReferences(agents, options),
-      ...externalReferences,
-    ];
-    if (references.length > 0) throw configuredAgentReferenceError(references);
-    return this.hubInstance.updateConfiguredAgents(agents, options);
-  }
-
-  async deleteConfiguredAgent(agentId: string): Promise<AppSnapshot> {
-    const normalizedAgentId = agentId.trim();
-    const agents = this.hubInstance.snapshot().configuredAgents;
-    if (!agents.some((agent) => agent.id === normalizedAgentId)) {
-      throw new Error(`Agent was not found: ${normalizedAgentId}`);
-    }
-    return this.updateConfiguredAgents(
-      agents.filter((agent) => agent.id !== normalizedAgentId),
-      { detectDeletedManagedAgents: true },
-    );
-  }
-
-  subscribe(listener: SnapshotListener): () => void {
-    this.listeners.add(listener);
-    listener(this.currentSnapshot);
-    return () => this.listeners.delete(listener);
-  }
-
-  private handleHubChange(change: AgentHubChange): void {
-    this.currentSnapshot = change.snapshot;
-    for (const listener of this.listeners) listener(change.snapshot);
-  }
-
-  health(): AutomationHealth {
-    return { ...this.healthState };
   }
 
   shutdown(): Promise<void> {
@@ -470,8 +277,7 @@ export class NativeAutomationService {
   }
 
   private async shutdownInternal(): Promise<void> {
-    await (this.initializePromise ?? this.preparePromise)?.catch(() => undefined);
-    await this.evaluations.close();
+    await this.initializePromise?.catch(() => undefined);
     await this.hubInstance.shutdown();
     this.unsubscribeMcpTools?.();
     this.unsubscribeMcpTools = undefined;
@@ -480,8 +286,6 @@ export class NativeAutomationService {
     await this.bridge?.stop();
     await this.router?.stop();
     this.registryInstance.close();
-    this.unsubscribeHub();
-    this.listeners.clear();
     this.healthState = { state: "stopped" };
   }
 }

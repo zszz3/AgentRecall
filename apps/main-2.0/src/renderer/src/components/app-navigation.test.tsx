@@ -57,14 +57,14 @@ describe("navigation rail and section subnav", () => {
     expect(onSelectTheme).toHaveBeenCalledWith("light");
   });
 
-  it("renders section tabs only for Library and Eval pages", async () => {
+  it("renders section tabs only for Library pages", async () => {
     const onNavigate = vi.fn();
-    await act(async () => root.render(createElement(SectionSubnav, { activePage: "runtimes", language: "en", onNavigate })));
+    await act(async () => root.render(createElement(SectionSubnav, { activePage: "mcp", language: "en", onNavigate })));
     const tabs = [...container.querySelectorAll<HTMLButtonElement>(".section-subnav-tab")];
-    expect(tabs.map((tab) => tab.textContent)).toEqual(["Eval", "Runtime"]);
+    expect(tabs.map((tab) => tab.textContent)).toEqual(["Skills", "MCP", "Instructions", "Memory"]);
     expect(tabs[1].getAttribute("aria-current")).toBe("page");
     await act(async () => tabs[0].click());
-    expect(onNavigate).toHaveBeenCalledWith("evaluation");
+    expect(onNavigate).toHaveBeenCalledWith("skills");
 
     await act(async () => root.render(createElement(SectionSubnav, { activePage: "workbench", language: "en", onNavigate })));
     expect(container.innerHTML).toBe("");

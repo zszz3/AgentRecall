@@ -1,10 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { SqliteEvaluationStore } from "../../automation/engine/main/sqlite-evaluation-store";
-import type { EvaluationRun } from "../../automation/engine/shared/evaluation/types";
 import type { TeamSessionContent } from "../../shared/team-sessions";
 import type {
-  EvaluationRepository,
   MemoryCardRepository,
   SessionRepository,
   SessionSearchRepository,
@@ -29,7 +26,6 @@ interface DomainContractHarness {
   skills: SkillRepository;
   memoryCards: MemoryCardRepository;
   teamSessions: TeamSessionRepository;
-  evaluation: EvaluationRepository;
   insertTurn(input: {
     id: string;
     sessionKey: string;
@@ -73,7 +69,6 @@ async function createHarness(): Promise<DomainContractHarness> {
     skills: new SqliteSkillRepository(db),
     memoryCards: new SqliteMemoryCardRepository(db),
     teamSessions: new SqliteTeamSessionRepository(db),
-    evaluation: new SqliteEvaluationStore(db),
     async insertTurn(input) {
       const userText = input.userText ?? `question ${input.turnIndex}`;
       const assistantText = input.assistantText ?? `answer ${input.turnIndex}`;
@@ -270,23 +265,8 @@ describe("SQLite domain repositories contract", () => {
     expect(signals.baselineTurnCount).toBe(3);
     expect(signals.baselineMedianTotalTokens).toBe(1_000);
 
-    const baseline = await h.skills.getSkillPerformanceBaseline?.();
-    expect(baseline).toEqual({
-      baselineTurnCount: signals.baselineTurnCount,
-      baselineMedianTotalTokens: signals.baselineMedianTotalTokens,
-      baselineMedianDurationMs: signals.baselineMedianDurationMs,
-      baselineErrorTurnRatio: signals.baselineErrorTurnRatio,
-    });
-    await expect(h.skills.getSkillPerformanceSignals("Review", baseline)).resolves.toEqual(signals);
-
     const groups = await h.skills.listSkillVersionGroups("review");
     expect(groups.map((g) => g.skillHash)).toEqual(["hash-b", "hash-a", null]);
-
-    await expect(h.skills.listSkillToolOutcomes("Review")).resolves.toEqual([
-      { toolName: "legacy_tool", callCount: 1, failureCount: 1, sampleSpanIds: ["legacy-failed"], sampleErrors: ["boom"] },
-      { toolName: "web.run", callCount: 1, failureCount: 1, sampleSpanIds: ["runtime-failed"], sampleErrors: ["timeout 504"] },
-      { toolName: "exec_command", callCount: 1, failureCount: 0, sampleSpanIds: [], sampleErrors: [] },
-    ]);
 
     // Sync bindings move cleanly on remoteSkillId / portableIdentity reassignment
     await h.skills.upsertSkillSyncBinding({
@@ -483,85 +463,5 @@ describe("SQLite domain repositories contract", () => {
     } finally {
       restore();
     }
-  });
-
-  it("EvaluationStore: datasets, evaluators, experiments, graph runs, skill attribution, and trajectory results", async () => {
-    const now = Date.now();
-    await h.evaluation.saveDataset({
-      id: "ds-1", name: "cases", description: "desc", createdAt: now, updatedAt: now,
-      items: [{ id: "item-1", input: "q", expectedOutput: "4", metadata: { tag: "math" }, sequence: 0 }],
-    });
-    expect((await h.evaluation.listDatasets())[0].items).toEqual([
-      { id: "item-1", input: "q", expectedOutput: "4", metadata: { tag: "math" }, sequence: 0 },
-    ]);
-
-    await h.evaluation.saveEvaluator({
-      id: "eval-1", name: "script judge", kind: "script", threshold: 0.7, enabled: true,
-      dimension: "简洁性", priority: "should", scriptMode: "command", command: "/usr/bin/python3",
-      commandArgs: ["judge.py", "--strict"], subject: "trajectory", timeoutMs: 4_000, maxToolFailures: 3,
-      createdAt: now, updatedAt: now,
-    });
-    expect((await h.evaluation.listEvaluators())[0]).toMatchObject({
-      id: "eval-1", enabled: true, commandArgs: ["judge.py", "--strict"], maxToolFailures: 3,
-    });
-
-    await h.evaluation.saveExperiment({
-      id: "exp-1", name: "graph exp", datasetId: "ds-1", agentId: "agent-1", evaluatorIds: ["eval-1"], repetitions: 2,
-      skillName: "review", skillHash: "hash-a", source: "session",
-      scoring: { weightByLabels: { dimension: { 正确性: 4 } }, resolvedThreshold: 0.8, minCoverage: 0.5, uncertain: "zero" },
-      graph: { version: 1, spec: { name: "authored", version: 1, nodes: [{ id: "task", type: "task_source", config: {} }] }, layout: { task: { x: 1, y: 2 } } },
-      createdAt: now, updatedAt: now,
-    });
-    expect((await h.evaluation.listExperiments())[0]).toMatchObject({
-      id: "exp-1", evaluatorIds: ["eval-1"], skillName: "review", skillHash: "hash-a", source: "session",
-    });
-
-    const graphRun: EvaluationRun = {
-      id: "run-1", experimentId: "exp-1", status: "running", skillHash: "hash-a", engine: "graph",
-      startedAt: 100, scoredCaseCount: 1, unscoredCaseCount: 0, coverage: 0.8,
-      dimensions: [{ dimension: "正确性", score: 0.75, weight: 4, scoredCaseCount: 1 }],
-      results: [{
-        id: "run-1:item-1:1", runId: "run-1", datasetItemId: "item-1", repetition: 1,
-        input: "q", expectedOutput: "4", output: "4", durationMs: 20, gatePassed: false, score: 0.9, passed: true, coverage: 0.5,
-        dimensions: [{ dimension: "正确性", score: 0.9, weight: 4, decided: 1, undecided: 0, met: 1, unmet: 0 }],
-        byLabel: { dimension: { 正确性: 0.9 } }, skippedEvaluatorIds: ["tool-failures"],
-        artifact: { origin: { kind: "agent_run", reference: "claude:t1" }, files: [{ path: "src/a.ts", status: "added" }] },
-        sessionKey: "claude:t1", skillInjection: { skillName: "review", skillHash: "hash-a", contentLength: 42 },
-        scores: [
-          { evaluatorId: "exact", score: 1, passed: true, dimension: "正确性", durationMs: 1 },
-          { evaluatorId: "exact", score: 0.8, passed: false, dimension: "格式", durationMs: 1 },
-        ],
-        nodes: [{
-          nodeId: "judge-exact", nodeType: "deterministic_judge", nodeVersion: 1, role: "judge", status: "pass", durationMs: 1,
-          verdicts: [{
-            verdictId: "v1", evaluatorId: "exact", labels: { dimension: "output" }, status: "met",
-            raw: 1, threshold: 1, reason: "ok", evidence: ["says 4"], sourceNodeId: "judge-exact", sourceNodeType: "deterministic_judge", durationMs: 1,
-          }],
-        }],
-      }],
-    };
-    await h.evaluation.saveRun(graphRun);
-    // Re-save without skillHash must preserve original skillHash
-    await h.evaluation.saveRun({ ...graphRun, status: "completed", skillHash: undefined, finishedAt: 200 });
-    const loaded = await h.evaluation.getRun("run-1");
-    expect(loaded).toMatchObject({ status: "completed", skillHash: "hash-a", engine: "graph", finishedAt: 200 });
-    expect(loaded!.results[0]).toMatchObject({ gatePassed: false, passed: true, artifact: graphRun.results[0].artifact });
-    expect(loaded!.results[0].scores.map((s) => s.dimension)).toEqual(["格式", "正确性"]);
-    expect(loaded!.results[0].nodes?.[0].verdicts).toEqual(graphRun.results[0].nodes![0].verdicts);
-    const runPage = await h.evaluation.listRuns({ experimentId: "exp-1" });
-    expect(runPage.items[0]).toMatchObject({ resultCount: 1, failedResultCount: 1, skillHash: "hash-a" });
-
-    // Trajectory results
-    await h.sessions.upsertIndexedSession(makeSession("traj-s1"), []);
-    await h.evaluation.saveTrajectoryResult({
-      id: "tr-1", subject: { type: "session", sessionKey: "traj-s1" }, evaluatorId: "eval-1",
-      metric: "quality", score: 0.9, label: "good", passed: false, explanation: "check false bool",
-      evidence: { note: "ok" }, evaluatorVersion: "1", createdAt: now,
-    });
-    expect(await h.evaluation.listTrajectoryResults({ type: "session", sessionKey: "traj-s1" })).toEqual([{
-      id: "tr-1", subject: { type: "session", sessionKey: "traj-s1" }, evaluatorId: "eval-1",
-      metric: "quality", score: 0.9, label: "good", passed: false, explanation: "check false bool",
-      evidence: { note: "ok" }, evaluatorVersion: "1", createdAt: now,
-    }]);
   });
 });

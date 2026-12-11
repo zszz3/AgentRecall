@@ -39,14 +39,6 @@
     grid-template-columns: 1fr;
   }
 
-  .config-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .configured-agent-panel {
-    grid-template-columns: 1fr;
-  }
-
   .team-list-pane {
     grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
   }
@@ -60,20 +52,6 @@
     grid-template-columns: 1fr;
   }
 
-  .config-form {
-    grid-template-columns: 1fr;
-  }
-
-  .config-field-grid,
-  .config-model-row {
-    grid-template-columns: 1fr;
-  }
-}
-
-@media (max-width: 820px) {
-  .runtime-layout {
-    grid-template-columns: 1fr;
-  }
 }
 
 /* ───────────────── Linear redesign additions ───────────────── */
@@ -332,25 +310,6 @@ textarea:focus-visible {
 /* feature panes that own their padding must win over .content (equal
    specificity �?must come after it in the cascade) */
 
-.config-header h2 {
-  font-size: var(--type-md);
-  font-weight: 600;
-}
-
-.config-header p {
-  font-size: var(--type-sm);
-  color: var(--subtle);
-}
-
-.config-header button,
-.config-header select {
-  -webkit-app-region: no-drag;
-}
-
-.empty-state {
-  color: var(--subtle);
-}
-
 /* ---- tasks: kanban ---- */
 
 /* ---- teams ---- */
@@ -478,6 +437,3 @@ textarea:focus-visible {
 
 /* Restrict draggable header regions to macOS frameless traffic-light chrome so
    Windows/Linux keep normal text selection, double-click, and modal clicks. */
-.app[data-platform="darwin"] .automation-page .config-header {
-  -webkit-app-region: drag;
-}

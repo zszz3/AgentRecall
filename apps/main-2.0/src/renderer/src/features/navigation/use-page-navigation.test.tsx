@@ -2,7 +2,7 @@
 
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { usePageNavigation, type PageNavigation } from "./use-page-navigation";
 
 describe("usePageNavigation", () => {
@@ -29,60 +29,20 @@ describe("usePageNavigation", () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
-    vi.restoreAllMocks();
   });
 
-  it("hands a request to the page it opens in the same render and drops it when the user moves on", async () => {
+  it("hands a request to the page it opens in the same render and drops it when the user moves on", () => {
     expect(navigation.activePage).toBe("workbench");
-    await act(async () => {
-      await navigation.open({ page: "evaluation", runId: "run-1", caseId: "case-1" });
-    });
-    expect(renders.find((render) => render.page === "evaluation")?.request).toEqual({ page: "evaluation", runId: "run-1", caseId: "case-1" });
+    act(() => navigation.open({ page: "skills", discovery: true }));
+    expect(renders.find((render) => render.page === "skills")?.request).toEqual({ page: "skills", discovery: true });
 
-    await act(async () => {
-      await navigation.navigate("sessions");
-    });
+    act(() => navigation.navigate("sessions"));
     expect(navigation.request).toBeNull();
 
-    await act(async () => {
-      await navigation.open({ page: "providers", view: "gateway-overview" });
-    });
+    act(() => navigation.open({ page: "providers", view: "gateway-overview" }));
     expect(navigation.request).toEqual({ page: "providers", view: "gateway-overview" });
-    await act(async () => navigation.consumeRequest());
+    act(() => navigation.consumeRequest());
     expect(navigation.request).toBeNull();
     expect(navigation.activePage).toBe("providers");
-  });
-
-  it("stays on the page and keeps no request when its guard refuses to leave or fails", async () => {
-    vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    await act(async () => {
-      await navigation.navigate("evaluation");
-    });
-    const guard = vi.fn(async () => false);
-    act(() => navigation.setGuard(guard));
-    let opened = true;
-    await act(async () => {
-      opened = await navigation.open({ page: "runtimes", agentId: "agent-1" });
-    });
-    expect(opened).toBe(false);
-    expect(navigation.activePage).toBe("evaluation");
-    expect(navigation.request).toBeNull();
-
-    act(() => navigation.setGuard(async () => {
-      throw new Error("unsaved draft check failed");
-    }));
-    await act(async () => {
-      opened = await navigation.navigate("workbench");
-    });
-    expect(opened).toBe(false);
-    expect(navigation.activePage).toBe("evaluation");
-
-    act(() => navigation.setGuard(async () => true));
-    await act(async () => {
-      opened = await navigation.open({ page: "skills", discovery: true });
-    });
-    expect(opened).toBe(true);
-    expect(navigation.activePage).toBe("skills");
-    expect(navigation.request).toEqual({ page: "skills", discovery: true });
   });
 });

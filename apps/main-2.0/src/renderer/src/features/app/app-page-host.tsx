@@ -1,4 +1,4 @@
-import { Suspense, lazy } from "react";
+import { lazy } from "react";
 import type { Dispatch, MouseEvent as ReactMouseEvent, ReactElement, SetStateAction } from "react";
 
 import type { IndexStatus } from "../../../../core/indexer";
@@ -27,10 +27,6 @@ const TeamWorkspacePage = lazy(() =>
   import("../team-workspace/team-workspace-page").then((module) => ({ default: module.TeamWorkspacePage })));
 const SkillsPage = lazy(() =>
   import("../skills/skills-page").then((module) => ({ default: module.SkillsPage })));
-const EvaluationFeaturePage = lazy(() =>
-  import("../eval/eval-page").then((module) => ({ default: module.EvalPage })));
-const RuntimeFeaturePage = lazy(() =>
-  import("../automation/runtime-feature-page").then((module) => ({ default: module.RuntimeFeaturePage })));
 const McpFeaturePage = lazy(() =>
   import("../automation/mcp-feature-page").then((module) => ({ default: module.McpFeaturePage })));
 const InstructionsPage = lazy(() =>
@@ -52,8 +48,6 @@ export interface AppPageHostProps {
   pageRequest: PageRequest | null;
   consumePageRequest: () => void;
   navigateToPage: PageNavigation["navigate"];
-  openPage: PageNavigation["open"];
-  setPageNavigationGuard: PageNavigation["setGuard"];
   appSettings: AppSettings | null;
   updateSettings: AppSettingsController["update"];
   settingsOpen: boolean;
@@ -101,8 +95,6 @@ export function AppPageHost({
   pageRequest,
   consumePageRequest,
   navigateToPage,
-  openPage,
-  setPageNavigationGuard,
   appSettings,
   updateSettings,
   settingsOpen,
@@ -138,19 +130,17 @@ export function AppPageHost({
   onRowFavorite,
   onRowContextMenu,
 }: AppPageHostProps): ReactElement {
-  const evaluationRequest = pageRequest?.page === "evaluation" ? pageRequest : null;
-  const evaluationRun = evaluationRequest && !("skill" in evaluationRequest) ? evaluationRequest : null;
   const pageLoadingFallback = <div className="app-page-loading" role="status">{t("Loading feature...", "正在加载功能...")}</div>;
   const showSessionsByQuery = (submittedQuery: string): void => {
     catalog.setQuery(submittedQuery);
     catalog.setLiveStatus("all");
-    void navigateToPage("sessions");
+    navigateToPage("sessions");
   };
   const filterSessionsBySource = (sourceFilter: SessionSourceFilter): void => {
     catalog.setQuery("");
     catalog.setSource(sourceFilter);
     catalog.setLiveStatus("all");
-    void navigateToPage("sessions");
+    navigateToPage("sessions");
   };
   const openIndexedSessionByKey = (sessionKey: string): void => {
     void window.sessionSearch.getSession(sessionKey).then((s) => (s ? sessionDetail.openLocal(s) : undefined), reportSessionDetailError);
@@ -188,14 +178,14 @@ export function AppPageHost({
               catalog.setQuery(""); catalog.setSource("all"); catalog.selectEnvironment("all"); catalog.clearProjectFilter();
               catalog.setTag(undefined); catalog.setVisibility("default"); catalog.setLiveStatus("all"); catalog.setDateRange("all");
               catalog.setCustomDateRange({ dayStart: day.dayStart, dayEndExclusive: day.dayEndExclusive });
-              void navigateToPage("sessions");
+              navigateToPage("sessions");
             }}
             mcpServers={feeds.workbenchMcpServers}
             skills={feeds.workbenchSkills ?? []}
             skillsLoading={feeds.workbenchSkills === null}
-            onShowMcp={() => void navigateToPage("mcp")}
-            onShowSkills={() => void navigateToPage("skills")}
-            onShowMemories={() => void navigateToPage("memories")}
+            onShowMcp={() => navigateToPage("mcp")}
+            onShowSkills={() => navigateToPage("skills")}
+            onShowMemories={() => navigateToPage("memories")}
             savedProviders={feeds.savedProviders}
             modelImports={feeds.modelImports}
             poolQuotas={feeds.poolQuotas}
@@ -204,8 +194,8 @@ export function AppPageHost({
             islandSnapshot={feeds.islandSnapshot}
             gatewaySnapshot={feeds.gatewaySnapshot}
             gatewaySnapshotError={feeds.gatewaySnapshotError}
-            onShowGateway={() => void navigateToPage("providers")}
-            onOpenObservability={() => void navigateToPage("observability")}
+            onShowGateway={() => navigateToPage("providers")}
+            onOpenObservability={() => navigateToPage("observability")}
             onFocusIslandTask={(taskId) => { void window.sessionSearch.focusIslandTask?.(taskId).catch(() => undefined); }}
             onOpenIslandTrajectory={(taskId) => { void window.sessionSearch.openIslandTrajectory?.(taskId).catch(() => undefined); }}
             onShareIslandTaskToTeam={(taskId) => { void window.sessionSearch.shareIslandTaskToTeam?.(taskId).catch(() => undefined); }}
@@ -354,43 +344,11 @@ export function AppPageHost({
               void sessionActions.runUtilityAction(`Opening ${revealLabel}`, () => window.sessionSearch.revealSkill(skillPath), `${revealLabel} opened.`)
             }
             onDelete={(skill) => skills.deleteSkill(skill)}
-            evalBadgeCounts={Boolean(appSettings?.evalEnabled) ? feeds.evalFindingCounts : undefined}
-            onNavigateToEval={(skillName) => void openPage({ page: "evaluation", skill: skillName })}
+            onOpenSession={openIndexedSessionByKey}
             initialDiscoveryOpen={pageRequest?.page === "skills"}
             onInitialDiscoveryConsumed={consumePageRequest}
           />
         </KeepAlivePane>
-      ) : null}
-
-      {activePage === "evaluation" ? (
-        <Suspense fallback={pageLoadingFallback}>
-          <EvaluationFeaturePage
-            language={language}
-            enabled={Boolean(appSettings?.evalEnabled)}
-            preselectedSkill={evaluationRequest && "skill" in evaluationRequest ? evaluationRequest.skill : null}
-            onPreselectedConsumed={consumePageRequest}
-            initialRunId={evaluationRun?.runId}
-            initialCaseId={evaluationRun?.caseId}
-            initialEvaluatorId={evaluationRun?.evaluatorId}
-            onInitialRunConsumed={consumePageRequest}
-            onOpenSettings={() => { setSettingsInitialSection("eval"); setSettingsOpen(true); }}
-            onOpenSession={openIndexedSessionByKey}
-            onNavigationGuardChange={setPageNavigationGuard}
-          />
-        </Suspense>
-      ) : null}
-
-      {activePage === "runtimes" ? (
-        <Suspense fallback={pageLoadingFallback}>
-          <RuntimeFeaturePage
-            language={language}
-            initialChannelId={pageRequest?.page === "runtimes" ? pageRequest.channelId : undefined}
-            onInitialChannelConsumed={consumePageRequest}
-            initialAgentId={pageRequest?.page === "runtimes" ? pageRequest.agentId : undefined}
-            onInitialAgentConsumed={consumePageRequest}
-            onNavigationGuardChange={setPageNavigationGuard}
-          />
-        </Suspense>
       ) : null}
 
       {visitedPages.has("mcp") || activePage === "mcp" ? (
@@ -412,7 +370,7 @@ export function AppPageHost({
                 const session = await window.sessionSearch.getSession(sessionKey);
                 if (!session) throw new Error(localize(language, "The source Session is no longer indexed.", "来源会话已不在索引中。"));
                 const turn = (await window.sessionSearch.listSessionTurns(sessionKey)).find((item) => item.turnIndex === turnIndex);
-                if (!(await navigateToPage("sessions"))) return;
+                navigateToPage("sessions");
                 window.requestAnimationFrame(() => void sessionDetail.openLocal(session, turn ? {
                   messageIndex: turn.sourceMessageIndex ?? 0,
                   role: "user",

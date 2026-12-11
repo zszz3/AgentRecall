@@ -14,7 +14,7 @@ AI 摘要与搜索使用独立入口，保留原有来源选择。可复制已�
 
 ## AgentRecall 模型
 
-列表中的 **AgentRecall 模型** 在右侧打开，设置 AgentRecall 自己调用的模型。[经验卡提炼](memory.md)和 [AI Skill 探索](skills.md)使用它；会话摘要、AI 找会话和迁移压缩仍使用「AI 摘要与搜索」，Eval 仍使用 [Runtime](runtime.md) 中的 Agent。Memory 页和设置中的 Skills 分区可以直接跳到这里。决策见 [ADR 0024](../adr/0024-agentrecall-model.md)。
+列表中的 **AgentRecall 模型** 在右侧打开，设置 AgentRecall 自己调用的模型。[经验卡提炼](memory.md)和 [AI Skill 探索](skills.md)使用它；会话摘要、AI 找会话和迁移压缩仍使用「AI 摘要与搜索」。Memory 页和设置中的 Skills 分区可以直接跳到这里。决策见 [ADR 0024](../adr/0024-agentrecall-model.md)。
 
 - 服务商列表来自 [pi-ai](https://www.npmjs.com/package/@earendil-works/pi-ai) 的内置目录，只列出凭一个 API Key 即可调用、且有对话模型的服务商；需要云账号凭据、资源地址或登录流程的服务商（如 Amazon Bedrock、Azure、Google Vertex、GitHub Copilot）不提供。目录之外的接口选「自定义接口」，填写地址、模型 ID 和接口格式（OpenAI Chat Completions、OpenAI Responses 或 Anthropic Messages）。
 - API Key 按服务商保存在主进程的服务商密钥表中，设置文件只保存服务商、模型、自定义地址和接口格式。renderer 只能查询某个服务商是否已有 Key，不能读回 Key。所有自定义接口共用一个 Key：修改接口地址后留空 Key，已保存的 Key 会发给新地址。

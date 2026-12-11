@@ -32,7 +32,7 @@ This repository maintains both v1 and v2. They use separate commands, app data, 
 | Version | Best for | Launch command |
 | --- | --- | --- |
 | AgentRecall v1 | Managing local and remote agent sessions immediately after installation | `agent-recall` |
-| AgentRecall v2 (preview) | Using Workbench, Agents, Eval, Runtime, and directory memory on top of session management | `agent-recall-v2` |
+| AgentRecall v2 (preview) | Using Workbench, MCP, Skills, and directory memory on top of session management | `agent-recall-v2` |
 
 ## AgentRecall v1
 
@@ -71,14 +71,12 @@ After launch, the app stays in the menu bar or system tray. Settings, theme, lan
 
 ## AgentRecall v2 (Preview)
 
-In addition to session management, remote sync, and usage statistics, v2 adds reusable Agents, Eval, MCP, directory memory, and a Skill library.
+In addition to session management, remote sync, and usage statistics, v2 adds MCP, directory memory, and a Skill library.
 
 ### Features
 
 - **Workbench and Sessions**: View usage, model quotas, daily Token trends over the last 7, 30, or 90 days, and recent activity. Search, filter, and organize sessions from different sources. The detail page supports in-session search, Resume, migration, export, AI summaries, and remote restore.
-- **Runtime and Agents**: Prepare execution configurations for Codex, Claude Code, API, Hermes, OpenCode, OpenClaw, or DeepSeek Harness, then save reusable Agents for chat and Eval. Runtimes that support MCP injection can also bind custom MCP Servers.
-- **Eval**: Run an Agent repeatedly against a fixed dataset and evaluators, then review average scores, pass rates, failed cases, evaluation reasons, and historical results.
-- **MCP**: Register and test STDIO or HTTP MCP Servers, inspect their tool lists, and bind the services you need to new sessions for selected Agents.
+- **MCP**: Register and test STDIO or HTTP MCP Servers, inspect their tool lists, and expose them to Codex and Claude Code through the AgentRecall Gateway.
 - **Directory Memory**: Create isolated long-term memory for each project directory you select. Import past sessions, maintain manual memories, and enable automatic recall for Codex, Claude Code, or OpenCode.
 - **Skills and Provider**: View local Skills or discover Skills from public repositories, add them to the Skill library, and install them for coding agents such as Codex and Claude Code. The Provider page separately manages the services used by local Codex, Claude Code, and session AI features.
 

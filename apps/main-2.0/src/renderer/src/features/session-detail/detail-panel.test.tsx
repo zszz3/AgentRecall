@@ -204,8 +204,7 @@ describe("DetailPanel", () => {
     expect([...container.querySelectorAll("button")].some((b) => b.textContent?.includes("Re-summarize"))).toBe(false);
   });
 
-  it("routes active invocation history, switches views with Ctrl+F, and keeps virtualized turns outside chrome", async () => {
-    const onOpenInvocationOwner = vi.fn();
+  it("lists AgentRecall invocation history, switches views with Ctrl+F, and keeps virtualized turns outside chrome", async () => {
     const loadTrajectory = vi.fn(async () => [{ ...turn, messages: [], spans: [] }]);
     const loadContext = vi.fn(async () => [{
       turnId: turn.id, turnIndex: 0, occurredAt: "2026-08-10T10:00:01.000Z",
@@ -229,13 +228,10 @@ describe("DetailPanel", () => {
       turns: Array.from({ length: 101 }, (_, i) => ({ ...turn, id: `turn-${i}`, turnIndex: i })),
       onLoadTrajectory: loadTrajectory,
       onLoadContext: loadContext,
-      onOpenInvocationOwner,
     });
 
-    const buttons = [...container.querySelectorAll<HTMLButtonElement>(".detail-actions > .detail-action-group > button")];
-    await act(async () => buttons.find((b) => b.textContent?.includes("Back to source"))?.click());
-    expect(onOpenInvocationOwner).toHaveBeenCalledWith(expect.objectContaining({ invocationId: "inv-1" }));
-    expect(buttons.find((b) => b.textContent?.includes("Workflow removed"))?.disabled).toBe(true);
+    expect([...container.querySelectorAll(".runtime-invocation-history-item > span:first-child")].map((item) => item.textContent))
+      .toEqual(["Evaluation · Subject", "Workflow · Node"]);
 
     expect([...container.querySelectorAll('[role="tablist"][aria-label="Session view"] [role="tab"]')]
       .map((tab) => tab.textContent)).toEqual(["Turns", "Trajectory", "Context"]);

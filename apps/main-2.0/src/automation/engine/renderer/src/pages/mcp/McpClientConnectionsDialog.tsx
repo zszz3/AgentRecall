@@ -69,7 +69,6 @@ export function McpClientConnectionsDialog({
     if (!zh) return server.name;
     if (server.id === "agent-recall-session-search") return "AgentRecall 会话检索";
     if (server.id === "agent-recall-skills") return "AgentRecall Skill 库";
-    if (server.id === "agent-recall-eval") return "AgentRecall 评测";
     return server.name;
   };
 
