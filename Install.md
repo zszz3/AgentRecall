@@ -1,6 +1,6 @@
 # AgentRecall Install
 
-AgentRecall 2.0 统一了会话管理、轨迹与上下文分析、本地模型网关、灵动岛、Runtime、Agent、Eval、MCP、团队空间和 Skill 库，只需安装一个应用包即可使用全部能力。
+AgentRecall 2.0 统一了会话管理、轨迹与上下文分析、本地模型网关、灵动岛、MCP、Memory 经验卡、团队空间和 Skill 库，只需安装一个应用包即可使用全部能力。
 
 ## 安装与启动
 

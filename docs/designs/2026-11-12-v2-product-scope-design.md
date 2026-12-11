@@ -26,7 +26,7 @@ V2 现在有九个页面：
 | --- | --- | --- | --- |
 | 工作区 | 工作台 | 今日用量、订阅额度、进行中的会话 | — |
 | 工作区 | Session | 搜索、阅读、Resume、迁移、导出 | [session-indexing](../spec/session-indexing.md) |
-| 自动化 | Eval | 按 Skill 评估 Agent 表现，回归对比 | [evaluation](../spec/evaluation.md) |
+| 自动化 | Eval | 按 Skill 评估 Agent 表现，回归对比 | evaluation（已由 [ADR 0034](../adr/0034-remove-runtime-agent-eval.md) 移除） |
 | 自动化 | Runtime | 配置执行后端和 Agent，供 Eval 调用 | [runtime](../spec/runtime.md) |
 | 资源 | MCP | 管理 Gateway 的工具来源和开关 | [mcp](../spec/mcp.md) |
 | 资源 | Memory | 按目录的长期记忆，基于 OpenViking | [memory](../spec/memory.md) |

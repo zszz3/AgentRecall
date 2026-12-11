@@ -1,6 +1,6 @@
 # V2 会话：索引、阅读与继续工作
 
-本页解释同一段对话在 AgentRecall 中的不同用途。页面操作入口见[使用指南](guide.md#4-搜索查看和整理-session)，解析和持久化契约见[会话索引规格](../spec/session-indexing.md)。
+本页解释同一段对话在 AgentRecall 中的不同用途。页面操作入口见[使用指南](guide.md#3-搜索查看和整理-session)，解析和持久化契约见[会话索引规格](../spec/session-indexing.md)。
 
 ## 先区分四份数据
 

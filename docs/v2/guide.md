@@ -2,7 +2,7 @@
 
 [返回项目首页](../../README.md)
 
-AgentRecall v2 是预览版，提供会话搜索和整理，也包含 Runtime、Agent、Eval、MCP 和 Skill 库。
+AgentRecall v2 是预览版，提供会话搜索和整理，也包含 MCP Gateway、Memory 经验卡和 Skill 库。
 
 v2 使用独立的启动命令、应用数据和数据库，可以和 v1 同时运行，默认不会自动读取 v1 数据；如需迁移，可在 **设置 → 关于 → V1 数据迁移** 中手动导入。
 
@@ -46,73 +46,12 @@ agent-recall-v2 --update
 
 1. 如果只想搜索历史会话，打开 **Session**，点击 **更新索引**。Claude Code、Codex、Gemini CLI、DeepSeek Harness、Pi 和 ZCode 默认启用。
 2. 如果还使用其他编码 Agent，在 **设置 → 可选来源** 中开启对应来源，再更新索引。
-3. 如果要使用 Eval，先在 **Runtime** 中准备执行配置并创建 Agent；如果要从 Codex 或 Claude Code 使用 AgentRecall 工具，直接打开 **MCP** 连接客户端。
+3. 如果要从 Codex 或 Claude Code 使用 AgentRecall 工具，打开 **MCP** 连接客户端。
 4. 如果要使用 AI 摘要、AI 找会话、Memory 经验卡或 AI 探索 Skill，在 **网关 → 模型网关** 中导入或添加一个模型服务（无需开启本地网关端口即可直接供 AgentRecall 内置功能使用）。
 
 应用启动后会常驻菜单栏或系统托盘。默认终端、全局快捷键、主题和语言都可以在设置中调整。
 
-## 2. 准备 Runtime 和 Agent
-
-Eval 依赖 Runtime 中保存的 Agent。第一次使用 Eval 前，先完成本节；MCP Gateway、Memory 经验卡和 AI 探索 Skill 都与 Runtime Agent 无关。
-
-### 理解三个概念
-
-| 概念 | 用途 |
-| --- | --- |
-| Runtime 执行配置 | 决定使用哪个执行器，以及该执行器支持的 Provider、凭据、模型和插件配置 |
-| Agent | 从某个执行配置中选择模型并保存为可复用角色 |
-| Provider 页面 | 管理本机 Codex、Claude Code，以及会话摘要和 AI 搜索所使用的服务 |
-
-Runtime 执行配置负责 v2 自动化能力，Provider 页面负责本机工具和会话 AI 功能，两者不是同一个配置入口。
-
-### 创建执行配置
-
-进入 **Runtime → 执行配置**：
-
-1. 点击 **新增配置**，选择 Codex、Claude Code、API、Hermes、OpenCode、OpenClaw 或 DeepSeek Harness。
-2. 已在本机配置过的执行器可以尝试 **一键导入本地默认配置**。
-3. 选择 Provider，按需填写 API Key，并确认可用模型。
-4. Codex 配置还可以选择需要启用的插件。
-5. 点击 **测试**检查配置是否可用，再点击 **保存配置**。
-
-部分 Provider 支持余额查询。连接、环境变量或请求覆盖等选项位于高级配置中，没有特殊需求时保持默认即可。
-
-#### 使用 DeepSeek Harness
-
-DeepSeek Harness 使用官方 `dsh` CLI。在 macOS 上，如果默认 `dsh` 命令不可用，AgentRecall 会自动使用安装在 `/Applications` 或 `~/Applications` 中的 DeepSeek Harness 桌面版内置 CLI；手动指定的命令与已安装的 CLI 保持优先。单独安装 CLI 时，当前版本要求 Node.js 22.19.0 及以上的 22.x，或 Node.js 24 及以上版本（不支持 Node.js 23），请先确保下面的命令可用：
-
-```bash
-npm install -g @deepseek-ai/dsh
-dsh --version
-```
-
-随后可在 DeepSeek Harness 桌面版中，或运行 `dsh web`，完成模型和凭据设置，再回到 AgentRecall：
-
-1. 新建 **DeepSeek Harness** 执行配置；如果使用了自定义 Harness home，在高级配置中设置 `DSH_HOME`。
-2. 点击 **一键导入本地默认配置**，让页面显示 `headless` profile 实际使用的默认模型。新版配置由 `dsh --profile headless --dump-config` 读取；旧版仍支持 `settings.yaml`。
-3. 创建 Agent 时选择 **Default** 模型，然后运行配置测试。
-
-AgentRecall 通过 `dsh --profile headless --json` 读取会话 ID 和最终回答，并通过 `--session-id` 续接持久化会话。需要使用支持这两个选项的 DSH 版本（可运行 `dsh --profile headless --help` 确认）。
-
-- 同一对话中的后续请求续接已有会话；Eval 与配置测试每次创建新会话。
-- 每轮调用都会启动一个 headless 进程，续接的是持久化上下文，不是常驻交互进程；中断后可继续会话，但不恢复被中断的具体步骤。
-- 模型与凭据继续由 DSH 管理；不支持单次模型覆盖或 AgentRecall 自定义 MCP 注入。新版 headless 默认不使用桌面端保存的登录或凭据：可通过环境变量、工作目录的 `.env` 或 `$DSH_HOME/.env` 提供 API Key；需要沿用保存的登录时，在执行配置高级设置中开启 **使用 DSH 已保存登录**（默认关闭）。该开关只为当前执行添加临时覆盖，结束、取消或启动失败后清理，不修改全局 profile 或凭据文件。
-- macOS/Linux 的任务正文经 stdin 传递，支持长上下文和多行文本。运行中显示已提交的中间文本、思考、工具调用与状态；这是 DSH 的步骤级事件投影，不是逐 token 输出，最终结果仍取独立的 `final` 事件。
-- 会话保留在 `$DSH_HOME/sessions`，AgentRecall 不会自动清理。续接时需使用原配置目录和工作目录；会话不存在或不可采用时明确报错，不会静默新建会话。
-
-### 创建 Agent
-
-切换到 **Runtime → Agent**，点击 **新建 Agent**，然后选择：
-
-- Runtime 类型。
-- 对应的执行配置。
-- 默认模型。
-- Codex 模型支持的推理强度。
-- 名称、描述和标签。
-
-保存后，这个 Agent 就可以出现在 Eval 的选择列表中。Agent 只保存可复用的执行身份；具体会话是否延续，由具体使用场景决定。
-
-## 3. 工作台与灵动岛
+## 2. 工作台与灵动岛
 
 工作台集中显示当前设备上的主要状态：
 
@@ -121,7 +60,7 @@ AgentRecall 通过 `dsh --profile headless --json` 读取会话 ID 和最终回�
 - **实时任务与网关**：显示灵动岛当前捕获的活跃/最近任务（支持一键切回原应用、查看轨迹或分享到团队）以及本地模型网关运行状态与快速入口。
 - 最近会话。
 - **本机 Agent**：列出本机检测到的编码 Agent，可以单独把某个 Agent 接入或撤出本地模型网关、为它指定模型路由；网关未启动时可以直接启动。尚未添加模型服务时无法接入。
-- Runtime、MCP 和 Skills 的当前状态。
+- MCP 和 Skills 的当前状态。
 
 顶部 **灵动岛** 会通过本地模型网关实时推送与系统文件事件监听（macOS FSEvents / Windows 目录变更监听）追踪 DeepSeek Harness Desktop、Claude Code、Codex、Pi 等 Agent 的运行状态，在等待确认、回复完成或出错时以非抢焦点悬浮条提醒；目标桌面应用已处于系统前台时默认自动静默，避免打扰。可在 **设置 → 外观** 或菜单栏/托盘中开关灵动岛、调整提示音、前台防打扰和自动收起时间。
 
@@ -131,7 +70,7 @@ AgentRecall 通过 `dsh --profile headless --json` 读取会话 ID 和最终回�
 
 点击 **调整布局**可以拖动卡片或使用前移、后移按钮改变顺序。布局会保存在当前设备上。
 
-## 4. 搜索、查看和整理 Session
+## 3. 搜索、查看和整理 Session
 
 Session 页面用于索引、搜索、查看和整理不同编码 Agent 的历史会话。
 
@@ -154,13 +93,13 @@ WorkBuddy 首版是只读本地来源，可搜索、查看和导出会话中的�
 
 Oh My Pi（omp）是可选来源，从 `~/.omp/agent/sessions` 索引当前分支的消息、工具轨迹、标题及用量（含标题生成、压缩等附带模型调用），子代理转录挂到发起它的会话下。支持实时运行状态与灵动岛提醒、终端 Resume（`omp --resume <id>`，跳过权限时追加 `--auto-approve`）、与其他 Agent 双向迁移、云端同步与恢复、本地删除（连同会话产物目录），以及 SSH/WSL 环境采集。omp 没有桌面应用，因此不提供"在应用中打开"。限制：不读取 gzip 压缩的子代理转录；不跟随 `PI_CODING_AGENT_DIR`、`--profile`、`--session-dir` 等自定义会话目录；远程环境中的 omp 不显示实时状态；恢复到 SSH/WSL 时子代理会话不写入；已有云端数据库需重新执行 Supabase 初始化 SQL 才接受 omp 上传。
 
-### AgentRecall 发起的 Runtime 会话
+### AgentRecall 发起的历史会话
 
-Eval、Agent 和配置测试所调用的 Runtime 会被记录为 AgentRecall 调用。Runtime 返回可靠 Session 引用后，由这些调用新建的 Session 可通过 **普通会话**右侧的 **AgentRecall 调用**切换项单独查看，不会挤占普通会话列表；切换项会显示当前搜索条件下的匹配数量。Runtime 没有提供 Session 引用时，AgentRecall 会保留调用记录并说明原因，不会根据目录变化、标题、路径或时间猜测归属。
+Runtime、Agent 与 Eval 已移除，应用不再发起新的调用。早期版本中由 Eval、Agent 和配置测试调用的 Runtime 被记录为 AgentRecall 调用，这些记录和 Session 升级后保留。Runtime 曾返回可靠 Session 引用的，由这些调用新建的 Session 可通过 **普通会话**右侧的 **AgentRecall 调用**切换项单独查看，不会挤占普通会话列表；切换项会显示当前搜索条件下的匹配数量。Runtime 没有提供 Session 引用时，AgentRecall 保留调用记录并说明原因，不会根据目录变化、标题、路径或时间猜测归属。
 
 选择 **AgentRecall 调用**后，可以查看全部 AgentRecall Session；点击数量右侧的倒三角，可以从折叠菜单继续按 `workflow`、`eval`、`chat`、`agent`、`skill` 和 `system` 类型筛选。切换到 **全部**会同时显示普通 Session 与 AgentRecall 创建的 Session。Workbench 用量和项目计数可按相同口径切换。收藏、标签、隐藏和批量操作仍按原有规则工作，调用分类不会修改这些状态。
 
-Session 详情会显示关联调用的用途、状态、时间和可用的业务返回入口。Eval 结果也可以直接打开对应 Session。如果 Runtime 尚未返回 Session 引用、Session 仍在等待索引，或业务记录没有可追溯的调用，页面会分别显示原因。
+Session 详情会显示关联调用的用途、状态和时间。如果调用没有 Session 引用、Session 仍在等待索引，或业务记录没有可追溯的调用，页面会分别显示原因。
 
 多人 Chat 已移除，应用不再创建房间、发送消息或恢复待处理的聊天任务。升级会保留已有聊天数据及其关联的 Runtime 调用和 Session，历史 `chat` 分类仍可用于筛选；对应 Session 详情中的聊天来源入口不可再打开。
 
@@ -234,39 +173,9 @@ Codex 压缩后的历史日志也支持搜索和分页。使用较旧 Python 的
 
 本地和云端都发生变化时会显示内容冲突。可以选择用本地版本更新云端，也可以把云端版本恢复成新的本地副本。删除云端副本不会删除本地会话。
 
-## 5. 评估 Agent
+## 4. 通过 MCP Gateway 使用工具
 
-Eval 用固定输入重复运行 Agent，帮助比较输出质量和观察后续变化。
-
-### 创建数据集
-
-进入 **Eval → 数据集**，创建数据集并添加 Case。每个 Case 包含输入，也可以填写期望输出。
-
-### 创建评估器
-
-进入 **评估器**，选择判断方式：
-
-- **包含期望内容**。
-- **完全匹配**。
-- **有效 JSON**。
-- **LLM Judge**。
-
-评估器可以调整通过阈值，也可以暂时停用。LLM Judge 需要单独选择执行评判的 Runtime 配置，并填写完整评分标准；模板菜单提供了几种常见评判方式。
-
-### 创建并运行实验
-
-进入 **实验**，选择：
-
-- 要测试的 Agent。
-- 一个数据集。
-- 一个或多个评估器。
-- 每个 Case 的重复次数，范围为 1–5 次。
-
-运行后可以查看平均分、最低分、通过率和耗时，也可以展开每个 Case 查看 Agent 输出、各评估器得分和失败原因。概览页会汇总近期实验、失败 Case 和整体通过率。
-
-## 6. 通过 MCP Gateway 使用工具
-
-MCP 页面右上角在两个视图之间切换：**工具源** 管理 AgentRecall Gateway 开放的工具；**Agent 与团队** 列出各个 Agent 自己配置的 MCP 服务和团队 MCP（见下文）。AgentRecall 为 Codex 和 Claude Code 各维护一个名为 `agent-recall` 的 Gateway 配置，不再把工具服务绑定到 Runtime Agent。AgentRecall 需要保持运行，Gateway 才能访问页面中已启用的工具。
+MCP 页面右上角在两个视图之间切换：**工具源** 管理 AgentRecall Gateway 开放的工具；**Agent 与团队** 列出各个 Agent 自己配置的 MCP 服务和团队 MCP（见下文）。AgentRecall 为 Codex 和 Claude Code 各维护一个名为 `agent-recall` 的 Gateway 配置。AgentRecall 需要保持运行，Gateway 才能访问页面中已启用的工具。
 
 点击页面右上角的 **连接客户端**，可以在弹窗中查看 Codex、Claude Code 的检测状态、配置文件路径，并单独连接或断开。连接即表示信任 AgentRecall Gateway：Codex 和 Claude Code 调用它开放的工具时不会重复请求批准；断开时会同时移除 Gateway 和这项信任。应用启动时会修复已启用且已检测到的客户端配置；手动断开后不会在下次启动时自动重连。修改连接后需重启对应客户端。
 
@@ -291,7 +200,7 @@ Gateway 对外固定开放七个工具：
 
 **Agent 与团队** 视图读取 Claude Code、Codex、Gemini CLI、Qwen Code、OpenCode、Cursor 和 ZCode 的用户级配置，以及有会话记录的本机项目里的 `.mcp.json`、`.codex/config.toml` 等项目配置；同一个服务在多处配置时只列一次，详情里列出所有配置位置。页面只读：点 **用编辑器打开** 修改配置文件。环境变量和请求头只显示名称，疑似密钥的参数值显示为 `[redacted]`。团队 MCP 也列在这里，可以 **加为工具源**，编辑请到团队空间。
 
-## 7. Memory 经验卡
+## 5. Memory 经验卡
 
 Memory 页从会话中提炼「以后遇到同类问题值得知道的做法」，按项目保存成经验卡。卡片只记录从代码和文档里读不到的内容：根因、试过无效的做法、环境问题和你做过的决定。Agent 通过 MCP 的 `search_sessions` 搜索时，会先看到匹配的卡片，再看到会话；Agent 连接时也会收到提示，在排查报错或改动代码前先搜索。规则详见 [Memory 规格](../spec/memory.md)。
 
@@ -316,7 +225,7 @@ Memory 页从会话中提炼「以后遇到同类问题值得知道的做法」�
 
 早期版本下载的运行组件、向量模型和记忆内容不会自动删除。存在这些数据时，**设置 → AI** 会显示 **旧记忆数据** 及其占用空间；点击 **删除** 并确认后才会永久删除。删除失败时可以再次尝试。
 
-## 8. 指令
+## 6. 指令
 
 **指令** 页列出这台机器上 Agent 会读取的所有指令文件：各 Agent 的用户级指令（例如 `~/.claude/CLAUDE.md`、`~/.codex/AGENTS.md`）、有会话的项目根目录里的 `AGENTS.md`、`CLAUDE.md`、`GEMINI.md`、Cursor 规则等，以及已连接团队的共享指令。
 
@@ -326,7 +235,7 @@ Memory 页从会话中提炼「以后遇到同类问题值得知道的做法」�
 
 AgentRecall 不修改这些文件。早期版本写入的 `<!-- agentrecall:library begin -->` 区块不再维护，会作为普通文本显示，需要时用编辑器删掉。规则详见 [指令规格](../spec/instructions.md)。
 
-## 9. 管理 Skills
+## 7. 管理 Skills
 
 Skills 页把找到的所有 Skill 列成一份清单：AgentRecall 的 **Skill 库**、**只在 Agent 中**（各个 Agent 目录里、还没加入库的 Skill）、团队和云端。同名 Skill 只列一次，说明行写出它还出现在哪些地方。顶部可以搜索名称、说明或位置；**重新查找** 会重新扫描本机 Agent 目录。
 
@@ -341,7 +250,11 @@ Skills 页把找到的所有 Skill 列成一份清单：AgentRecall 的 **Skill 
 
 选中 Skill 库里的 Skill，点击 **安装到 Agent…**，选择 Codex、Claude Code、CodeBuddy、Qoder、Trae 或 Pi。
 
-这里的安装目标是本机编码 Agent，不是 Runtime 页面中创建的可复用 Agent。除了 Codex 私有目录外，还可以选择 **Codex shared (`~/.agents/skills`)**，适合让多个 Codex 工作区共用同一份 Skill；Windows 下对应用户目录中的 `.agents\skills`。如果目标目录已有同名内容，页面会显示冲突，普通安装不会覆盖；只有对该目标明确选择 **强制安装**后，保存时才会替换已有内容。
+这里的安装目标是本机编码 Agent。除了 Codex 私有目录外，还可以选择 **Codex shared (`~/.agents/skills`)**，适合让多个 Codex 工作区共用同一份 Skill；Windows 下对应用户目录中的 `.agents\skills`。如果目标目录已有同名内容，页面会显示冲突，普通安装不会覆盖；只有对该目标明确选择 **强制安装**后，保存时才会替换已有内容。
+
+### 查看 Skill 表现
+
+Skills 页的 **表现** 视图根据已索引的会话统计每个 Skill 的触发次数和最近触发，标出已安装但从未使用的 Skill，并对比触发轮次的 Token、耗时和错误占比与全库中位数。点击最近触发可以打开对应会话。安装使用统计 Hook 后记录更完整；未安装时页面会提示安装，已索引会话中的触发仍会显示。
 
 ### 跨设备同步 Skill
 
@@ -357,7 +270,7 @@ Skills 页把找到的所有 Skill 列成一份清单：AgentRecall 的 **Skill 
 
 系统、项目或插件管理的 Skill 不一定支持上传。AI 探索公共 Skill 时，由 **网关** 中为「AgentRecall 内置功能」分配的模型（默认跟随网关主模型）理解需求并挑选结果。
 
-## 10. 网关、同步与常用设置
+## 8. 网关、同步与常用设置
 
 ### 网关
 
@@ -368,8 +281,6 @@ Skills 页把找到的所有 Skill 列成一份清单：AgentRecall 的 **Skill 
   - **AgentRecall 内置功能**：Memory 经验卡、AI 会话摘要、AI 找会话、长会话压缩与 AI Skill 探索自动复用步骤 1 的模型服务（可单独指定模型，且无需开启本地网关端口）。
   - **外部编码 Agent 一键接入与还原**：开启本地网关后监听 `127.0.0.1:4325`（端口可配）并支持 3×3 协议互转；支持检测并为 Claude Code、Codex、DeepSeek Harness、Pi、OpenCode 一键写入网关配置，写入前自动备份原配置，点击 **还原** 即可无损恢复。
 - **请求日志与灵动岛联动**：实时记录经过网关的请求状态、TTFT、总耗时与 Token 用量，并即时驱动灵动岛状态更新。
-
-Agent 与 Eval 使用的模型统一在 **Runtime → 执行配置**中管理。
 
 ### 远程同步
 
@@ -400,4 +311,4 @@ V2 各功能页顶部区分「本地 / 团队」。默认关闭的团队功能�
 
 ## 界面与窗口宽度
 
-V2 的浅色和深色界面使用中性底色，浅色主内容保持白底、侧栏与卡片使用轻底色，并以少量蓝紫色标识主操作、当前选择和焦点；状态和 Agent 来源仍保留各自的语义颜色。主导航是一列图标栏，图标下方显示名称：Skills、MCP、指令和 Memory 合并为 **资产库**，Eval 与 Runtime 合并为 **评测与运行**，进入后由页面顶部的分区切换栏切换，再次点击会回到上次打开的分区；Agent 观测、网关状态、实时会话数、主题和更新提示保留在图标栏中。按钮保留名称提示和键盘可访问标签。暖色主题继续保留。在 macOS 上，窗口框架和图标栏使用半透明的系统侧栏材质，页面卡片保持不透明；窗口材质、标题栏和系统菜单跟随应用内选择的主题，而不只是系统外观。
+V2 的浅色和深色界面使用中性底色，浅色主内容保持白底、侧栏与卡片使用轻底色，并以少量蓝紫色标识主操作、当前选择和焦点；状态和 Agent 来源仍保留各自的语义颜色。主导航是一列图标栏，图标下方显示名称：Skills、MCP、指令和 Memory 合并为 **资产库**，进入后由页面顶部的分区切换栏切换，再次点击会回到上次打开的分区；Agent 观测、网关状态、实时会话数、主题和更新提示保留在图标栏中。按钮保留名称提示和键盘可访问标签。暖色主题继续保留。在 macOS 上，窗口框架和图标栏使用半透明的系统侧栏材质，页面卡片保持不透明；窗口材质、标题栏和系统菜单跟随应用内选择的主题，而不只是系统外观。

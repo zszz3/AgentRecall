@@ -351,6 +351,17 @@ describe("app settings", () => {
     expect(enable(disabled, new Date("2026-11-20T00:00:00.000Z")).experienceCardsEnabledAt).toBe("2026-11-20T00:00:00.000Z");
   });
 
+  it("drops the settings of the removed Eval feature on the next save", () => {
+    const legacy = { ...defaultSettings, evalEnabled: true, evalMcpEnabled: true, evalScriptCommandsEnabled: true };
+
+    const merged = mergeAppSettings(legacy, { hideClaudeQuota: true });
+
+    expect(merged.hideClaudeQuota).toBe(true);
+    expect(merged).not.toHaveProperty("evalEnabled");
+    expect(merged).not.toHaveProperty("evalMcpEnabled");
+    expect(merged).not.toHaveProperty("evalScriptCommandsEnabled");
+  });
+
   it("normalizes the AgentRecall model and drops the Runtime channels it replaced", () => {
     const legacy = { ...defaultSettings, skillAiRuntimeId: "api-1", experienceCardsChannelId: "api-1" };
 
