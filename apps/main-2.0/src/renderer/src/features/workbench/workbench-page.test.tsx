@@ -575,6 +575,25 @@ describe("workbench economics and multi-account quota pool", () => {
     expect(rows[0]?.fiveHourLabel).toBe("$30.00");
     expect(rows[0]?.sevenDayLabel).toBe("$10.00");
 
+    const sharedWallet = { kind: "balance" as const, currency: "USD" as const, remaining: 208.8 };
+    const sharedAccountRows = buildQuotaPoolRows({
+      quotas: emptyQuotas,
+      modelImports: [
+        { id: "imp-xjx", name: "xjx", host: "relay.example.com", sources: ["dsh" as const], choices: [{ label: "claude-opus-5-5", config: { provider: "custom", model: "claude-opus-5-5", baseUrl: "https://relay.example.com", api: "anthropic-messages" as const } }] },
+        { id: "imp-xjx1", name: "xjx1", host: "relay.example.com", sources: ["dsh" as const], choices: [{ label: "gemini-4-carbon", config: { provider: "custom", model: "gemini-4-carbon", baseUrl: "https://relay.example.com", api: "openai-completions" as const } }] },
+      ],
+      poolQuotas: {
+        generatedAt: new Date().toISOString(),
+        entries: {
+          "import:imp-xjx": { key: "import:imp-xjx", accountKeyId: "shared-wallet", ...sharedWallet },
+          "import:imp-xjx1": { key: "import:imp-xjx1", accountKeyId: "shared-wallet", ...sharedWallet },
+        },
+      },
+      language: "zh",
+    });
+    expect(sharedAccountRows).toHaveLength(1);
+    expect(sharedAccountRows[0]?.sublabel).toBe("claude-opus-5-5 · gemini-4-carbon");
+
     // Verify local spend estimation when upstream API only returns wallet balance (e.g. DeepSeek CNY balance)
     const dsRows = buildQuotaPoolRows({
       quotas: emptyQuotas,

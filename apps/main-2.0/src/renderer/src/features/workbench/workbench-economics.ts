@@ -753,10 +753,12 @@ function mergeDuplicateAccountRow(existing: QuotaPoolRow, incoming: QuotaPoolRow
     incoming.sortRank < existing.sortRank;
   const base = pickIncomingQuota ? incoming : existing;
   const other = pickIncomingQuota ? existing : incoming;
+  // Merged keys of one account may serve different models; keep every model visible.
+  const sublabel = [...new Set([base.sublabel, other.sublabel].flatMap((label) => label?.split(" · ") ?? []))].join(" · ");
   return {
     ...base,
     name: pickIncomingName ? incoming.name : existing.name,
-    sublabel: base.sublabel ?? other.sublabel,
+    ...(sublabel ? { sublabel } : {}),
     sevenDayLabel: base.sevenDayLabel !== "—" ? base.sevenDayLabel : other.sevenDayLabel,
     lastUsedAt: Math.max(existing.lastUsedAt, incoming.lastUsedAt),
     sortRank: Math.min(existing.sortRank, incoming.sortRank),
