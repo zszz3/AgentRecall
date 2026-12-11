@@ -295,25 +295,6 @@ function estimateLocalSpendLabel(options: {
   return `≈ ${formatPoolMoney(amount, currency)}`;
 }
 
-const CONTEXT_WINDOW_TOKENS = 200_000;
-
-/**
- * Estimates active per-turn context fill (0..100%) against a standard 200k coding window.
- * Returns null when a session has no recorded token telemetry.
- */
-export function estimateSessionContextPercent(
-  session: Pick<SessionSearchResult, "tokenUsage" | "messageCount">,
-): number | null {
-  if (!session.tokenUsage) return null;
-  const { inputTokens, cachedInputTokens, cacheCreationInputTokens = 0, totalTokens } = session.tokenUsage;
-  if (totalTokens <= 0) return null;
-  const totalPromptTokens = Math.max(0, inputTokens + cachedInputTokens + cacheCreationInputTokens);
-  const assistantTurns = Math.max(1, Math.ceil(Math.max(1, session.messageCount) / 2));
-  const avgTurnContext = totalPromptTokens > 0 ? totalPromptTokens / assistantTurns : totalTokens / assistantTurns;
-  const pct = Math.round((avgTurnContext / CONTEXT_WINDOW_TOKENS) * 100);
-  return Math.max(1, Math.min(99, pct));
-}
-
 export type QuotaPoolGroup = "claude" | "codex" | "other";
 export type QuotaPoolRowTone = "active" | "low" | "cooling" | "standby" | "disabled";
 export type QuotaPoolValueStyle = "meter" | "balance" | "unlimited" | "muted";
