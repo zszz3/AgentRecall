@@ -11,6 +11,7 @@ const REPOSITORY_ONLY_FILES = new Set([
   ".github/pull_request_template.md",
   ".github/workflows/contributors.yml",
   ".github/workflows/release.yml",
+  ".github/workflows/retry-release.yml",
   ".github/workflows/update-star-history.yml",
   ".npmignore",
   "AGENTS.md",
