@@ -13,8 +13,7 @@ import { useAppSettings, type AppSettingsController } from "./use-app-settings";
 const initialSettings = {
   includeHermes: false,
   includeOpenCode: false,
-  hideCodexQuota: false,
-  hideClaudeQuota: false,
+  showInDock: true,
   remoteSyncEnabled: false,
   remoteSyncSupabaseUrl: "",
   remoteSyncSupabaseAnonKey: "",
@@ -40,7 +39,6 @@ describe("useAppSettings", () => {
   const reloadSessions = vi.fn(async (): Promise<void> => undefined);
   const invalidateRemoteSessions = vi.fn();
   const refreshSessionHookStatus = vi.fn();
-  const loadQuotas = vi.fn(async (): Promise<void> => undefined);
   const api = {
     getSettings: vi.fn(async () => stored),
     setSettings: vi.fn(async (update: AppSettingsUpdate) => {
@@ -58,7 +56,6 @@ describe("useAppSettings", () => {
       reloadSessions,
       invalidateRemoteSessions,
       refreshSessionHookStatus,
-      loadQuotas,
       t: (en) => en,
     });
     return null;
@@ -103,7 +100,7 @@ describe("useAppSettings", () => {
     let first!: Promise<void>;
     let second!: Promise<void>;
     await act(async () => {
-      first = controller.update({ hideCodexQuota: true });
+      first = controller.update({ showInDock: false });
       second = controller.update({ autoCheckUpdates: true });
     });
     expect(api.setSettings).toHaveBeenCalledOnce();
@@ -114,8 +111,7 @@ describe("useAppSettings", () => {
       await Promise.all([first, second]);
     });
     expect(api.setSettings).toHaveBeenLastCalledWith({ autoCheckUpdates: true });
-    expect(controller.settings).toMatchObject({ hideCodexQuota: false, autoCheckUpdates: true });
-    expect(loadQuotas).not.toHaveBeenCalled();
+    expect(controller.settings).toMatchObject({ showInDock: true, autoCheckUpdates: true });
     expect(controller.feedback).toEqual({ kind: "success", message: "Settings saved." });
 
     await advance(1600);
@@ -125,17 +121,15 @@ describe("useAppSettings", () => {
   it("reports a failed save without changing the settings", async () => {
     api.setSettings.mockRejectedValueOnce(new Error("Settings file is read-only."));
 
-    await act(async () => controller.update({ hideCodexQuota: true }));
+    await act(async () => controller.update({ showInDock: false }));
 
     expect(controller.feedback).toEqual({ kind: "error", message: "Settings file is read-only." });
     expect(controller.settings).toEqual(initialSettings);
-    expect(loadQuotas).not.toHaveBeenCalled();
   });
 
-  it("reloads quotas and remote sync state when their settings change", async () => {
-    await act(async () => controller.update({ hideClaudeQuota: true, remoteSyncEnabled: true }));
+  it("reloads remote sync state when its settings change", async () => {
+    await act(async () => controller.update({ remoteSyncEnabled: true }));
 
-    expect(loadQuotas).toHaveBeenCalledOnce();
     expect(invalidateRemoteSessions).toHaveBeenCalledOnce();
     expect(refreshSessionHookStatus).toHaveBeenCalledOnce();
   });

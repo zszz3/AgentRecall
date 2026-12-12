@@ -125,7 +125,6 @@ export function App(): ReactElement {
     },
     invalidateRemoteSessions: () => remoteSessions.invalidate(),
     refreshSessionHookStatus: () => refreshSessionHookRef.current(),
-    loadQuotas: () => workbench.loadQuotas(),
     t,
   });
 

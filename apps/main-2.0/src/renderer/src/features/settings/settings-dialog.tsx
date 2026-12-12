@@ -3,7 +3,6 @@ import type { ReactElement } from "react";
 import {
   Cloud,
   Folder,
-  Gauge,
   Info,
   Keyboard,
   PackageSearch,
@@ -36,7 +35,6 @@ import { SkillsSettings } from "./skills-settings";
 import { SourcesSettings } from "./sources-settings";
 import { TeamSettings } from "./team-settings";
 import { TerminalSettings } from "./terminal-settings";
-import { UsageSettings } from "./usage-settings";
 
 export type SettingsSection =
   | "team"
@@ -44,7 +42,6 @@ export type SettingsSection =
   | "shortcut"
   | "connections"
   | "sources"
-  | "usage"
   | "ai"
   | "remote"
   | "skills"
@@ -186,10 +183,6 @@ export function SettingsDialog({
               <Folder size={15} />
               <span>{l("Optional sources", "可选来源")}</span>
             </button>
-            <button className={activeSection === "usage" ? "active" : ""} onClick={() => setActiveSection("usage")}>
-              <Gauge size={15} />
-              <span>{l("Usage limits", "剩余额度")}</span>
-            </button>
             <button className={activeSection === "ai" ? "active" : ""} onClick={() => setActiveSection("ai")}>
               <Sparkles size={15} />
               <span>{l("AI", "AI")}</span>
@@ -249,9 +242,6 @@ export function SettingsDialog({
             ) : null}
             {activeSection === "sources" ? (
               <SourcesSettings language={language} settings={settings} onSettingsChange={onSettingsChange} />
-            ) : null}
-            {activeSection === "usage" ? (
-              <UsageSettings language={language} settings={settings} onSettingsChange={onSettingsChange} />
             ) : null}
             {activeSection === "ai" ? (
               <AiSummarySettings

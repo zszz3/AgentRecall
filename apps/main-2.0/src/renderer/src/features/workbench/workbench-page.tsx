@@ -78,7 +78,6 @@ export interface WorkbenchPageProps {
   onStatsPeriodChange: (period: SessionStatsPeriod) => void;
   onRefreshStats: () => void;
   onRefreshQuotas: () => void;
-  onOpenSettings: () => void;
   onShowSessions: (query: string) => void;
   onSelectTrendDay: (day: SessionDailyTokenUsage) => void;
   savedProviders?: SavedProvider[] | null;
@@ -109,7 +108,6 @@ export function WorkbenchPage({
   onStatsPeriodChange,
   onRefreshStats,
   onRefreshQuotas,
-  onOpenSettings,
   onShowSessions,
   onSelectTrendDay,
   savedProviders,
@@ -545,16 +543,13 @@ export function WorkbenchPage({
                     ? l("Checking local subscriptions and model services…", "正在检测本机订阅额度与模型服务…")
                     : l("Sign in to Codex / Claude Code or add services in Gateway to view your pool.", "登录 Codex / Claude Code 或在模型网关中添加账号后，这里会汇总全部配额水位。")}
                 </span>
-                <div className="workbench-pool-empty-actions">
-                  {onShowGateway ? (
+                {onShowGateway ? (
+                  <div className="workbench-pool-empty-actions">
                     <button type="button" className="workbench-inline-btn" onClick={onShowGateway}>
                       {l("Open Gateway", "打开模型网关")}
                     </button>
-                  ) : null}
-                  <button type="button" className="workbench-inline-btn" onClick={onOpenSettings}>
-                    {l("Quota settings", "额度设置")}
-                  </button>
-                </div>
+                  </div>
+                ) : null}
               </div>
             )}
           </section>

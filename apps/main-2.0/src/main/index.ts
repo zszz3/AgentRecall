@@ -458,11 +458,7 @@ function createQuotaService(): QuotaService {
   const cache = createQuotaCache(path.join(userDataDir, "quota-cache.json"));
   const poolCache = createPoolQuotaCache(path.join(userDataDir, "pool-quota-cache.json"));
   return new QuotaService({
-    load: (settings) => loadUsageQuotaSnapshot(settings),
-    getSettings: () => {
-      const settings = getSettings();
-      return { hideCodexQuota: settings.hideCodexQuota, hideClaudeQuota: settings.hideClaudeQuota };
-    },
+    load: () => loadUsageQuotaSnapshot(),
     authPath: () => authFile,
     identity: readCodexAuthIdentity,
     ...cache,
