@@ -1161,7 +1161,8 @@ async function ensureInstalledElectron(options = {}) {
     });
     const executable = String(resolved?.stdout || "").trim();
     if (!executable || !fs.existsSync(executable)) throw new Error(`Electron executable is missing: ${executable || "unknown"}`);
-    const loaded = await run(executable, ["--version"], {
+    const probeArgs = (options.platform ?? process.platform) === "linux" ? ["--no-sandbox", "--version"] : ["--version"];
+    const loaded = await run(executable, probeArgs, {
       env: electronEnvironment,
       timeout,
       maxBuffer: 4 * 1024 * 1024,

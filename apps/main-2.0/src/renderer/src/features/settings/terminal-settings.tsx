@@ -1,7 +1,7 @@
 import type { ReactElement } from "react";
 
 import type { AppSettings, AppSettingsUpdate } from "../../../../core/platform";
-import { terminalSelectOptions } from "../../../../core/terminal-options";
+import { defaultTerminalFor, terminalSelectOptions } from "../../../../core/terminal-options";
 import { localize, type LanguageMode } from "../../language";
 
 export function TerminalSettings({
@@ -18,7 +18,7 @@ export function TerminalSettings({
   onSettingsChange: (settings: AppSettingsUpdate) => void;
 }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
-  const defaultTerminal = settings?.defaultTerminal ?? (platform === "win32" ? "WindowsTerminal" : "Terminal");
+  const defaultTerminal = settings?.defaultTerminal ?? defaultTerminalFor(platform);
 
   return (
     <section className="settings-pane">
@@ -39,7 +39,7 @@ export function TerminalSettings({
         >
           {terminalSelectOptions(platform).map((option) => (
             <option key={option.value} value={option.value}>
-              {option.label}
+              {option.value === "SystemTerminal" ? l(option.label, "系统默认终端") : option.label}
             </option>
           ))}
         </select>

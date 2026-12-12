@@ -1656,7 +1656,15 @@ test("validates Electron files without importing its auto-downloading entry poin
   await writeFile(path.join(root, "dist", executable), "v42.3.0");
   await writeFile(path.join(root, "dist", app), "fixture");
   await writeFile(path.join(root, "dist", "version"), "42.3.0");
-  await ensureInstalledElectron({ packagePath, execFileImpl: electronFixtureExec, timeoutMs: 1000, homeDir: packagePath });
+  let probeArgs;
+  await ensureInstalledElectron({
+    packagePath, timeoutMs: 1000, homeDir: packagePath,
+    execFileImpl(command, args, options) {
+      if (command === path.join(root, "dist", executable)) probeArgs = args;
+      return electronFixtureExec(command, args, options);
+    },
+  });
+  assert.deepEqual(probeArgs, process.platform === "linux" ? ["--no-sandbox", "--version"] : ["--version"]);
 });
 
 

@@ -15,13 +15,14 @@ function currentPlatform(): NodeJS.Platform {
 }
 
 export function defaultGlobalShortcut(platform: NodeJS.Platform = currentPlatform()): GlobalShortcut {
-  return platform === "win32" ? "Ctrl+Alt+Space" : "Alt+Space";
+  return (platform === "win32" || platform === "linux") ? "Ctrl+Alt+Space" : "Alt+Space";
 }
 
 export const DEFAULT_GLOBAL_SHORTCUT: GlobalShortcut = defaultGlobalShortcut();
 
 export function normalizeGlobalShortcut(value: unknown, platform: NodeJS.Platform = currentPlatform()): GlobalShortcut {
   if (typeof value !== "string" || !GLOBAL_SHORTCUT_VALUES.has(value)) return defaultGlobalShortcut(platform);
+  if (platform === "linux" && value === "CommandOrControl+Alt+Space") return "Ctrl+Alt+Space";
   if (platform === "win32") {
     if (value === "") return "";
     if (value === "Ctrl+Alt+Space" || value === "CommandOrControl+Alt+Space") return "Ctrl+Alt+Space";
@@ -39,8 +40,9 @@ function relabelForPlatform(label: string, platform: NodeJS.Platform): string {
 export function globalShortcutOptions(
   platform: NodeJS.Platform = currentPlatform(),
 ): Array<{ label: string; value: GlobalShortcut }> {
-  if (platform === "win32") {
+  if (platform === "win32" || platform === "linux") {
     return [
+      ...(platform === "linux" ? [{ label: "Alt + Space", value: "Alt+Space" as const }] : []),
       { label: "Ctrl + Alt + Space", value: "Ctrl+Alt+Space" },
       { label: "Disabled", value: "" },
     ];
@@ -54,5 +56,5 @@ export function globalShortcutOptions(
 
 export function globalShortcutLabel(value: string, platform: NodeJS.Platform = currentPlatform()): string {
   const found = globalShortcutOptions(platform).find((option) => option.value === value);
-  return found?.label ?? relabelForPlatform("Option + Space", platform);
+  return found?.label ?? (platform === "linux" ? "Ctrl + Alt + Space" : relabelForPlatform("Option + Space", platform));
 }
