@@ -130,7 +130,8 @@ jobs:
   macos-dmg:
     needs: prepare
     if: needs.prepare.outputs.release_required == 'true'
-    runs-on: macos-15
+    # Try the Apple Silicon image used by PR checks if the scheduled release needs another attempt.
+    runs-on: ${{ github.event_name == 'schedule' && github.run_attempt > 1 && 'macos-latest' || 'macos-15' }}
     env:
       RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
     steps:

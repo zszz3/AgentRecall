@@ -164,6 +164,19 @@ test("workflows require branch notes and publish unified releases every day or o
   assert.ok(annotatedTag > tagIdentityEmail, "release workflow must configure an identity before creating an annotated tag");
 });
 
+test("only an unassigned macOS job in the latest failed daily release gets one retry", async () => {
+  const release = await readFile(".github/workflows/release.yml", "utf8");
+  const retry = await readFile(".github/workflows/retry-release.yml", "utf8");
+  assert.match(retry, /workflow_run:\s+workflows: \[Publish Daily Release\]\s+branches: \[main\]\s+types: \[completed\]/);
+  assert.match(retry, /github\.repository == 'zszz3\/AgentRecall'/);
+  assert.match(retry, /workflow_run\.event == 'schedule' &&\s+github\.event\.workflow_run\.conclusion == 'failure' &&\s+github\.event\.workflow_run\.run_attempt == 1/);
+  assert.match(retry, /\.name == "macos-dmg" and \.conclusion == "cancelled" and \.runner_id == 0 and \.steps == \[\]/);
+  assert.match(retry, /workflows\/release\.yml\/runs\?branch=main&per_page=1[\s\S]*"\$latest_id" != "\$RUN_ID"/);
+  assert.match(retry, /--method POST "repos\/\$GITHUB_REPOSITORY\/actions\/jobs\/\$job_id\/rerun"/);
+  assert.doesNotMatch(retry, /actions\/checkout|contents: write/);
+  assert.match(release, /github\.event_name == 'schedule' && github\.run_attempt > 1 && 'macos-latest' \|\| 'macos-15'/);
+});
+
 test("manual contributor updates only write the default branch", async () => {
   const workflow = await readFile(".github/workflows/contributors.yml", "utf8");
   assert.match(workflow, /workflow_dispatch:/);
@@ -214,6 +227,7 @@ test("quality checks route desktop changes without dropping platform coverage", 
 test("quality checks keep infrastructure-only changes on the repository fast path", () => {
   const repository = runQualityCheckScope([
     ".github/workflows/release.yml",
+    ".github/workflows/retry-release.yml",
     ".release-notes/runtime-reuse.md",
     "README.md",
     "assets/logo.png",
