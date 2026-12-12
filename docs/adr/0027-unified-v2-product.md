@@ -2,7 +2,7 @@
 
 ## 状态
 
-已采用；替代 [ADR 0001](0001-product-data-isolation.md)。
+已采用；替代 [ADR 0001](0001-product-data-isolation.md)。决策第 3 条中「显式 V1 导入」的部分已被 [ADR 0036](0036-remove-v1-data-import.md) 替代：应用不再提供 V1 数据导入，遗留 V1 文件保持原样；保留磁盘数据隔离锚点的决定继续有效。
 
 ## 背景
 
@@ -29,4 +29,4 @@
 
 ## 关联
 
-[ADR 0001](0001-product-data-isolation.md)、[会话索引规格](../spec/session-indexing.md)、[V1 导入服务](../../apps/main-2.0/src/main/services/v1-session-import-service.ts)、[应用路径引导](../../apps/main-2.0/src/main/app-path-bootstrap.ts)。
+[ADR 0001](0001-product-data-isolation.md)、[会话索引规格](../spec/session-indexing.md)、[ADR 0036](0036-remove-v1-data-import.md)、[应用路径引导](../../apps/main-2.0/src/main/app-path-bootstrap.ts)。

@@ -3,8 +3,6 @@ import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type 
 import type { ApiConfig, ClaudeApiConfig } from "../../../../core/api-config";
 import type { AppSettings, AppSettingsUpdate } from "../../../../core/platform";
 import { OPTIONAL_SESSION_SOURCE_DESCRIPTORS } from "../../../../core/session-sources";
-import type { SessionEnvironment } from "../../../../core/types";
-import type { V1ImportResult } from "../../../../core/v1-import";
 import type { SessionSearchApi } from "../../../../preload";
 import type { SettingsFeedback } from "../../app-types";
 import { createLatestTaskQueue } from "../../latest-task-queue";
@@ -33,7 +31,6 @@ export interface AppSettingsController {
   /** Source filters, revealing a newly enabled source only after its background load finished. */
   visibleSourceFilters: ReturnType<typeof sourceFilters>;
   update(update: AppSettingsUpdate): Promise<void>;
-  importV1Data(): Promise<V1ImportResult>;
   applyCodexProfile(apiConfig: ApiConfig): Promise<void>;
   applyClaudeProfile(apiConfig: ClaudeApiConfig): Promise<void>;
 }
@@ -41,11 +38,10 @@ export interface AppSettingsController {
 interface AppSettingsOptions {
   api: Pick<
     SessionSearchApi,
-    "getSettings" | "setSettings" | "refreshIndex" | "importV1Data" | "listEnvironments" | "applyCodexProfile" | "applyClaudeProfile"
+    "getSettings" | "setSettings" | "refreshIndex" | "applyCodexProfile" | "applyClaudeProfile"
   > & Partial<Pick<SessionSearchApi, "onIslandSnapshot">>;
   /** Reloads the Session list, sidebar and stats after the set of sources changed. */
   reloadSessions(): Promise<void>;
-  setEnvironments(environments: SessionEnvironment[]): void;
   invalidateRemoteSessions(): void;
   refreshSessionHookStatus(): void;
   loadQuotas(): Promise<void>;
@@ -161,21 +157,6 @@ export function useAppSettings(options: AppSettingsOptions): AppSettingsControll
     return request;
   }, [performUpdate]);
 
-  const importV1Data = useCallback(async (): Promise<V1ImportResult> => {
-    const { api, reloadSessions, setEnvironments, invalidateRemoteSessions, refreshSessionHookStatus } = optionsRef.current;
-    const result = await api.importV1Data();
-    const [nextSettings, nextEnvironments] = await Promise.all([
-      api.getSettings(),
-      api.listEnvironments(),
-      reloadSessions(),
-    ]);
-    replaceSettings(nextSettings);
-    setEnvironments(nextEnvironments);
-    invalidateRemoteSessions();
-    refreshSessionHookStatus();
-    return result;
-  }, [replaceSettings]);
-
   const applyProfile = useCallback(async (
     runningMessage: string,
     apply: () => Promise<{ settings: AppSettingsUpdate; successMessage: string }>,
@@ -252,7 +233,6 @@ export function useAppSettings(options: AppSettingsOptions): AppSettingsControll
     setFeedback,
     visibleSourceFilters,
     update,
-    importV1Data,
     applyCodexProfile,
     applyClaudeProfile,
   };

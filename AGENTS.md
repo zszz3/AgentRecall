@@ -41,7 +41,7 @@ Current behavior belongs in [docs/spec](docs/spec/README.md); important architec
 
 ## Legacy V1 data preservation
 
-Per [ADR 0027](docs/adr/0027-unified-v2-product.md), the desktop app publishes under the primary `agent-recall` package and `Latest` release channel while retaining `<appData>/agent-recall-v2` and `~/.agent-recall-v2` on disk. Do not read, modify, or overwrite legacy V1 SQLite files in `<appData>/AgentRecall` except through the explicit user-triggered `V1SessionImportService`.
+Per [ADR 0027](docs/adr/0027-unified-v2-product.md), the desktop app publishes under the primary `agent-recall` package and `Latest` release channel while retaining `<appData>/agent-recall-v2` and `~/.agent-recall-v2` on disk. Per [ADR 0036](docs/adr/0036-remove-v1-data-import.md), it does not import V1 data: do not read, modify, or overwrite legacy V1 SQLite files in `<appData>/AgentRecall`.
 
 ## Session and durable-data rules
 

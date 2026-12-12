@@ -16,7 +16,6 @@ import type {
 import type { SshConfigHost } from "../core/ssh-config";
 import type { SessionContextComponents } from "../core/session-context-components";
 import type { SessionMarkdownExportOptions } from "../core/format-session";
-import type { V1ImportResult } from "../core/v1-import";
 import type {
   EnvironmentUpsertInput,
   LiveSessionSnapshot,
@@ -159,7 +158,6 @@ const api = {
   setSettings: (settings: AppSettingsUpdate): Promise<AppSettings> => ipcRenderer.invoke("settings:set", settings),
   setInterfaceZoomFactor: (factor: number): Promise<number> => ipcRenderer.invoke("interface-zoom:set", factor),
   setThemeSource: (source: ThemeSource): Promise<void> => ipcRenderer.invoke(APPEARANCE_IPC.setThemeSource.channel, source),
-  importV1Data: (): Promise<V1ImportResult> => ipcRenderer.invoke("v1-import:run"),
   ...createProvidersApi(ipcRenderer),
   ...createSkillsApi(ipcRenderer),
   ...createDiscoveryApi(ipcRenderer),

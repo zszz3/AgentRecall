@@ -56,10 +56,9 @@ electron_bin="$(node -p 'require(process.argv[1])' "$package_dir/node_modules/el
 
 若输出涉及沙箱或用户命名空间，请向管理员提供 Electron 的实际路径（`echo "$electron_bin"`）和对应的 AppArmor 拒绝记录，以便核对或配置本机策略，不要全局放宽 AppArmor 策略、关闭沙箱或修改用户目录权限。[Ubuntu 官方说明](https://documentation.ubuntu.com/release-notes/24.04/)
 
-### 从 V1 或旧版 V2 预览版升级
+### 从旧版 `agent-recall-v2` 预览版升级
 
-- **旧版 V1 用户**：安装 `agent-recall` 2.0 不会修改或覆盖 V1 原有的 SQLite 数据库；启动后可在 **设置 → 关于 → V1 数据迁移** 中一键导入历史会话、标签、收藏和设置。
-- **旧版 `agent-recall-v2` 预览版用户**：可直接安装新包 `agent-recall`（并按需执行 `npm uninstall -g agent-recall-v2`），原有的本地数据库、托管 Skill 库与设置会自动沿用，无需重新导入。
+可直接安装新包 `agent-recall`（并按需执行 `npm uninstall -g agent-recall-v2`），原有的本地数据库、托管 Skill 库与设置会自动沿用，无需重新导入。
 
 ### 常见问题排查
 

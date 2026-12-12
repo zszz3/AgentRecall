@@ -8,8 +8,6 @@ import type { ApplyClaudeProfileResult } from "../../../../core/claude-profile";
 import type { ApplyCodexProfileResult } from "../../../../core/codex-profile";
 import type { IndexStatus } from "../../../../core/indexer";
 import type { AppSettings, AppSettingsUpdate } from "../../../../core/platform";
-import type { SessionEnvironment } from "../../../../core/types";
-import type { V1ImportResult } from "../../../../core/v1-import";
 import { useAppSettings, type AppSettingsController } from "./use-app-settings";
 
 const initialSettings = {
@@ -40,7 +38,6 @@ describe("useAppSettings", () => {
   let controller: AppSettingsController;
   let stored: AppSettings;
   const reloadSessions = vi.fn(async (): Promise<void> => undefined);
-  const setEnvironments = vi.fn();
   const invalidateRemoteSessions = vi.fn();
   const refreshSessionHookStatus = vi.fn();
   const loadQuotas = vi.fn(async (): Promise<void> => undefined);
@@ -51,8 +48,6 @@ describe("useAppSettings", () => {
       return stored;
     }),
     refreshIndex: vi.fn(async () => indexed),
-    importV1Data: vi.fn<() => Promise<V1ImportResult>>(),
-    listEnvironments: vi.fn(async (): Promise<SessionEnvironment[]> => []),
     applyCodexProfile: vi.fn<(apiConfig: ApiConfig) => Promise<ApplyCodexProfileResult>>(),
     applyClaudeProfile: vi.fn<(apiConfig: ClaudeApiConfig) => Promise<ApplyClaudeProfileResult>>(),
   };
@@ -61,7 +56,6 @@ describe("useAppSettings", () => {
     controller = useAppSettings({
       api,
       reloadSessions,
-      setEnvironments,
       invalidateRemoteSessions,
       refreshSessionHookStatus,
       loadQuotas,
@@ -212,34 +206,6 @@ describe("useAppSettings", () => {
     expect(reloadSessions).not.toHaveBeenCalled();
     expect(filterValues()).toContain("hermes");
     expect(controller.feedback).toEqual({ kind: "error", message: "Index database is locked." });
-  });
-
-  it("applies imported settings and environments before returning the V1 import result", async () => {
-    const result: V1ImportResult = {
-      sourcePath: "v1",
-      importedSessions: 2,
-      skippedSessions: 0,
-      failedSessions: 0,
-      importedEnvironments: 1,
-      importedSyncBindings: 0,
-      importedSettings: 3,
-    };
-    const environments = [{ id: "ssh:box", kind: "ssh", label: "box" } as SessionEnvironment];
-    api.importV1Data.mockResolvedValueOnce(result);
-    api.getSettings.mockResolvedValueOnce({ ...initialSettings, autoCheckUpdates: true });
-    api.listEnvironments.mockResolvedValueOnce(environments);
-
-    let returned: V1ImportResult | undefined;
-    await act(async () => {
-      returned = await controller.importV1Data();
-    });
-
-    expect(returned).toBe(result);
-    expect(controller.settings?.autoCheckUpdates).toBe(true);
-    expect(setEnvironments).toHaveBeenCalledWith(environments);
-    expect(reloadSessions).toHaveBeenCalledOnce();
-    expect(invalidateRemoteSessions).toHaveBeenCalledOnce();
-    expect(refreshSessionHookStatus).toHaveBeenCalledOnce();
   });
 
   it("reports and rethrows when a written Codex profile cannot be saved in the app settings", async () => {

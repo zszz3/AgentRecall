@@ -644,7 +644,6 @@ app.whenReady().then(async () => {
   const registeredIpc = registerDesktopIpc({
     mainDir: __dirname,
     homePath: app.getPath("home"),
-    appDataPath: app.getPath("appData"),
     userDataPath: app.getPath("userData"),
     connectionUrl: databaseRuntime.connectionUrl,
     appDatabase,

@@ -75,7 +75,6 @@ import { registerTeamWorkspaceIpc } from "./team-workspace";
 export interface RegisterDesktopIpcDependencies {
   mainDir: string;
   homePath: string;
-  appDataPath: string;
   userDataPath: string;
   connectionUrl: string;
   appDatabase: SqliteDatabase;
@@ -152,7 +151,6 @@ export function registerDesktopIpc(deps: RegisterDesktopIpcDependencies): Regist
   const {
     mainDir,
     homePath,
-    appDataPath,
     userDataPath,
     connectionUrl,
     appDatabase,
@@ -327,9 +325,6 @@ export function registerDesktopIpc(deps: RegisterDesktopIpcDependencies): Regist
         mainWindow.show();
         mainWindow.send("open-session", sessionKey);
       },
-      appDataPath,
-      userDataPath,
-      emitEnvironmentsUpdated: () => indexingRuntime.emitEnvironmentsUpdated(),
     }),
     registerLegacyMemoryDataIpc(ipcMain, new LegacyMemoryDataService({
       dataDir: path.join(userDataPath, "openviking"),

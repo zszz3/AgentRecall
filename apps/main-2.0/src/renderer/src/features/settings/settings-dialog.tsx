@@ -18,13 +18,12 @@ import type { AppUpdateProgress, AppUpdateStatus } from "../../../../core/app-up
 import type { AppSettings, AppSettingsUpdate } from "../../../../core/platform";
 import type { RemoteHealthReport } from "../../../../core/remote-health";
 import type { SessionSyncHookStatus } from "../../../../core/session-sync-queue";
-import type { V1ImportResult } from "../../../../core/v1-import";
 import type { EnvironmentUpsertInput, SessionEnvironment } from "../../../../core/types";
 import type { SettingsFeedback } from "../../app-types";
 import { localize, type LanguageMode } from "../../language";
 import type { MessageFontSizeScale } from "../../message-font-size";
 import type { ThemeMode } from "../../theme";
-import { AboutSettings, useV1Import } from "./about-settings";
+import { AboutSettings } from "./about-settings";
 import { AiSummarySettings, useSummaryBatch } from "./ai-summary-settings";
 import { AppearanceSettings } from "./appearance-settings";
 import { ConnectionsSettings } from "./connections-settings";
@@ -83,7 +82,6 @@ export function SettingsDialog({
   onSaveEnvironment,
   onAddSsh,
   onAddWsl,
-  onImportV1,
   onOpenApiConfig,
   onOpenAgentModel,
   gatewayModelLabel,
@@ -120,7 +118,6 @@ export function SettingsDialog({
   onSaveEnvironment: (input: EnvironmentUpsertInput) => Promise<void>;
   onAddSsh: () => void;
   onAddWsl?: () => void;
-  onImportV1: () => Promise<V1ImportResult>;
   onOpenApiConfig: () => void;
   /** Leaves Settings for Gateway model setup. */
   onOpenAgentModel: () => void;
@@ -144,7 +141,6 @@ export function SettingsDialog({
     void saveSettings(next);
   };
   const summaryBatch = useSummaryBatch(language);
-  const v1Import = useV1Import(language, onImportV1);
   const l = (en: string, zh: string) => localize(language, en, zh);
   const shouldSignalAppUpdate = Boolean(appUpdateStatus?.updateAvailable && !appUpdateStatus.updateSkipped && !appUpdateStatus.promptSnoozed);
   const [activeSection, setActiveSection] = useState<SettingsSection>(initialSection);
@@ -314,7 +310,6 @@ export function SettingsDialog({
                 appUpdateBusy={appUpdateBusy}
                 appUpdateError={appUpdateError}
                 shouldSignalAppUpdate={shouldSignalAppUpdate}
-                v1Import={v1Import}
                 onSettingsChange={onSettingsChange}
                 onCheckAppUpdate={onCheckAppUpdate}
                 onInstallAppUpdate={onInstallAppUpdate}
