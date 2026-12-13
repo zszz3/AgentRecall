@@ -477,7 +477,7 @@ describe("migrateSessionForMcp — happy path", () => {
       await expect(
         migrateSessionForMcp(
           { sessionKey, target: "tcodex" },
-          { store, settings: defaultSettings, inspectCli, homeDir },
+          { store, settings: { ...defaultSettings, includeTcodex: false }, inspectCli, homeDir },
         ),
       ).rejects.toThrow("TCodex migration target is disabled in Settings.");
       expect(inspectCli).not.toHaveBeenCalled();
