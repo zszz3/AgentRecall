@@ -39,11 +39,14 @@ $env:ELECTRON_MIRROR = "https://npmmirror.com/mirrors/electron/"
 
 ### Ubuntu x86_64 桌面
 
-在已登录的图形会话中运行 `agent-recall`。托盘可见性和全局快捷键取决于桌面环境。如果托盘不可见或按键没有响应，再次运行 `agent-recall` 可唤起主窗口。
+Ubuntu x86_64 桌面当前为实验性支持。在已登录的图形会话中运行 `agent-recall`。托盘可见性和全局快捷键取决于桌面环境；如果托盘不可见或快捷键无响应，再次运行 `agent-recall` 可唤起主窗口。
 
-已验证 Ubuntu 26.04.1 x86_64 上的 KDE Plasma 6：原生 Wayland 和 XWayland 均可再次运行命令唤起原窗口，XWayland 也可从托盘选「Open AgentRecall」。测试环境的 `kernel.apparmor_restrict_unprivileged_userns` 为 `0`；默认 AppArmor 策略下的干净安装启动、原生 X11 均未验证。应用启动不关闭 Electron 沙箱。
+当前已实测的环境区分如下（桌面启动始终保留 Electron 沙箱）：
 
-若仍无窗口，先退出已有实例，然后在图形会话的终端中前台运行已安装的 Electron，查看错误输出。
+- **已验证可用环境**：Ubuntu 26.04.1 x86_64 + KDE Plasma 6（`kernel.apparmor_restrict_unprivileged_userns=0`），原生 Wayland 和 XWayland 均可首次打开主窗口并再次运行命令唤起原窗口，XWayland 也可从托盘选「Open AgentRecall」。
+- **默认 AppArmor 策略下已知受限**：Ubuntu 26.04.1 默认 AppArmor 策略（`kernel.apparmor_restrict_unprivileged_userns=1`）下，通过 npm 安装的包已实测会被沙箱阻止、无法打开窗口。此时 `agent-recall` 会在终端输出失败原因与排障入口，并以非零退出码退出。原生 X11 尚未验证。
+
+若启动失败或需要核对完整诊断信息，可先退出已有实例，在图形会话终端中确认 Electron 路径并前台运行：
 
 ```bash
 package_dir="$(npm root -g)/agent-recall"
@@ -51,7 +54,7 @@ electron_bin="$(node -p 'require(process.argv[1])' "$package_dir/node_modules/el
 "$electron_bin" "$package_dir"
 ```
 
-若输出涉及沙箱或用户命名空间，请向管理员提供 Electron 的实际路径（`echo "$electron_bin"`）和对应的 AppArmor 拒绝记录，以便核对本机策略。[Ubuntu 官方说明](https://documentation.ubuntu.com/release-notes/24.04/)
+若输出涉及沙箱或用户命名空间，请向管理员提供 Electron 的实际路径（`echo "$electron_bin"`）和对应的 AppArmor 拒绝记录，以便核对或配置本机策略，不要全局放宽 AppArmor 策略、关闭沙箱或修改用户目录权限。[Ubuntu 官方说明](https://documentation.ubuntu.com/release-notes/24.04/)
 
 ### 从 V1 或旧版 V2 预览版升级
 

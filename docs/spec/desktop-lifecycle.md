@@ -65,7 +65,7 @@ V1/V2 的终端安装器订阅相同的进度事件，显示下载字节数、�
 
 安装包请求等待响应和读取响应体分别计时：默认连接等待及连续无数据上限均为三十秒，最多尝试三次。中断后的请求携带已写入字节的 Range；仅接受匹配偏移的 Content-Range，服务器返回完整响应时清空旧内容重新下载。成功必须通过完整 SHA-256 校验；校验失败、无效范围和永久 HTTP 错误不会被重试掩盖。续传只限同一次更新调用，退出后不保留跨次续传缓存。
 
-Electron 验证仅读取路径和版本文件，并执行二进制版本探测，不加载可能自动启动下载的 Electron 模块入口；Linux 上的版本探测附带 `--no-sandbox`，避免在默认 AppArmor userns 限制下误判健康运行时并触发重复修复。缺失运行时优先从匹配版本的旧包备份及下载缓存恢复。V2 的主下载源尝试最多等待一分钟，再尝试现有备用镜像；显式安装子进程持有超时，进度继续显示当前阶段。
+Electron 验证仅读取路径和版本文件，并执行二进制版本探测，不加载可能自动启动下载的 Electron 模块入口；Linux 上的版本探测附带 `--no-sandbox`，避免在默认 AppArmor userns 限制下误判健康运行时并触发重复修复。实际桌面启动通过 [agent-recall.cjs](../../apps/main-2.0/bin/agent-recall.cjs) 保留 Electron 沙箱，并在启动观察窗口内捕获子进程 `stderr` 与早期退出：若异常退出或被信号中止，启动器输出原因和排障入口并返回非零退出码；若子进程正常存活，启动器及时交还终端；若再次执行命令唤起已有窗口导致第二进程以 `0` 正常退出，启动器不误报。缺失运行时优先从匹配版本的旧包备份及下载缓存恢复。V2 的主下载源尝试最多等待一分钟，再尝试现有备用镜像；显式安装子进程持有超时，进度继续显示当前阶段。
 
 ## 安装与恢复边界
 
@@ -75,10 +75,16 @@ Electron 验证仅读取路径和版本文件，并执行二进制版本探测�
 
 ## 验收场景
 
-Ubuntu 桌面验收使用临时 npm prefix 安装本次构建的 `agent-recall`，在未修改默认 AppArmor 策略的普通用户图形会话中执行 `agent-recall --no-update-check`，确认主窗口实际可见。隐藏窗口，再次执行同一命令，确认原实例重新显示。记录 `sysctl kernel.apparmor_restrict_unprivileged_userns` 的结果、桌面和显示后端，并分别记录各环境的结果。无头检索、Electron 版本探测和第二进程退出码均不作为 GUI 启动通过的证据。
+Ubuntu x86_64 桌面当前为实验性支持。验收使用临时 npm prefix 安装本次构建的 `agent-recall`，按环境分别记录 `sysctl kernel.apparmor_restrict_unprivileged_userns`、桌面环境与显示后端的结果：
+
+- **默认 AppArmor 策略（`userns=1`）**：Ubuntu 26.04.1 默认策略下 npm 安装包已实测会被沙箱拦截、无法打开窗口。本轮验收确认执行 `agent-recall --no-update-check` 时失败可见，终端输出失败原因与排障入口并返回非零退出码（保留沙箱，不全局放宽 AppArmor）。
+- **已验证可用的 KDE 桌面环境（`userns=0`）**：确认首次执行 `agent-recall --no-update-check` 主窗口实际可见，隐藏窗口后再次执行同一命令可重新显示原实例且启动器不误报。
+
+无头检索、Electron 版本探测和第二进程退出码均不作为 GUI 启动通过的证据。
 
 | 场景 | 应观察到的结果 | 测试入口 |
 | --- | --- | --- |
+| 桌面启动异常退出、信号中止与正常唤起 | 异常退出/信号中止返回非零并输出排障入口；二次唤起退出 `0` 不误报，正常驻留及时交还终端 | [桌面启动器测试](../../apps/main-2.0/scripts/agent-recall-launcher.test.mjs) |
 | 退出先于启动 timer | 后台服务不被再次启动 | [V2 调度测试](../../apps/main-2.0/src/main/startup-tasks.test.ts) |
 | 退出先于等待的 promise resolve | 不继续启动任务 | 同上 |
 | V1 相同退出路径 | 保留相同计时器清理行为 | [V1 调度测试](../../apps/main-1.0/src/main/startup-tasks.test.ts) |

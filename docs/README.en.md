@@ -53,11 +53,11 @@ You can also paste the following paragraph into an AI agent such as Claude Code 
 | --- | --- | --- |
 | macOS | `agent-recall` | `⌥ Option + Space` |
 | Windows | `agent-recall` | `Ctrl + Alt + Space` |
-| Ubuntu x86_64 (desktop validation in progress) | `agent-recall` | `Ctrl + Alt + Space` |
+| Ubuntu x86_64 (experimental) | `agent-recall` | `Ctrl + Alt + Space` |
 
 After launch, the app stays in the menu bar or system tray. Settings, theme, language, and shortcuts can all be changed in the app. On macOS, run `agent-recall install-app` to create a local `AgentRecall.app`, which you can then open from Launchpad, Spotlight, or the Dock. Run `agent-recall --update` to update. See [Install.md](../Install.md) for complete installation, update, rollback, uninstall, and mirror instructions.
 
-On Ubuntu, run `agent-recall` again to reopen the window. Tray and global shortcut availability depend on your desktop environment. See the [Ubuntu installation notes](../Install.md#ubuntu-x86_64-桌面) for the verified environments and startup troubleshooting.
+Ubuntu x86_64 desktop support is experimental. In verified desktop environments, run `agent-recall` again to reopen the window; tray and global shortcut availability depend on the desktop environment. Under the default Ubuntu 26.04.1 AppArmor user-namespace policy, global npm installs have been verified to be blocked by the Electron sandbox (the launcher prints the error with troubleshooting links and exits non-zero). See the [Ubuntu installation notes](../Install.md#ubuntu-x86_64-桌面) for details.
 
 AgentRecall stores its local session index in SQLite. Upgrading does not overwrite your V1 data: import it manually from **Settings → About → V1 data migration**. The unified app reuses data from an existing V2 preview installation.
 

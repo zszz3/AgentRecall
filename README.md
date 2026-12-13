@@ -48,9 +48,9 @@ agent-recall
 | --- | --- | --- |
 | macOS | `agent-recall` | `⌥ Option + Space` |
 | Windows | `agent-recall` | `Ctrl + Alt + Space` |
-| Ubuntu x86_64（桌面验证中） | `agent-recall` | `Ctrl + Alt + Space` |
+| Ubuntu x86_64（实验性支持） | `agent-recall` | `Ctrl + Alt + Space` |
 
-本地会话索引保存在 SQLite 中。Ubuntu 上可以再次运行 `agent-recall` 唤起窗口；全局快捷键与托盘取决于桌面环境。macOS 上执行 `agent-recall install-app` 可生成本地 `AgentRecall.app`，从 Launchpad / Spotlight / Dock 直接打开。更新执行 `agent-recall --update` 即可，App 内也可在 **设置 → 关于** 检查更新。
+本地会话索引保存在 SQLite 中。Ubuntu x86_64 当前为实验性支持：可用桌面环境下可再次运行 `agent-recall` 唤起窗口，全局快捷键与托盘取决于桌面环境；在 Ubuntu 26.04.1 默认 AppArmor 策略下，npm 安装包已实测会被沙箱阻止启动（终端将提示原因并返回非零退出码），详见 [Install.md](./Install.md#ubuntu-x86_64-桌面)。macOS 上执行 `agent-recall install-app` 可生成本地 `AgentRecall.app`，从 Launchpad / Spotlight / Dock 直接打开。更新执行 `agent-recall --update` 即可，App 内也可在 **设置 → 关于** 检查更新。
 
 从 V1 升级不会覆盖原有的 SQLite 数据，可在 **设置 → 关于 → V1 数据迁移** 中手动导入；从旧版 `agent-recall-v2` 升级会自动沿用现有数据。完整的安装、更新、回滚、卸载与排障说明见 [Install.md](./Install.md)，详细使用说明见 [使用指南](./docs/v2/guide.md)。
 
