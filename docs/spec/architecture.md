@@ -6,7 +6,7 @@
 
 | 单元 | 职责 | 数据边界 |
 | --- | --- | --- |
-| AgentRecall 桌面端（`apps/main-2.0`） | 会话索引与轨迹、本地模型网关、灵动岛、MCP Gateway、Skill 库、经验卡与团队空间 | 本地 SQLite（`<appData>/agent-recall-v2/agent-recall.sqlite`，WAL + FTS5）；不隐式导入遗留 V1 SQLite 数据 |
+| AgentRecall 桌面端（`apps/main-2.0`） | 会话索引与轨迹、本地模型网关、灵动岛、MCP Gateway、Skill 库、经验卡与团队空间 | 本地 SQLite（`<appData>/agent-recall-v2/agent-recall.sqlite`，WAL + FTS5）；不读取 `<appData>/AgentRecall` 中的旧版数据 |
 | 统一 CLI（`apps/main-2.0/src/cli` + `bin/agent-recall.cjs`） | 随主包提供 `agent-recall` / `agentrecall` 命令：桌面启动与更新、环境诊断、团队配置与资产同步、以及会话/资源检索 | 资产与配置通过 `workspace-core` 读写 `~/.agentrecall-cli`；本机会话检索优先桌面桥接并支持进程内回退至无窗口搜索后台 |
 | `packages/workspace-core` | 团队配置、Git 资产、安装归属和分发 | 不依赖 Electron；由统一 CLI 与桌面主进程共同调用 |
 
@@ -69,7 +69,7 @@ flowchart LR
 
 本文不保证每个模块已经具备端到端覆盖；测试文件存在、定向测试通过、真实桌面验收和正式发布是不同证据。
 
-## V2 界面控件
+## 界面控件
 
 主窗口通过 `apps/main-2.0/src/renderer/src/app-styles.css` 加载样式。`pages` 层保留各页布局，后置的 `controls` 层统一输入框、下拉框、文本域、操作按钮和分段选项的外观。新增页面沿用 `styles/controls.css` 的控件规则与主题变量，不再单独定义一套高度、圆角和焦点颜色。
 

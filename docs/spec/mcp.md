@@ -1,6 +1,6 @@
 # MCP Gateway 与工具源
 
-范围：V2 MCP Gateway、工具源注册及外部客户端连接。V1 会话 MCP 是独立产品能力，不因此获得 V2 Gateway 的工具目录与控制语义。使用步骤见 [V2 指南](../v2/guide.md)。
+范围：MCP Gateway、工具源注册及外部客户端连接。使用步骤见[使用指南](../v2/guide.md)。
 
 ## 两层接口与双暴露模式
 
@@ -57,7 +57,7 @@ AgentRecall 支持为 **Codex、Claude Code、Cursor、Gemini CLI、OpenCode、Q
 - **确定性回收**：连接默认空闲 10 分钟自动关闭释放资源；工具源修改连接字段、停用、删除、手动点击「重启连接」、传输中断或应用退出时立即关闭对应进程与会话。仅工具级错误（`isError: true`）或参数校验类 JSON-RPC 错误不销毁健康连接。
 - **HTTP → SSE 降级**：HTTP 工具源优先尝试 Streamable HTTP；遇到 404/405/406/415/501 等协议不兼容响应时自动降级到 Legacy SSE（401/403 认证错误与超时不触发降级）。
 
-[mcp-client](../../apps/main-2.0/src/automation/engine/main/mcp-client.ts)默认把配置中的 env/headers 值作为宿主环境变量名解析，同时也支持通过 [McpCredentialService](../../apps/main-2.0/src/main/services/mcp-credential-service.ts)（基于 `electron.safeStorage`）把敏感环境变量、请求头和 OAuth 2.1 令牌加密保存在本机（PostgreSQL 绝不保存明文密钥，渲染进程仅看到键名与授权状态）。
+[mcp-client](../../apps/main-2.0/src/automation/engine/main/mcp-client.ts)默认把配置中的 env/headers 值作为宿主环境变量名解析，同时也支持通过 [McpCredentialService](../../apps/main-2.0/src/main/services/mcp-credential-service.ts)（基于 `electron.safeStorage`）把敏感环境变量、请求头和 OAuth 2.1 令牌加密保存在本机（本地数据库绝不保存明文密钥，渲染进程仅看到键名与授权状态）。
 
 - **缺失变量提示**：引用的宿主环境变量若未设置（且无同名本机加密密钥覆盖），界面会提示缺失变量名，连接失败时错误消息也会附加缺失变量列表。
 - **集中 OAuth 2.1 授权**：HTTP 工具源可通过 [McpOAuthService](../../apps/main-2.0/src/main/services/mcp-oauth-service.ts) 发起一次临时 loopback 回调 + 浏览器授权流程，完成后令牌加密持久化并自动刷新，所有接入的编码客户端免登共享；删除工具源或点击「清除授权」时立即清理对应加密状态并关闭活跃连接。
@@ -66,7 +66,7 @@ AgentRecall 支持为 **Codex、Claude Code、Cursor、Gemini CLI、OpenCode、Q
 
 ## 调用日志与可观测性
 
-主进程在内存中维护一个最多保留 **200 条**的 MCP 调用环形缓冲（关闭应用后自动清空，不写入 PostgreSQL），统一记录经由 Streamable HTTP Hub（`direct` / `indexed` / `builtin`）和 STDIO 网关发起的每次工具调用：
+主进程在内存中维护一个最多保留 **200 条**的 MCP 调用环形缓冲（关闭应用后自动清空，不写入数据库），统一记录经由 Streamable HTTP Hub（`direct` / `indexed` / `builtin`）和 STDIO 网关发起的每次工具调用：
 
 - 记录字段包括时间戳、调用客户端标识（如 `claude`、`cursor`、`http-hub`、`stdio-gateway`）、模式、工具源、工具名、耗时、响应字节数、状态（成功 / 失败）以及截断后的参数摘要和报错文本。
 - 参数摘要递归打码疑似密钥字段名（`key`、`token`、`secret`、`password`、`auth`、`credential`、`cookie`）并经过与经验卡一致的敏感值脱敏；报错文本同样脱敏，避免令牌泄漏到界面或剪贴板诊断 JSON 中。
@@ -115,7 +115,7 @@ MCP 页的「Agent 与团队」视图只读列出各个 Agent 自己配置的 MC
 
 查询分流、引用身份、分页一致性和传输失败的完整契约见[检索规格](knowledge-search.md)，操作示例见[Agent 检索指南](../v2/agent-search.md)。
 
-V2 Gateway 的 search_sessions/get_session 和 search_resources/get_resource 分别处理历史过程与可复用资源，不合并排名。本机 search_sessions 的结果先列出匹配的经验卡（cards），再列出会话（sessions），格式见[会话搜索规格](knowledge-search.md#范围与返回模型)。Gateway 在初始化响应的 instructions 中提示 Agent 在排查报错、改动不熟悉的代码或做技术取舍前先调用 search_sessions，并对较旧的结论先核对再用；是否把这段说明加入系统提示由客户端决定。Gateway 本机会话工具使用按需 Node 搜索后台；CLI 优先桌面桥接，桌面不可达时本机会话可转入后台，团队和资源仍使用桌面桥接；范围、分页、限制由 [CLI 指南](../v2/cli.md#分开搜索会话与资源)维护。V1 沿用独立 SQLite 会话 MCP，不读取 V2 团队数据。
+Gateway 的 search_sessions/get_session 和 search_resources/get_resource 分别处理历史过程与可复用资源，不合并排名。本机 search_sessions 的结果先列出匹配的经验卡（cards），再列出会话（sessions），格式见[会话搜索规格](knowledge-search.md#范围与返回模型)。Gateway 在初始化响应的 instructions 中提示 Agent 在排查报错、改动不熟悉的代码或做技术取舍前先调用 search_sessions，并对较旧的结论先核对再用；是否把这段说明加入系统提示由客户端决定。Gateway 本机会话工具使用按需 Node 搜索后台；CLI 优先桌面桥接，桌面不可达时本机会话可转入后台，团队和资源仍使用桌面桥接；范围、分页、限制由 [CLI 指南](../v2/cli.md#分开搜索会话与资源)维护。
 
 [搜索服务](../../apps/main-2.0/src/main/services/knowledge-search-service.ts)校验所有请求，复用本机会话 store、团队会话服务和团队资产工作副本。团队引用包含仓库及分享摘要，每次读取重新验证配置；团队关闭或仓库改变后拒绝旧引用。资源不包含 MCP/Env。没有额外磁盘索引或数据库迁移。
 

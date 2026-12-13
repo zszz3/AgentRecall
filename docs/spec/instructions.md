@@ -1,6 +1,6 @@
 # 指令
 
-范围：V2。「指令」页把本机 Agent 会读取的指令文件都找出来，只读展示，并能用系统默认编辑器打开或在文件夹中显示。AgentRecall 不编辑、不同步这些文件：指令通常由 Agent 和人直接维护，页面的作用是让人看清每个 Agent、每个项目到底读了什么。取舍见 [ADR 0026](../adr/0026-v2-resource-catalogs.md)；页面布局见 [资源目录设计](../designs/2026-11-23-v2-resource-catalogs-design.md)。
+范围：桌面端。「指令」页把本机 Agent 会读取的指令文件都找出来，只读展示，并能用系统默认编辑器打开或在文件夹中显示。AgentRecall 不编辑、不同步这些文件：指令通常由 Agent 和人直接维护，页面的作用是让人看清每个 Agent、每个项目到底读了什么。取舍见 [ADR 0026](../adr/0026-v2-resource-catalogs.md)；页面布局见 [资源目录设计](../designs/2026-11-23-v2-resource-catalogs-design.md)。
 
 ## 查找范围
 
@@ -40,7 +40,7 @@
 
 - 查找：[instruction-files.ts](../../apps/main-2.0/src/core/instruction-files.ts)；只允许访问已列出文件：[instruction-catalog-service.ts](../../apps/main-2.0/src/main/services/instruction-catalog-service.ts)；IPC `instructions:list`、`instructions:read`、`instructions:open`、`instructions:reveal`（[instructions.ts](../../apps/main-2.0/src/shared/ipc/instructions.ts)）。
 - 页面：[instructions-page.tsx](../../apps/main-2.0/src/renderer/src/features/instructions/instructions-page.tsx)，通用目录布局 [catalog.tsx](../../apps/main-2.0/src/renderer/src/ui/catalog.tsx)，团队内容读取 [use-team-catalogs.ts](../../apps/main-2.0/src/renderer/src/features/team-workspace/use-team-catalogs.ts)。
-- 测试：[instruction-files.test.ts](../../apps/main-2.0/src/core/instruction-files.test.ts)、[instruction-catalog-service.test.ts](../../apps/main-2.0/src/main/services/instruction-catalog-service.test.ts)、[instructions-page.test.tsx](../../apps/main-2.0/src/renderer/src/features/instructions/instructions-page.test.tsx)，全部使用临时目录或模拟接口，不读写真实的 Agent 配置。
+- 测试：[instruction-files.test.ts](../../apps/main-2.0/src/core/instruction-files.test.ts)、[instruction-catalog-service.test.ts](../../apps/main-2.0/src/main/services/instruction-catalog-service.test.ts)，全部使用临时目录或模拟接口，不读写真实的 Agent 配置。
 
 ## 验收场景
 

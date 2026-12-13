@@ -1,6 +1,6 @@
 # 经验卡与旧记忆数据清理
 
-范围：V2。经验卡从已索引的本机会话中提炼「以后遇到同类问题时值得知道的做法」，Agent 通过 [会话搜索](knowledge-search.md) 先读到卡片，再按来源读取原文。数据归属与进程边界见 [ADR 0023](../adr/0023-v2-experience-cards.md)。个人 Skills 设置中的 Memories 文件同步是另一项功能，见 [Skills](skills.md)。
+范围：桌面端。经验卡从已索引的本机会话中提炼「以后遇到同类问题时值得知道的做法」，Agent 通过 [会话搜索](knowledge-search.md) 先读到卡片，再按来源读取原文。数据归属与进程边界见 [ADR 0023](../adr/0023-v2-experience-cards.md)。个人 Skills 设置中的 Memories 文件同步是另一项功能，见 [Skills](skills.md)。
 
 ## 卡片
 
@@ -87,7 +87,7 @@ Memory 页累计模型返回的输入、输出 Token 数，输入包含命中缓
 
 ## 旧记忆数据
 
-V2 早期的目录 Memory 已移除，原因见 [ADR 0022](../adr/0022-remove-v2-directory-memory.md)。
+早期的目录 Memory 已移除，原因见 [ADR 0022](../adr/0022-remove-v2-directory-memory.md)。
 
 ### 数据库记录
 
@@ -149,4 +149,4 @@ V2 早期的目录 Memory 已移除，原因见 [ADR 0022](../adr/0022-remove-v2
 
 ## 验证入口
 
-[卡片与领域仓储测试](../../apps/main-2.0/src/core/sqlite/domain-contract.test.ts)、[提示词与解析测试](../../apps/main-2.0/src/core/experience-extraction.test.ts)、[提炼服务测试](../../apps/main-2.0/src/main/services/experience-card-service.test.ts)、[Memory 页测试](../../apps/main-2.0/src/renderer/src/features/memory/memory-page.test.tsx)、[Hook 清理测试](../../apps/main-2.0/scripts/remove-legacy-memory-hooks.test.mjs)、[旧数据服务测试](../../apps/main-2.0/src/main/services/legacy-memory-data-service.test.ts)、[设置行测试](../../apps/main-2.0/src/renderer/src/features/settings/legacy-memory-data-settings.test.tsx)、[SQLite 迁移测试](../../apps/main-2.0/src/core/sqlite/schema.test.ts)。
+[卡片与领域仓储测试](../../apps/main-2.0/src/core/sqlite/domain-contract.test.ts)、[提示词与解析测试](../../apps/main-2.0/src/core/experience-extraction.test.ts)、[提炼服务测试](../../apps/main-2.0/src/main/services/experience-card-service.test.ts)、[Memory 页测试](../../apps/main-2.0/src/renderer/src/features/memory/memory-page.test.tsx)、[Hook 清理测试](../../apps/main-2.0/scripts/remove-legacy-memory-hooks.test.mjs)、[旧数据服务测试](../../apps/main-2.0/src/main/services/legacy-memory-data-service.test.ts)、[SQLite 迁移测试](../../apps/main-2.0/src/core/sqlite/database.test.ts)。

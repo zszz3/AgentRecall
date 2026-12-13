@@ -1,6 +1,6 @@
 # 会话索引
 
-范围：V1 和 V2 的本地历史会话索引。SSH、WSL、云端同步各有独立入口；本文不把本地 Codex 的增量能力推广为所有来源的保证。使用方式见 [V1 指南](../v1/guide.md)和 [V2 指南](../v2/guide.md)。
+范围：本机历史会话索引。SSH、WSL、云端同步各有独立入口；本文不把本地 Codex 的增量能力推广为所有来源的保证。使用方式见[使用指南](../v2/guide.md)。
 
 ## 行为与数据流
 
@@ -8,17 +8,17 @@
 2. 默认扫描结合已索引文件状态判断是否需要重读。未变化文件可以跳过正文解析；解析或派生规则失效时可以触发重建，不能只以文件时间判断永久有效。
 3. 公共 JSONL 读取入口按块读取文件，避免同时保留整份文件字符串及拆行副本；合法的无换行末条记录仍可读取，未完成末条记录留待下一次。记录处理失败会中止读取，不会被当作 JSON 语法错误吞掉。这只是分块读取，不等同于所有来源已支持增量解析。
 4. Codex 保存增量解析状态。满足追加读取条件时从已保存位置继续；不满足条件时从头解析。跨扫描的工具调用、轮次生命周期和用量去重仍须保留。
-   V2 对 legacy 格式的纯文本会话提供更窄的持久化尾部更新：从数据库读取最后一个 Turn，源文件只解析追加部分，只重建该 Turn 及新 Turn。前提是历史原始事件全部为消息、最后一个 Turn 的消息与原始事件顺序一致，新增消息没有记录 id、显式 Turn 归属或附件，且时间不倒退。出现工具、用量、生命周期、回滚、分页替换或文件缩短时回退完整解析，不把未知事件略过后推进游标。其他来源以及普通 Codex 工具会话仍有全历史派生开销。
-   该尾部写入针对 V2 的 PostgreSQL Turn 存储；V1 使用平铺 SQLite 消息记录，没有这套 Turn 派生表，仍沿用现有追加读取和消息写入路径。两版解析结果契约相同，不引入跨版本数据读取。
+   对 legacy 格式的纯文本会话提供更窄的持久化尾部更新：从数据库读取最后一个 Turn，源文件只解析追加部分，只重建该 Turn 及新 Turn。前提是历史原始事件全部为消息、最后一个 Turn 的消息与原始事件顺序一致，新增消息没有记录 id、显式 Turn 归属或附件，且时间不倒退。出现工具、用量、生命周期、回滚、分页替换或文件缩短时回退完整解析，不把未知事件略过后推进游标。其他来源以及普通 Codex 工具会话仍有全历史派生开销。
+   该尾部写入只替换 SQLite 中受影响的 Turn 派生记录，解析结果与完整解析的契约相同。
 5. Codex 标题目录变化可单独刷新标题等元数据，不要求重写每条会话正文。后台目录遍历为异步；跳过未变化文件的路径也会按时间片让出事件循环。
-6. 索引器分批写入并报告进度。V1 使用同步 SQLite store，V2 使用异步 PostgreSQL store；两者不能机械复制调用方式。
-7. Renderer 经 preload/IPC 查询索引。两版会话目录查询均使用请求队列合并连续刷新。V2 会话页面还校验活动状态和查询代次，过期结果不能覆盖新的筛选状态；离开页面后不继续消费待执行的列表查询。这不等同于取消已经发出的数据库查询。
+6. 索引器分批写入并报告进度。会话 store 基于 SQLite，接口为异步；调用方等待写入完成后才发布结果。
+7. Renderer 经 preload/IPC 查询索引。会话目录查询使用请求队列合并连续刷新。会话页面还校验活动状态和查询代次，过期结果不能覆盖新的筛选状态；离开页面后不继续消费待执行的列表查询。这不等同于取消已经发出的数据库查询。
 
-V2 的会话列表和检索（含本机 CLI/MCP 检索）不返回索引消息数为零的 Codex 格式会话。过滤在同一会话的多来源去重及分页之前进行；不删除索引记录或源文件，不影响按已知标识读取会话，也不改变用量统计。
+会话列表和检索（含本机 CLI/MCP 检索）不返回索引消息数为零的 Codex 格式会话。过滤在同一会话的多来源去重及分页之前进行；不删除索引记录或源文件，不影响按已知标识读取会话，也不改变用量统计。
 
 在会话侧栏选择项目或项目标签时，已选的环境随项目切换；从“全部会话”进入时仅限定项目及其所属环境。关闭自定义日期弹层不会应用或丢弃草稿；应用或清除已生效的自定义范围后，日期输入与新范围同步。
 
-V2 普通打开会话时从对话顶部开始；只有显式选中检索命中或指定轮次时才跳转到对应位置。
+普通打开会话时从对话顶部开始；只有显式选中检索命中或指定轮次时才跳转到对应位置。
 子会话详情中的「父会话」标签和会话标题属于同一个可点击入口，打开父会话详情。
 
 ## 桌面端相似会话
@@ -38,13 +38,13 @@ Session 页提交非空查询后可展开「相似会话 · 仅本机」。此�
 
 | 层 | 责任 | 实现入口 |
 | --- | --- | --- |
-| Loader | 源格式、文件发现、标准化及 Codex 增量状态 | [V1 loader](../../apps/main-1.0/src/core/session-loader.ts)、[V2 loader](../../apps/main-2.0/src/core/session-loader.ts) |
-| Indexer | 新鲜度、批量写入、失败隔离及进度 | [V1 indexer](../../apps/main-1.0/src/core/indexer.ts)、[V2 indexer](../../apps/main-2.0/src/core/indexer.ts) |
-| Store | 持久化、查询与数据版本兼容 | [V1 store](../../apps/main-1.0/src/core/session-store.ts)、[V2 store](../../apps/main-2.0/src/core/session-store.ts) |
+| Loader | 源格式、文件发现、标准化及 Codex 增量状态 | [session-loader.ts](../../apps/main-2.0/src/core/session-loader.ts) |
+| Indexer | 新鲜度、批量写入、失败隔离及进度 | [indexer.ts](../../apps/main-2.0/src/core/indexer.ts) |
+| Store | 持久化、查询与数据版本兼容 | [session-store.ts](../../apps/main-2.0/src/core/session-store.ts)、[SQLite 持久化](../../apps/main-2.0/src/core/sqlite/session-persistence.ts) |
 
-数据库和缓存按产品隔离，见 [ADR 0001](../adr/0001-product-data-isolation.md)。前端展示标签和折叠方式不应改变已存储的源含义。
+数据库和缓存保存在应用自己的数据目录（`<appData>/agent-recall-v2`），`<appData>/AgentRecall` 中的旧版文件保持不动，背景见 [ADR 0001](../adr/0001-product-data-isolation.md)。前端展示标签和折叠方式不应改变已存储的源含义。
 
-V2 的本地索引执行归属独立常驻 Node 后台，桌面与 CLI/Gateway MCP 共用现有数据库和游标。搜索与读取前等待增量刷新，刷新报告失败时不把旧索引当作本次完整成功。它不改变源文件或搬迁历史数据。桌面未连接时每十分钟自动扫描。进程、租约和明确停止见 [生命周期规格](desktop-lifecycle.md#v2-常驻搜索后台)。V1 继续由原桌面与 SQLite 路径持有索引；这项 V2 PostgreSQL 生命周期改造不适用于 V1。
+本地索引执行归属独立常驻 Node 后台，桌面与 CLI/Gateway MCP 共用现有数据库和游标。搜索与读取前等待增量刷新，刷新报告失败时不把旧索引当作本次完整成功。它不改变源文件或搬迁历史数据。桌面未连接时每十分钟自动扫描。进程、租约和明确停止见 [生命周期规格](desktop-lifecycle.md#常驻搜索后台)。
 
 ## 失败和兼容
 
@@ -52,19 +52,19 @@ V2 的本地索引执行归属独立常驻 Node 后台，桌面与 CLI/Gateway M
 - 同一会话在 JSONL 与 SQLite 中同时存在时只交付一次，按原始条目 ID 更新消息；保留尚存 JSONL 的用量、附件和额外轨迹，已投影部分采用数据库状态；JSONL 比投影游标更新时，再重放尚未投影的尾部，避免旧快照覆盖新消息或回退结果。新鲜度包含数据库、WAL 及尚存 JSONL 的大小、修改时间，并按线程身份匹配已索引版本；版本未变化时跳过正文读取，变化后完整读取线程投影。归档线程的残留 JSONL 不再回退为普通会话；归档或移除的线程在完整扫描成功后按身份清理索引，不因共享库仍存在而保留过期记录。Codex 内置自动安全审查线程（如 `subagent.other = "guardian"` 或内部 `guardian` 来源的 `Guardian review`）不进入本地 SQLite/JSONL 与远程索引，也不解析上下文/源导出，已有历史记录及对应 WSL 过期摘要会在扫描或同步时自动清理，而用户主动派生的 `thread_spawn` 子代理会话保持正常索引。未完成投影且没有条目的线程继续使用 JSONL，未知表结构、损坏 JSON 和未知 Turn 状态明确报错。
 - Guardian 过滤也识别只标记 `thread_source: "guardian_review"` 的记录。SSH/WSL 采集器仅回报被排除记录的身份和文件路径，清理该环境中与路径匹配的旧索引，不删除源文件，也不根据 `parent_thread_id` 排除其他未知线程。
 - SQLite 分页来源在 AgentRecall 中只读，禁止用单文件删除操作移除共享历史库；单会话源快照导出只读取对应线程，并在尚有同线程 JSONL 时一起保留。当前覆盖默认本地 Codex 目录内 schema 1 的已投影、未归档线程；SSH/WSL 及自定义 SQLite 目录仍按原有入口处理。上下文、原始模型请求重建和旧迁移会话的 Resume 兼容处理只读取身份核验通过的对应 JSONL；没有该文件时返回上下文不可用或回退规范化消息导出，不把 SQLite 二进制当作 JSONL。数据库未保存的模型输入、用量或附件信息不能凭空重建，也不将未投影的祖先历史推定为已完整读取。
-- V2 分享 Codex SQLite 来源时，单会话大小按选中的线程快照校验，不以共享数据库体积拒绝小会话；逐文件和完整包上限继续生效。团队分享契约见[团队资产规格](team-assets.md)。
-- SQLite 来源回归见 [V1 测试](../../apps/main-1.0/src/core/session-loader-codex-history.test.ts)和 [V2 测试](../../apps/main-2.0/src/core/session-loader-codex-history.test.ts)，覆盖数据库独有会话、JSONL 并存及投影滞后、WAL 更新与入库、未变化版本跳过、归档清理、用户收藏保留、原始轮次状态、上下文/请求源映射，以及单线程导出与共享库删除保护；V2 分享体积边界见[分享测试](../../apps/main-2.0/src/main/services/team-session-sharing.test.ts)。
+- 分享 Codex SQLite 来源时，单会话大小按选中的线程快照校验，不以共享数据库体积拒绝小会话；逐文件和完整包上限继续生效。团队分享契约见[团队资产规格](team-assets.md)。
+- SQLite 来源回归见 [Codex 历史库测试](../../apps/main-2.0/src/core/session-loader-codex-history.test.ts)，覆盖数据库独有会话、JSONL 并存及投影滞后、WAL 更新与入库、未变化版本跳过、归档清理、用户收藏保留、原始轮次状态、上下文/请求源映射，以及单线程导出与共享库删除保护；分享体积边界见[分享测试](../../apps/main-2.0/src/main/services/team-session-sharing.test.ts)。
 
 - DeepSeek Harness 发现 `session.v1.jsonl.zstd` 至 `session.v4.jsonl.zstd`，并兼容旧的 `session.jsonl.zstd`。同一会话目录只读取最高支持版本，避免旧副本覆盖当前内容；新版 `role: tool` 结果和旧版嵌套工具结果均保留调用关联、正文与失败状态。
 - Linux 本机 Claude Code / Codex 的 Resume 先在项目目录中解析并检查配置的 CLI，再用所选图形终端运行。CLI、终端或项目目录不可用时返回错误，不更新恢复时间。恢复时间表示已发起终端启动，不表示 CLI 已载入会话。SSH 和 WSL 的 CLI 和项目路径在远端环境解析。
 - V2 的本地 DeepSeek Harness Resume 优先前置已运行的桌面窗口；此分支不启动桌面应用、不打开指定会话，也不更新该会话的最近恢复时间。前置失败时沿用 DSH Web 路径。SSH 和 WSL 路由不变。见 [Resume 路由测试](../../apps/main-2.0/src/main/services/session-command-service.test.ts)及[使用说明](../v2/session-lifecycle.md#继续迁移与共享恢复如何选择)。
 - Oh My Pi（omp）沿用 Pi 的 JSONL 树形格式，复用 Pi 解析：去掉文件开头固定宽度的 `title` 槽位后再读取会话头，标题依次取标题槽位、最后一条 `title_change`、会话头 `title`；用量同时统计助手消息和 `model_usage` 附带调用。`<会话>/<AgentId>.jsonl` 形式的子代理转录以同名父文件的会话头 id 作为父会话，只读取父文件开头而不解析全文。删除会话时同时移除其 `<会话>/` 产物目录（溢出文件与子代理转录），文件名不以 `_<rawId>` 结尾时不认领目录；删除子代理只移除它自己的文件和嵌套目录。迁移到 omp 与云端恢复总是以独占方式新建会话文件，写入后经 omp 加载器回读校验，不覆盖已有会话。SSH/WSL 消息分页与本地一样只取当前分支。SSH 同步该分支的可搜索正文，流程见下文。
 - 本机 Oh My Pi 的图片内容引用从本机附件目录读取，受单文件和会话总附件大小限制，并校验内容摘要。图片不存在或与摘要不符时显示为不可用；远程会话不能用本机目录解析此类引用。升级后，包含图片的已有本机会话会重新索引附件，不改写会话源文件。
-- V2 文本尾部写入在同一事务内锁定会话，核对正文游标的大小和修改时间，再写消息、Turn 和源文件游标；过期写入失败并等待重试。它复用现有持久化字段，不新增磁盘格式。旧记录的派生版本、格式或尾部条件不满足时使用完整解析，不把旧记录当作有效增量检查点。
+- 文本尾部写入在同一事务内核对会话正文游标的文件路径、大小和修改时间，再写消息、Turn 和源文件游标；过期写入失败并等待重试。它复用现有持久化字段，不新增磁盘格式。旧记录的派生版本、格式或尾部条件不满足时使用完整解析，不把旧记录当作有效增量检查点。
 - 批量写入中一条会话失败时，其他会话继续处理；失败会计入最终状态并保留诊断信息，不应将整轮显示为完全成功。
 - 失败退避、源版本变化和手动重试分别处理。完整扫描完成后才能据此清理已消失来源的失败记录；未完成扫描不能视为文件被删除。
 - 文件删除处理依来源而异：独立 Codex 源文件消失与共享数据库中某条 Cursor 记录消失并非同一语义，后者可保留索引缓存。不要新增统一的“扫描未见即删”逻辑。
-- Codex 元数据首行按块读取并有上限；后台扫描仍存在同步 stat 和标题目录读取。当前优化不保证所有来源或单个超大 Turn 都无阻塞。基准条件和结果见 [性能说明](../v2/performance.md)。
+- Codex 元数据首行按块读取并有上限；后台扫描仍存在同步 stat 和标题目录读取。当前优化不保证所有来源或单个超大 Turn 都无阻塞。历史基准条件和结果见 [2026-09 性能测量记录](../project/archive/performance-2026-09.md)（在已移除的内置数据库上测得，不代表当前存储）。
 - 用量记录按去重键只计一次，因此每个来源的去重键必须区分不同会话里的不同模型调用，同时让同一次调用的副本落在同一个键上：Antigravity 由会话 ID 和步骤序号组成；DeepSeek Harness 由轮次、步骤、调用时间和各项用量组成，分叉会话开头原样复制的父会话调用与父会话同键，只计一次，父会话已删除时也仍计一次；单个会话的用量仍按它自己日志里的全部调用显示。子 Agent 重复父会话的同一调用时同样沿用父会话的键。用量统计包含子 Agent 自己的调用，会话数和消息数仍只统计主会话。
 
 ## 修改约束
@@ -78,7 +78,7 @@ V2 的本地索引执行归属独立常驻 Node 后台，桌面与 CLI/Gateway M
 
 ## 验证入口
 
-[V1 索引器测试](../../apps/main-1.0/src/core/indexer.test.ts)和 [V2 索引器测试](../../apps/main-2.0/src/core/indexer.test.ts)覆盖跳过未变化文件、Codex 追加读取、重建、标题刷新和来源删除差异；对应 [V1 loader 测试](../../apps/main-1.0/src/core/session-loader.test.ts)和 [V2 loader 测试](../../apps/main-2.0/src/core/session-loader.test.ts)覆盖格式与读取边界；[V1 Antigravity 测试](../../apps/main-1.0/src/core/session-loader-antigravity.test.ts)和 [V2 Antigravity 测试](../../apps/main-2.0/src/core/session-loader-antigravity.test.ts)覆盖该来源的转录顺序、工具配对、参数摘要、媒体附件物化、元数据依赖重读与父子关系。新增来源或修改增量逻辑时检查两个版本，按风险选择相关测试。测试数据必须隔离真实用户目录。
+[索引器测试](../../apps/main-2.0/src/core/indexer.test.ts)覆盖跳过未变化文件、Codex 追加读取、重建、标题刷新和来源删除差异；[Loader 测试](../../apps/main-2.0/src/core/session-loader.test.ts)覆盖格式与读取边界；[Antigravity 测试](../../apps/main-2.0/src/core/session-loader-antigravity.test.ts)覆盖该来源的转录顺序、工具配对、参数摘要、媒体附件物化、元数据依赖重读与父子关系。新增来源或修改增量逻辑时按风险选择相关测试。测试数据必须隔离真实用户目录。
 
 ## 索引对象与身份
 
@@ -91,7 +91,7 @@ V2 的本地索引执行归属独立常驻 Node 后台，桌面与 CLI/Gateway M
 | SessionTurnSummary | 原轮次身份、顺序、状态及派生摘要 | 把合成轮次当作源文件中的真实轮次 |
 | IndexedSessionFileState | 文件观察值、正文已索引值、派生版本状态 | 把观察到的新时间戳当成正文已成功写入 |
 
-[V2 类型](../../apps/main-2.0/src/core/types.ts)中，文件状态分别保存 fileMtimeMs/fileSize 和 contentIndexedMtimeMs/contentIndexedSize，并带 turnDerivationCurrent。字段定义变化时还需检查 [V1 类型](../../apps/main-1.0/src/core/types.ts)，不能只更新前端声明。
+[类型定义](../../apps/main-2.0/src/core/types.ts)中，文件状态分别保存 fileMtimeMs/fileSize 和 contentIndexedMtimeMs/contentIndexedSize，并带 turnDerivationCurrent。字段定义变化时同步检查持久化映射，不能只更新前端声明。
 
 源会话的执行环境与存储环境可能不同。例如保存在本机的远程会话可以带 SSH 执行提示。发现提示不等于用户已经授权启用 SSH 环境；环境解析失败应定位到对应会话。
 
@@ -133,11 +133,11 @@ IndexStatus 的 running、indexed、skipped、total、lastIndexedAt 和 error �
 | 一个超大 Turn 重复索引并搜索 | 保留完整内容，可检索 |
 | 元数据中文字跨越读取块 | 原字符和会话身份不损坏 |
 | 全部文件都被跳过 | 仍给事件循环处理机会 |
-| 连续切换 V2 筛选与搜索 | 最终展示最新条件，过期响应不覆盖 |
+| 连续切换筛选与搜索 | 最终展示最新条件，过期响应不覆盖 |
 | 一条会话写入失败 | 其他会话继续，最终状态包含失败 |
 | 恢复用户原始会话 | 创建或使用契约规定的副本，不借索引修改源文件 |
 
-前八项可从本页列出的索引器/Loader 测试及 [V2 查询 Hook](../../apps/main-2.0/src/renderer/src/features/sessions/use-session-catalog.ts)追踪；恢复/迁移还需检查所属操作的单独实现和测试，索引器测试不能代替它们。
+前八项可从本页列出的索引器/Loader 测试及 [会话查询 Hook](../../apps/main-2.0/src/renderer/src/features/sessions/use-session-catalog.ts)追踪；恢复/迁移还需检查所属操作的单独实现和测试，索引器测试不能代替它们。
 
 ## SSH/WSL 环境采集限制
 
@@ -178,11 +178,11 @@ SSH 正文回填的每次批量请求使用该环境的采集限制。按需从�
 
 验证见[快照测试](../../apps/main-2.0/src/main/services/session-stats-snapshots.test.ts)、[线程生命周期测试](../../apps/main-2.0/src/main/services/session-stats-service.test.ts)和[工作台加载测试](../../apps/main-2.0/src/renderer/src/features/workbench/use-workbench-overview.test.tsx)。
 
-## V2 会话阅读缓存
+## 会话阅读缓存
 
-V2 在当前窗口内保留最近打开的普通会话摘要、Turn 目录和读取过的 Turn 正文。重新打开时先呈现与文件版本匹配的缓存，再从本地索引确认最新内容；刷新失败保留可读内容并显示原有错误反馈，会话不存在则关闭旧内容。相同读取合并进行，关闭或切换会话后的过期响应不覆盖当前页面。
+应用在当前窗口内保留最近打开的普通会话摘要、Turn 目录和读取过的 Turn 正文。重新打开时先呈现与文件版本匹配的缓存，再从本地索引确认最新内容；刷新失败保留可读内容并显示原有错误反馈，会话不存在则关闭旧内容。相同读取合并进行，关闭或切换会话后的过期响应不覆盖当前页面。
 
-摘要/目录最多保留 20 项、估算 8 MiB，Turn 正文最多 128 项、估算 32 MiB，均在 60 秒后不再命中。内存估算包含字符串、字段和容器开销，超过预算的完整值仍返回给当前读者，但不进入缓存；不截断原始内容。窗口关闭即释放，不写入新的持久化副本。索引实际写入、会话管理操作和执行环境更新使阅读缓存失效。列表查询、团队空间以及 V1 保持原有行为。
+摘要/目录最多保留 20 项、估算 8 MiB，Turn 正文最多 128 项、估算 32 MiB，均在 60 秒后不再命中。内存估算包含字符串、字段和容器开销，超过预算的完整值仍返回给当前读者，但不进入缓存；不截断原始内容。窗口关闭即释放，不写入新的持久化副本。索引实际写入、会话管理操作和执行环境更新使阅读缓存失效。列表查询和团队空间保持原有行为。
 
 验证见 [阅读缓存测试](../../apps/main-2.0/src/renderer/src/features/sessions/session-read-cache.test.ts)和 [详情交互测试](../../apps/main-2.0/src/renderer/src/features/sessions/use-session-detail.test.tsx)。
 

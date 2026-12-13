@@ -68,7 +68,7 @@ agentrecall resource get '<返回的 id>' --scope team --team engineering --type
 
 | 情况 | 处理 |
 | --- | --- |
-| 提示先启动 V2 | 启动或重启 V2，再运行命令 |
+| 提示先启动 AgentRecall 桌面端 | 启动或重启桌面应用，再运行命令 |
 | 桌面能看，CLI 被拒绝 | 检查对应 MCP 来源和工具开关，以及团队范围 |
 | 团队无结果 | 确认团队 ID、Pull 整理状态和实际关键词 |
 | 仓库改变或旧引用失效 | 重新搜索，再读取新返回的引用 |
