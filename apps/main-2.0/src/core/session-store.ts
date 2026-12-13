@@ -78,6 +78,7 @@ import type {
   SessionSearchPage,
   SessionSearchResult,
   SessionSource,
+  SessionSourceFilter,
   SessionSourceMetadata,
   SessionStats,
   SessionStatsOptions,
@@ -741,6 +742,13 @@ export class SessionStore {
   async searchSessionPage(options: SearchOptions = {}): Promise<SessionSearchPage> {
     await this.ready;
     return this.search.searchSessionPage(options);
+  }
+
+  async listDetectedSources(
+    options: Pick<SearchOptions, "origin" | "excludeSubagents" | "excludeEmptyCodexSessions"> = {},
+  ): Promise<SessionSourceFilter[]> {
+    await this.ready;
+    return this.search.listDetectedSources(options);
   }
 
   async clearSearchIndex(): Promise<void> {

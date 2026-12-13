@@ -34,7 +34,13 @@ import type { SettingsSection } from "./features/settings/settings-dialog";
 import { useWorkbenchOverview } from "./features/workbench/use-workbench-overview";
 import { useSessionTreeState } from "./features/sessions/use-session-tree-state";
 import { buildSessionScopeFilters } from "./features/sessions/session-scope-filters";
-import { displayTagName, resumeActionLabel, resumeRouteMessage } from "./session-ui";
+import {
+  detectedSourceFilters,
+  displayTagName,
+  resumeActionLabel,
+  resumeRouteMessage,
+  type DetectedSourcesState,
+} from "./session-ui";
 
 const RUNTIME_PLATFORM: NodeJS.Platform = window.sessionSearch.platform;
 const IS_MAC = RUNTIME_PLATFORM === "darwin";
@@ -77,6 +83,7 @@ export function App(): ReactElement {
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [projectTags, setProjectTags] = useState<ProjectTagEntry[]>([]);
   const [environments, setEnvironments] = useState<SessionEnvironment[]>([]);
+  const [detectedSources, setDetectedSources] = useState<DetectedSourcesState>({ status: "loading" });
   const catalog = useSessionCatalog({
     active: activePage === "sessions",
     liveSessions: workbench.liveSessions,
@@ -99,18 +106,26 @@ export function App(): ReactElement {
 
   const loadSidebarMetadata = useCallback(async () => {
     const requestId = ++metadataLoadSeqRef.current;
-    const [nextTags, nextProjects, nextEnvironments, nextProjectTags] = await Promise.all([
+    const [nextTags, nextProjects, nextEnvironments, nextProjectTags, nextDetectedSources] = await Promise.all([
       window.sessionSearch.listTags(),
       window.sessionSearch.listProjects({ origin: catalog.origin }),
       window.sessionSearch.listEnvironments(),
       window.sessionSearch.listTagsByProject(),
+      // A failed detection only widens the source list to every enabled source; the next refresh retries it.
+      window.sessionSearch.listDetectedSources(catalog.origin).then(
+        (sources): DetectedSourcesState => ({ status: "ready", sources }),
+        (): DetectedSourcesState => ({ status: "failed" }),
+      ),
     ]);
     if (requestId !== metadataLoadSeqRef.current) return;
     setTags(nextTags);
     setProjects(nextProjects);
     setEnvironments(nextEnvironments);
     setProjectTags(nextProjectTags);
+    setDetectedSources(nextDetectedSources);
   }, [catalog.origin]);
+  // Unmounting invalidates the generation so a metadata request still in flight cannot set state afterwards.
+  useEffect(() => () => { metadataLoadSeqRef.current += 1; }, []);
 
   const {
     settings: appSettings,
@@ -410,6 +425,10 @@ export function App(): ReactElement {
     () => buildSidebarTree(projects, environments, projectTags, catalog.projectPath, catalog.projectEnvironmentId),
     [projects, environments, projectTags, catalog.projectPath, catalog.projectEnvironmentId],
   );
+  const sessionSourceFilters = useMemo(
+    () => detectedSourceFilters(visibleSourceFilters, detectedSources, catalog.source),
+    [visibleSourceFilters, detectedSources, catalog.source],
+  );
   const activeScopeFilters = buildSessionScopeFilters({
     language,
     environment: environments.find((environment) => environment.id === catalog.environmentId) ?? null,
@@ -494,7 +513,7 @@ export function App(): ReactElement {
           tags={tags}
           sidebarTree={sidebarTree}
           activeScopeFilters={activeScopeFilters}
-          visibleSourceFilters={visibleSourceFilters}
+          visibleSourceFilters={sessionSourceFilters}
           searchPlaceholder={searchPlaceholder}
           workbench={workbench}
           catalog={catalog}

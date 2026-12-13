@@ -5,10 +5,12 @@ import type {
   SessionMessage,
   SessionSearchPage,
   SessionSearchResult,
+  SessionSourceFilter,
 } from "../types";
 import { AGENT_RECALL_INVOCATION_SURFACES } from "../../shared/runtime-invocation";
 import { LIVE_SESSION_INACTIVITY_TIMEOUT_MS } from "../refresh-policy";
 import { escapeLike, parseSearchClauses } from "../session-search-query";
+import { isSessionSource } from "../session-sources";
 import type { SqliteDatabase } from "./database";
 import {
   SQLITE_AGENTRECALL_CREATED_SESSION_SQL,
@@ -25,6 +27,7 @@ import {
   searchSnippet,
   searchTerms,
   sqliteAvailableSourcesSql,
+  sqliteSessionOriginPredicate,
   type SqliteSessionRow,
 } from "./session-records";
 
@@ -134,11 +137,88 @@ function buildBestTurnsCte(clauses: readonly string[]): { sql: string; params: S
   return { sql, params };
 }
 
+/** The `source` filter value a row answers to: app and CLI copies of Claude Code or Codex share one value. */
+function sourceFilterValueSql(column: string): string {
+  return `
+    case
+      when ${column} in ('claude-cli', 'claude-app') then 'claude'
+      when ${column} in ('codex-cli', 'codex-app') then 'codex'
+      else ${column}
+    end
+  `;
+}
+
+/**
+ * Local (non team-cache) Session rows joined to their environment. Related copies of one Session within a
+ * source family are ranked so that only one of them has `source_rank = 1`; the list reads that row only.
+ */
+function rankedSessionRowsSql(excludeEmptyCodexSessions: boolean | undefined, includeAvailableSources: boolean): string {
+  return `
+    from (
+      select
+        base_sessions.rowid as session_rowid,
+        base_sessions.*,
+        ${includeAvailableSources ? `${sqliteAvailableSourcesSql("base_sessions")} as base_available_sources,` : ""}
+        row_number() over (
+          partition by
+            base_sessions.environment_id,
+            base_sessions.raw_id,
+            ${normalizedProjectPathSql("base_sessions.project_path")},
+            base_sessions.is_subagent,
+            base_sessions.parent_session_id,
+            ${sourceFilterValueSql("base_sessions.source")}
+          order by base_sessions.session_key
+        ) as source_rank
+      from sessions base_sessions
+      where base_sessions.team_snapshot_key is null
+      ${excludeEmptyCodexSessions
+        ? "and (base_sessions.message_count > 0 or base_sessions.source not in ('codex-cli', 'codex-app', 'tcodex-cli'))"
+        : ""}
+    ) sessions
+    join environments on environments.id = sessions.environment_id
+  `;
+}
+
+function sessionVisibilityFilters(options: Pick<SearchOptions, "visibility" | "excludeSubagents">): string[] {
+  const filters = [
+    options.visibility === "hidden"
+      ? "sessions.hidden = 1"
+      : options.visibility === "favorites"
+        ? "sessions.hidden = 0 and sessions.favorited = 1"
+        : "sessions.hidden = 0",
+  ];
+  if (options.excludeSubagents) filters.push("sessions.is_subagent = 0");
+  return filters;
+}
+
 export class SqliteSessionSearchRepository {
   constructor(private readonly database: SqliteDatabase) {}
 
   async searchSessions(options: SearchOptions = {}): Promise<SessionSearchResult[]> {
     return (await this.searchSessionPage(options)).sessions;
+  }
+
+  /**
+   * Lists the `source` filter values for which the default Sessions list returns at least one Session. It
+   * reads the same ranked rows and visibility predicates as {@link searchSessionPage}, so a listed value
+   * never filters to an empty list and a value with Sessions is never left out. Project, environment, tag,
+   * date and query filters are not applied: the result describes what the index holds, not the current view.
+   */
+  async listDetectedSources(
+    options: Pick<SearchOptions, "origin" | "excludeSubagents" | "excludeEmptyCodexSessions"> = {},
+  ): Promise<SessionSourceFilter[]> {
+    const filters = sessionVisibilityFilters(options);
+    const originFilter = sqliteSessionOriginPredicate(options.origin);
+    if (originFilter) filters.push(originFilter);
+    const rows = this.database.all<{ source_filter: string }>(`
+      select distinct ${sourceFilterValueSql("sessions.source")} as source_filter
+      ${rankedSessionRowsSql(options.excludeEmptyCodexSessions, false)}
+      where sessions.source_rank = 1
+        and ${filters.join(" and ")}
+    `);
+    // Rows of a source this build no longer recognizes cannot be chosen as a filter value.
+    return rows.flatMap(({ source_filter: value }): SessionSourceFilter[] =>
+      value === "claude" || value === "codex" || isSessionSource(value) ? [value] : []);
   }
 
   private searchPlan(options: SearchOptions) {
@@ -147,14 +227,8 @@ export class SqliteSessionSearchRepository {
     const terms = searchTerms(clauses);
     const nowMs = Date.now();
 
-    const baseFilters: string[] = [];
+    const baseFilters = sessionVisibilityFilters(options);
     const baseFilterParams: SQLInputValue[] = [];
-
-    if (options.visibility === "hidden") baseFilters.push("sessions.hidden = 1");
-    else if (options.visibility === "favorites") baseFilters.push("sessions.hidden = 0 and sessions.favorited = 1");
-    else baseFilters.push("sessions.hidden = 0");
-
-    if (options.excludeSubagents) baseFilters.push("sessions.is_subagent = 0");
 
     if (options.projectPath) {
       const variants = projectPathMatchVariants(options.projectPath);
@@ -371,32 +445,7 @@ export class SqliteSessionSearchRepository {
       activeFilters: readonly string[],
       includeAvailableSources: boolean,
     ): string => `
-      from (
-        select
-          base_sessions.rowid as session_rowid,
-          base_sessions.*,
-          ${includeAvailableSources ? `${sqliteAvailableSourcesSql("base_sessions")} as base_available_sources,` : ""}
-          row_number() over (
-            partition by
-              base_sessions.environment_id,
-              base_sessions.raw_id,
-              ${normalizedProjectPathSql("base_sessions.project_path")},
-              base_sessions.is_subagent,
-              base_sessions.parent_session_id,
-              case
-                when base_sessions.source in ('claude-cli', 'claude-app') then 'claude'
-                when base_sessions.source in ('codex-cli', 'codex-app') then 'codex'
-                else base_sessions.source
-              end
-            order by base_sessions.session_key
-          ) as source_rank
-        from sessions base_sessions
-        where base_sessions.team_snapshot_key is null
-        ${options.excludeEmptyCodexSessions
-          ? "and (base_sessions.message_count > 0 or base_sessions.source not in ('codex-cli', 'codex-app', 'tcodex-cli'))"
-          : ""}
-      ) sessions
-      join environments on environments.id = sessions.environment_id
+      ${rankedSessionRowsSql(options.excludeEmptyCodexSessions, includeAvailableSources)}
       ${bestTurnJoin}
       where sessions.source_rank = 1
         and ${activeFilters.join(" and ")}

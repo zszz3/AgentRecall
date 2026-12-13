@@ -30,8 +30,10 @@ import type {
   SessionMigrationProgress,
   SessionMigrationRequest,
   SessionMigrationResult,
+  SessionOriginFilter,
   SessionSearchPage,
   SessionSearchResult,
+  SessionSourceFilter,
   SessionStats,
   SessionStatsOptions,
   SessionStatsTrend,
@@ -42,6 +44,7 @@ import type {
   SessionTurnSummary,
   TagListOptions,
 } from "../core/types";
+import { SESSION_CATALOG_IPC } from "../shared/ipc/session-catalog";
 import { createAppUpdateApi } from "./app-update";
 import { createAutomationApi } from "./automation";
 import { createQuotaApi } from "./quota";
@@ -123,6 +126,8 @@ const api = {
   getRecentAgentObservability: (fresh = false): Promise<RecentAgentObservability> => ipcRenderer.invoke("stats:recent-agents", fresh),
   ...createQuotaApi(ipcRenderer),
   listTags: (options?: TagListOptions): Promise<string[]> => ipcRenderer.invoke("tags:list", options),
+  listDetectedSources: (origin: SessionOriginFilter): Promise<SessionSourceFilter[]> =>
+    ipcRenderer.invoke(SESSION_CATALOG_IPC.listDetectedSources.channel, origin),
   listProjects: (options?: ProjectQueryOptions): Promise<ProjectSummary[]> => ipcRenderer.invoke("projects:list", options),
   listTagsByProject: (): Promise<ProjectTagEntry[]> => ipcRenderer.invoke("tags:by-project"),
   listEnvironments: (): Promise<SessionEnvironment[]> => ipcRenderer.invoke("environments:list"),

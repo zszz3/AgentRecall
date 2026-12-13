@@ -9,11 +9,13 @@ import type {
   SessionStatsRepository,
   SessionTurnRepository,
 } from "../storage/repositories";
+import { OPTIONAL_SESSION_SOURCE_DESCRIPTORS } from "../session-sources";
 import { SESSION_TRAJECTORY_PREVIEW_LENGTH } from "../storage/types";
 import type {
   CodexIncrementalState,
   IndexedSession,
   SessionMessage,
+  SessionSourceFilter,
   SessionTraceEvent,
   TokenUsageEvent,
 } from "../types";
@@ -39,6 +41,7 @@ interface SessionContractHarness {
   findSessionFamily: SessionFamilyFinder;
   setSessionProjectPath(sessionKey: string, projectPath: string): Promise<void>;
   setSessionPinned(sessionKey: string, pinned: boolean): Promise<void>;
+  markTeamSnapshot(sessionKey: string): Promise<void>;
   getAiSummaryBasis(sessionKey: string): Promise<number>;
   countDerivedRows(): Promise<{ rawEvents: number; turns: number; messages: number; spans: number }>;
   setLegacyTraceStatusFailure(sessionKey: string, traceIndex: number): Promise<void>;
@@ -75,6 +78,17 @@ async function createHarness(): Promise<SessionContractHarness> {
         pinned ? 1 : 0,
         sessionKey,
       );
+    },
+    async markTeamSnapshot(sessionKey) {
+      const cacheKey = `team:${sessionKey}`;
+      db.run(
+        `
+          insert into team_session_snapshots (cache_key, repository, asset_id, digest, metadata, source)
+          values (?, 'team/repo', 1, 'digest', '{}', '{}')
+        `,
+        cacheKey,
+      );
+      db.run("update sessions set team_snapshot_key = ?, source_available = 0 where session_key = ?", cacheKey, sessionKey);
     },
     async getAiSummaryBasis(sessionKey) {
       const row = db.get<{ ai_summary_basis: number }>(
@@ -587,6 +601,54 @@ describe("SQLite core session/search/stats/family contract", () => {
     expect(await h.sessions.getSession("codex:empty")).toMatchObject({ messageCount: 0 });
     expect((await h.search.searchSessions({ query: originalTitle })).map(({ sessionKey }) => sessionKey))
       .toContain("codex:empty");
+  });
+
+  it("detects exactly the source filter values that return visible local Sessions", async () => {
+    const add = (
+      sessionKey: string,
+      source: IndexedSession["source"],
+      overrides: Partial<IndexedSession> = {},
+      messages = baseMessages,
+    ) => h.sessions.upsertIndexedSession(makeSession({
+      sessionKey,
+      rawId: sessionKey.replace(":", "-"),
+      source,
+      filePath: `/fixtures/${sessionKey.replace(":", "-")}.jsonl`,
+      ...overrides,
+    }), messages);
+    await add("claude-app:visible", "claude-app");
+    await add("gemini:visible", "gemini-cli");
+    await add("kimi:hidden", "kimi-cli");
+    await h.sessions.setHidden("kimi:hidden", true);
+    await add("qwen:deleted", "qwen-code");
+    await h.sessions.deleteSessionRecord("qwen:deleted");
+    await add("pi:team", "pi-cli");
+    await h.markTeamSnapshot("pi:team");
+    await add("cursor:subagent", "cursor-agent", { isSubagent: true, parentSessionId: "claude-app-visible" });
+    await add("tcodex:empty", "tcodex-cli", {}, []);
+    await add("codex:created", "codex-cli");
+    await h.invocations.begin({
+      id: "inv-detected", initiator: "agentrecall", invocation: { surface: "workflow", ownerReference: { runId: "detected" } },
+      runtimeId: "codex", environmentId: "local", startedAt: 100,
+    });
+    await h.invocations.bind("inv-detected", {
+      runtimeId: "codex", environmentId: "local", sessionId: "codex-created", relation: "created", boundAt: 101,
+    });
+
+    const visible = { excludeSubagents: true, excludeEmptyCodexSessions: true };
+    const filterValues: SessionSourceFilter[] = ["claude", "codex", ...OPTIONAL_SESSION_SOURCE_DESCRIPTORS.map(({ id }) => id)];
+    const expected = { all: ["claude", "codex", "gemini-cli"], ordinary: ["claude", "gemini-cli"], agentrecall: ["codex"] };
+    for (const origin of ["all", "ordinary", "agentrecall"] as const) {
+      const returning: SessionSourceFilter[] = [];
+      for (const source of filterValues) {
+        if ((await h.search.searchSessionPage({ ...visible, origin, source, limit: 1 })).totalCount > 0) returning.push(source);
+      }
+      expect(returning.sort()).toEqual(expected[origin]);
+      expect((await h.search.listDetectedSources({ ...visible, origin })).sort()).toEqual(expected[origin]);
+    }
+    // Subagent and empty Codex-family rows answer their source filters only when the caller keeps them.
+    expect((await h.search.listDetectedSources()).sort())
+      .toEqual(["claude", "codex", "cursor-agent", "gemini-cli", "tcodex-cli"]);
   });
 
   it("matches search queries across FTS5 trigram, 2-char CJK, cross-turn AND, metadata, runtime origins, sorting, and Windows paths", async () => {
