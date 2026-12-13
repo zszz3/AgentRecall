@@ -230,10 +230,10 @@ export const SQLITE_RUNTIME_SESSION_BINDING_MATCH_SQL = `
   )
   and (
     (bindings.runtime_id = 'codex' and sessions.source in (
-      'codex-cli', 'codex-app', 'stepcode-codex', 'tcodex-cli'
+      'codex-cli', 'codex-app', 'tcodex-cli'
     ))
     or (bindings.runtime_id = 'claude' and sessions.source in (
-      'claude-cli', 'claude-app', 'stepcode-claude', 'tclaude-cli'
+      'claude-cli', 'claude-app', 'tclaude-cli'
     ))
     or (bindings.runtime_id = 'dsh' and sessions.source = 'deepseek-cli')
     or (bindings.runtime_id = 'hermes' and sessions.source = 'hermes')
@@ -273,12 +273,12 @@ export function sqliteAvailableSourcesSql(alias: string): string {
             and related.is_subagent = ${alias}.is_subagent
             and related.parent_session_id is ${alias}.parent_session_id
             and case
-              when related.source in ('claude-cli', 'claude-app', 'stepcode-claude') then 'claude'
-              when related.source in ('codex-cli', 'codex-app', 'stepcode-codex') then 'codex'
+              when related.source in ('claude-cli', 'claude-app') then 'claude'
+              when related.source in ('codex-cli', 'codex-app') then 'codex'
               else related.source
             end = case
-              when ${alias}.source in ('claude-cli', 'claude-app', 'stepcode-claude') then 'claude'
-              when ${alias}.source in ('codex-cli', 'codex-app', 'stepcode-codex') then 'codex'
+              when ${alias}.source in ('claude-cli', 'claude-app') then 'claude'
+              when ${alias}.source in ('codex-cli', 'codex-app') then 'codex'
               else ${alias}.source
             end
         ),

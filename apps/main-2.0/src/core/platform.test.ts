@@ -354,36 +354,6 @@ describe("app settings", () => {
     expect(mergeAppSettings(defaultSettings, { islandEnabled: true }).islandEnabled).toBe(true);
   });
 
-  it("resumes Codex and Claude sessions through the StepCode wrapper", () => {
-    const session = {
-      source: "stepcode-codex",
-      rawId: "native-codex-session",
-      projectPath: "/repo",
-      environmentId: "local",
-      environmentKind: "local",
-    } as SessionSearchResult;
-
-    expect(getResumeCommand(session, {
-      ...defaultSettings,
-      includeStepcode: true,
-      stepcodeBinary: "/opt/stepcode",
-    }, { platform: "darwin" })).toBe(
-      "cd /repo && /opt/stepcode codex resume native-codex-session",
-    );
-
-    expect(getResumeCommand({
-      ...session,
-      source: "stepcode-claude",
-      rawId: "native-claude-session",
-    }, {
-      ...defaultSettings,
-      includeStepcode: true,
-      stepcodeBinary: "/opt/stepcode",
-    }, { platform: "darwin" })).toBe(
-      "cd /repo && /opt/stepcode claude --resume native-claude-session",
-    );
-  });
-
   it("starts every summary source on the machine's own config directory", () => {
     expect(defaultSettings.summarySource).toBe("codex");
     expect(defaultSettings.summaryCodexConfigDir).toBe("");
@@ -458,6 +428,15 @@ describe("app settings", () => {
 
     expect(merged).not.toHaveProperty("hideCodexQuota");
     expect(merged).not.toHaveProperty("hideClaudeQuota");
+  });
+
+  it("drops the settings of the removed StepCode source on the next save", () => {
+    const legacy = { ...defaultSettings, includeStepcode: true, stepcodeBinary: "/opt/stepcode" };
+
+    const merged = mergeAppSettings(legacy, {});
+
+    expect(merged).not.toHaveProperty("includeStepcode");
+    expect(merged).not.toHaveProperty("stepcodeBinary");
   });
 
   it("normalizes the AgentRecall model and drops the Runtime channels it replaced", () => {

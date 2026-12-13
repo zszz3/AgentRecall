@@ -52,7 +52,7 @@ async function exists(file: string): Promise<boolean> {
   }
 }
 
-/** Pi and StepCode read the first of these that exists. */
+/** Pi reads the first of these that exists. */
 async function firstThere(directory: string): Promise<string> {
   for (const name of ["AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"]) {
     const file = path.join(directory, name);
@@ -81,7 +81,7 @@ function directory(env: Env, variable: string, fallback: string): string {
 }
 
 /**
- * Where each agent reads its user-level instructions. Codex, Pi and StepCode also read
+ * Where each agent reads its user-level instructions. Codex and Pi also read
  * `AGENTS.override.md` instead of their file while it exists.
  */
 export async function resolveAgentInstructionFiles(home: string, env: Env): Promise<AgentInstructionFiles[]> {
@@ -89,7 +89,6 @@ export async function resolveAgentInstructionFiles(home: string, env: Env): Prom
   const codex = directory(env, "CODEX_HOME", path.join(home, ".codex"));
   const opencode = path.join(directory(env, "XDG_CONFIG_HOME", path.join(home, ".config")), "opencode");
   const pi = directory(env, "PI_CODING_AGENT_DIR", path.join(home, ".pi", "agent"));
-  const stepcode = directory(env, "STEP_CODING_AGENT_DIR", path.join(home, ".stepcode", "agent"));
   const qwen = directory(env, "QWEN_HOME", path.join(home, ".qwen"));
   const dsh = directory(env, "DSH_HOME", path.join(home, ".dsh"));
   return [
@@ -98,7 +97,6 @@ export async function resolveAgentInstructionFiles(home: string, env: Env): Prom
     { name: "Gemini CLI", files: [path.join(home, ".gemini", "GEMINI.md")] },
     { name: "OpenCode", files: [path.join(opencode, "AGENTS.md")] },
     { name: "Pi", files: [await firstThere(pi), path.join(pi, "AGENTS.override.md")] },
-    { name: "StepCode", files: [await firstThere(stepcode), path.join(stepcode, "AGENTS.override.md")] },
     { name: "Qwen Code", files: [path.join(qwen, await qwenFileName(qwen))] },
     { name: "DeepSeek Harness", files: [path.join(dsh, "AGENTS.md")] },
     { name: "ZCode", files: [path.join(home, ".zcode", "AGENTS.md")] },

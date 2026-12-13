@@ -10,8 +10,6 @@ export type SessionSource =
   | "claude-app"
   | "codex-cli"
   | "codex-app"
-  | "stepcode-claude"
-  | "stepcode-codex"
   | "tclaude-cli"
   | "tcodex-cli"
   | "codebuddy-cli"
@@ -443,7 +441,7 @@ export interface LoadedSession {
   };
 }
 
-export type SessionSourceFilter = SessionSource | "claude" | "codex" | "stepcode" | "all";
+export type SessionSourceFilter = SessionSource | "claude" | "codex" | "all";
 /** Selects ordinary Sessions, AgentRecall-created Sessions, or both. */
 export type SessionOriginFilter = "ordinary" | "agentrecall" | "all";
 export interface SearchOptions {

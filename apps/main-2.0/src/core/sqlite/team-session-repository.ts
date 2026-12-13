@@ -320,7 +320,9 @@ export class SqliteTeamSessionRepository {
       });
       for (const [recordIndex, record] of records.entries()) {
         signal.throwIfAborted();
-        if (!isSessionSource(record.session.source)) throw new Error("Unsupported shared session source");
+        if (!isSessionSource(record.session.source)) {
+          throw new Error(`这条共享会话来自当前版本无法识别的 Agent「${String(record.session.source)}」，无法打开。请升级 AgentRecall，或请分享者从受支持的 Agent 重新分享。`);
+        }
         const localKey = teamSessionKey(key, recordIndex);
         const parentIndex = typeof record.session.parentSessionId === "string"
           ? records.findIndex((candidate) => candidate.session.rawId === record.session.parentSessionId)

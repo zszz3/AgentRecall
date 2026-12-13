@@ -75,8 +75,7 @@ const READERS: Record<AgentModelImportSource, (context: ScanContext) => Promise<
   codex: readCodex,
   "claude-code": readClaudeCode,
   "cc-switch": readCcSwitch,
-  pi: (context) => readPiFormat(context, "pi", context.env.PI_CODING_AGENT_DIR?.trim() || path.join(context.home, ".pi", "agent"), "Pi"),
-  stepcode: (context) => readPiFormat(context, "stepcode", path.join(context.home, ".stepcode"), "StepCode"),
+  pi: readPi,
   opencode: readOpenCode,
 };
 
@@ -589,16 +588,17 @@ function ccSwitchService(app: string, rowName: string, settings: Record<string, 
 }
 
 /**
- * Pi keeps providers in `models.json` and keys in `auth.json`; StepCode uses
- * the same files. A key is a literal, the name of an environment variable,
- * or a `!command` Pi runs, which AgentRecall never does.
+ * Pi keeps providers in `models.json` and keys in `auth.json`. A key is a
+ * literal, the name of an environment variable, or a `!command` Pi runs,
+ * which AgentRecall never does.
  */
-async function readPiFormat({ env, problem }: ScanContext, source: AgentModelImportSource, directory: string, label: string): Promise<DeclaredService[]> {
+async function readPi({ home, env, problem }: ScanContext): Promise<DeclaredService[]> {
+  const directory = env.PI_CODING_AGENT_DIR?.trim() || path.join(home, ".pi", "agent");
   const modelsText = await readOptionalText(path.join(directory, "models.json"));
   const authText = await readOptionalText(path.join(directory, "auth.json"));
   if (modelsText === null && authText === null) return [];
-  const providers = record(record(modelsText === null ? {} : parse("JSON", modelsText, `${label} models.json`)).providers);
-  const auth = record(authText === null ? {} : parse("JSON", authText, `${label} auth.json`));
+  const providers = record(record(modelsText === null ? {} : parse("JSON", modelsText, "Pi models.json")).providers);
+  const auth = record(authText === null ? {} : parse("JSON", authText, "Pi auth.json"));
   const keyOf = (value: string) => {
     if (!value || value.startsWith("!")) return "";
     if (env[value]?.trim()) return env[value]!.trim();
@@ -620,14 +620,14 @@ async function readPiFormat({ env, problem }: ScanContext, source: AgentModelImp
     if (Object.keys(record(provider.headers)).length > 0) {
       problem(`"${name}" needs custom request headers, which AgentRecall does not send, so it was not imported.`);
     } else if (!baseUrl && catalogProviderOrigin(id)) {
-      services.push(listedService(source, str(provider.name), apiKey, id, models));
+      services.push(listedService("pi", str(provider.name), apiKey, id, models));
     } else if (baseUrl && api) {
-      services.push(customService(source, name, apiKey, api, baseUrl, models));
+      services.push(customService("pi", name, apiKey, api, baseUrl, models));
     }
   }
   for (const id of Object.keys(auth)) {
     const apiKey = savedKey(id);
-    if (!(id in providers) && apiKey && catalogProviderOrigin(id)) services.push(listedService(source, "", apiKey, id, []));
+    if (!(id in providers) && apiKey && catalogProviderOrigin(id)) services.push(listedService("pi", "", apiKey, id, []));
   }
   return services;
 }

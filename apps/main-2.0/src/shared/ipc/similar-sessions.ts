@@ -8,7 +8,7 @@ const request = z.strictObject({
   query: z.string().trim().min(1).max(2000),
   projectPath: z.string().max(32768).optional(),
   tag: z.string().max(2000).optional(),
-  source: z.union([z.enum(["all", "claude", "codex", "stepcode"]), z.custom<SessionSource>(isSessionSource)]).optional(),
+  source: z.union([z.enum(["all", "claude", "codex"]), z.custom<SessionSource>(isSessionSource)]).optional(),
   origin: z.enum(["all", "ordinary", "agentrecall"]),
   invocationSurface: z.enum(["all", ...AGENT_RECALL_INVOCATION_SURFACES]),
   visibility: z.enum(["default", "favorites", "hidden"]),

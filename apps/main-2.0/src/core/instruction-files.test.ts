@@ -19,18 +19,16 @@ describe("instruction files", () => {
     root = await fs.mkdtemp(path.join(os.tmpdir(), "instruction-agents-"));
     await put("home/.codex/AGENTS.override.md", "x");
     await put("home/.pi/agent/CLAUDE.md", "mine");
-    await put("home/.stepcode/agent/CLAUDE.md", "mine");
     await put("home/.qwen/settings.json", JSON.stringify({ context: { fileName: ["AGENTS.md", "QWEN.md"] } }));
     const home = path.join(root, "home");
     const agents = await resolveAgentInstructionFiles(home, { DSH_HOME: path.join(root, "dsh-home") });
     const byName = Object.fromEntries(agents.map((agent) => [agent.name, agent.files]));
 
-    expect(agents.map((agent) => agent.name)).toEqual(["Claude Code", "Codex", "Gemini CLI", "OpenCode", "Pi", "StepCode", "Qwen Code", "DeepSeek Harness", "ZCode"]);
+    expect(agents.map((agent) => agent.name)).toEqual(["Claude Code", "Codex", "Gemini CLI", "OpenCode", "Pi", "Qwen Code", "DeepSeek Harness", "ZCode"]);
     expect(byName["Claude Code"]).toEqual([path.join(home, ".claude", "CLAUDE.md")]);
     expect(byName.Codex).toEqual([path.join(home, ".codex", "AGENTS.md"), path.join(home, ".codex", "AGENTS.override.md")]);
     expect(byName["OpenCode"]).toEqual([path.join(home, ".config", "opencode", "AGENTS.md")]);
     expect(byName.Pi).toEqual([path.join(home, ".pi", "agent", "CLAUDE.md"), path.join(home, ".pi", "agent", "AGENTS.override.md")]);
-    expect(byName.StepCode).toEqual([path.join(home, ".stepcode", "agent", "CLAUDE.md"), path.join(home, ".stepcode", "agent", "AGENTS.override.md")]);
     expect(byName["Qwen Code"]).toEqual([path.join(home, ".qwen", "AGENTS.md")]);
     expect(byName["DeepSeek Harness"]).toEqual([path.join(root, "dsh-home", "AGENTS.md")]);
   });

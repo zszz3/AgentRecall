@@ -34,7 +34,7 @@ export function canDeleteSessionLocally(session: SessionEnvironmentIdentity): bo
 
 /** Codex projections share one source database across all paginated threads. */
 export function isCodexSqliteSession(session: Pick<SessionEnvironmentIdentity, "source" | "filePath">): boolean {
-  return ["codex-cli", "codex-app", "tcodex-cli", "stepcode-codex"].includes(session.source ?? "")
+  return ["codex-cli", "codex-app", "tcodex-cli"].includes(session.source ?? "")
     && /(?:^|[\\/])thread_history_1\.sqlite$/iu.test(session.filePath ?? "");
 }
 

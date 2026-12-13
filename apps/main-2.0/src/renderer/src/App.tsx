@@ -42,7 +42,7 @@ const FILE_MANAGER_LABEL = IS_MAC ? "Finder" : RUNTIME_PLATFORM === "win32" ? "E
 
 const OPTIONAL_SOURCE_SETTINGS = OPTIONAL_SESSION_SOURCE_DESCRIPTORS.map((descriptor) => ({
   key: descriptor.optionalSetting,
-  filter: descriptor.optionalSetting === "includeStepcode" ? "stepcode" : descriptor.id,
+  filter: descriptor.id,
 }));
 
 export function App(): ReactElement {

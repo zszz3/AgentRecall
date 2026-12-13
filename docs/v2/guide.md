@@ -76,7 +76,7 @@ Session 页面用于索引、搜索、查看和整理不同编码 Agent 的历�
 | 类型 | 包含的来源 |
 | --- | --- |
 | 默认来源 | Claude Code CLI、Claude Desktop、Codex CLI、Codex Desktop |
-| 可选来源（默认开启） | StepCode、Gemini CLI、DeepSeek Harness、Pi、ZCode、CodeBuddy、WorkBuddy、CodeWiz、TClaude、TCodex、OpenClaw、Hermes、OpenCode、Cursor Agent、Trae、Qoder、Qoder IDE、Kimi Code、Qwen Code、Antigravity、Antigravity CLI、Oh My Pi |
+| 可选来源（默认开启） | Gemini CLI、DeepSeek Harness、Pi、ZCode、CodeBuddy、WorkBuddy、CodeWiz、TClaude、TCodex、OpenClaw、Hermes、OpenCode、Cursor Agent、Trae、Qoder、Qoder IDE、Kimi Code、Qwen Code、Antigravity、Antigravity CLI、Oh My Pi |
 | 扩展环境 | SSH 远程环境、Windows WSL |
 
 Claude Code 和 Codex 始终启用。可选来源在新安装时全部默认开启，可以在 **设置 → 可选来源** 中逐个关闭；从旧版本升级时保留原来的开关状态。不同来源支持的 Resume、迁移、删除、同步和用量统计能力不同，页面只会显示当前可执行的操作。

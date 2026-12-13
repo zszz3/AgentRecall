@@ -47,7 +47,6 @@ const IMPORT_SOURCE_LABELS: Record<string, string> = {
   claude: "Claude Code",
   "cc-switch": "CC Switch",
   pi: "Pi",
-  stepcode: "StepCode",
   opencode: "OpenCode",
 };
 

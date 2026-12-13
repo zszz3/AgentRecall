@@ -27,7 +27,6 @@ export type SkillUsageSourceKind =
   | "claude-hook"
   | "claude-session"
   | "codex-session"
-  | "stepcode-session"
   | "codebuddy-session"
   | "workbuddy-session"
   | "cursor-session"
@@ -43,8 +42,6 @@ export type SkillUsageProvider =
   | "codex"
   | "tclaude"
   | "tcodex"
-  | "stepcode-claude"
-  | "stepcode-codex"
   | "codebuddy"
   | "workbuddy"
   | "cursor"
@@ -108,7 +105,6 @@ export interface SkillUsageOptions {
   codexSessionsDir?: string | null;
   includeTclaude?: boolean;
   includeTcodex?: boolean;
-  includeStepcode?: boolean;
   includeCodeBuddyCli?: boolean;
   includeWorkBuddy?: boolean;
   includeCodeWizCli?: boolean;
@@ -193,11 +189,6 @@ export function listSkillUsageSources(options: SkillUsageOptions = {}): SkillUsa
   if (options.includeTcodex !== false) {
     addJsonlSources(sources, path.join(homeDir, ".tcodex", "sessions"), "codex", "tcodex", "codex-session");
   }
-  if (options.includeStepcode) {
-    addJsonlSources(sources, path.join(homeDir, ".stepcode", "sessions"), "claude", "stepcode-claude", "stepcode-session");
-    addJsonlSources(sources, path.join(homeDir, ".stepcode", "codex", "sessions"), "codex", "stepcode-codex", "stepcode-session");
-    addJsonlSources(sources, path.join(homeDir, ".stepcode", "codex", "archived_sessions"), "codex", "stepcode-codex", "stepcode-session");
-  }
   if (options.includeCodeBuddyCli !== false) {
     addJsonlSources(sources, path.join(homeDir, ".codebuddy", "projects"), "codex", "codebuddy", "codebuddy-session");
   }
@@ -260,11 +251,6 @@ export async function listSkillUsageSourcesAsync(options: SkillUsageOptions = {}
   }
   if (options.includeTcodex !== false) {
     await addJsonlSourcesAsync(sources, path.join(homeDir, ".tcodex", "sessions"), "codex", "tcodex", "codex-session");
-  }
-  if (options.includeStepcode) {
-    await addJsonlSourcesAsync(sources, path.join(homeDir, ".stepcode", "sessions"), "claude", "stepcode-claude", "stepcode-session");
-    await addJsonlSourcesAsync(sources, path.join(homeDir, ".stepcode", "codex", "sessions"), "codex", "stepcode-codex", "stepcode-session");
-    await addJsonlSourcesAsync(sources, path.join(homeDir, ".stepcode", "codex", "archived_sessions"), "codex", "stepcode-codex", "stepcode-session");
   }
   if (options.includeCodeBuddyCli !== false) {
     await addJsonlSourcesAsync(sources, path.join(homeDir, ".codebuddy", "projects"), "codex", "codebuddy", "codebuddy-session");
@@ -636,30 +622,20 @@ function parseSessionUsageRecord(
   const timestamp = timestampFrom(parsed.timestamp ?? parsed.createdAt ?? parsed.created_at ?? parsed.ts);
   if (source.kind === "codex-session") return [];
   collectFailedToolUseIds(parsed, context);
-  const calls = source.kind === "stepcode-session"
-    ? stepCodeToolCalls(parsed)
-    : source.kind === "codebuddy-session"
-      ? codeBuddyToolCalls(parsed)
-      : source.kind === "workbuddy-session"
-        ? workBuddyToolCalls(parsed)
-        : source.kind === "openclaw-session"
-          ? openClawToolCalls(parsed)
-          : assistantToolCalls(parsed);
-  const defaultOwner = source.provider === "claude" || source.provider === "tclaude" || source.provider === "stepcode-claude"
+  const calls = source.kind === "codebuddy-session"
+    ? codeBuddyToolCalls(parsed)
+    : source.kind === "workbuddy-session"
+      ? workBuddyToolCalls(parsed)
+      : source.kind === "openclaw-session"
+        ? openClawToolCalls(parsed)
+        : assistantToolCalls(parsed);
+  const owner: SkillUsageAgent | undefined = source.provider === "claude" || source.provider === "tclaude"
     ? "claude"
-    : source.provider === "codex" || source.provider === "tcodex" || source.provider === "stepcode-codex"
+    : source.provider === "codex" || source.provider === "tcodex"
       ? "codex"
       : source.provider === "qoder"
         ? "qoder"
         : undefined;
-  // StepCode logs both Claude and Codex turns in one file and tags each record
-  // with its own agent, so trust that over the source-level default.
-  let owner: SkillUsageAgent | undefined = defaultOwner;
-  if (source.kind === "stepcode-session") {
-    const recordAgent = optionalText(parsed.agent);
-    if (recordAgent === "codex") owner = "codex";
-    else if (recordAgent === "claude") owner = "claude";
-  }
   const sessionId = optionalText(parsed.sessionId ?? parsed.session_id) || context.sessionId;
   const cwd = optionalText(parsed.cwd) || context.cwd;
 
@@ -763,18 +739,6 @@ function openClawToolCalls(row: Record<string, unknown>): StructuredToolCall[] {
   const name = typeof data.name === "string" ? data.name : typeof data.tool_name === "string" ? data.tool_name : null;
   if (!name) return [];
   return [{ name, input: data.input ?? data.arguments ?? data }];
-}
-
-// StepCode logs each tool invocation as a flat `tool.call` record with the tool
-// name in `toolName` and the arguments plus outcome under `data`. A call that
-// reported an error was never exercised, so it must not count as usage.
-function stepCodeToolCalls(row: Record<string, unknown>): StructuredToolCall[] {
-  if (row.type !== "tool.call") return [];
-  const data = recordField(row, "data");
-  if (data?.isError === true) return [];
-  const name = typeof row.toolName === "string" ? row.toolName : "";
-  if (!name) return [];
-  return [{ name, input: data ? data.input : undefined }];
 }
 
 function usageEventsFromToolCall(
