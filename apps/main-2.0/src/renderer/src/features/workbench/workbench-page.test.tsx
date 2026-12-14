@@ -237,7 +237,8 @@ describe("workbench economics and multi-account quota pool", () => {
       );
     });
 
-    expect(host.querySelectorAll(".workbench-pool-scroll .workbench-pool-row")).toHaveLength(6);
+    expect(host.querySelector(".workbench-pool-scroll > .is-head")).toBeTruthy();
+    expect(host.querySelectorAll(".workbench-pool-scroll [role=listitem]")).toHaveLength(6);
 
     // The pool lists every account together; it is not split into per-agent tabs.
     expect(host.querySelector('[aria-label="筛选账号池"]')).toBeNull();
@@ -317,6 +318,7 @@ describe("workbench economics and multi-account quota pool", () => {
         />,
       );
     });
+    expect(host.querySelector(".workbench-model-scroll > .is-head")).toBeTruthy();
     const modelRows = [...host.querySelectorAll<HTMLButtonElement>(".workbench-model-row.is-interactive")];
     expect(modelRows).toHaveLength(2);
     expect(modelRows[0]?.textContent).toContain("claude-opus-5-5");
