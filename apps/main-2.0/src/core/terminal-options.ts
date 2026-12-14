@@ -1,6 +1,9 @@
 // Pure, renderer-safe terminal metadata. Must not import any node builtins so
 // both the main process and the React renderer can share it.
 export type TerminalChoice =
+  | "SystemTerminal"
+  | "Konsole"
+  | "GnomeTerminal"
   | "Terminal"
   | "iTerm"
   | "Ghostty"
@@ -14,6 +17,9 @@ const MAC_TERMINALS: TerminalChoice[] = ["Terminal", "iTerm", "Ghostty", "WezTer
 const WINDOWS_TERMINALS: TerminalChoice[] = ["WindowsTerminal", "PowerShell", "Cmd", "WezTerm"];
 
 const TERMINAL_LABELS: Record<TerminalChoice, string> = {
+  SystemTerminal: "System default terminal",
+  Konsole: "Konsole",
+  GnomeTerminal: "GNOME Terminal",
   Terminal: "Terminal",
   iTerm: "iTerm",
   Ghostty: "Ghostty",
@@ -30,10 +36,12 @@ function currentPlatform(): NodeJS.Platform {
 }
 
 export function terminalOptionsFor(platform: NodeJS.Platform = currentPlatform()): TerminalChoice[] {
+  if (platform === "linux") return ["SystemTerminal", "Konsole", "GnomeTerminal"];
   return platform === "win32" ? [...WINDOWS_TERMINALS] : [...MAC_TERMINALS];
 }
 
 export function defaultTerminalFor(platform: NodeJS.Platform = currentPlatform()): TerminalChoice {
+  if (platform === "linux") return "SystemTerminal";
   return platform === "win32" ? "PowerShell" : "Terminal";
 }
 

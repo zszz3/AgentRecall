@@ -153,8 +153,8 @@ export class SessionCommandService {
       return { route: "resume" };
     }
 
-    const snapshot = await this.dependencies.loadLiveSessions();
-    const route = routeResumeSession(resumeSession, snapshot.error ? [] : snapshot.sessions);
+    const snapshot = process.platform === "linux" ? null : await this.dependencies.loadLiveSessions();
+    const route = routeResumeSession(resumeSession, snapshot && !snapshot.error ? snapshot.sessions : []);
     if (route.route === "app") {
       await openNativeApp(resumeSession, { openExternal: this.dependencies.openExternal });
     } else if (route.route === "focus") {

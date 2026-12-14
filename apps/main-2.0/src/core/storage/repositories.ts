@@ -286,4 +286,3 @@ export interface TeamSessionRepository {
   turns(key: string, record: number, offset: number): Promise<TeamSessionTurnsPage>;
   turn(key: string, record: number, id: string): Promise<SessionTurnDetail | null>;
 }
-

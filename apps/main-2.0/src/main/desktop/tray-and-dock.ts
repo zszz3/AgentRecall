@@ -56,7 +56,7 @@ export function createTrayController(options: {
   let tray: Tray | null = null;
 
   const loadTrayIcon = (): Electron.NativeImage => {
-    const iconPath = resolveAssetPath(TRAY_ICON_RELATIVE_PATH, options.mainDir);
+    const iconPath = resolveAssetPath(process.platform === "linux" ? APP_ICON_RELATIVE_PATH : TRAY_ICON_RELATIVE_PATH, options.mainDir);
     if (iconPath) {
       const image = nativeImage.createFromPath(iconPath);
       if (!image.isEmpty()) return image;
@@ -90,7 +90,7 @@ export function createTrayController(options: {
   return {
     create(): void {
       const image = loadTrayIcon();
-      image.setTemplateImage(true);
+      if (process.platform === "darwin") image.setTemplateImage(true);
       tray = new Tray(image);
       tray.setToolTip(options.productName);
       refreshMenu();

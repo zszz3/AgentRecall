@@ -20,7 +20,7 @@ export async function runSessionBackendSmoke(packagePath) {
   const home = path.join(root, "home");
   const data = path.join(root, "data");
   const env = { ...process.env, HOME: home, USERPROFILE: home, AGENT_RECALL_HOME_DIR: home, APPDATA: path.join(home, "AppData"),
-    XDG_CONFIG_HOME: path.join(home, ".config"), CODEX_HOME: path.join(home, ".codex"), DSH_HOME: path.join(home, ".dsh"),
+    CLAUDE_CONFIG_DIR: path.join(home, ".claude"), XDG_CONFIG_HOME: path.join(home, ".config"), CODEX_HOME: path.join(home, ".codex"), DSH_HOME: path.join(home, ".dsh"),
     AGENT_RECALL_USER_DATA_DIR: data, AGENT_RECALL_TEST_HOME: home, AGENT_RECALL_NODE_PATH: process.execPath,
     AGENT_RECALL_NO_UPDATE_CHECK: "1" };
   delete env.AGENT_RECALL_SESSION_IDLE_TIMEOUT_MS;
@@ -61,6 +61,12 @@ export async function runSessionBackendSmoke(packagePath) {
       message("headlessfixture initial Codex conversation"),
       message("fixture answer", "assistant"),
     ].map(JSON.stringify).join("\n") + "\n");
+    const claudeProject = path.join(home, ".claude", "projects", "-fixture");
+    await mkdir(claudeProject, { recursive: true });
+    await writeFile(path.join(claudeProject, "claude-fixture.jsonl"), JSON.stringify({
+      type: "user", uuid: "message-1", sessionId: "claude-fixture", cwd: root, timestamp: "2026-10-23T00:00:01Z",
+      message: { role: "user", content: "claudesmokefixture initial Claude conversation" },
+    }) + "\n");
     const dshFile = path.join(home, ".dsh", "sessions", "--fixture--", "dsh-fixture", "session.v4.jsonl.zstd");
     await mkdir(path.dirname(dshFile), { recursive: true });
     await writeFile(dshFile, zstdCompressSync(Buffer.from([
@@ -75,6 +81,11 @@ export async function runSessionBackendSmoke(packagePath) {
     const initial = await cli("session", "search", "headlessfixture");
     assert.deepEqual(initial.cards, []);
     assert.equal(initial.sessions.length, 2);
+    const claudeHits = (await cli("session", "search", "claudesmokefixture")).sessions;
+    assert.equal(claudeHits.length, 1);
+    assert.equal(claudeHits[0].source, "claude-cli");
+    const claudeDetail = await cli("session", "get", claudeHits[0].sessionKey);
+    assert.ok(claudeDetail.messages.some(item => item.content.includes("claudesmokefixture")));
     const first = await readDiscovery();
     assert.notEqual(first.pid, process.pid);
     await access(path.join(data, "agent-recall.sqlite"));
@@ -134,7 +145,7 @@ export async function runSessionBackendSmoke(packagePath) {
     await releaseMaintenance();
     releaseMaintenance = undefined;
     assert.deepEqual(await cli("backend", "status"), { running: false });
-    console.log("Headless smoke passed (SQLite): resident service, Codex/DSH, fresh append, concurrent CLI/MCP, permissions, leases, explicit stop and crash recovery.");
+    console.log("Headless smoke passed (SQLite): resident service, Claude/Codex/DSH, fresh append, concurrent CLI/MCP, permissions, leases, explicit stop and crash recovery.");
   } catch (error) {
     console.error(await readFile(path.join(data, "session-backend.log"), "utf8").catch(() => "Backend log unavailable."));
     throw error;
