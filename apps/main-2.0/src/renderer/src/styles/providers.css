@@ -37,7 +37,8 @@
 }
 
 .gateway-status-title-row code {
-  font: var(--type-xs) var(--font-mono);
+  font-family: var(--font-mono);
+  font-size: var(--type-xs);
   color: var(--ink-muted);
   overflow-wrap: anywhere;
 }
@@ -111,7 +112,9 @@
 .gateway-card-head h4 span {
   margin-left: 4px;
   color: var(--ink-muted);
-  font: var(--type-sm) var(--font-mono);
+  font-family: var(--font-mono);
+  font-size: var(--type-sm);
+  font-weight: 400;
 }
 
 .gateway-card-head h4 {
