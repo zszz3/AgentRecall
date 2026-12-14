@@ -356,7 +356,7 @@ describe("SQLite core session/search/stats/family contract", () => {
       { role: "user", content: "keep working", timestamp: "2026-07-30T08:01:00.000Z", index: 1, sourceTurnId: "turn-2" },
     ];
     const lifecycleTraces: SessionTraceEvent[] = [
-      { index: 0, kind: "event", source: "codex", title: "Turn started", detail: "", timestamp: "2026-07-30T08:00:00.000Z", eventType: "codex.turn.started", status: "running", sourceTurnId: "turn-1", attributes: { startedAt: "2026-07-30T08:00:00.000Z" } },
+      { index: 0, kind: "event", source: "codex", title: "Turn started", detail: "", timestamp: "2026-07-30T08:00:00.000Z", eventType: "codex.turn.started", status: "running", sourceTurnId: "turn-1", attributes: { startedAt: "2026-07-30T08:00:00.000Z", modelContextWindow: 828_400 } },
       { index: 1, kind: "event", source: "codex", title: "Agent message", detail: "continue", timestamp: "2026-07-30T08:00:00.100Z", eventType: "codex.collaboration.message", status: "completed", sourceTurnId: "turn-1", attributes: { collaboration: { direction: "incoming", triggerTurn: true, messageType: "new_task" } } },
       { index: 2, kind: "event", source: "codex", title: "Turn completed", detail: "", timestamp: "2026-07-30T08:00:03.000Z", eventType: "codex.turn.completed", status: "completed", sourceTurnId: "turn-1", attributes: { endedAt: "2026-07-30T08:00:03.000Z", durationMs: 3_000, timeToFirstTokenMs: 200 } },
       { index: 3, kind: "event", source: "codex", title: "Turn started", detail: "", timestamp: "2026-07-30T08:01:00.000Z", eventType: "codex.turn.started", status: "running", sourceTurnId: "turn-2" },
@@ -395,6 +395,13 @@ describe("SQLite core session/search/stats/family contract", () => {
         toolCallState,
       },
     );
+
+    const stats = await h.stats.getStats(
+      { period: "allTime", includeObservability: true },
+      Date.parse("2026-07-30T09:00:00.000Z"),
+    );
+    expect(stats.byHarness?.[0]?.windowTokens).toBe(828_400);
+    expect(stats.observability?.sessions[0]?.windowTokens).toBe(828_400);
 
     const turns = await h.turns.listSessionTurns("codex:lifecycle");
     expect(turns).toMatchObject([

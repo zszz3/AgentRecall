@@ -1,12 +1,30 @@
 import { describe, expect, it } from "vitest";
 import {
   analyzeHarnessObservability,
+  summarizeSessionPromptCalls,
   buildContextTreemapTiles,
   buildSessionContextWaffle,
   type RawHarnessCallRecord,
 } from "./harness-observability";
 
 describe("harness-observability", () => {
+  it("uses the window reported for the peak call across model changes and subagents", () => {
+    const peak: RawHarnessCallRecord = {
+      source: "codex-app", sessionKey: "codex:window", occurredAtMs: 1,
+      model: "gpt-5", inputTokens: 160_000, cachedInputTokens: 0,
+      cacheCreationInputTokens: 0, outputTokens: 100, isSubagent: false,
+      reportedWindow: 800_000,
+    };
+    const later = { ...peak, occurredAtMs: 2, model: "codex", inputTokens: 120_000, reportedWindow: 400_000 };
+    const expected = { windowTokens: 800_000, peakFillPercent: 20 };
+    expect(analyzeHarnessObservability([later, peak])[0]).toMatchObject(expected);
+    expect(summarizeSessionPromptCalls([later, peak])).toMatchObject(expected);
+    expect(analyzeHarnessObservability([{ ...peak, isSubagent: true }])[0]).toMatchObject(expected);
+    for (const reportedWindow of [undefined, null, 0, -1]) {
+      expect(summarizeSessionPromptCalls([{ ...peak, reportedWindow }]).windowTokens).toBe(272_000);
+    }
+  });
+
   it("computes 100-pt Harness scorecards, ignores auxiliary side micro-calls, and replays compaction + 5m/1h cache TTL tuning", () => {
     const baseTs = Date.parse("2026-12-08T09:00:00.000Z");
     const claudeCalls: RawHarnessCallRecord[] = [];
