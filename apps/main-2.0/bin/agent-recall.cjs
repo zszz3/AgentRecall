@@ -256,9 +256,7 @@ async function launchApp() {
     }));
     return 1;
   }
-  await stderrHandle.close().catch(() => undefined);
-
-  return new Promise((resolve) => {
+  const launchResult = new Promise((resolve) => {
     let settled = false;
     let timer = null;
 
@@ -326,6 +324,8 @@ async function launchApp() {
       resolve(0);
     }, DESKTOP_LAUNCH_OBSERVE_MS);
   });
+  await stderrHandle.close();
+  return launchResult;
 }
 
 async function main() {

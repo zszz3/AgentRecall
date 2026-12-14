@@ -169,6 +169,10 @@ function runLauncher(fixture, extraEnv = {}) {
         HOME: fixture.homeDir,
         USERPROFILE: fixture.homeDir,
         AGENT_RECALL_TEST_HOME: fixture.homeDir,
+        npm_config_prefix: path.join(fixture.rootDir, "prefix"),
+        TMPDIR: fixture.rootDir,
+        TMP: fixture.rootDir,
+        TEMP: fixture.rootDir,
         ...extraEnv,
       },
       stdio: ["ignore", "pipe", "pipe"],
@@ -183,6 +187,18 @@ function runLauncher(fixture, extraEnv = {}) {
     });
   });
 }
+
+test("reports a missing Electron executable after runtime validation", async () => {
+  const fixture = await createLauncherFixture();
+  await writeFile(
+    path.join(fixture.packageDir, "node_modules", "electron", "index.js"),
+    'module.exports = require("node:path").join(__dirname, "missing-electron");',
+  );
+  const result = await runLauncher(fixture);
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /AgentRecall 桌面端启动失败：.*ENOENT/);
+  assert.match(result.stderr, /Install\.md/);
+});
 
 test("returns non-zero with failure details and troubleshooting link when Electron exits with code 133", async () => {
   const fixture = await createLauncherFixture();
