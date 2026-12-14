@@ -66,7 +66,7 @@ describe("GatewayPanel", () => {
     host.remove();
   });
 
-  it("shows step 1 model services and step 2 agent connect in one unified screen", async () => {
+  it("shows the local endpoint, services, routing and agents in one overview", async () => {
     const onWireAgent = vi.fn(async () => undefined);
     const onSetAgentRecallModel = vi.fn(async () => undefined);
     const onTestProvider = vi.fn(async () => ({
@@ -99,9 +99,10 @@ describe("GatewayPanel", () => {
       );
     });
 
-    expect(host.textContent).toContain("准备模型服务（上游 API）");
-    expect(host.textContent).toContain("默认路由与内置 AI");
-    expect(host.textContent).toContain("一键接入本机 Agent");
+    expect(host.querySelector("header code")?.textContent).toBe("http://127.0.0.1:4325");
+    expect(host.textContent).toContain("模型服务");
+    expect(host.textContent).toContain("模型路由");
+    expect(host.textContent).toContain("本机 Agent");
     expect(host.textContent).toContain("AgentRecall 内置功能");
     expect(host.textContent).toContain("DeepSeek Harness");
 
