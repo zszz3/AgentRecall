@@ -166,7 +166,7 @@ export function KpiGrid({ report, language }: { report: ObservabilityReport; lan
       tone: totals.turnCount > 0 && totals.errorTurnCount / totals.turnCount >= 0.05 ? "danger" : undefined,
     },
     {
-      label: l("Near context limit", "逼近窗口的会话"),
+      label: l("Near context limit", "接近上下文上限"),
       value: formatRate(totals.nearWindowCount, totals.sessionCount),
       sub: l(
         `${totals.nearWindowCount} / ${totals.sessionCount} peaked ≥ 80%`,
@@ -186,7 +186,7 @@ export function KpiGrid({ report, language }: { report: ObservabilityReport; lan
         <div key={item.label} className="obs-kpi">
           <span className="obs-kpi-label">{item.label}</span>
           <strong data-tone={item.tone}>{item.value}</strong>
-          <span className="obs-kpi-sub">{item.sub}</span>
+          <span className="obs-kpi-sub" title={item.sub}>{item.sub}</span>
         </div>
       ))}
     </div>
@@ -282,7 +282,7 @@ export function FindingsCard({
   const l = (en: string, zh: string) => localize(language, en, zh);
   const severityLabel = { high: l("High", "高"), medium: l("Medium", "中"), low: l("Low", "低") } as const;
   return (
-    <Card index={3} title={<>{l("Worth fixing", "值得处理的问题")}<span className="obs-count">{findings.length}</span></>}>
+    <Card index={3} title={<>{l("Findings", "异常与建议")}<span className="obs-count">{findings.length}</span></>}>
       {findings.length === 0 ? (
         <p className="obs-empty-line">{l("Nothing stands out in this period.", "这段时间没有明显问题。")}</p>
       ) : (

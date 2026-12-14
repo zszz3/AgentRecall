@@ -218,7 +218,7 @@ export function AgentObservabilityPage({
   }, [dimensionFilter, nearWindowOnly, query, report, sort]);
 
   const scrollToSection = (section: number) => {
-    pageRef.current?.querySelector(`[data-section="${section}"]`)?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+    pageRef.current?.querySelector(`[data-section="${section}"]`)?.scrollIntoView?.({ block: "start" });
   };
 
   const handleFindingAction = (action: FindingAction) => {
@@ -527,6 +527,17 @@ export function AgentObservabilityPage({
         </div>
       </header>
 
+      {report && report.sessions.length > 0 && (
+        <nav className="obs-jumps" aria-label={l("Report sections", "报告分区")}>
+          <button type="button" onClick={() => scrollToSection(1)}>{l("Overview", "概览")}</button>
+          <button type="button" onClick={() => scrollToSection(4)}>{l("Health", "运行健康")}</button>
+          <button type="button" onClick={() => scrollToSection(5)}>{l("Agents", "Agent 对比")}</button>
+          <button type="button" onClick={() => scrollToSection(6)}>{l("Context", "上下文")}</button>
+          <button type="button" onClick={() => scrollToSection(7)}>{l("Spend", "花费归因")}</button>
+          <button type="button" onClick={() => scrollToSection(SECTION_TOOLS)}>{l("Tools & MCP", "工具与 MCP")}</button>
+          <button type="button" onClick={() => scrollToSection(SECTION_SESSIONS)}>{l("Sessions", "会话明细")}</button>
+        </nav>
+      )}
       <div className="obs-page-content">
         {stats && loadState.status === "error" ? (
           <div className="obs-banner" role="alert">

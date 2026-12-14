@@ -132,6 +132,10 @@ describe("AgentObservabilityPage", () => {
     });
     expect(page.textContent).toContain("1 个主会话");
     expect(page.textContent).toContain("$5.00");
+    const sessions = page.querySelector(".obs-session-table")!.closest("section")!;
+    const scroll = vi.spyOn(sessions, "scrollIntoView");
+    await act(async () => buttonWithText(page.querySelector("nav")!, "会话明细").click());
+    expect(scroll).toHaveBeenCalledOnce();
     expect(sessionTitles(page)).toEqual(["Codex session"]);
 
     await act(async () => {
