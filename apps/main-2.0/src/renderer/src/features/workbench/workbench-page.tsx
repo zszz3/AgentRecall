@@ -364,15 +364,14 @@ export function WorkbenchPage({
                 </div>
 
                 <div className="workbench-model-table">
-                  <div className="workbench-model-row is-head" aria-hidden="true">
-                    <span>{l("Model", "模型名称")}</span>
-                    <span>{l("Sess / Prompts", "会话 / 提问")}</span>
-                    <span>{l("Tokens (Cache)", "Token (缓存)")}</span>
-                    <span>{l("Share", "花费占比")}</span>
-                    <span className="is-end">{l("Est. Cost", "估算花费")}</span>
-                  </div>
-
                   <div className="workbench-model-scroll" role="list">
+                    <div className="workbench-model-row is-head" aria-hidden="true">
+                      <span>{l("Model", "模型名称")}</span>
+                      <span>{l("Sess / Prompts", "会话 / 提问")}</span>
+                      <span>{l("Tokens (Cache)", "Token (缓存)")}</span>
+                      <span>{l("Share", "花费占比")}</span>
+                      <span className="is-end">{l("Est. Cost", "估算花费")}</span>
+                    </div>
                     {modelSpendRows.map((row) => (
                       <button
                         key={row.model}
@@ -482,14 +481,13 @@ export function WorkbenchPage({
 
             {poolRows.length > 0 ? (
               <div className="workbench-pool-table">
-                <div className="workbench-pool-row is-head" aria-hidden="true">
-                  <span>{l("Account / Model", "账号 / 模型")}</span>
-                  <span>{l("Status", "状态")}</span>
-                  <span>{l("5h / Balance", "剩余 / 5h")}</span>
-                  <span className="is-end">{l("Used / 7d", "已用 / 7天")}</span>
-                </div>
-
-                <div className="workbench-pool-scroll" role="list" style={{ minHeight: Math.min(poolRows.length, 6) * 36 }}>
+                <div className="workbench-pool-scroll" role="list" style={{ minHeight: 24 + Math.min(poolRows.length, 6) * 36 }}>
+                  <div className="workbench-pool-row is-head" aria-hidden="true">
+                    <span>{l("Account / Model", "账号 / 模型")}</span>
+                    <span>{l("Status", "状态")}</span>
+                    <span>{l("5h / Balance", "剩余 / 5h")}</span>
+                    <span className="is-end">{l("Used / 7d", "已用 / 7天")}</span>
+                  </div>
                   {poolRows.map((row) => (
                     <div
                       key={row.id}
