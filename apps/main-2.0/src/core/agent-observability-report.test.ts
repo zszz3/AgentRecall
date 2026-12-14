@@ -46,11 +46,12 @@ function rows(count: number, overrides: Partial<ObservabilitySessionRow> = {}): 
 }
 
 describe("computeHealthScore", () => {
-  it("withholds a total below the minimum sample and ignores sessions that are too short", () => {
-    const result = computeHealthScore([...rows(9), row({ sessionKey: "short", turnCount: 2, errorTurnCount: 2 })]);
-    expect(result.qualifiedSessionCount).toBe(9);
-    expect(result.score).toBeNull();
+  it("scores any qualifying sessions and ignores sessions that are too short", () => {
+    const result = computeHealthScore([...rows(2), row({ sessionKey: "short", turnCount: 2, errorTurnCount: 2 })]);
+    expect(result.qualifiedSessionCount).toBe(2);
+    expect(result.score).toBe(100);
     expect(result.dimensions.find((dimension) => dimension.key === "stability")?.problem).toBe(0);
+    expect(computeHealthScore([row({ turnCount: 2 })]).score).toBeNull();
   });
 
   it("drops dimensions the source cannot measure and renormalizes the remaining weights", () => {

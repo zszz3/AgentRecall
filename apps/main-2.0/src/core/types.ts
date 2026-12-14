@@ -818,6 +818,20 @@ export interface AgentObservabilityDetail {
   callLimitReached: boolean;
 }
 
+/**
+ * Health input for the agents used most recently, independent of any period: each agent covers its
+ * own latest main sessions long enough to score, so a rarely used agent is judged on the same number
+ * of sessions as a busy one.
+ */
+export interface RecentAgentObservability {
+  agents: Array<{
+    harnessId: string;
+    /** Newest first; `detail.sessions` holds only these sessions. */
+    sessionKeys: string[];
+    detail: AgentObservabilityDetail;
+  }>;
+}
+
 export interface SessionStats {
   total: SessionStatsSummary;
   bySource: SessionSourceStats[];

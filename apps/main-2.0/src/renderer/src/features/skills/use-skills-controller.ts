@@ -36,7 +36,6 @@ export function useSkillsController(language: LanguageMode): {
   localLoading: boolean;
   localError: string | null;
   load(options?: { refreshUsage?: boolean; silent?: boolean }): Promise<void>;
-  seedSnapshot(next: InstalledSkillsSnapshot | null): void;
   ensureLoaded(): void;
   ensureLocalLoaded(): void;
   refreshLoadedLocal(): void;
@@ -73,12 +72,6 @@ export function useSkillsController(language: LanguageMode): {
   useEffect(() => {
     syncSnapshotRef.current = syncSnapshot;
   }, [syncSnapshot]);
-
-  const seedSnapshot = useCallback((next: InstalledSkillsSnapshot | null): void => {
-    if (!next || next.scannedAt === 0 || loadedRef.current || snapshotRef.current.scannedAt > 0) return;
-    snapshotRef.current = next;
-    setSnapshot(next);
-  }, []);
 
   const load = useCallback(async (
     options: { refreshUsage?: boolean; silent?: boolean } = {},
@@ -373,7 +366,6 @@ export function useSkillsController(language: LanguageMode): {
     localLoading,
     localError,
     load,
-    seedSnapshot,
     ensureLoaded,
     ensureLocalLoaded,
     refreshLoadedLocal,

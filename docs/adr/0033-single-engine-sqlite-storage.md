@@ -28,6 +28,7 @@ SSH 正文搜索也由本机 SQLite 持有。同步以可见消息的内容摘�
    - 浏览器安全领域类型统一收敛至 `src/core/storage/types.ts`，保持 `src/renderer` 零 `node:*` 依赖的架构边界。
 3. **跨进程共享契约不变**：
    - 桌面主进程、常驻搜索后台（`session-backend`）、本地索引 worker、团队下载 worker、CLI 与独立 MCP 入口（`agent-recall-mcp`、`agent-recall-eval-mcp`、`gateway-entry`）继续遵循既有进程边界，共享同一本地 SQLite 文件。
+   - 桌面用量统计和最近 Agent 分析各用独立的工作线程与 SQLite 连接，避免同步聚合阻塞窗口或互相排队。统计线程复用现有每日用量汇总，按连接检查其他写入，快照仅保存在内存中。代价是每个线程需要额外的 SQLite 页缓存。
 
 ## 影响
 

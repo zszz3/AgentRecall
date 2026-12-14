@@ -13,8 +13,8 @@ import type {
 export const HEALTH_RULE_VERSION = "v1";
 /** Sessions with fewer turns say too little about how an agent runs. */
 export const HEALTH_MIN_TURNS = 3;
-/** An agent needs this many qualifying sessions before a total score is shown. */
-export const HEALTH_MIN_SESSIONS = 10;
+/** How many of its latest qualifying sessions each recently used agent is judged on. */
+export const HEALTH_SAMPLE_SESSIONS = 10;
 export const NEAR_WINDOW_FILL_PERCENT = 80;
 
 export type HealthDimensionKey = "stability" | "context" | "redundancy" | "cache";
@@ -70,7 +70,7 @@ export interface HealthDimensionResult {
 
 export interface HealthScoreResult {
   qualifiedSessionCount: number;
-  /** Null while there are fewer than HEALTH_MIN_SESSIONS qualifying sessions. */
+  /** Null when no qualifying session could be judged on any dimension. */
   score: number | null;
   dimensions: HealthDimensionResult[];
   supportedDimensionCount: number;
@@ -107,7 +107,7 @@ export function computeHealthScore(rows: readonly ObservabilitySessionRow[]): He
     : null;
   return {
     qualifiedSessionCount: qualified.length,
-    score: weighted !== null && qualified.length >= HEALTH_MIN_SESSIONS ? Math.round(weighted) : null,
+    score: weighted !== null ? Math.round(weighted) : null,
     dimensions,
     supportedDimensionCount: supported.length,
   };

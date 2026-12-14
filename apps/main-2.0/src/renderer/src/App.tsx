@@ -292,12 +292,6 @@ export function App(): ReactElement {
   }, [remoteSessions.cache.initialized, remoteSessions.ensureLoaded, remoteSessionsOpen]);
 
   useEffect(() => {
-    if (feeds.workbenchSkillsSnapshot) {
-      skills.seedSnapshot?.(feeds.workbenchSkillsSnapshot);
-    }
-  }, [feeds.workbenchSkillsSnapshot, skills.seedSnapshot]);
-
-  useEffect(() => {
     if (activePage === "skills") skills.ensureLoaded();
   }, [activePage, skills.ensureLoaded]);
 

@@ -156,6 +156,14 @@ SSH 正文回填的每次批量请求使用该环境的采集限制。按需从�
 
 实现见 [环境仓储](../../apps/main-2.0/src/core/sqlite/environment-repository.ts)、[采集执行](../../apps/main-2.0/src/core/remote-sync.ts)和 [SSH 服务](../../apps/main-2.0/src/main/services/ssh-command-service.ts)。验证见 [持久化契约](../../apps/main-2.0/src/core/sqlite/lightweight-contract.test.ts)、[数据库升级](../../apps/main-2.0/src/core/sqlite/database.test.ts)、[执行限制](../../apps/main-2.0/src/core/remote-collection.test.ts)、[环境生命周期](../../apps/main-2.0/src/core/remote-environment-lifecycle.test.ts)、[桌面注入](../../apps/main-2.0/src/main/services/session-indexing-runtime.test.ts)和 [设置交互](../../apps/main-2.0/src/renderer/src/features/settings/environment-collection-settings.test.tsx)。
 
+## 工作台统计快照
+
+桌面工作台的用量和最近 Agent 分析由[统计服务](../../apps/main-2.0/src/main/services/session-stats-service.ts)分别按需启动线程计算。两张卡片独立显示结果，切换用量周期复用当前的 Agent 分析。隐藏窗口或切换页面会忽略过期响应，返回时重新核对快照。手动刷新和索引写入后的刷新直接请求新结果。
+
+每个线程持有独立 SQLite 连接，按本地日期、时区偏移和连接上的 `PRAGMA data_version` 核对内存快照，最多复用 60 秒。其他连接的提交会使快照失效。工作台按周期分别缓存用量，完整可观测性报告不进入缓存。关闭窗口可保留快照，退出桌面应用会释放线程和快照。线程异常退出时本次请求失败，下次请求可重新启动。
+
+验证见[快照测试](../../apps/main-2.0/src/main/services/session-stats-snapshots.test.ts)、[线程生命周期测试](../../apps/main-2.0/src/main/services/session-stats-service.test.ts)和[工作台加载测试](../../apps/main-2.0/src/renderer/src/features/workbench/use-workbench-overview.test.tsx)。
+
 ## V2 会话阅读缓存
 
 V2 在当前窗口内保留最近打开的普通会话摘要、Turn 目录和读取过的 Turn 正文。重新打开时先呈现与文件版本匹配的缓存，再从本地索引确认最新内容；刷新失败保留可读内容并显示原有错误反馈，会话不存在则关闭旧内容。相同读取合并进行，关闭或切换会话后的过期响应不覆盖当前页面。

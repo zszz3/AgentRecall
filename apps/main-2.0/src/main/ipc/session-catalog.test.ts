@@ -1,7 +1,24 @@
 import { describe, expect, test, vi } from "vitest";
 
-import type { SessionCatalogService } from "../services/session-catalog-service";
+import { SessionCatalogService, type SessionCatalogServiceDependencies } from "../services/session-catalog-service";
 import { registerSessionCatalogIpc } from "./session-catalog";
+
+test("workbench reads and refreshes use background statistics with desktop visibility rules", async () => {
+  const handlers = new Map<string, (...args: unknown[]) => unknown>();
+  const stats = { getStats: vi.fn(), getRecentAgentObservability: vi.fn() };
+  const service = new SessionCatalogService({
+    store: { getStats: vi.fn(), getRecentAgentObservability: vi.fn() },
+    stats,
+    visibleStatsOptions: (options: object) => ({ ...options, excludeSubagents: true }),
+  } as unknown as SessionCatalogServiceDependencies);
+  registerSessionCatalogIpc({ handle: (key, listener) => {
+    handlers.set(key, listener as (...args: unknown[]) => unknown);
+  } }, service);
+  await handlers.get("stats:get")?.({}, { period: "sevenDay" }, true);
+  await handlers.get("stats:recent-agents")?.({}, true);
+  expect(stats.getStats).toHaveBeenCalledWith({ period: "sevenDay", excludeSubagents: true }, true);
+  expect(stats.getRecentAgentObservability).toHaveBeenCalledWith(true);
+});
 
 describe("Session catalog IPC Runtime owner boundary", () => {
   test("accepts an exact bounded lookup and rejects malformed owner references", async () => {

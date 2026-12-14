@@ -6,18 +6,15 @@ import {
   Route,
   Share2,
 } from "lucide-react";
-import type { McpServerDefinition } from "../../../../automation/contracts";
 import type { AgentModelImport } from "../../../../core/agent-model-config";
-import type { InstalledSkill } from "../../../../core/skill-manager";
 import type {
+  RecentAgentObservability,
   SessionDailyTokenUsage,
   SessionSearchResult,
-  SessionSourceFilter,
   SessionStats,
   SessionStatsPeriod,
   UsageQuotaSnapshot,
 } from "../../../../core/types";
-import type { ExperienceCardStatus } from "../../../../shared/ipc/experience-cards";
 import type { IslandSnapshot, IslandTask } from "../../../../shared/ipc/island";
 import type { GatewaySnapshot } from "../../../../shared/ipc/model-gateway";
 import type { SavedProvider } from "../../../../shared/ipc/providers";
@@ -31,20 +28,16 @@ import {
   statsPeriodLabel,
   usageCacheRate,
   usageDelta,
-  usageStatsDisplayRows,
 } from "../../session-ui";
 import { AgentIcon } from "../sessions/agent-icon";
-import { HarnessObservabilityPanel } from "./harness-observability-panel";
 import { WorkbenchObservabilityCard } from "./workbench-observability-card";
 import { DailyBarChart } from "./daily-bar-chart";
-import { LocalAgentsCard } from "./local-agents-card";
 import { TokenTrendChart } from "./token-trend-chart";
 import {
   buildQuotaPoolRows,
   buildWorkbenchModelSpendRows,
   computeWorkbenchEconomics,
   formatUsd,
-  type QuotaPoolGroup,
 } from "./workbench-economics";
 
 // Rendered while usage is being collected, or while it belongs to a previous period.
@@ -67,14 +60,16 @@ const EMPTY_USAGE_STATS: SessionStats = {
 
 const PERIODS: SessionStatsPeriod[] = ["today", "sevenDay", "thirtyDay", "allTime"];
 
-type PoolFilter = "all" | QuotaPoolGroup;
-type AnalyticsTab = "models" | "harness" | "trend" | "daily";
+type TrendView = "heatmap" | "daily";
 
 export interface WorkbenchPageProps {
   stats: SessionStats | null;
   statsPeriod: SessionStatsPeriod;
   statsRefreshing: boolean;
   statsFeedback: StatsFeedback;
+  /** Most recently used agents for the agent card; null while the first request is pending. */
+  recentAgents: RecentAgentObservability | null;
+  recentAgentsFailed: boolean;
   quotas: UsageQuotaSnapshot;
   quotaLoading: boolean;
   quotaFeedback: QuotaFeedback;
@@ -85,25 +80,15 @@ export interface WorkbenchPageProps {
   onRefreshQuotas: () => void;
   onOpenSettings: () => void;
   onShowSessions: (query: string) => void;
-  onOpenSessionByKey: (sessionKey: string) => void;
-  onFilterSessionsBySource?: (source: SessionSourceFilter) => void;
   onSelectTrendDay: (day: SessionDailyTokenUsage) => void;
-  mcpServers: McpServerDefinition[] | null;
-  skills: InstalledSkill[];
-  skillsLoading: boolean;
-  onShowMcp: () => void;
-  onShowSkills: () => void;
-  onShowMemories?: () => void;
   savedProviders?: SavedProvider[] | null;
   modelImports?: AgentModelImport[] | null;
   poolQuotas?: PoolAccountQuotaSnapshot | null;
   poolQuotaLoading?: boolean;
-  experienceCardStatus?: ExperienceCardStatus | null;
   islandSnapshot?: IslandSnapshot | null;
   gatewaySnapshot?: GatewaySnapshot | null;
-  gatewaySnapshotError?: string | null;
   onShowGateway?: () => void;
-  onOpenObservability?: () => void;
+  onOpenObservability?: (harnessId?: string) => void;
   onFocusIslandTask?: (taskId: string) => void;
   onOpenIslandTrajectory?: (taskId: string) => void;
   onShareIslandTaskToTeam?: (taskId: string) => void;
@@ -114,6 +99,8 @@ export function WorkbenchPage({
   statsPeriod,
   statsRefreshing,
   statsFeedback,
+  recentAgents,
+  recentAgentsFailed,
   quotas,
   quotaLoading,
   quotaFeedback,
@@ -124,23 +111,13 @@ export function WorkbenchPage({
   onRefreshQuotas,
   onOpenSettings,
   onShowSessions,
-  onOpenSessionByKey,
-  onFilterSessionsBySource,
   onSelectTrendDay,
-  mcpServers,
-  skills,
-  skillsLoading,
-  onShowMcp,
-  onShowSkills,
-  onShowMemories,
   savedProviders,
   modelImports,
   poolQuotas,
   poolQuotaLoading,
-  experienceCardStatus,
   islandSnapshot,
   gatewaySnapshot,
-  gatewaySnapshotError = null,
   onShowGateway,
   onOpenObservability,
   onFocusIslandTask,
@@ -148,24 +125,16 @@ export function WorkbenchPage({
   onShareIslandTaskToTeam,
 }: WorkbenchPageProps): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
-  const [poolFilter, setPoolFilter] = useState<PoolFilter>("all");
-  const [analyticsTab, setAnalyticsTab] = useState<AnalyticsTab | null>(null);
+  const [trendView, setTrendView] = useState<TrendView>("heatmap");
 
   // Numbers collected for another period must not be labelled with the selected one.
   const usageFailed = statsFeedback?.kind === "error" && (stats === null || stats.range.period !== statsPeriod);
   const usageLoading = !usageFailed && (stats === null || stats.range.period !== statsPeriod);
   const usage = stats ?? EMPTY_USAGE_STATS;
-  const sourceRows = usageLoading || usageFailed ? [] : usageStatsDisplayRows(usage.bySource);
   const modelSpendRows = useMemo(
     () => (usageLoading || usageFailed ? [] : buildWorkbenchModelSpendRows(usage.byModel, gatewaySnapshot)),
     [gatewaySnapshot, usage.byModel, usageFailed, usageLoading],
   );
-  const harnessCards = useMemo(
-    () => (usageLoading || usageFailed ? [] : (usage.byHarness ?? [])),
-    [usage.byHarness, usageFailed, usageLoading],
-  );
-  const activeAnalyticsTab: AnalyticsTab =
-    analyticsTab ?? (modelSpendRows.length > 0 ? "models" : harnessCards.length > 0 ? "harness" : "trend");
   const cacheRate = usageLoading || usageFailed ? null : usageCacheRate(usage.total);
   const previousTotal = usageLoading || usageFailed ? null : usage.previousTotal;
 
@@ -179,18 +148,6 @@ export function WorkbenchPage({
   const tokenDelta = usageLoading || usageFailed
     ? null
     : usageDelta(usage.total.totalTokens, previousTotal?.totalTokens ?? null);
-
-  const recentProjects = useMemo(() => {
-    const counts = new Map<string, { name: string; count: number }>();
-    for (const session of sessions) {
-      if (!session.projectPath) continue;
-      const name = projectName(session.projectPath);
-      const current = counts.get(name) ?? { name, count: 0 };
-      current.count += 1;
-      counts.set(name, current);
-    }
-    return [...counts.values()].sort((a, b) => b.count - a.count).slice(0, 4);
-  }, [sessions]);
 
   const poolRows = useMemo(
     () => buildQuotaPoolRows({
@@ -208,63 +165,74 @@ export function WorkbenchPage({
   );
 
   const poolCounts = useMemo(() => {
-    const claude = poolRows.filter((row) => row.group === "claude").length;
-    const codex = poolRows.filter((row) => row.group === "codex").length;
-    const other = poolRows.filter((row) => row.group === "other").length;
     const healthy = poolRows.filter((row) => row.tone === "active" || row.tone === "standby").length;
     const attention = poolRows.filter((row) => row.tone === "low" || row.tone === "cooling").length;
-    return { all: poolRows.length, claude, codex, other, healthy, attention };
+    return { all: poolRows.length, healthy, attention };
   }, [poolRows]);
 
-  const filteredPoolRows = useMemo(
-    () => (poolFilter === "all" ? poolRows : poolRows.filter((row) => row.group === poolFilter)),
-    [poolFilter, poolRows],
-  );
-
-  // Match the quota pool's visible scroll height to the active analytics tab so neither card traps blank vertical space.
-  const { poolVisibleRowCap, poolScrollMaxHeight } = useMemo(() => {
-    if (activeAnalyticsTab === "harness") {
-      return { poolVisibleRowCap: 6, poolScrollMaxHeight: 210 };
-    }
-    if (activeAnalyticsTab === "trend" || activeAnalyticsTab === "daily") {
-      return { poolVisibleRowCap: 5, poolScrollMaxHeight: 176 };
-    }
-    const modelCount = modelSpendRows.length;
-    if (modelCount <= 2) {
-      return { poolVisibleRowCap: 3, poolScrollMaxHeight: 106 };
-    }
-    if (modelCount === 3) {
-      return { poolVisibleRowCap: 4, poolScrollMaxHeight: 141 };
-    }
-    return { poolVisibleRowCap: 5, poolScrollMaxHeight: 176 };
-  }, [activeAnalyticsTab, modelSpendRows.length]);
 
   const visibleIslandTasks = (islandSnapshot?.tasks ?? []).slice(0, 2);
   const primaryIslandTask: IslandTask | null = visibleIslandTasks[0] ?? null;
 
-  const enabledMcpCount = mcpServers?.filter((server) => server.enabled).length ?? 0;
-  const totalMcpTools = (mcpServers ?? []).reduce(
-    (sum, server) => sum + (server.enabled ? (server.tools?.length ?? 0) : 0),
-    0,
+  const trendSwitcher = (
+    <div className="workbench-pool-tabs" role="tablist" aria-label={l("Activity view", "活跃视图")}>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={trendView === "heatmap"}
+        className={trendView === "heatmap" ? "is-active" : ""}
+        onClick={() => setTrendView("heatmap")}
+      >
+        {l("Heatmap", "热力图")}
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={trendView === "daily"}
+        className={trendView === "daily" ? "is-active" : ""}
+        onClick={() => setTrendView("daily")}
+      >
+        {l("Daily", "每日")}
+      </button>
+    </div>
   );
-  const totalSkillUses = skills.reduce((sum, skill) => sum + (skill.usageCount ?? 0), 0);
-  const wiredGatewayAgentCount = (gatewaySnapshot?.agents ?? []).filter((agent) => agent.wired).length;
-  const gatewayProviders = gatewaySnapshot?.config.providers ?? [];
-  const defaultRouteTarget = gatewaySnapshot?.config.primary ?? null;
-  const defaultRouteProvider = defaultRouteTarget
-    ? gatewayProviders.find((provider) => provider.id === defaultRouteTarget.providerId) ?? null
-    : null;
 
   const periodPrefix = statsPeriod === "today"
-    ? l("Today's est. cost", "今日估算花费")
+    ? l("Today", "今日花费")
     : statsPeriod === "sevenDay"
-      ? l("7d est. cost", "7 天估算花费")
+      ? l("7d", "7 天花费")
       : statsPeriod === "thirtyDay"
-        ? l("30d est. cost", "30 天估算花费")
-        : l("Total est. cost", "累计估算花费");
+        ? l("30d", "30 天花费")
+        : l("Total", "累计花费");
 
-  const avgCostPerSession = usage.total.sessionCount > 0 ? economics.costUsd / usage.total.sessionCount : 0;
-  const avgTurnsPerSession = usage.total.sessionCount > 0 ? Math.round(usage.total.messageCount / usage.total.sessionCount) : 0;
+  const statsReady = !usageLoading && !usageFailed;
+  const uncachedTokens = Math.max(0, usage.total.totalTokens - usage.total.cachedInputTokens);
+
+  const usageSummary = (
+    <dl className="workbench-usage-summary" aria-label={l("Usage overview", "用量总览")}>
+      {usageFailed ? (
+        <div className="is-error"><dd>{statsFeedback?.message || l("Usage unavailable", "统计暂不可用")}</dd></div>
+      ) : (
+        <>
+          <div title={statsReady ? l(`${formatTokenCount(uncachedTokens)} uncached tokens`, `不含缓存读取 ${formatTokenCount(uncachedTokens)}`) : undefined}>
+            <dt>{periodPrefix}</dt>
+            <dd>{statsReady ? formatUsd(economics.costUsd) : "—"}</dd>
+            {costDelta && costDelta.kind !== "flat" ? <em className={`workbench-kpi-delta is-${costDelta.kind}`}>{formatUsageDelta(costDelta)}</em> : null}
+          </div>
+          <div title={statsReady ? l(`Read ${formatTokenCount(usage.total.cachedInputTokens)} · New ${formatTokenCount(usage.total.inputTokens)}`, `命中读取 ${formatTokenCount(usage.total.cachedInputTokens)} · 新增输入 ${formatTokenCount(usage.total.inputTokens)}`) : undefined}>
+            <dt>{l("Cache saved", "缓存节省")}</dt>
+            <dd>{statsReady ? formatUsd(economics.cacheSavedUsd) : "—"}</dd>
+            {cacheRate !== null ? <em>{l(`${cacheRate}% hit`, `命中 ${cacheRate}%`)}</em> : null}
+          </div>
+          <div title={statsReady ? l(`Input ${formatTokenCount(usage.total.inputTokens)} · Output ${formatTokenCount(usage.total.outputTokens)}`, `新增输入 ${formatTokenCount(usage.total.inputTokens)} · 输出 ${formatTokenCount(usage.total.outputTokens)}`) : undefined}>
+            <dt>Token</dt>
+            <dd>{statsReady ? formatTokenCount(usage.total.totalTokens) : "—"}</dd>
+            {tokenDelta && tokenDelta.kind !== "flat" ? <em className={`workbench-kpi-delta is-${tokenDelta.kind}`}>{formatUsageDelta(tokenDelta)}</em> : null}
+          </div>
+        </>
+      )}
+    </dl>
+  );
 
   return (
     <div className="workbench-page">
@@ -308,100 +276,6 @@ export function WorkbenchPage({
       </header>
 
       <div className="workbench-page-content">
-        {/* Period-bound usage metrics. */}
-        <section className="workbench-kpi-grid" aria-label={l("Agent usage overview", "Agent 使用总览")}>
-          <article className="workbench-surface-card workbench-kpi-card">
-            <div className="workbench-kpi-top">
-              <span>{periodPrefix}</span>
-              {costDelta && costDelta.kind !== "flat" ? (
-                <em className={`workbench-kpi-delta is-${costDelta.kind}`}>{formatUsageDelta(costDelta)}</em>
-              ) : null}
-            </div>
-            <strong className="workbench-kpi-value">
-              {usageLoading || usageFailed ? "—" : formatUsd(economics.costUsd)}
-            </strong>
-            <span className="workbench-kpi-sub">
-              {usageLoading
-                ? l("Collecting usage…", "正在统计用量…")
-                : usageFailed
-                  ? (statsFeedback?.message || l("Usage unavailable", "统计暂不可用"))
-                  : l(
-                      `${formatTokenCount(Math.max(0, usage.total.totalTokens - usage.total.cachedInputTokens))} uncached tokens`,
-                      `不含缓存读取 ${formatTokenCount(Math.max(0, usage.total.totalTokens - usage.total.cachedInputTokens))}`,
-                    )}
-            </span>
-          </article>
-
-          <article className="workbench-surface-card workbench-kpi-card">
-            <div className="workbench-kpi-top">
-              <span>{l("Cache savings", "缓存命中节省")}</span>
-              {cacheRate !== null ? (
-                <span className="workbench-pill is-emerald">
-                  {l(`${cacheRate}% hit`, `命中 ${cacheRate}%`)}
-                </span>
-              ) : null}
-            </div>
-            <strong className="workbench-kpi-value">
-              {usageLoading || usageFailed ? "—" : formatUsd(economics.cacheSavedUsd)}
-            </strong>
-            <span className="workbench-kpi-sub">
-              {usageLoading || usageFailed
-                ? "—"
-                : l(
-                    `Read ${formatTokenCount(usage.total.cachedInputTokens)} · New ${formatTokenCount(usage.total.inputTokens)}`,
-                    `命中读取 ${formatTokenCount(usage.total.cachedInputTokens)} · 新增输入 ${formatTokenCount(usage.total.inputTokens)}`,
-                  )}
-            </span>
-          </article>
-
-          <article className="workbench-surface-card workbench-kpi-card">
-            <div className="workbench-kpi-top">
-              <span>{l("Total Token", "总 Token 用量")}</span>
-              {tokenDelta && tokenDelta.kind !== "flat" ? (
-                <em className={`workbench-kpi-delta is-${tokenDelta.kind}`}>{formatUsageDelta(tokenDelta)}</em>
-              ) : null}
-            </div>
-            <strong className="workbench-kpi-value">
-              {usageLoading || usageFailed ? "—" : formatTokenCount(usage.total.totalTokens)}
-            </strong>
-            <span className="workbench-kpi-sub">
-              {usageLoading || usageFailed
-                ? "—"
-                : l(
-                    `Input ${formatTokenCount(usage.total.inputTokens)} · Output ${formatTokenCount(usage.total.outputTokens)}`,
-                    `新增输入 ${formatTokenCount(usage.total.inputTokens)} · 输出 ${formatTokenCount(usage.total.outputTokens)}`,
-                  )}
-            </span>
-          </article>
-
-          <article className="workbench-surface-card workbench-kpi-card">
-            <div className="workbench-kpi-top">
-              <span>{l("Sessions & messages", "会话与交互轮次")}</span>
-              {recentProjects.length > 0 ? (
-                <span className="workbench-kpi-meta">
-                  {l(`${recentProjects.length} projects`, `${recentProjects.length} 个项目`)}
-                </span>
-              ) : null}
-            </div>
-            <strong className="workbench-kpi-value">
-              {usageLoading || usageFailed ? "—" : formatCompactNumber(usage.total.sessionCount)}
-              {!usageLoading && !usageFailed ? (
-                <small className="workbench-kpi-unit">
-                  {" "}/ {formatCompactNumber(usage.total.messageCount)} {l("msgs", "条")}
-                </small>
-              ) : null}
-            </strong>
-            <span className="workbench-kpi-sub">
-              {usageLoading || usageFailed || usage.total.sessionCount === 0
-                ? l("No sessions in this period", "当前周期暂无会话")
-                : l(
-                    `Avg ${formatUsd(avgCostPerSession)}/session · ${avgTurnsPerSession} msgs`,
-                    `单会话均耗 ${formatUsd(avgCostPerSession)} · 平均 ${avgTurnsPerSession} 条`,
-                  )}
-            </span>
-          </article>
-        </section>
-
         {/* Live Dynamic Island task, when one is running. */}
         {primaryIslandTask ? (
           <section className="workbench-alert-banner is-live" aria-label={l("Live agent activity", "实时任务状态")}>
@@ -439,277 +313,143 @@ export function WorkbenchPage({
           </section>
         ) : null}
 
-        {/* Agent health for the selected period beside local agents and shared configuration. */}
-        <section className="workbench-work-grid" aria-label={l("Agent health", "Agent 健康")}>
-          <WorkbenchObservabilityCard
-            stats={usageLoading || usageFailed ? null : usage}
-            loadFailed={usageFailed}
-            language={language}
-            onOpenObservability={onOpenObservability}
-            onOpenSessionByKey={onOpenSessionByKey}
-          />
+        {/* Activity and period totals beside per-model spend; the account pool follows. */}
+        <section className="workbench-usage-grid" aria-label={l("Usage and quotas", "用量与额度")}>
+          {trendView === "daily" ? (
+            <DailyBarChart
+              points={usage.dailyTokenUsage}
+              loading={usageLoading}
+              failed={usageFailed}
+              language={language}
+              headerAction={trendSwitcher}
+              summary={usageSummary}
+              onSelectDay={onSelectTrendDay}
+            />
+          ) : (
+            <TokenTrendChart
+              points={usage.dailyTokenUsage}
+              language={language}
+              onSelectDay={onSelectTrendDay}
+              headerAction={trendSwitcher}
+              summary={usageSummary}
+            />
+          )}
 
-          <div className="workbench-side-stack">
-            <LocalAgentsCard gatewaySnapshot={gatewaySnapshot ?? null} loadError={gatewaySnapshotError} language={language} onShowGateway={onShowGateway} />
-            <section className="workbench-surface-card workbench-config-card" aria-label={l("Shared configuration", "共用配置")}>
-              <header className="workbench-panel-head">
-                <strong>{l("Shared configuration", "共用配置")}</strong>
-                <span className="workbench-head-caption">{l("Used by every agent", "各 Agent 共用")}</span>
-              </header>
-
-              <div className="workbench-config-grid">
-                {onShowGateway ? (
-                  <button type="button" className="workbench-config-tile" onClick={onShowGateway}>
-                    <strong>{l("Models & gateway", "模型与网关")}</strong>
-                    <small>
-                      {defaultRouteTarget
-                        ? l(
-                            `Default ${defaultRouteProvider ? `${defaultRouteProvider.name} · ` : ""}${defaultRouteTarget.model}`,
-                            `默认 ${defaultRouteProvider ? `${defaultRouteProvider.name} · ` : ""}${defaultRouteTarget.model}`,
-                          )
-                        : l(
-                            `${gatewayProviders.length} services · ${wiredGatewayAgentCount} agents wired`,
-                            `${gatewayProviders.length} 个服务 · 接入 ${wiredGatewayAgentCount} 个 Agent`,
-                          )}
-                    </small>
-                  </button>
-                ) : null}
-
-                <button type="button" className="workbench-config-tile" onClick={onShowSkills}>
-                  <strong>Skills</strong>
-                  <small>
-                    {skillsLoading
-                      ? l("Loading…", "正在加载…")
-                      : l(
-                          `${skills.length} installed · ${formatCompactNumber(totalSkillUses)} uses`,
-                          `${skills.length} 个 · 触发 ${formatCompactNumber(totalSkillUses)} 次`,
-                        )}
-                  </small>
-                </button>
-
-                <button type="button" className="workbench-config-tile" onClick={onShowMcp}>
-                  <strong>MCP</strong>
-                  <small>
-                    {mcpServers === null
-                      ? l("Loading…", "正在加载…")
-                      : l(
-                          `${enabledMcpCount}/${mcpServers.length} on · ${totalMcpTools} tools`,
-                          `${enabledMcpCount}/${mcpServers.length} 启用 · ${totalMcpTools} 个工具`,
-                        )}
-                  </small>
-                </button>
-
-                {onShowMemories ? (
-                  <button type="button" className="workbench-config-tile" onClick={onShowMemories}>
-                    <strong>{l("Memory", "Memory 经验卡")}</strong>
-                    <small>
-                      {experienceCardStatus
-                        ? l(`${experienceCardStatus.activeCards} active cards`, `${experienceCardStatus.activeCards} 张有效经验卡`)
-                        : l("Lessons distilled from sessions", "从会话提炼的经验")}
-                    </small>
-                  </button>
+          <section
+            className="workbench-surface-card workbench-model-spend"
+            aria-label={l("Model spend overview", "各模型花费总览")}
+          >
+            <header className="workbench-panel-head">
+              <div className="workbench-panel-title-group">
+                <strong>{l("Model spend overview", "各模型花费总览")}</strong>
+                {modelSpendRows.length > 0 ? (
+                  <span className="workbench-pill is-accent">
+                    {l(`${modelSpendRows.length} models`, `${modelSpendRows.length} 个模型`)}
+                  </span>
                 ) : null}
               </div>
-            </section>
-          </div>
+            </header>
+
+            {modelSpendRows.length > 0 ? (
+              <>
+                <div className="workbench-model-stack-bar" aria-hidden="true">
+                  {modelSpendRows.map((row) => (
+                    <i
+                      key={row.model}
+                      data-tone={row.tone}
+                      style={{ width: `${Math.max(1.5, row.costSharePercent)}%` } as CSSProperties}
+                      title={`${row.model} · ${formatUsd(row.estimatedCostUsd)} (${row.costSharePercent}%)`}
+                    />
+                  ))}
+                </div>
+
+                <div className="workbench-model-table">
+                  <div className="workbench-model-row is-head" aria-hidden="true">
+                    <span>{l("Model", "模型名称")}</span>
+                    <span>{l("Sess / Prompts", "会话 / 提问")}</span>
+                    <span>{l("Tokens (Cache)", "Token (缓存)")}</span>
+                    <span>{l("Share", "花费占比")}</span>
+                    <span className="is-end">{l("Est. Cost", "估算花费")}</span>
+                  </div>
+
+                  <div className="workbench-model-scroll" role="list">
+                    {modelSpendRows.map((row) => (
+                      <button
+                        key={row.model}
+                        type="button"
+                        className="workbench-model-row is-interactive"
+                        role="listitem"
+                        onClick={() => onShowSessions(row.model)}
+                        title={l(
+                          `Filter sessions by ${row.model}`,
+                          `查看使用 ${row.model} 的会话`,
+                        )}
+                      >
+                        <span className="workbench-model-name">
+                          <i className="workbench-model-dot" data-tone={row.tone} aria-hidden="true" />
+                          <code>{row.model}</code>
+                        </span>
+
+                        <span className="workbench-model-cell">
+                          {row.callCount > 0
+                            ? l(
+                                `${row.sessionCount} / ${formatCompactNumber(row.callCount)}`,
+                                `${row.sessionCount} 会话 · ${formatCompactNumber(row.callCount)} 次`,
+                              )
+                            : l(
+                                `${row.sessionCount} / subagent`,
+                                `${row.sessionCount} 会话 · 子代理`,
+                              )}
+                        </span>
+
+                        <span className="workbench-model-cell">
+                          {formatTokenCount(row.totalTokens)}
+                          {row.cacheHitPercent !== null ? (
+                            <em className="workbench-model-cache">{` (${row.cacheHitPercent}%)`}</em>
+                          ) : null}
+                        </span>
+
+                        <span className="workbench-model-share">
+                          <span className="workbench-model-share-track" aria-hidden="true">
+                            <i
+                              data-tone={row.tone}
+                              style={{ width: `${Math.min(100, Math.max(2, row.costSharePercent))}%` } as CSSProperties}
+                            />
+                          </span>
+                          <span>{`${row.costSharePercent}%`}</span>
+                        </span>
+
+                        <strong className="workbench-model-cost is-end">
+                          {row.estimatedCostUsd > 0 ? formatUsd(row.estimatedCostUsd) : "—"}
+                        </strong>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="workbench-pool-empty">
+                <span>
+                  {usageLoading
+                    ? l("Aggregating per-model spend…", "正在统计各模型花费明细…")
+                    : l(
+                        "No per-model usage recorded in this period yet. Switch periods or view the activity heatmap.",
+                        "当前统计周期暂无记录到具体模型名称的调用明细，可切换时间范围或查看活跃热力图。",
+                      )}
+                </span>
+              </div>
+            )}
+          </section>
         </section>
 
-        {/* Usage and quota: spend analytics beside the account pool. */}
-        <section className="workbench-usage-grid" aria-label={l("Usage and quotas", "用量与额度")}>
-          {(() => {
-            const analyticsSwitcher = (
-              <div className="workbench-pool-tabs" role="tablist" aria-label={l("Usage breakdown view", "用量分析视图")}>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeAnalyticsTab === "models"}
-                  className={activeAnalyticsTab === "models" ? "is-active" : ""}
-                  onClick={() => setAnalyticsTab("models")}
-                >
-                  {l("By model", "按模型账单")}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeAnalyticsTab === "harness"}
-                  className={activeAnalyticsTab === "harness" ? "is-active" : ""}
-                  onClick={() => setAnalyticsTab("harness")}
-                >
-                  {l("Harnesses", "Harness 观测")}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeAnalyticsTab === "trend"}
-                  className={activeAnalyticsTab === "trend" ? "is-active" : ""}
-                  onClick={() => setAnalyticsTab("trend")}
-                >
-                  {l("Heatmap", "活跃热力图")}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeAnalyticsTab === "daily"}
-                  className={activeAnalyticsTab === "daily" ? "is-active" : ""}
-                  onClick={() => setAnalyticsTab("daily")}
-                >
-                  {l("Daily", "每日用量")}
-                </button>
-              </div>
-            );
-
-            if (activeAnalyticsTab === "harness") {
-              return (
-                <HarnessObservabilityPanel
-                  cards={harnessCards}
-                  loading={usageLoading}
-                  language={language}
-                  headerAction={analyticsSwitcher}
-                  onFilterSessionsBySource={onFilterSessionsBySource}
-                  onShowSessions={onShowSessions}
-                />
-              );
-            }
-
-            if (activeAnalyticsTab === "trend") {
-              return (
-                <TokenTrendChart
-                  points={usage.dailyTokenUsage}
-                  sourceRows={sourceRows}
-                  language={language}
-                  onSelectDay={onSelectTrendDay}
-                  headerAction={analyticsSwitcher}
-                />
-              );
-            }
-
-            if (activeAnalyticsTab === "daily") {
-              return (
-                <DailyBarChart
-                  points={usage.dailyTokenUsage}
-                  loading={usageLoading}
-                  failed={usageFailed}
-                  language={language}
-                  headerAction={analyticsSwitcher}
-                  onSelectDay={onSelectTrendDay}
-                />
-              );
-            }
-
-            return (
-              <section
-                className="workbench-surface-card workbench-model-spend"
-                aria-label={l("Model spend overview", "各模型花费总览")}
-              >
-                <header className="workbench-panel-head">
-                  <div className="workbench-panel-title-group">
-                    <strong>{l("Model spend overview", "各模型花费总览")}</strong>
-                    {modelSpendRows.length > 0 ? (
-                      <span className="workbench-pill is-accent">
-                        {l(`${modelSpendRows.length} models`, `${modelSpendRows.length} 个模型`)}
-                      </span>
-                    ) : null}
-                  </div>
-                  <div className="workbench-panel-actions">
-                    {analyticsSwitcher}
-                  </div>
-                </header>
-
-                {modelSpendRows.length > 0 ? (
-                  <>
-                    <div className="workbench-model-stack-bar" aria-hidden="true">
-                      {modelSpendRows.map((row) => (
-                        <i
-                          key={row.model}
-                          data-tone={row.tone}
-                          style={{ width: `${Math.max(1.5, row.costSharePercent)}%` } as CSSProperties}
-                          title={`${row.model} · ${formatUsd(row.estimatedCostUsd)} (${row.costSharePercent}%)`}
-                        />
-                      ))}
-                    </div>
-
-                    <div className="workbench-model-table">
-                      <div className="workbench-model-row is-head" aria-hidden="true">
-                        <span>{l("Model", "模型名称")}</span>
-                        <span>{l("Sess / Prompts", "会话 / 提问")}</span>
-                        <span>{l("Tokens (Cache)", "Token (缓存)")}</span>
-                        <span>{l("Share", "花费占比")}</span>
-                        <span className="is-end">{l("Est. Cost", "估算花费")}</span>
-                      </div>
-
-                      <div
-                        className={`workbench-model-scroll${modelSpendRows.length > 5 ? " is-scrollable" : ""}`}
-                        role="list"
-                      >
-                        {modelSpendRows.map((row) => (
-                          <button
-                            key={row.model}
-                            type="button"
-                            className="workbench-model-row is-interactive"
-                            role="listitem"
-                            onClick={() => onShowSessions(row.model)}
-                            title={l(
-                              `Filter sessions by ${row.model}`,
-                              `查看使用 ${row.model} 的会话`,
-                            )}
-                          >
-                            <span className="workbench-model-name">
-                              <i className="workbench-model-dot" data-tone={row.tone} aria-hidden="true" />
-                              <code>{row.model}</code>
-                            </span>
-
-                            <span className="workbench-model-cell">
-                              {row.callCount > 0
-                                ? l(
-                                    `${row.sessionCount} / ${formatCompactNumber(row.callCount)}`,
-                                    `${row.sessionCount} 会话 · ${formatCompactNumber(row.callCount)} 次`,
-                                  )
-                                : l(
-                                    `${row.sessionCount} / subagent`,
-                                    `${row.sessionCount} 会话 · 子代理`,
-                                  )}
-                            </span>
-
-                            <span className="workbench-model-cell">
-                              {formatTokenCount(row.totalTokens)}
-                              {row.cacheHitPercent !== null ? (
-                                <em className="workbench-model-cache">{` (${row.cacheHitPercent}%)`}</em>
-                              ) : null}
-                            </span>
-
-                            <span className="workbench-model-share">
-                              <span className="workbench-model-share-track" aria-hidden="true">
-                                <i
-                                  data-tone={row.tone}
-                                  style={{ width: `${Math.min(100, Math.max(2, row.costSharePercent))}%` } as CSSProperties}
-                                />
-                              </span>
-                              <span>{`${row.costSharePercent}%`}</span>
-                            </span>
-
-                            <strong className="workbench-model-cost is-end">
-                              {row.estimatedCostUsd > 0 ? formatUsd(row.estimatedCostUsd) : "—"}
-                            </strong>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </>
-                ) : (
-                  <div className="workbench-pool-empty">
-                    <span>
-                      {usageLoading
-                        ? l("Aggregating per-model spend…", "正在统计各模型花费明细…")
-                        : l(
-                            "No per-model usage recorded in this period yet. Switch periods or view the activity heatmap.",
-                            "当前统计周期暂无记录到具体模型名称的调用明细，可切换时间范围或查看活跃热力图。",
-                          )}
-                    </span>
-                  </div>
-                )}
-              </section>
-            );
-          })()}
+        {/* Agent health beside the account pool. */}
+        <section className="workbench-health-grid">
+          <WorkbenchObservabilityCard
+            recentAgents={recentAgents}
+            loadFailed={recentAgentsFailed && !recentAgents}
+            language={language}
+            onOpenObservability={onOpenObservability}
+          />
 
           <section className="workbench-surface-card workbench-quota-card" aria-label={l("Model quotas and pool", "模型配额与号池")}>
             <header className="workbench-panel-head">
@@ -727,53 +467,6 @@ export function WorkbenchPage({
               </div>
 
               <div className="workbench-panel-actions">
-                {poolCounts.all > 1 ? (
-                  <div className="workbench-pool-tabs" role="tablist" aria-label={l("Filter account pool", "筛选账号池")}>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={poolFilter === "all"}
-                      className={poolFilter === "all" ? "is-active" : ""}
-                      onClick={() => setPoolFilter("all")}
-                    >
-                      {l(`All ${poolCounts.all}`, `全部 ${poolCounts.all}`)}
-                    </button>
-                    {poolCounts.claude > 0 ? (
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={poolFilter === "claude"}
-                        className={poolFilter === "claude" ? "is-active" : ""}
-                        onClick={() => setPoolFilter("claude")}
-                      >
-                        Claude {poolCounts.claude}
-                      </button>
-                    ) : null}
-                    {poolCounts.codex > 0 ? (
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={poolFilter === "codex"}
-                        className={poolFilter === "codex" ? "is-active" : ""}
-                        onClick={() => setPoolFilter("codex")}
-                      >
-                        Codex {poolCounts.codex}
-                      </button>
-                    ) : null}
-                    {poolCounts.other > 0 ? (
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={poolFilter === "other"}
-                        className={poolFilter === "other" ? "is-active" : ""}
-                        onClick={() => setPoolFilter("other")}
-                      >
-                        {l(`Other ${poolCounts.other}`, `其他 ${poolCounts.other}`)}
-                      </button>
-                    ) : null}
-                  </div>
-                ) : null}
-
                 <button
                   type="button"
                   className="workbench-icon-button"
@@ -787,7 +480,7 @@ export function WorkbenchPage({
               </div>
             </header>
 
-            {filteredPoolRows.length > 0 ? (
+            {poolRows.length > 0 ? (
               <div className="workbench-pool-table">
                 <div className="workbench-pool-row is-head" aria-hidden="true">
                   <span>{l("Account / Model", "账号 / 模型")}</span>
@@ -796,12 +489,8 @@ export function WorkbenchPage({
                   <span className="is-end">{l("Used / 7d", "已用 / 7天")}</span>
                 </div>
 
-                <div
-                  className={`workbench-pool-scroll${filteredPoolRows.length > poolVisibleRowCap ? " is-scrollable" : ""}`}
-                  style={{ maxHeight: `${poolScrollMaxHeight}px` } as CSSProperties}
-                  role="list"
-                >
-                  {filteredPoolRows.map((row) => (
+                <div className="workbench-pool-scroll" role="list" style={{ minHeight: Math.min(poolRows.length, 6) * 36 }}>
+                  {poolRows.map((row) => (
                     <div
                       key={row.id}
                       className="workbench-pool-row"
@@ -873,6 +562,8 @@ export function WorkbenchPage({
           </section>
         </section>
 
+
+
       </div>
     </div>
   );
@@ -884,9 +575,4 @@ function islandTaskStatusLabel(task: IslandTask, language: LanguageMode): string
   if (task.status === "waiting_input") return l("Needs confirmation", "等待确认");
   if (task.status === "error") return l("Failed", "执行异常");
   return task.activeTool ? l(`Running ${task.activeTool}`, `执行 ${task.activeTool}`) : l("Running", "运行中");
-}
-
-function projectName(projectPath: string): string {
-  const normalized = projectPath.replace(/[\\/]+$/, "");
-  return normalized.split(/[\\/]/).pop() || projectPath;
 }
