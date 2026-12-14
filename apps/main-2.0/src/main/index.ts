@@ -65,6 +65,7 @@ import type { NativeAutomationService } from "./services/automation-service";
 import { createConfiguredAutomationService, createMcpClientManager, type McpSetup } from "./services/automation-bootstrap";
 import { createSessionAiService } from "./services/session-ai-service";
 import { createSessionIndexingRuntime, enabledRemoteOptionalSources } from "./services/session-indexing-runtime";
+import { SessionStatsService } from "./services/session-stats-service";
 import { createSessionMigrationCoordinator } from "./services/remote-session-migration";
 import { ProviderService } from "./services/provider-service";
 import { collectAndProbePoolQuotas } from "./services/pool-quota-collector";
@@ -148,6 +149,7 @@ let automationQuitStarted = false;
 let databaseRuntime: SessionDatabaseRuntime | null = null;
 let databaseRuntimeStartup: Promise<SessionDatabaseRuntime> | null = null;
 let appDatabase: SqliteDatabase | null = null;
+let sessionStats: SessionStatsService | null = null;
 let sessionBackend: DesktopSessionBackend | null = null;
 let store: SessionStore;
 let quotaService: QuotaService;
@@ -495,7 +497,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on("second-instance", () => {
     // second-instance can fire before whenReady resolves; defer to avoid
     // creating a BrowserWindow before Electron is fully initialized.
-    app.whenReady().then(() => mainWindow.show());
+    app.whenReady().then(() => { if (!automationQuitStarted) mainWindow.show(); });
   });
 }
 
@@ -516,6 +518,7 @@ app.whenReady().then(async () => {
   // Schema initialization and database backend lifetime belong to the shared backend.
   // Desktop services retain their own connection for UI and automation queries.
   appDatabase = connectSqliteDatabase(databaseRuntime.connectionUrl);
+  sessionStats = new SessionStatsService(__dirname, databaseRuntime.connectionUrl);
   store = new SessionStore(
     appDatabase,
     Promise.resolve(),
@@ -656,6 +659,7 @@ app.whenReady().then(async () => {
     listVisibleProjects,
     visibleSearchOptions,
     visibleStatsOptions,
+    sessionStats,
     visibleProjectOptions,
     runSshSessionCommand,
     runSshHealthCommand,
@@ -714,6 +718,7 @@ app.whenReady().then(async () => {
   startupTasks.whenSettled(initialIndexSettled, () => appUpdateService.scheduleInitialCheck());
 }).catch(async (error) => {
   console.error(`Failed to start AgentRecall: ${error instanceof Error ? error.message : String(error)}`);
+  await sessionStats?.stop();
   await appDatabase?.close().catch(() => undefined);
   await databaseRuntime?.stop().catch(() => undefined);
   appDatabase = null;
@@ -726,15 +731,24 @@ app.on("window-all-closed", () => {
 });
 
 app.on("activate", () => {
-  mainWindow.show();
+  if (!automationQuitStarted) mainWindow.show();
 });
 
-app.on("before-quit", (event) => {
+app.on("before-quit", async (event) => {
   if (automationQuitReady) return;
   event.preventDefault();
   if (automationQuitStarted) return;
   automationQuitStarted = true;
   startupTasks.cancelAll();
+  mainWindow.unregisterAllGlobalShortcuts();
+  // The renderer can still send delayed requests between close() and the closed event.
+  const window = mainWindow.getWindow();
+  if (window) {
+    await new Promise<void>((resolve) => {
+      window.once("closed", () => resolve());
+      window.close();
+    });
+  }
   installedRuntimeMonitor?.stop();
   indexingRuntime.stop();
   islandService?.stop();
@@ -744,8 +758,8 @@ app.on("before-quit", (event) => {
   quotaService?.stop();
   disposeRegisteredIpc?.();
   disposeRegisteredIpc = null;
-  mainWindow.unregisterAllGlobalShortcuts();
   void Promise.allSettled([
+    sessionStats?.stop(),
     teamWorkspaceService?.close() ?? Promise.resolve(),
     appUpdateService.clearRunningProcess(),
     // Extraction calls a Runtime, so it stops before the automation service shuts down.

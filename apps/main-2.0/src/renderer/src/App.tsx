@@ -292,12 +292,6 @@ export function App(): ReactElement {
   }, [remoteSessions.cache.initialized, remoteSessions.ensureLoaded, remoteSessionsOpen]);
 
   useEffect(() => {
-    if (feeds.workbenchSkillsSnapshot) {
-      skills.seedSnapshot?.(feeds.workbenchSkillsSnapshot);
-    }
-  }, [feeds.workbenchSkillsSnapshot, skills.seedSnapshot]);
-
-  useEffect(() => {
     if (activePage === "skills") skills.ensureLoaded();
   }, [activePage, skills.ensureLoaded]);
 
@@ -482,7 +476,6 @@ export function App(): ReactElement {
       <section className="app-workspace">
         <SectionSubnav activePage={activePage} language={language} onNavigate={(page) => navigateToPage(page)} />
         <AppPageHost
-          platform={RUNTIME_PLATFORM}
           language={language}
           revealLabel={FILE_MANAGER_LABEL}
           t={t}

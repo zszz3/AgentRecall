@@ -1,5 +1,5 @@
 import type { AgentModelImport, AgentModelImportSource } from "../../../../core/agent-model-config";
-import { canonicalModelName, mergeSessionModelUsages } from "../../../../core/model-pricing";
+import { canonicalModelName } from "../../../../core/model-pricing";
 import type {
   SessionPeriodModelStats,
   SessionSearchResult,
@@ -185,61 +185,8 @@ export function formatUsd(amount: number): string {
   return `$${(amount / 1_000).toFixed(1)}k`;
 }
 
-export interface WorkbenchSessionModelEntry {
-  model: string;
-  calls: number;
-  totalTokens: number;
-  estimatedCostUsd: number | null;
-}
-
 export function stripModelProviderPrefix(raw: string): string {
   return canonicalModelName(raw) ?? raw.trim();
-}
-
-export function formatWorkbenchSessionModel(
-  models: readonly WorkbenchSessionModelEntry[] | undefined,
-  language: LanguageMode,
-): { label: string; extraCount: number; tooltip: string } | null {
-  const merged = mergeSessionModelUsages(models);
-  if (merged.length === 0) return null;
-  const primary = merged[0];
-  if (!primary || !primary.model.trim()) return null;
-  const label = primary.model;
-  const extraCount = Math.max(0, merged.length - 1);
-  const tooltip = merged
-    .map((entry) => {
-      const callsText = localize(
-        language,
-        entry.calls === 1 ? "1 prompt" : `${entry.calls} prompts`,
-        `${entry.calls} 次提问`,
-      );
-      const parts = [entry.model, callsText];
-      if (entry.totalTokens > 0) {
-        const tok = entry.totalTokens >= 1_000_000
-          ? `${(entry.totalTokens / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`
-          : entry.totalTokens >= 1_000
-            ? `${Math.round(entry.totalTokens / 1_000)}K`
-            : String(entry.totalTokens);
-        parts.push(localize(language, `${tok} tokens`, `${tok} token`));
-      }
-      if (typeof entry.estimatedCostUsd === "number" && entry.estimatedCostUsd > 0) {
-        parts.push(formatUsd(entry.estimatedCostUsd));
-      }
-      return parts.join(" · ");
-    })
-    .join("\n");
-  return { label, extraCount, tooltip };
-}
-
-export function estimateSessionCostUsd(
-  session: Pick<SessionSearchResult, "tokenUsage" | "source">,
-): number {
-  if (!session.tokenUsage) return 0;
-  const exact = (session.tokenUsage as { estimatedCostUsd?: number | null }).estimatedCostUsd;
-  if (typeof exact === "number" && Number.isFinite(exact) && exact >= 0) {
-    return exact;
-  }
-  return estimateSummaryEconomics(session.tokenUsage, session.source).costUsd;
 }
 
 const USD_TO_CNY = 7.25;
@@ -293,25 +240,6 @@ function estimateLocalSpendLabel(options: {
   }
   const amount = currency === "CNY" ? costUsd * USD_TO_CNY : costUsd;
   return `≈ ${formatPoolMoney(amount, currency)}`;
-}
-
-const CONTEXT_WINDOW_TOKENS = 200_000;
-
-/**
- * Estimates active per-turn context fill (0..100%) against a standard 200k coding window.
- * Returns null when a session has no recorded token telemetry.
- */
-export function estimateSessionContextPercent(
-  session: Pick<SessionSearchResult, "tokenUsage" | "messageCount">,
-): number | null {
-  if (!session.tokenUsage) return null;
-  const { inputTokens, cachedInputTokens, cacheCreationInputTokens = 0, totalTokens } = session.tokenUsage;
-  if (totalTokens <= 0) return null;
-  const totalPromptTokens = Math.max(0, inputTokens + cachedInputTokens + cacheCreationInputTokens);
-  const assistantTurns = Math.max(1, Math.ceil(Math.max(1, session.messageCount) / 2));
-  const avgTurnContext = totalPromptTokens > 0 ? totalPromptTokens / assistantTurns : totalTokens / assistantTurns;
-  const pct = Math.round((avgTurnContext / CONTEXT_WINDOW_TOKENS) * 100);
-  return Math.max(1, Math.min(99, pct));
 }
 
 export type QuotaPoolGroup = "claude" | "codex" | "other";

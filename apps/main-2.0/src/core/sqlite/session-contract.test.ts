@@ -1216,4 +1216,50 @@ describe("SQLite incremental indexing write avoidance", () => {
       await db.close();
     }
   });
+
+  it("judges each recently used agent on its own latest sessions regardless of period", async () => {
+    const db = SqliteDatabase.open(":memory:", { migrations: SQLITE_MIGRATIONS });
+    await db.initialize();
+    try {
+      const repo = new SqliteSessionRepository(db);
+      const day = (offset: number) => Date.parse("2026-07-01T08:00:00.000Z") + offset * 86_400_000;
+      const index = async (source: "claude-cli" | "codex-cli", rawId: string, at: number) => {
+        await repo.upsertIndexedSession(
+          makeSession({ sessionKey: `${source}:${rawId}`, rawId, source, timestamp: at, fileMtimeMs: at + 60_000 }),
+          [{ role: "user", content: "Hi", timestamp: new Date(at).toISOString(), index: 0 }],
+          [{
+            timestamp: at + 1_000,
+            dedupeKey: `${rawId}:call`,
+            model: "claude-sonnet-4-6",
+            inputTokens: 1_000,
+            outputTokens: 100,
+            cachedInputTokens: 0,
+            reasoningOutputTokens: 0,
+            totalTokens: 1_100,
+          }],
+        );
+      };
+      // Claude Code was used long ago and recently; Codex only a month ago.
+      await index("claude-cli", "old", day(0));
+      await index("claude-cli", "mid", day(40));
+      await index("claude-cli", "new", day(41));
+      await index("codex-cli", "c1", day(10));
+
+      const statsRepo = new SqliteSessionStatsRepository(db);
+      const recent = await statsRepo.getRecentAgentObservability({ sessionsPerAgent: 2, minTurns: 1, maxAgents: 1 }, day(42));
+      expect(recent.agents.map((agent) => agent.harnessId)).toEqual(["claude-code"]);
+      expect(recent.agents[0]?.sessionKeys).toEqual(["claude-cli:new", "claude-cli:mid"]);
+      expect(recent.agents[0]?.detail.sessions.map((row) => row.sessionKey).sort()).toEqual(["claude-cli:mid", "claude-cli:new"]);
+
+      const both = await statsRepo.getRecentAgentObservability({ sessionsPerAgent: 2, minTurns: 1, maxAgents: 3 }, day(42));
+      expect(both.agents.map((agent) => agent.harnessId)).toEqual(["claude-code", "codex"]);
+      expect(both.agents[1]?.detail.sessions.map((row) => row.sessionKey)).toEqual(["codex-cli:c1"]);
+
+      // Sessions too short to score are skipped rather than counted toward the agent's sample.
+      const longOnly = await statsRepo.getRecentAgentObservability({ sessionsPerAgent: 2, minTurns: 2, maxAgents: 3 }, day(42));
+      expect(longOnly.agents).toEqual([]);
+    } finally {
+      await db.close();
+    }
+  });
 });

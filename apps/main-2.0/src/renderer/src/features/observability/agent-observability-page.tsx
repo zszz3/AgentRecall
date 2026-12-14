@@ -39,6 +39,7 @@ export interface AgentObservabilityPageProps {
   refreshTrigger?: string | number;
   onOpenSessionByKey: (sessionKey: string) => void;
   loadStats?: (period: SessionStatsPeriod) => Promise<SessionStats>;
+  focusRequest?: { harnessId: string; requestId: number };
 }
 
 type LoadState = { status: "loading" } | { status: "ready" } | { status: "error"; message: string };
@@ -107,10 +108,11 @@ export function AgentObservabilityPage({
   refreshTrigger,
   onOpenSessionByKey,
   loadStats,
+  focusRequest,
 }: AgentObservabilityPageProps): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
   const [period, setPeriod] = useState<SessionStatsPeriod>("sevenDay");
-  const [harnessFilter, setHarnessFilter] = useState("all");
+  const [harnessFilter, setHarnessFilter] = useState(focusRequest?.harnessId ?? "all");
   const [stats, setStats] = useState<SessionStats | null>(null);
   const [loadState, setLoadState] = useState<LoadState>({ status: "loading" });
   const [toolsTab, setToolsTab] = useState<ToolsTab>("tools");
@@ -181,6 +183,13 @@ export function AgentObservabilityPage({
     () => (detail ? buildObservabilityReport(detail, activeFilter) : null),
     [activeFilter, detail],
   );
+
+  useEffect(() => {
+    if (!focusRequest) return;
+    setHarnessFilter(focusRequest.harnessId);
+    setDimensionFilter(null);
+    setNearWindowOnly(false);
+  }, [focusRequest]);
 
   useEffect(() => {
     setVisibleCount(SESSION_PAGE_SIZE);

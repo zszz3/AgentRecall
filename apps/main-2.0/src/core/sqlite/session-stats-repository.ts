@@ -12,6 +12,7 @@ import type {
   HarnessObservabilityCard,
   ObservabilitySessionRow,
   ObservabilityToolStat,
+  RecentAgentObservability,
   SessionDailyTokenUsage,
   SessionPeriodModelStats,
   SessionSource,
@@ -311,6 +312,73 @@ export class SqliteSessionStatsRepository {
       range,
       previousTotal,
     };
+  }
+
+  /**
+   * Reads the latest `sessionsPerAgent` main sessions of each of the `maxAgents` most recently used
+   * agents. Each agent's calls are analysed from the start of its oldest selected session, so tool
+   * statistics may also include other sessions of that agent active in the same window.
+   */
+  async getRecentAgentObservability(
+    { sessionsPerAgent, minTurns, maxAgents }: { sessionsPerAgent: number; minTurns: number; maxAgents: number },
+    now = Date.now(),
+  ): Promise<RecentAgentObservability> {
+    const sessionRows = this.database.all<{
+      session_key: string;
+      raw_id: string;
+      source: SessionSource;
+      started_at: number | string | null;
+      last_active: number | string | null;
+    }>(
+      `
+        select session_key, raw_id, source, started_at, coalesce(file_mtime_ms, started_at) as last_active
+        from local_sessions
+        where is_subagent = 0 and hidden = 0 and total_tokens > 0 and turn_count >= ?
+        order by last_active desc
+      `,
+      minTurns,
+    );
+    const byHarness = new Map<string, { sources: Set<SessionSource>; sessionKeys: string[]; rawIds: string[]; since: number }>();
+    for (const row of sessionRows) {
+      const harnessId = normalizeHarnessFamily(row.source).id;
+      let entry = byHarness.get(harnessId);
+      if (!entry) {
+        if (byHarness.size >= maxAgents) continue;
+        entry = { sources: new Set(), sessionKeys: [], rawIds: [], since: Number.POSITIVE_INFINITY };
+        byHarness.set(harnessId, entry);
+      }
+      if (entry.sessionKeys.length >= sessionsPerAgent) continue;
+      entry.sources.add(row.source);
+      entry.sessionKeys.push(row.session_key);
+      entry.rawIds.push(row.raw_id);
+      const startedAt = timeValue(row.started_at ?? row.last_active);
+      if (startedAt > 0) entry.since = Math.min(entry.since, startedAt);
+    }
+
+    const agents: RecentAgentObservability["agents"] = [];
+    for (const [harnessId, entry] of byHarness) {
+      // The range aggregations take plain SQL predicates, so values are inlined as escaped literals.
+      // Restricting to the selected sessions and their subagents keeps tool stats and the call cap
+      // from counting other sessions of the agent that overlap the time range.
+      const list = (values: Iterable<string>) => [...values].map(sqlStringLiteral).join(", ");
+      const predicates = [
+        `(sessions.session_key in (${list(entry.sessionKeys)})`
+          + ` or (sessions.is_subagent = 1 and sessions.parent_session_id in (${list(entry.rawIds)})`
+          + ` and sessions.source in (${list(entry.sources)})))`,
+      ];
+      const range: StatsRange = {
+        period: "allTime",
+        since: Number.isFinite(entry.since) ? entry.since : null,
+        until: now,
+      };
+      const { calls, callLimitReached } = this.aggregateHarnessStatsForRange(range, predicates, MAX_OBSERVABILITY_PAGE_EVENTS);
+      agents.push({
+        harnessId,
+        sessionKeys: entry.sessionKeys,
+        detail: this.aggregateObservabilityDetailForRange(range, predicates, calls, callLimitReached),
+      });
+    }
+    return { agents };
   }
 
   private queryDailyUsageRows(
@@ -1739,4 +1807,8 @@ export class SqliteSessionStatsRepository {
       buckets: firstNonZero === -1 ? [] : buckets.slice(firstNonZero),
     };
   }
+}
+
+function sqlStringLiteral(value: string): string {
+  return `'${value.replaceAll("'", "''")}'`;
 }

@@ -8,7 +8,6 @@ import type { SavedProvider } from "../../../../shared/ipc/providers";
 import {
   buildQuotaPoolRows,
   computeWorkbenchEconomics,
-  estimateSessionContextPercent,
 } from "./workbench-economics";
 import { WorkbenchPage } from "./workbench-page";
 
@@ -67,25 +66,13 @@ describe("workbench economics and multi-account quota pool", () => {
     host.remove();
   });
 
-  it("computes real USD cost, cache savings, and per-turn context fill percentage", () => {
+  it("computes real USD cost and cache savings", () => {
     const econ = computeWorkbenchEconomics(sampleStats);
     expect(econ.costUsd).toBeGreaterThan(30);
     expect(econ.cacheSavedUsd).toBeGreaterThan(50);
-
-    const bloatedPct = estimateSessionContextPercent({
-      messageCount: 4,
-      tokenUsage: {
-        inputTokens: 40_000,
-        cachedInputTokens: 300_000,
-        outputTokens: 4_000,
-        reasoningOutputTokens: 0,
-        totalTokens: 344_000,
-      },
-    });
-    expect(bloatedPct).toBe(85);
   });
 
-  it("aggregates 6+ accounts into a scrollable pool and filters by provider group", async () => {
+  it("aggregates 6+ accounts into one scrollable pool", async () => {
     const quotas: UsageQuotaSnapshot = {
       generatedAt: new Date().toISOString(),
       providers: [
@@ -190,6 +177,8 @@ describe("workbench economics and multi-account quota pool", () => {
           statsPeriod="today"
           statsRefreshing={false}
           statsFeedback={null}
+          recentAgents={null}
+          recentAgentsFailed={false}
           quotas={quotas}
           quotaLoading={false}
           quotaFeedback={null}
@@ -235,140 +224,44 @@ describe("workbench economics and multi-account quota pool", () => {
               aiSummaryStale: false,
             },
           ]}
-          sessionQuery=""
-          liveSessionKeys={new Set()}
-          liveDetectionFailed={false}
-          platform="darwin"
           language="zh"
           onStatsPeriodChange={vi.fn()}
           onRefreshStats={vi.fn()}
           onRefreshQuotas={vi.fn()}
           onOpenSettings={vi.fn()}
-          onSearchSessions={vi.fn()}
-          onOpenSession={vi.fn()}
-          onResumeSession={vi.fn()}
           onShowSessions={vi.fn()}
           onSelectTrendDay={vi.fn()}
-          mcpServers={[
-            {
-              id: "mcp-1",
-              name: "agent-recall-hub",
-              transport: "stdio",
-              command: "node",
-              args: [],
-              env: {},
-              enabled: true,
-              status: "connected",
-              createdAt: 1,
-              updatedAt: 1,
-              tools: [
-                { name: "search_sessions", description: "Search", inputSchema: {} },
-                { name: "get_session", description: "Read", inputSchema: {} },
-              ],
-            },
-          ]}
-          skills={[]}
-          skillsLoading={false}
-          onShowMcp={vi.fn()}
-          onShowSkills={vi.fn()}
           gatewaySnapshot={gatewaySnapshot}
           savedProviders={savedProviders}
         />,
       );
     });
 
-    const scrollContainer = host.querySelector(".workbench-pool-scroll");
-    expect(scrollContainer?.classList.contains("is-scrollable")).toBe(true);
     expect(host.querySelectorAll(".workbench-pool-scroll .workbench-pool-row")).toHaveLength(6);
-    expect(host.querySelector(".workbench-session-model")?.textContent).toBe("claude-opus-4-6 +1");
 
-    const claudeTab = [...host.querySelectorAll<HTMLButtonElement>(".workbench-pool-tabs button")]
-      .find((btn) => btn.textContent?.includes("Claude"));
-    expect(claudeTab).toBeTruthy();
+    // The pool lists every account together; it is not split into per-agent tabs.
+    expect(host.querySelector('[aria-label="筛选账号池"]')).toBeNull();
 
-    await act(async () => {
-      claudeTab?.click();
-    });
-    expect(host.querySelectorAll(".workbench-pool-scroll .workbench-pool-row")).toHaveLength(3);
+    // The activity heatmap opens first beside the pool; agent wiring and shared configuration live on their own pages.
+    const trendTab = (label: string) => [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((tab) => tab.textContent === label);
+    expect(trendTab("热力图")?.getAttribute("aria-selected")).toBe("true");
+    expect(trendTab("按模型账单")).toBeUndefined();
+    expect(host.querySelector('[aria-label="各模型花费总览"]')).not.toBeNull();
+    expect(host.querySelector('[aria-label="本机 Agent"]')).toBeNull();
+    expect(host.querySelector('[aria-label="共用配置"]')).toBeNull();
 
-    // The local agents card sits beside the resources card; no detected agent shows its empty state.
-    expect(host.querySelector('[aria-label="本机 Agent"]')?.textContent).toContain("未在本机检测到受支持的编码 Agent。");
-
-    // The Daily analytics tab swaps the spend overview for the 30-day bar chart.
-    const dailyTab = () => [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((tab) => tab.textContent === "每日用量");
-    await act(async () => dailyTab()?.click());
-    expect(dailyTab()?.getAttribute("aria-selected")).toBe("true");
+    // The daily view replaces the heatmap inside the same activity card.
+    await act(async () => trendTab("每日")?.click());
+    expect(trendTab("每日")?.getAttribute("aria-selected")).toBe("true");
     expect(host.querySelector(".workbench-daily-card")?.textContent).toContain("近 30 天暂无 Token 消耗记录。");
-    await act(async () => [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((tab) => tab.textContent === "按模型账单")?.click());
 
     // Renders the global per-model spend overview when stats.byModel is populated and routes clicks to Session filter
     const onShowSessions = vi.fn();
-    const onFilterSessionsBySource = vi.fn();
     await act(async () => {
       root.render(
         <WorkbenchPage
           stats={{
             ...sampleStats,
-            byHarness: [
-              {
-                harnessId: "claude-code",
-                label: "Claude Code",
-                iconSource: "claude-cli",
-                sessionCount: 6,
-                callCount: 140,
-                topModels: ["claude-opus-5-5"],
-                windowTokens: 200_000,
-                baselineTokens: 42_000,
-                medianPromptTokens: 96_000,
-                p90PromptTokens: 158_000,
-                peakPromptTokens: 184_000,
-                peakFillPercent: 92,
-                medianGrowthTokens: 4_800,
-                compactionCount: 3,
-                cacheHitPercent: 86,
-                cleanTurnPercent: 95,
-                pauseProfile: {
-                  quickUnder5mPercent: 68,
-                  pause5mTo1hPercent: 24,
-                  awayOver1hPercent: 8,
-                },
-                score: 86,
-                subScores: [
-                  { key: "cache", points: 33, maxPoints: 35 },
-                  { key: "lean", points: 16, maxPoints: 25 },
-                  { key: "pace", points: 18, maxPoints: 20 },
-                  { key: "reliable", points: 19, maxPoints: 20 },
-                ],
-                tags: [
-                  { key: "cache-friendly", tone: "good", value: 86 },
-                  { key: "heavy-baseline", tone: "warn", value: 42_000 },
-                  { key: "pause-5m-window", tone: "info", value: 24 },
-                ],
-                compactionTune: {
-                  currentThresholdTokens: 200_000,
-                  recommendedThresholdTokens: 120_000,
-                  windowTokens: 200_000,
-                  estimatedSavingsPercent: 14,
-                  estimatedSavingsUsd: 4.8,
-                  currentCompactions: 1,
-                  recommendedCompactions: 3,
-                  configSnippet: "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=60",
-                  curve: [
-                    { thresholdTokens: 100_000, estimatedCostUsd: 31.2, compactions: 4 },
-                    { thresholdTokens: 120_000, estimatedCostUsd: 29.4, compactions: 3 },
-                    { thresholdTokens: 160_000, estimatedCostUsd: 31.8, compactions: 2 },
-                    { thresholdTokens: 200_000, estimatedCostUsd: 34.2, compactions: 1 },
-                  ],
-                },
-                cacheTtlTune: {
-                  recommendedTtl: "1h",
-                  cost5mUsd: 18.6,
-                  cost1hUsd: 14.2,
-                  estimatedSavingsUsd: 4.4,
-                  estimatedSavingsPercent: 24,
-                },
-              },
-            ],
             byModel: [
               {
                 model: "claude-opus-5-5",
@@ -408,30 +301,19 @@ describe("workbench economics and multi-account quota pool", () => {
           statsPeriod="today"
           statsRefreshing={false}
           statsFeedback={null}
+          recentAgents={null}
+          recentAgentsFailed={false}
           quotas={quotas}
           quotaLoading={false}
           quotaFeedback={null}
           sessions={[]}
-          sessionQuery=""
-          liveSessionKeys={new Set()}
-          liveDetectionFailed={false}
-          platform="darwin"
           language="zh"
           onStatsPeriodChange={vi.fn()}
           onRefreshStats={vi.fn()}
           onRefreshQuotas={vi.fn()}
           onOpenSettings={vi.fn()}
-          onSearchSessions={vi.fn()}
-          onOpenSession={vi.fn()}
-          onResumeSession={vi.fn()}
           onShowSessions={onShowSessions}
-          onFilterSessionsBySource={onFilterSessionsBySource}
           onSelectTrendDay={vi.fn()}
-          mcpServers={[]}
-          skills={[]}
-          skillsLoading={false}
-          onShowMcp={vi.fn()}
-          onShowSkills={vi.fn()}
         />,
       );
     });
@@ -442,21 +324,8 @@ describe("workbench economics and multi-account quota pool", () => {
     await act(async () => modelRows[0]?.click());
     expect(onShowSessions).toHaveBeenCalledWith("claude-opus-5-5");
 
-    // Switches to the Harness architecture & counterfactual replay tuning tab
-    const harnessTab = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
-      .find((tab) => tab.textContent?.includes("Harness 观测"));
-    expect(harnessTab).toBeDefined();
-    await act(async () => harnessTab?.click());
-    expect(host.textContent).toContain("Harness 架构观测");
-    expect(host.textContent).toContain("86");
-    expect(host.textContent).toContain("冷启动底座税");
-    expect(host.textContent).toContain("42K");
-    expect(host.textContent).toContain("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=60");
-    expect(host.textContent).toContain("1h 长效缓存");
-    const filterBtn = host.querySelector<HTMLButtonElement>(".workbench-harness-filter-btn");
-    expect(filterBtn).not.toBeNull();
-    await act(async () => filterBtn?.click());
-    expect(onFilterSessionsBySource).toHaveBeenCalledWith("claude");
+    // Agent health lives in the overview card; the separate Harness panel is gone.
+    expect(host.textContent).not.toContain("Harness 架构观测");
   });
 
   it("deduplicates accounts sharing the same API key fingerprint and picks the best display name", () => {

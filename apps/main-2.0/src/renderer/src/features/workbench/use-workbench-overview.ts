@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LIVE_SESSION_REFRESH_INTERVAL_MS, QUOTA_REFRESH_INTERVAL_MS } from "../../../../core/refresh-policy";
 import type {
   LiveSessionSnapshot,
+  RecentAgentObservability,
   SessionSearchResult,
   SessionStats,
   SessionStatsPeriod,
@@ -23,14 +24,16 @@ const EMPTY_LIVE_SESSIONS: LiveSessionSnapshot = {
 };
 
 export function useWorkbenchOverview(language: LanguageMode, active: boolean) {
-  const [query, setQuery] = useState("");
   const [sessions, setSessions] = useState<SessionSearchResult[]>([]);
   // Null until the first statistics request resolves, so the workbench can show
   // a pending state instead of reporting zero usage that was never measured.
   const [stats, setStats] = useState<SessionStats | null>(null);
-  const [statsPeriod, setStatsPeriod] = useState<SessionStatsPeriod>("today");
+  const [statsPeriod, setStatsPeriod] = useState<SessionStatsPeriod>("sevenDay");
   const [statsRefreshing, setStatsRefreshing] = useState(false);
   const [statsFeedback, setStatsFeedback] = useState<StatsFeedback>(null);
+  // Independent of the period selector: each recently used agent is judged on its own latest sessions.
+  const [recentAgents, setRecentAgents] = useState<RecentAgentObservability | null>(null);
+  const [recentAgentsFailed, setRecentAgentsFailed] = useState(false);
   const [quotas, setQuotas] = useState<UsageQuotaSnapshot>(EMPTY_QUOTAS);
   const [quotaLoading, setQuotaLoading] = useState(true);
   const [quotaFeedback, setQuotaFeedback] = useState<QuotaFeedback>(null);
@@ -39,6 +42,8 @@ export function useWorkbenchOverview(language: LanguageMode, active: boolean) {
   const sessionsLoadSequence = useRef(0);
   const statsLoadSequence = useRef(0);
   const quotaLoadSequence = useRef(0);
+  const recentAgentsLoadSequence = useRef(0);
+  const recentAgentsRequested = useRef(false);
   const alive = useRef(true);
   const [visible, setVisible] = useState(() => document.visibilityState !== "hidden");
   const enabled = active && visible;
@@ -61,8 +66,9 @@ export function useWorkbenchOverview(language: LanguageMode, active: boolean) {
     };
   }, []);
   useEffect(() => {
-    sessionsLoadSequence.current++; statsLoadSequence.current++; quotaLoadSequence.current++;
+    sessionsLoadSequence.current++; statsLoadSequence.current++; quotaLoadSequence.current++; recentAgentsLoadSequence.current++;
     statsPending.current = null; quotaPending.current = null;
+    recentAgentsRequested.current = false;
     if (!enabled) {
       for (const timer of feedbackTimers.current) window.clearTimeout(timer);
       feedbackTimers.current.clear();
@@ -85,19 +91,6 @@ export function useWorkbenchOverview(language: LanguageMode, active: boolean) {
   const loadSessions = useCallback(async (): Promise<void> => {
     if (!enabledRef.current || !alive.current) return;
     const requestId = ++sessionsLoadSequence.current;
-    if (query.trim()) {
-      const page = await window.sessionSearch.searchSessionPage({
-        query,
-        source: "all",
-        visibility: "default",
-        sortBy: "smart",
-        origin: "all",
-        limit: WORKBENCH_SESSION_LIMIT,
-      });
-      if (alive.current && enabledRef.current && requestId === sessionsLoadSequence.current) setSessions(page.sessions);
-      return;
-    }
-
     const recentRequest = window.sessionSearch.searchSessionPage({
       query: "",
       source: "all",
@@ -128,24 +121,47 @@ export function useWorkbenchOverview(language: LanguageMode, active: boolean) {
       sessionsByKey.set(session.sessionKey, session);
     }
     setSessions([...sessionsByKey.values()]);
-  }, [liveDetectionFailed, liveSearchKeys, query]);
+  }, [liveDetectionFailed, liveSearchKeys]);
+
+  const loadRecentAgents = useCallback(async (fresh: boolean): Promise<void> => {
+    if (!enabledRef.current || !alive.current) return;
+    const requestId = ++recentAgentsLoadSequence.current;
+    recentAgentsRequested.current = true;
+    let next: RecentAgentObservability;
+    try {
+      next = await window.sessionSearch.getRecentAgentObservability(fresh);
+    } catch (error) {
+      // The agent card shows its own retry state; period statistics stay usable.
+      console.warn("Failed to load recent agent observability:", error);
+      if (alive.current && enabledRef.current && requestId === recentAgentsLoadSequence.current) {
+        recentAgentsRequested.current = false;
+        setRecentAgentsFailed(true);
+      }
+      return;
+    }
+    if (!alive.current || !enabledRef.current || requestId !== recentAgentsLoadSequence.current) return;
+    setRecentAgents(next);
+    setRecentAgentsFailed(false);
+  }, []);
 
   const loadStats = useCallback(async (fresh = false): Promise<void> => {
     if (!enabledRef.current || !alive.current) return;
     const requestId = ++statsLoadSequence.current;
+    // Recent agents ignore the period, so a period switch reuses them; indexing and refresh reload them.
+    if (fresh || !recentAgentsRequested.current) void loadRecentAgents(fresh);
     const key = statsPeriod;
     // A completed index/mutation must not reuse a query started before it.
     if (fresh || statsPending.current?.key !== key) {
       const request = Promise.resolve().then(() => window.sessionSearch.getStats({
         period: statsPeriod, origin: "all", dailyHistoryDays: 365,
-      })).finally(() => {
+      }, fresh)).finally(() => {
         if (statsPending.current?.request === request) statsPending.current = null;
       });
       statsPending.current = { key, request };
     }
     const nextStats = await statsPending.current.request;
     if (alive.current && enabledRef.current && requestId === statsLoadSequence.current) setStats(nextStats);
-  }, [statsPeriod]);
+  }, [loadRecentAgents, statsPeriod]);
 
   const refreshStats = useCallback(async (): Promise<void> => {
     if (!enabledRef.current || !alive.current) return;
@@ -272,14 +288,14 @@ export function useWorkbenchOverview(language: LanguageMode, active: boolean) {
   }, [enabled, loadSessions]);
 
   return {
-    query,
-    setQuery,
     sessions,
     stats,
     statsPeriod,
     setStatsPeriod,
     statsRefreshing,
     statsFeedback,
+    recentAgents,
+    recentAgentsFailed,
     quotas,
     quotaLoading,
     quotaFeedback,

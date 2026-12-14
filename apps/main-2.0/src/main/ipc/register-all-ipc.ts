@@ -41,6 +41,7 @@ import { pathIsDirectory, type SessionMigrationCoordinator } from "../services/r
 import type { RemoteSessionService } from "../services/remote-session-service";
 import type { SessionAiService } from "../services/session-ai-service";
 import { SessionCatalogService } from "../services/session-catalog-service";
+import type { SessionStatsService } from "../services/session-stats-service";
 import { SessionCommandService } from "../services/session-command-service";
 import type { SessionIndexingRuntime } from "../services/session-indexing-runtime";
 import type { SkillService } from "../services/skill-service";
@@ -103,6 +104,7 @@ export interface RegisterDesktopIpcDependencies {
   listVisibleProjects(options?: ProjectQueryOptions): Promise<ProjectSummary[]>;
   visibleSearchOptions(options?: SearchOptions): SearchOptions;
   visibleStatsOptions(options?: SessionStatsOptions): SessionStatsOptions;
+  sessionStats: SessionStatsService;
   visibleProjectOptions(): { excludeSubagents: boolean };
   runSshSessionCommand(environment: SessionEnvironment, remoteCommand: string, options?: SshCommandOptions): Promise<string>;
   runSshHealthCommand(environment: SessionEnvironment, remoteCommand: string): Promise<string>;
@@ -245,6 +247,7 @@ export function registerDesktopIpc(deps: RegisterDesktopIpcDependencies): Regist
     listProjects: listVisibleProjects,
     visibleSearchOptions,
     visibleStatsOptions,
+    stats: deps.sessionStats,
     visibleProjectOptions,
     ensureRemoteDetails: (sessionKey) => remoteSessionAccess.ensureDetails(sessionKey),
     hasRemoteDetails: (sessionKey) => remoteSessionAccess.hasHydratedDetails(sessionKey),

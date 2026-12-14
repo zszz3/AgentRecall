@@ -1,13 +1,12 @@
-import { lazy } from "react";
+import { lazy, useState } from "react";
 import type { Dispatch, MouseEvent as ReactMouseEvent, ReactElement, SetStateAction } from "react";
 
 import type { IndexStatus } from "../../../../core/indexer";
 import type { AppSettings } from "../../../../core/platform";
-import type { SessionMatchHit, SessionSearchResult, SessionSourceFilter } from "../../../../core/types";
+import type { SessionMatchHit, SessionSearchResult } from "../../../../core/types";
 import type { TeamPushDraft } from "../../../../shared/team-push";
 import type { AppPage } from "../../components/app-navigation";
 import { localize, type LanguageMode } from "../../language";
-import { resumeActionLabel, resumeRouteMessage } from "../../session-ui";
 import { KeepAlivePane } from "../navigation/keep-alive-pane";
 import type { PageNavigation, PageRequest } from "../navigation/use-page-navigation";
 import { SessionsPage, type SessionScopeFilter, type SessionSidebarGroup } from "../sessions/sessions-page";
@@ -39,7 +38,6 @@ const ProviderPage = lazy(() =>
   import("../providers/provider-page").then((module) => ({ default: module.ProviderPage })));
 
 export interface AppPageHostProps {
-  platform: NodeJS.Platform;
   language: LanguageMode;
   revealLabel: string;
   t: (en: string, zh: string) => string;
@@ -86,7 +84,6 @@ export interface AppPageHostProps {
 
 /** Renders the active top-level page and keeps visited pages mounted for instant switching. */
 export function AppPageHost({
-  platform,
   language,
   revealLabel,
   t,
@@ -136,12 +133,7 @@ export function AppPageHost({
     catalog.setLiveStatus("all");
     navigateToPage("sessions");
   };
-  const filterSessionsBySource = (sourceFilter: SessionSourceFilter): void => {
-    catalog.setQuery("");
-    catalog.setSource(sourceFilter);
-    catalog.setLiveStatus("all");
-    navigateToPage("sessions");
-  };
+  const [observabilityFocus, setObservabilityFocus] = useState<{ harnessId: string; requestId: number }>();
   const openIndexedSessionByKey = (sessionKey: string): void => {
     void window.sessionSearch.getSession(sessionKey).then((s) => (s ? sessionDetail.openLocal(s) : undefined), reportSessionDetailError);
   };
@@ -153,49 +145,40 @@ export function AppPageHost({
           <WorkbenchPage
             stats={workbench.stats}
             statsPeriod={workbench.statsPeriod}
+            recentAgents={workbench.recentAgents}
+            recentAgentsFailed={workbench.recentAgentsFailed}
             statsRefreshing={workbench.statsRefreshing}
             statsFeedback={workbench.statsFeedback}
             quotas={workbench.quotas}
             quotaLoading={workbench.quotaLoading || feeds.poolQuotaLoading}
             quotaFeedback={workbench.quotaFeedback}
             sessions={workbench.sessions}
-            totalSessionCount={catalog.sessionTotalCount}
-            sessionQuery={workbench.query}
-            liveSessionKeys={catalog.liveSessionKeys}
-            liveDetectionFailed={catalog.liveDetectionFailed}
-            platform={platform}
             language={language}
             onStatsPeriodChange={workbench.setStatsPeriod}
             onRefreshStats={() => void workbench.refreshStats()}
             onRefreshQuotas={() => { void workbench.loadQuotas("manual"); void feeds.refreshPoolQuotas(); }}
             onOpenSettings={() => { setSettingsInitialSection("usage"); setSettingsOpen(true); }}
-            onSearchSessions={workbench.setQuery}
-            onOpenSession={(session) => void sessionDetail.openLocal(session)}
-            onResumeSession={(session) => void sessionActions.runAction(resumeActionLabel(session.source, language), () => window.sessionSearch.resumeSession(session.sessionKey), (result) => resumeRouteMessage(result, language))}
             onShowSessions={showSessionsByQuery}
-            onFilterSessionsBySource={filterSessionsBySource}
             onSelectTrendDay={(day) => {
               catalog.setQuery(""); catalog.setSource("all"); catalog.selectEnvironment("all"); catalog.clearProjectFilter();
               catalog.setTag(undefined); catalog.setVisibility("default"); catalog.setLiveStatus("all"); catalog.setDateRange("all");
               catalog.setCustomDateRange({ dayStart: day.dayStart, dayEndExclusive: day.dayEndExclusive });
               navigateToPage("sessions");
             }}
-            mcpServers={feeds.workbenchMcpServers}
-            skills={feeds.workbenchSkills ?? []}
-            skillsLoading={feeds.workbenchSkills === null}
-            onShowMcp={() => navigateToPage("mcp")}
-            onShowSkills={() => navigateToPage("skills")}
-            onShowMemories={() => navigateToPage("memories")}
             savedProviders={feeds.savedProviders}
             modelImports={feeds.modelImports}
             poolQuotas={feeds.poolQuotas}
             poolQuotaLoading={feeds.poolQuotaLoading}
-            experienceCardStatus={feeds.experienceCardStatus}
             islandSnapshot={feeds.islandSnapshot}
             gatewaySnapshot={feeds.gatewaySnapshot}
-            gatewaySnapshotError={feeds.gatewaySnapshotError}
             onShowGateway={() => navigateToPage("providers")}
-            onOpenObservability={() => navigateToPage("observability")}
+            onOpenObservability={(harnessId) => {
+              setObservabilityFocus((current) => ({
+                harnessId: harnessId ?? "all",
+                requestId: (current?.requestId ?? 0) + 1,
+              }));
+              navigateToPage("observability");
+            }}
             onFocusIslandTask={(taskId) => { void window.sessionSearch.focusIslandTask?.(taskId).catch(() => undefined); }}
             onOpenIslandTrajectory={(taskId) => { void window.sessionSearch.openIslandTrajectory?.(taskId).catch(() => undefined); }}
             onShareIslandTaskToTeam={(taskId) => { void window.sessionSearch.shareIslandTaskToTeam?.(taskId).catch(() => undefined); }}
@@ -310,6 +293,7 @@ export function AppPageHost({
             language={language}
             refreshTrigger={indexStatus?.lastIndexedAt ?? 0}
             onOpenSessionByKey={openIndexedSessionByKey}
+            focusRequest={observabilityFocus}
           />
         </KeepAlivePane>
       ) : null}

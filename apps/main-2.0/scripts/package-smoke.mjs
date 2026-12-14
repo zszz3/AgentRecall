@@ -123,6 +123,7 @@ try {
   await Promise.all([
     access(path.join(installedRoot, "out", "main", "index.js")),
     access(path.join(installedRoot, "out", "main", "live-session-worker.js")),
+    access(path.join(installedRoot, "out", "main", "session-stats-worker.js")),
     access(path.join(installedRoot, "out", "main", "session-index-worker.js")),
     access(path.join(installedRoot, "out", "main", "session-backend-entry.js")),
     access(path.join(installedRoot, "out", "cli", "index.js")),

@@ -3,7 +3,6 @@ import type { ReactElement, ReactNode } from "react";
 import { ArrowRight } from "lucide-react";
 import {
   HEALTH_DIMENSIONS,
-  HEALTH_MIN_SESSIONS,
   HEALTH_MIN_TURNS,
   HEALTH_RULE_VERSION,
   healthGrade,
@@ -117,6 +116,32 @@ export function Tabs<T extends string>({
   );
 }
 
+/** Plain-language meaning of losing points on a dimension. */
+function dimensionHint(key: HealthDimensionKey, language: LanguageMode): string {
+  switch (key) {
+    case "stability":
+      return localize(language, "Turns failed or were interrupted, or tools errored often", "有轮次失败或被中断，或工具经常报错");
+    case "context":
+      return localize(language, "Context often nears the window or keeps getting compacted", "上下文经常逼近窗口上限，或反复被压缩");
+    case "redundancy":
+      return localize(language, "The agent repeats identical tool calls", "反复发起完全相同的工具调用");
+    case "cache":
+      return localize(language, "Little of each prompt is served from cache, so repeated context is billed again", "每次请求只有少量内容命中缓存，重复内容被重新计费");
+  }
+}
+
+/** The dimension costing the most points, or null when nothing is lost or the agent is unscored. */
+export function agentTopIssue(
+  agent: AgentSummary,
+  language: LanguageMode,
+): { label: string; hint: string; dimension: HealthDimensionKey } | null {
+  const worst = agent.health.dimensions
+    .filter((dimension) => dimension.pointsLost !== null && dimension.pointsLost > 0)
+    .sort((a, b) => (b.pointsLost ?? 0) - (a.pointsLost ?? 0))[0];
+  if (!worst) return null;
+  return { label: dimensionLabel(worst.key, language), hint: dimensionHint(worst.key, language), dimension: worst.key };
+}
+
 export function KpiGrid({ report, language }: { report: ObservabilityReport; language: LanguageMode }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
   const { totals } = report;
@@ -168,7 +193,7 @@ export function KpiGrid({ report, language }: { report: ObservabilityReport; lan
   );
 }
 
-function findingText(finding: Finding, language: LanguageMode): { category: string; text: ReactNode } {
+export function findingText(finding: Finding, language: LanguageMode): { category: string; text: ReactNode } {
   const l = (en: string, zh: string) => localize(language, en, zh);
   switch (finding.kind) {
     case "near-window":
@@ -292,7 +317,7 @@ function healthRulesTitle(language: LanguageMode): string {
       "Context: peak < 60% of the window is good; ≤ 85% with fewer than 2 compactions is tolerable.",
       "Redundancy: repeated identical tool calls < 5% is good; < 15% is tolerable.",
       "Cache: cache hit after the first call ≥ 85% is good; ≥ 60% is tolerable.",
-      `Dimensions the source cannot measure are skipped. No total below ${HEALTH_MIN_SESSIONS} sessions.`,
+      "Dimensions the source cannot measure are skipped.",
     ].join("\n"),
     [
       `规则 ${HEALTH_RULE_VERSION}：每个 ≥${HEALTH_MIN_TURNS} 轮的主会话在每个维度上判为 良好 / 可接受 / 有问题。`,
@@ -301,7 +326,7 @@ function healthRulesTitle(language: LanguageMode): string {
       "上下文：峰值 <60% 窗口为良好；≤85% 且压缩少于 2 次为可接受。",
       "冗余：完全相同的重复工具调用 <5% 为良好，<15% 为可接受。",
       "缓存：首轮之后的缓存命中 ≥85% 为良好，≥60% 为可接受。",
-      `来源测不到的维度不计入；少于 ${HEALTH_MIN_SESSIONS} 个会话不给总分。`,
+      "来源测不到的维度不计入。",
     ].join("\n"),
   );
 }
