@@ -7,7 +7,6 @@ import {
   Copy,
   Download,
   Pencil,
-  PlugZap,
   Plus,
   RotateCcw,
   Settings2,
@@ -359,7 +358,6 @@ export function GatewayPanel({
     );
   }
 
-  // Unified "gateway-overview" view: Step 1 (Model Services) -> Step 2 (Connect Agents) -> Advanced (collapsed)
   const parsedPort = Number(portInput);
   const validPort = Number.isInteger(parsedPort) && parsedPort >= 1024 && parsedPort <= 65535
     ? parsedPort
@@ -476,25 +474,13 @@ export function GatewayPanel({
   return (
     <div className="gateway-flow">
       <header className="gateway-status-banner">
-        <div className="gateway-status-copy">
-          <div className="gateway-status-title-row">
-            <span className={`gateway-status-dot${snapshot.status.running ? " is-live" : ""}`} aria-hidden="true" />
-            <h3>{l("Local Model Gateway", "本地模型网关")}</h3>
-            <Badge tone={snapshot.status.running ? "success" : "neutral"}>
-              <PlugZap size={12} />
-              {snapshot.status.running
-                ? l(`Running :${snapshot.status.port}`, `运行中 :${snapshot.status.port}`)
-                : l("Off", "未开启")}
-            </Badge>
-          </div>
-          <p className="gateway-card-hint">
-            {l(
-              "Configure model services once, assign default & built-in AI routing, then wire local coding agents in one click.",
-              "三步完成统一模型管理：配置上游 API → 指定默认路由与内置 AI → 一键接入本机 Agent 并触发灵动岛提醒。",
-            )}
-          </p>
+        <div className="gateway-status-title-row">
+          <h3>{l("Local gateway", "本地网关")}</h3>
+          <code>{snapshot.status.baseUrl}</code>
         </div>
         <div className="gateway-head-actions">
+          <span className={`gateway-status-dot${snapshot.status.running ? " is-live" : ""}`} aria-hidden="true" />
+          {snapshot.status.running ? l("Running", "运行中") : l("Off", "未开启")}
           <Switch
             checked={snapshot.config.enabled}
             disabled={busy}
@@ -524,20 +510,9 @@ export function GatewayPanel({
         </Notice>
       ) : null}
 
-      {/* Step 1: Model Services (Upstreams) */}
       <section className="gateway-card">
         <div className="gateway-card-head">
-          <div className="gateway-step-title">
-            <span className="gateway-step-badge">1</span>
-            <div>
-              <h4>{l("Model services", "准备模型服务（上游 API）")}</h4>
-              <p className="gateway-card-hint">
-                {hasProviders
-                  ? l("Shared by AgentRecall built-in AI and all local agents connected below.", "供下方默认路由、内置功能与所有已接入 Agent 共用。")
-                  : l("Import an existing service from your local agents in one click, or add an API key.", "先一键导入本机已配置好的服务，或手动添加一个模型 API Key。")}
-              </p>
-            </div>
-          </div>
+          <h4>{l("Model services", "模型服务")} <span>{snapshot.config.providers.length}</span></h4>
           <Button
             size="sm"
             variant={hasProviders ? "secondary" : "primary"}
@@ -549,17 +524,10 @@ export function GatewayPanel({
           </Button>
         </div>
 
-        {/* One-click discovery bar (Magpie style) */}
         {suggestedImports.length > 0 ? (
           <div className="gateway-discovery">
             <div className="gateway-discovery-head">
-              <Sparkles size={13} aria-hidden="true" />
-              <span>
-                {l(
-                  `Found ${suggestedImports.length} model service(s) already configured on this Mac`,
-                  `发现本机已有 ${suggestedImports.length} 个可用模型服务，点击即可直接导入（含密钥）：`,
-                )}
-              </span>
+              {l("Import from local agents (includes keys)", "从本机导入（含密钥）")}
             </div>
             <div className="gateway-discovery-chips">
               {suggestedImports.map((item) => (
@@ -590,11 +558,11 @@ export function GatewayPanel({
                   <div className="gateway-provider-meta">
                     <div className="gateway-agent-title-row">
                       <strong>{provider.name}</strong>
-                      <Badge tone="neutral">{protocolShort(provider.protocol)}</Badge>
+                      <span className="gateway-agent-subtle">{protocolShort(provider.protocol)}</span>
                       {isPrimary ? <Badge tone="accent">{l("Default", "默认")}</Badge> : null}
                       {!provider.hasApiKey ? <Badge tone="warning">{l("No key", "缺密钥")}</Badge> : null}
                     </div>
-                    <span className="gateway-agent-summary">
+                    <span className="gateway-agent-summary" title={`${provider.models.join(", ")} · ${provider.baseUrl}`}>
                       {provider.models.join(", ")} · {provider.baseUrl}
                     </span>
                     {testResult ? (
@@ -654,11 +622,11 @@ export function GatewayPanel({
               );
             })}
           </div>
-        ) : !editorOpen ? (
+        ) : !editorOpen && !suggestedImports.length ? (
           <p className="gateway-empty-text">
             {l(
-              "No model services yet. Click a detected service above or 'Add service' to begin.",
-              "还没有模型服务。点击上方一键导入，或点右上角「添加服务」填入 API Key。",
+              "Add a service to choose a default model and connect agents.",
+              "添加服务后，即可选择默认模型并接入 Agent。",
             )}
           </p>
         ) : null}
@@ -759,21 +727,10 @@ export function GatewayPanel({
         ) : null}
       </section>
 
-      {/* Step 2: Default Routing & Built-in AI */}
       <section className="gateway-card">
         <div className="gateway-card-head">
-          <div className="gateway-step-title">
-            <span className="gateway-step-badge">2</span>
-            <div>
-              <h4>{l("Default routing & built-in AI", "默认路由与内置 AI")}</h4>
-              <p className="gateway-card-hint">
-                {l(
-                  "Choose the default model, optional 429/5xx fallback, and the model for AgentRecall's built-in AI features.",
-                  "设置默认模型与限流容灾备用；AgentRecall 内置功能会直接复用这里的配置，无需开启网关端口。",
-                )}
-              </p>
-            </div>
-          </div>
+          <h4>{l("Model routing", "模型路由")}</h4>
+          <p className="gateway-card-hint">{l("Built-in AI works with the gateway off.", "内置 AI 无需开启网关。")}</p>
         </div>
 
         {routeOptions.length > 0 ? (
@@ -797,7 +754,7 @@ export function GatewayPanel({
             </label>
             {routeOptions.length > 1 ? (
               <label className="gateway-route-field">
-                <span>{l("Fallback (429 / 5xx)", "限流/报错自动切备用")}</span>
+                <span title={l("On HTTP 429 or 5xx", "遇到限流或服务端错误时切换")}>{l("Fallback", "备用模型")}</span>
                 <select
                   value={fallbackValue}
                   disabled={busy}
@@ -825,7 +782,6 @@ export function GatewayPanel({
               <div className="gateway-agent-copy">
                 <div className="gateway-agent-title-row">
                   <strong>{l("AgentRecall Built-in AI", "AgentRecall 内置功能")}</strong>
-                  <Badge tone="accent">{l("Built-in", "内置")}</Badge>
                 </div>
                 <span className="gateway-agent-summary">
                   {l(
@@ -845,9 +801,7 @@ export function GatewayPanel({
                   onChange={(event) => void onSetAgentRecallModel(decodeRoute(event.target.value))}
                 >
                   <option value="">
-                    {primaryLabel
-                      ? l(`Default (${primaryLabel})`, `跟随默认 (${primaryLabel})`)
-                      : l("Follow default", "跟随默认")}
+                    {l("Follow default", "跟随默认")}
                   </option>
                   {routeOptions.map((opt) => (
                     <option key={opt.value} value={opt.value}>{opt.label}</option>
@@ -865,21 +819,10 @@ export function GatewayPanel({
         </div>
       </section>
 
-      {/* Step 3: Connect Local Agents */}
       <section className="gateway-card">
         <div className="gateway-card-head">
-          <div className="gateway-step-title">
-            <span className="gateway-step-badge">3</span>
-            <div>
-              <h4>{l("Connect local agents", "一键接入本机 Agent")}</h4>
-              <p className="gateway-card-hint">
-                {l(
-                  "Click Connect to back up and wire an agent's config to this gateway; restore anytime without losing your original setup.",
-                  "点「一键接入」自动备份原配置并接入网关，可随时无损「还原」，并支持给每个 Agent 单独指定模型。",
-                )}
-              </p>
-            </div>
-          </div>
+          <h4>{l("Local agents", "本机 Agent")}</h4>
+          <p className="gateway-card-hint">{l("Connecting backs up the original configuration for restore.", "接入时自动备份原配置，可随时还原。")}</p>
         </div>
 
         <div className="gateway-agent-list">
@@ -913,9 +856,7 @@ export function GatewayPanel({
                     onChange={(event) => void onSetAgentModel(agent.agentId, decodeRoute(event.target.value))}
                   >
                     <option value="">
-                      {primaryLabel
-                        ? l(`Default (${primaryLabel})`, `跟随默认 (${primaryLabel})`)
-                        : l("Follow default", "跟随默认")}
+                      {l("Follow default", "跟随默认")}
                     </option>
                     {routeOptions.map((opt) => (
                       <option key={opt.value} value={opt.value}>{opt.label}</option>
@@ -981,7 +922,6 @@ export function GatewayPanel({
           {showAdvanced ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
           <Settings2 size={13} />
           <span>{l("Advanced: port, local token & curl", "高级设置：监听端口、本地密钥与 curl 测试")}</span>
-          <code className="gateway-endpoint-code">{snapshot.status.baseUrl}</code>
         </button>
         {showAdvanced ? (
           <div className="gateway-advanced-body">
