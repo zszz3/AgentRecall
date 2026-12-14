@@ -29,6 +29,7 @@ import { AiSummarySettings, useSummaryBatch } from "./ai-summary-settings";
 import { AppearanceSettings } from "./appearance-settings";
 import { ConnectionsSettings } from "./connections-settings";
 import { LegacyMemoryDataSettings } from "./legacy-memory-data-settings";
+import { SemanticIndexSettings } from "./semantic-index-settings";
 import { settlePendingSettings } from "./pending-settings";
 import { RemoteSyncSettings } from "./remote-sync-settings";
 import { ShortcutSettings } from "./shortcut-settings";
@@ -264,6 +265,9 @@ export function SettingsDialog({
                 onSettingsChange={onSettingsChange}
                 onOpenApiConfig={onOpenApiConfig}
               />
+            ) : null}
+            {activeSection === "ai" ? (
+              <SemanticIndexSettings language={language} settings={settings} onSettingsChange={onSettingsChange} />
             ) : null}
             {activeSection === "ai" ? <LegacyMemoryDataSettings language={language} /> : null}
             {activeSection === "remote" ? (

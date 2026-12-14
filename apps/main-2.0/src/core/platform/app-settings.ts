@@ -87,6 +87,8 @@ export interface AppSettings {
    * Written by the main process when the switch turns on, never by renderer updates.
    */
   experienceCardsEnabledAt: string;
+  /** Local BGE-small question vectors for similar sessions; downloads a model and indexes in the background. */
+  semanticIndexEnabled: boolean;
   skillSyncEnabled: boolean;
   skillSyncSupabaseUrl: string;
   skillSyncSupabaseAnonKey: string;
@@ -175,6 +177,7 @@ export const defaultSettings: AppSettings = {
   agentModel: defaultAgentModelConfig,
   experienceCardsEnabled: false,
   experienceCardsEnabledAt: "",
+  semanticIndexEnabled: false,
   skillSyncEnabled: false,
   skillSyncSupabaseUrl: "",
   skillSyncSupabaseAnonKey: "",
@@ -258,6 +261,7 @@ export function mergeAppSettings(previous: AppSettings, updates: AppSettingsUpda
     agentModel: normalizeAgentModelConfig(merged.agentModel),
     experienceCardsEnabled: Boolean(merged.experienceCardsEnabled),
     experienceCardsEnabledAt: String(merged.experienceCardsEnabledAt ?? ""),
+    semanticIndexEnabled: Boolean(merged.semanticIndexEnabled),
     skillSyncEnabled: Boolean(merged.skillSyncEnabled),
     skillSyncSupabaseUrl: normalizeSupabaseSettingUrl(merged.skillSyncSupabaseUrl),
     skillSyncSupabaseAnonKey: String(merged.skillSyncSupabaseAnonKey ?? "").trim(),

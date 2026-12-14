@@ -190,6 +190,7 @@ export function AppPageHost({
         <KeepAlivePane active={activePage === "sessions"}>
           <SessionsPage
             model={{
+              active: activePage === "sessions",
               language,
               indexStatus,
               sessionTotalCount: catalog.sessionTotalCount,

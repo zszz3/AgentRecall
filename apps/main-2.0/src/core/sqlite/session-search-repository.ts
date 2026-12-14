@@ -141,7 +141,7 @@ export class SqliteSessionSearchRepository {
     return (await this.searchSessionPage(options)).sessions;
   }
 
-  async searchSessionPage(options: SearchOptions = {}): Promise<SessionSearchPage> {
+  private searchPlan(options: SearchOptions) {
     const query = options.query?.trim() || "";
     const clauses = parseSearchClauses(query);
     const terms = searchTerms(clauses);
@@ -426,6 +426,23 @@ export class SqliteSessionSearchRepository {
     const filteredSessionsSql = buildFilteredSessionsSql(pageFilters, needsAvailableSources);
     const countsFilteredSessionsSql = buildFilteredSessionsSql(baseFilters, needsAvailableSources);
 
+    return { filteredSessionsSql, pageFilterParams, countsFilteredSessionsSql, baseFilterParams, bestTurnsCte,
+      bestTurnColumns, rankingColumns, liveOrder, favoriteOrder, primarySort, rankingParams, liveOrderParams,
+      limit, offset, terms, clauses, query };
+  }
+
+  localQuestionScope(options: SearchOptions) {
+    const { filteredSessionsSql, pageFilterParams } = this.searchPlan({
+      ...options, query: "", environmentId: "local", excludeSubagents: true, excludeEmptyCodexSessions: true,
+    });
+    return { sql: filteredSessionsSql, params: pageFilterParams };
+  }
+
+  async searchSessionPage(options: SearchOptions = {}): Promise<SessionSearchPage> {
+    const { filteredSessionsSql, pageFilterParams, countsFilteredSessionsSql, baseFilterParams, bestTurnsCte,
+      bestTurnColumns, rankingColumns, liveOrder, favoriteOrder, primarySort, rankingParams, liveOrderParams,
+      limit, offset, terms, clauses, query } = this.searchPlan(options);
+
     const rows = this.database.all<SqliteSessionRow>(
       `
         ${bestTurnsCte.sql}
@@ -477,7 +494,7 @@ export class SqliteSessionSearchRepository {
             ? numberValue(countsRow?.agentrecall_count)
             : numberValue(countsRow?.all_count)
         : numberValue(this.database.get<{ total_count: number | string }>(
-            `${bestTurnsCte.sql} select count(*) as total_count ${buildFilteredSessionsSql(pageFilters, needsAvailableSources)}`,
+            `${bestTurnsCte.sql} select count(*) as total_count ${filteredSessionsSql}`,
             ...bestTurnsCte.params,
             ...pageFilterParams,
           )?.total_count);

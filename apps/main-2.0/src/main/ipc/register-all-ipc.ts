@@ -42,6 +42,7 @@ import type { RemoteSessionService } from "../services/remote-session-service";
 import type { SessionAiService } from "../services/session-ai-service";
 import { SessionCatalogService } from "../services/session-catalog-service";
 import type { SessionStatsService } from "../services/session-stats-service";
+import type { SimilarSessionService } from "../services/similar-session-service";
 import { SessionCommandService } from "../services/session-command-service";
 import type { SessionIndexingRuntime } from "../services/session-indexing-runtime";
 import type { SkillService } from "../services/skill-service";
@@ -66,6 +67,7 @@ import { registerQuotaIpc } from "./quota";
 import { combineIpcDisposers } from "./register-ipc-handler";
 import { registerRemoteSessionsIpc } from "./remote-sessions";
 import { registerSessionCatalogIpc } from "./session-catalog";
+import { registerSimilarSessions } from "./similar-sessions";
 import { registerSessionCommandIpc } from "./session-commands";
 import { registerSkillsIpc } from "./skills";
 import { registerTeamWorkspaceIpc } from "./team-workspace";
@@ -105,6 +107,7 @@ export interface RegisterDesktopIpcDependencies {
   visibleSearchOptions(options?: SearchOptions): SearchOptions;
   visibleStatsOptions(options?: SessionStatsOptions): SessionStatsOptions;
   sessionStats: SessionStatsService;
+  similarSessions: SimilarSessionService;
   visibleProjectOptions(): { excludeSubagents: boolean };
   runSshSessionCommand(environment: SessionEnvironment, remoteCommand: string, options?: SshCommandOptions): Promise<string>;
   runSshHealthCommand(environment: SessionEnvironment, remoteCommand: string): Promise<string>;
@@ -339,6 +342,7 @@ export function registerDesktopIpc(deps: RegisterDesktopIpcDependencies): Regist
     registerIslandIpc(ipcMain, islandService),
     registerModelGatewayIpc(ipcMain, modelGatewayService),
     registerTeamWorkspaceIpc(ipcMain, teamWorkspaceService),
+    registerSimilarSessions(ipcMain, deps),
   ]);
 
   return { teamWorkspaceService, dispose };

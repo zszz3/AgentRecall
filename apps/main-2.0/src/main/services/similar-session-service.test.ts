@@ -1,0 +1,89 @@
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { SqliteDatabase } from "../../core/sqlite/database";
+import type { SemanticIndexStatus, SimilarRequest } from "../../shared/ipc/similar-sessions";
+import { encoderVersion } from "./bge-model";
+import { SimilarSessionService } from "./similar-session-service";
+
+// Stands in for the built worker: 40 questions indexed in requested batches, searches echo their mode.
+const fakeWorker = `const { parentPort } = require("node:worker_threads");
+let done = 0;
+parentPort.on("message", (message) => parentPort.postMessage(message.type === "index"
+  ? { result: { done: done = Math.min(40, done + message.limit), total: 40 } }
+  : { result: [message.semantic] }));`;
+
+let root: string;
+let db: SqliteDatabase;
+let enabled: boolean;
+let statuses: SemanticIndexStatus[];
+let service: SimilarSessionService;
+const model = () => join(root, "bge-small-zh-v1.5");
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "similar-service-"));
+  await writeFile(join(root, "similar-session-worker.js"), fakeWorker);
+  db = SqliteDatabase.open(":memory:");
+  db.exec("CREATE TABLE question_embeddings (id INTEGER); INSERT INTO question_embeddings VALUES (1)");
+  enabled = true;
+  statuses = [];
+  service = new SimilarSessionService({
+    mainDir: root, userDataPath: root, connectionUrl: "sqlite::memory:", appDatabase: db,
+    isEnabled: () => enabled, publish: status => statuses.push(status),
+  });
+});
+
+afterEach(async () => {
+  vi.unstubAllGlobals();
+  await service.stop();
+  await db.close();
+  await rm(root, { recursive: true, force: true });
+});
+
+const settled = (phase: SemanticIndexStatus["phase"]) => vi.waitFor(() => {
+  expect(statuses.at(-1)?.phase).toBe(phase);
+}, { timeout: 5_000 });
+
+it("reports a failed download, then indexes in the background once the model is present", async () => {
+  vi.stubGlobal("fetch", async () => new Response("truncated"));
+  service.indexPending();
+  await settled("failed");
+  expect(statuses.map(status => status.phase)).toEqual(["downloading", "failed"]);
+  expect(statuses.at(-1)).toMatchObject({ failure: "download", installed: false });
+  expect(await readdir(model())).toEqual([]);
+  const request: SimilarRequest = { query: "q", origin: "all", invocationSurface: "all", visibility: "default", exclude: [] };
+  expect(await service.search(request)).toEqual({ matches: [false], semantic: false });
+
+  await mkdir(join(model(), encoderVersion.split(":")[1]));
+  service.indexPending();
+  await settled("ready");
+  expect(statuses.at(-1)).toEqual({ phase: "ready", done: 40, total: 40, installed: true });
+  expect(statuses.filter(status => status.phase === "indexing").length).toBeGreaterThan(1);
+  expect(await service.search(request)).toEqual({ matches: [true], semantic: true });
+
+  enabled = false;
+  service.settingsChanged();
+  expect(statuses.at(-1)).toEqual({ phase: "off", done: 0, total: 0, installed: true });
+  expect(await service.search(request)).toEqual({ matches: [false], semantic: false });
+  await service.remove();
+  expect(statuses.at(-1)).toEqual({ phase: "off", done: 0, total: 0, installed: false });
+  expect(db.get("SELECT * FROM question_embeddings")).toBeUndefined();
+  await expect(readdir(model())).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("stops an in-flight download when the index is turned off", async () => {
+  let started!: () => void;
+  const fetching = new Promise<void>(resolve => { started = resolve; });
+  vi.stubGlobal("fetch", (_url: string, { signal }: RequestInit) => new Promise((_, reject) => {
+    signal!.addEventListener("abort", () => reject(signal!.reason), { once: true });
+    started();
+  }));
+  service.indexPending();
+  await fetching;
+  enabled = false;
+  service.settingsChanged();
+  await service.stop();
+  expect(statuses.map(status => status.phase)).toEqual(["downloading", "off"]);
+  expect(await readdir(model())).toEqual([]);
+});
