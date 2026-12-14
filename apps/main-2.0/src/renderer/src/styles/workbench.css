@@ -830,18 +830,6 @@
   background: var(--codebuddy);
 }
 
-.workbench-health-fill[data-health="emerald"] {
-  background: var(--success);
-}
-
-.workbench-health-fill[data-health="amber"] {
-  background: var(--warning);
-}
-
-.workbench-health-fill[data-health="danger"] {
-  background: var(--danger);
-}
-
 .workbench-model-cost {
   color: var(--ink);
   font-family: var(--font-mono);
