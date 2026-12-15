@@ -137,12 +137,16 @@ function roundNearestStep(value: number, step: number): number {
   return Math.round(value / step) * step;
 }
 
-// Match the capacity to the measured peak, even when the model changes mid-session.
 type PromptPeak = Pick<StreamCall, "prompt" | "reportedWindow">;
 
+function isReportedWindow(value: number | null | undefined): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+// A paginated session can start with a cumulative usage event larger than
+// the actual window. Keep the reported capacity and cap the fill percentage.
 function peakWindow(peak: PromptPeak | null, model: string | null): number {
-  const reported = peak?.reportedWindow;
-  if (reported && Number.isSafeInteger(reported) && reported > 0) return reported;
+  if (isReportedWindow(peak?.reportedWindow)) return peak.reportedWindow;
   return Math.max(lookupModelContextWindow(model), roundUpStep(peak?.prompt ?? 0, 50_000));
 }
 
@@ -899,6 +903,8 @@ export function buildSessionContextWaffle({
   let peakPrompt = 0;
   const growths: number[] = [];
   let resolvedModel = primaryModel ?? null;
+  // The waffle shows the current context, so the latest reported window wins over the session peak's.
+  let reportedWindow: number | null = null;
 
   for (let i = 0; i < samples.length; i += 1) {
     const s = samples[i]!;
@@ -906,6 +912,7 @@ export function buildSessionContextWaffle({
     latestPrompt = total;
     if (total > peakPrompt) peakPrompt = total;
     if (s.model) resolvedModel = s.model;
+    if (isReportedWindow(s.reportedWindow)) reportedWindow = s.reportedWindow;
     if (i > 0) {
       const prev = samples[i - 1]!;
       const prevTotal = Math.max(0, prev.inputTokens + prev.cachedInputTokens + prev.cacheCreationInputTokens);
@@ -916,8 +923,7 @@ export function buildSessionContextWaffle({
   }
 
   const usedTokens = latestPrompt > 0 ? latestPrompt : attribution.referencePromptTokens;
-  const nominalWindow = lookupModelContextWindow(resolvedModel);
-  const windowTokens = Math.max(nominalWindow, usedTokens, 1);
+  const windowTokens = Math.max(reportedWindow ?? lookupModelContextWindow(resolvedModel), usedTokens, 1);
   const freeTokens = Math.max(0, windowTokens - usedTokens);
   const usedRatio = clamp01(usedTokens / windowTokens);
   const usedPercent = Math.round(usedRatio * 100);

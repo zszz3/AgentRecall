@@ -28,6 +28,7 @@ import type { SqliteDatabase } from "./database";
 import {
   normalizedTokenUsage,
   numberValue,
+  sqliteReportedContextWindowSql,
   sqliteSessionOriginPredicate,
   timeValue,
 } from "./session-records";
@@ -1323,19 +1324,7 @@ export class SqliteSessionStatsRepository {
           events.dedupe_key as dedupe_key,
           events.occurred_at as occurred_at,
           events.model as model,
-          case when events.source_turn_id is not null and sessions.source in ('codex-cli', 'codex-app', 'tcodex-cli')
-            then (
-              select json_extract(trace.payload, '$.attributes.modelContextWindow')
-              from session_raw_events trace
-              where trace.session_key = events.session_key
-                and trace.kind = 'trace' and instr(trace.payload, '"modelContextWindow"') > 0
-                and json_extract(trace.payload, '$.eventType') = 'codex.turn.started'
-                and json_extract(trace.payload, '$.sourceTurnId') = events.source_turn_id
-                and json_type(trace.payload, '$.attributes.modelContextWindow') = 'integer'
-                and json_extract(trace.payload, '$.attributes.modelContextWindow') > 0
-              order by trace.event_index desc limit 1
-            )
-          end as reported_window,
+          ${sqliteReportedContextWindowSql("events")} as reported_window,
           events.input_tokens as input_tokens,
           events.cached_input_tokens as cached_input_tokens,
           max(events.cache_creation_input_tokens, 0) as cache_creation_input_tokens,

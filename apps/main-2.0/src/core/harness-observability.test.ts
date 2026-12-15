@@ -20,9 +20,37 @@ describe("harness-observability", () => {
     expect(analyzeHarnessObservability([later, peak])[0]).toMatchObject(expected);
     expect(summarizeSessionPromptCalls([later, peak])).toMatchObject(expected);
     expect(analyzeHarnessObservability([{ ...peak, isSubagent: true }])[0]).toMatchObject(expected);
+    const cumulative = { ...peak, inputTokens: 5_000_000 };
+    expect(summarizeSessionPromptCalls([cumulative])).toMatchObject({
+      windowTokens: 800_000, peakFillPercent: 100,
+    });
     for (const reportedWindow of [undefined, null, 0, -1]) {
       expect(summarizeSessionPromptCalls([{ ...peak, reportedWindow }]).windowTokens).toBe(272_000);
     }
+  });
+
+  it("sizes the session context waffle by the latest reported window", () => {
+    const sample = {
+      turnId: "t1", turnIndex: 0, occurredAt: "2026-12-08T10:00:00.000Z", inputTokens: 100_000,
+      cachedInputTokens: 0, cacheCreationInputTokens: 0, outputTokens: 100, model: "gpt-5",
+    };
+    const attribution = { referencePromptTokens: 0, buckets: [] };
+    const waffle = (reportedWindows: Array<number | undefined>) => buildSessionContextWaffle({
+      samples: reportedWindows.map((reportedWindow, index) => ({
+        ...sample,
+        turnIndex: index,
+        turnId: `turn-${index}`,
+        inputTokens: sample.inputTokens + index * 10_000,
+        ...(reportedWindow !== undefined ? { reportedWindow } : {}),
+      })),
+      attribution,
+    });
+    expect(waffle([800_000, 400_000])).toMatchObject({
+      windowTokens: 400_000, freeTokens: 290_000, headroom: { estimatedCallsRemaining: 29 },
+    });
+    expect(waffle([828_400, undefined, -1]).windowTokens).toBe(828_400);
+    expect(waffle([undefined]).windowTokens).toBe(272_000);
+    expect(waffle([90_000])).toMatchObject({ windowTokens: 100_000, freeTokens: 0 });
   });
 
   it("computes 100-pt Harness scorecards, ignores auxiliary side micro-calls, and replays compaction + 5m/1h cache TTL tuning", () => {

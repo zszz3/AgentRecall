@@ -27,6 +27,7 @@ import {
   numberValue,
   optionalTimeMs,
   sessionTurnSummaryFromRow,
+  sqliteReportedContextWindowSql,
   type SqliteSessionTurnBaseRow,
   type SqliteSessionTurnSummaryRow,
 } from "./session-records";
@@ -412,13 +413,15 @@ export class SqliteSessionTurnRepository {
       output_tokens: unknown;
       model: string | null;
       estimated_cost_usd: number | string | null;
+      reported_window: number | null;
     }>(
       `
-        select occurred_at, input_tokens, cached_input_tokens, cache_creation_input_tokens, output_tokens,
-               model, estimated_cost_usd
-        from token_events
-        where session_key = ?
-        order by occurred_at, dedupe_key
+        select events.occurred_at, events.input_tokens, events.cached_input_tokens, events.cache_creation_input_tokens,
+               events.output_tokens, events.model, events.estimated_cost_usd,
+               ${sqliteReportedContextWindowSql("events")} as reported_window
+        from token_events events
+        where events.session_key = ?
+        order by events.occurred_at, events.dedupe_key
       `,
       sessionKey,
     );
@@ -454,6 +457,7 @@ export class SqliteSessionTurnRepository {
         ...(row.estimated_cost_usd !== null && row.estimated_cost_usd !== undefined
           ? { estimatedCostUsd: numberValue(row.estimated_cost_usd) }
           : {}),
+        ...(row.reported_window ? { reportedWindow: row.reported_window } : {}),
       };
     });
   }

@@ -402,6 +402,7 @@ describe("SQLite core session/search/stats/family contract", () => {
     );
     expect(stats.byHarness?.[0]?.windowTokens).toBe(828_400);
     expect(stats.observability?.sessions[0]?.windowTokens).toBe(828_400);
+    expect((await h.turns.listSessionContext("codex:lifecycle")).map((sample) => sample.reportedWindow)).toEqual([828_400]);
 
     const turns = await h.turns.listSessionTurns("codex:lifecycle");
     expect(turns).toMatchObject([
