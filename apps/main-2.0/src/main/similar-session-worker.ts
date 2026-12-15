@@ -12,10 +12,11 @@ const data = workerData as { connectionUrl: string; directory: string };
 let encoder: Promise<QuestionEncoder> | undefined;
 
 async function loadEncoder(): Promise<QuestionEncoder> {
-  const [vocabulary, config, weights] = await readBge(data.directory);
+  const [vocabulary, config, weights, runtime] = await readBge(data.directory);
   const tokenizer = new Tokenizer(JSON.parse(vocabulary.toString()), JSON.parse(config.toString()));
   env.wasm.numThreads = 1;
-  env.wasm.wasmPaths = new URL("./", import.meta.url).href;
+  env.wasm.wasmPaths = { mjs: new URL("./ort-wasm-simd-threaded.mjs", import.meta.url).href };
+  env.wasm.wasmBinary = runtime;
   const session = await InferenceSession.create(weights, {
     executionProviders: ["wasm"], enableCpuMemArena: false, enableMemPattern: false,
   });

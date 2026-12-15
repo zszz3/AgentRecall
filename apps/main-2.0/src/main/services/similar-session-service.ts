@@ -5,7 +5,7 @@ import type { SqliteDatabase } from "../../core/sqlite/database";
 import type {
   SemanticIndexStatus, SimilarMatch, SimilarProgress, SimilarRequest, SimilarResult, SimilarWorkerRequest,
 } from "../../shared/ipc/similar-sessions";
-import { hasBge, installBge } from "./bge-model";
+import { hasBge, installBge, type ModelFetch } from "./bge-model";
 
 /** Questions embedded per worker request; a search waits for at most one batch. */
 const INDEX_BATCH = 16;
@@ -32,6 +32,7 @@ export class SimilarSessionService {
     appDatabase: SqliteDatabase;
     isEnabled(): boolean;
     publish(status: SemanticIndexStatus): void;
+    fetchModel: ModelFetch;
   }) {
     this.directory = join(deps.userDataPath, "bge-small-zh-v1.5");
     this.status = { phase: deps.isEnabled() ? "indexing" : "off", done: 0, total: 0, installed: false };
@@ -96,7 +97,7 @@ export class SimilarSessionService {
     try {
       if (!(await hasBge(this.directory))) {
         this.publish({ ...this.status, phase: "downloading", failure: undefined });
-        await installBge(this.directory, signal);
+        await installBge(this.directory, signal, this.deps.fetchModel);
       }
       failure = "index";
       this.publish({ ...this.status, phase: "indexing", failure: undefined, installed: true });

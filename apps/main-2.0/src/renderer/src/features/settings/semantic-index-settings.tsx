@@ -57,8 +57,8 @@ export function SemanticIndexSettings({ language, settings, onSettingsChange }: 
           <span className="settings-field-title">{l("Local semantic index", "本机语义索引")}</span>
           <span className="settings-field-sub">
             {l(
-              "Similar sessions also match by meaning. Turning this on downloads BGE-small (~24.5 MB) and indexes existing questions in the background; the first run can take a few minutes and up to ~400 MB of memory. Everything stays on this device.",
-              "相似会话会同时按意思推荐。开启后下载 BGE-small（约 24.5 MB），并在后台为已有提问建立索引；首次可能需要几分钟，期间最多占用约 400 MB 内存。数据只保存在本机。",
+              "Similar sessions also match by meaning. Turning this on downloads BGE-small and its CPU runtime (~36 MB) and indexes existing questions in the background; the first run can take a few minutes and up to ~400 MB of memory. Everything stays on this device.",
+              "相似会话会同时按意思推荐。开启后下载 BGE-small 及其运行时（约 36 MB），并在后台为已有提问建立索引；首次可能需要几分钟，期间最多占用约 400 MB 内存。数据只保存在本机。",
             )}
           </span>
           {state ? <span className="settings-field-sub" role="status">{state}</span> : null}

@@ -14,9 +14,7 @@ export default defineConfig({
       name: "semantic-search-cpu-runtime",
       buildStart() {
         this.emitFile({ type: "asset", fileName: "tokenizers-LICENSE.txt", source: readFileSync(resolve("node_modules/@huggingface/tokenizers/LICENSE")) });
-        for (const fileName of ["ort-wasm-simd-threaded.mjs", "ort-wasm-simd-threaded.wasm"]) {
-          this.emitFile({ type: "asset", fileName, source: readFileSync(resolve("node_modules/onnxruntime-web/dist", fileName)) });
-        }
+        this.emitFile({ type: "asset", fileName: "ort-wasm-simd-threaded.mjs", source: readFileSync(resolve("node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.mjs")) });
       },
     }],
     resolve: { alias: { "@agentrecall/workspace-core": resolve("../../packages/workspace-core/src/index.ts") } },

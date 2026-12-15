@@ -531,6 +531,7 @@ app.whenReady().then(async () => {
     appDatabase,
     isEnabled: () => getSettings().semanticIndexEnabled,
     publish: (status) => mainWindow.send(SIMILAR.status, status),
+    fetchModel: (url, init) => net.fetch(url, init),
   });
   // Catches up on questions added while the app was closed; a no-op when the index is off.
   similarSessions.indexPending();
