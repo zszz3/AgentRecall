@@ -289,6 +289,27 @@ export function sqliteAvailableSourcesSql(alias: string): string {
   `;
 }
 
+/**
+ * Returns the window reported at the start of the token event's turn, or NULL.
+ * Keep the trace predicates aligned with the codex_turn_window_idx partial index.
+ * Unary + removes TEXT affinity so SQLite can seek the indexed sourceTurnId expression.
+ */
+export function sqliteReportedContextWindowSql(alias: string): string {
+  return `
+    case when ${alias}.source_turn_id is not null then (
+      select json_extract(trace.payload, '$.attributes.modelContextWindow')
+      from session_raw_events trace
+      where trace.session_key = ${alias}.session_key
+        and trace.kind = 'trace' and instr(trace.payload, '"modelContextWindow"') > 0
+        and json_extract(trace.payload, '$.eventType') = 'codex.turn.started'
+        and json_extract(trace.payload, '$.sourceTurnId') = +${alias}.source_turn_id
+        and json_type(trace.payload, '$.attributes.modelContextWindow') = 'integer'
+        and json_extract(trace.payload, '$.attributes.modelContextWindow') > 0
+      order by trace.event_index desc limit 1
+    ) end
+  `;
+}
+
 function sessionSelectSql(runtimeInvocationLimit?: number): string {
   const runtimeInvocationLimitSql = runtimeInvocationLimit === undefined
     ? ""

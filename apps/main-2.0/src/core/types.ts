@@ -333,6 +333,8 @@ export interface SessionContextSample {
   outputTokens: number;
   model?: string | null;
   estimatedCostUsd?: number | null;
+  /** Context window the agent reported for this call's Turn; absent when the agent does not report one. */
+  reportedWindow?: number;
 }
 
 export interface SessionTraceSpan {

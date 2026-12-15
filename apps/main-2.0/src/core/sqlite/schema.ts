@@ -1190,4 +1190,14 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
       END`,
     ],
   },
+  {
+    version: 16,
+    name: "Index reported Codex context windows by session and turn",
+    statements: [
+      `CREATE INDEX codex_turn_window_idx ON session_raw_events (
+        session_key, json_extract(payload, '$.sourceTurnId'), event_index DESC
+      ) WHERE kind = 'trace' AND instr(payload, '"modelContextWindow"') > 0
+        AND json_extract(payload, '$.eventType') = 'codex.turn.started'`,
+    ],
+  },
 ];

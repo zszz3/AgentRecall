@@ -28,6 +28,7 @@ import type { SqliteDatabase } from "./database";
 import {
   normalizedTokenUsage,
   numberValue,
+  sqliteReportedContextWindowSql,
   sqliteSessionOriginPredicate,
   timeValue,
 } from "./session-records";
@@ -1304,6 +1305,7 @@ export class SqliteSessionStatsRepository {
 
     const rawRows = this.database.all<{
       source: SessionSource;
+      reported_window: number | null;
       session_key: string;
       dedupe_key: string | null;
       occurred_at: number | string;
@@ -1322,6 +1324,7 @@ export class SqliteSessionStatsRepository {
           events.dedupe_key as dedupe_key,
           events.occurred_at as occurred_at,
           events.model as model,
+          ${sqliteReportedContextWindowSql("events")} as reported_window,
           events.input_tokens as input_tokens,
           events.cached_input_tokens as cached_input_tokens,
           max(events.cache_creation_input_tokens, 0) as cache_creation_input_tokens,
@@ -1368,6 +1371,7 @@ export class SqliteSessionStatsRepository {
           sessionKey: row.session_key,
           occurredAtMs,
           model: row.model,
+          reportedWindow: row.reported_window,
           inputTokens: numberValue(row.input_tokens),
           cachedInputTokens: numberValue(row.cached_input_tokens),
           cacheCreationInputTokens: numberValue(row.cache_creation_input_tokens),
