@@ -1,10 +1,8 @@
-# AgentRecall v2 使用指南
+# AgentRecall 使用指南
 
 [返回项目首页](../../README.md)
 
-AgentRecall v2 是预览版，提供会话搜索和整理，也包含 MCP Gateway、Memory 经验卡和 Skill 库。
-
-v2 使用独立的启动命令、应用数据和数据库，可以和 v1 同时运行，默认不会自动读取 v1 数据；如需迁移，可在 **设置 → 关于 → V1 数据迁移** 中手动导入。
+AgentRecall 提供会话搜索和整理，也包含 MCP Gateway、Memory 经验卡和 Skill 库。
 
 专题阅读：[会话从索引到继续工作](session-lifecycle.md) · [团队协作流程](team-collaboration.md) · [Agent 检索会话与资源](agent-search.md)。
 
@@ -12,32 +10,32 @@ Codex 迁移到新版分页历史的本地会话也会参与索引。更新索�
 
 ## 1. 安装与快速开始
 
-AgentRecall v2 支持 macOS 和 Windows，需要 Node.js 22.13 或更高版本。安装最新的 v2 Release：
+AgentRecall 支持 macOS 和 Windows，需要 Node.js 22.13 或更高版本。安装最新的 Release：
 
 ```bash
-npm install -g https://github.com/zszz3/AgentRecall/releases/download/v2-latest/agent-recall-v2.tgz
-agent-recall-v2
+npm install -g https://github.com/zszz3/AgentRecall/releases/latest/download/agent-recall.tgz --registry=https://registry.npmjs.org/
+agent-recall
 ```
 
 后续在任意终端运行即可启动：
 
 ```bash
-agent-recall-v2
+agent-recall
 ```
 
-应用会自动准备本地数据服务，不需要另外安装 PostgreSQL。
+应用把索引和设置保存在本地 SQLite 数据库中，不需要另外安装数据库。
 
 macOS 上不想每次从终端启动时，可以生成一个本地启动器，之后从 Launchpad、Spotlight 或 Dock 打开：
 
 ```bash
-agent-recall-v2 install-app
+agent-recall install-app
 ```
 
 启动时会自动检查更新，也可以主动检查或直接更新，App 内还可以在 **设置 → 关于** 检查并安装：
 
 ```bash
-agent-recall-v2 --check-update
-agent-recall-v2 --update
+agent-recall --check-update
+agent-recall --update
 ```
 
 完整的安装、更新、回滚、卸载和国内镜像说明见 [Install.md](../../Install.md)。参与开发请看 [CONTRIBUTING.md](../../CONTRIBUTING.md)。
@@ -69,7 +67,7 @@ agent-recall-v2 --update
 
 Session 页面用于索引、搜索、查看和整理不同编码 Agent 的历史会话。
 
-本地会话采用[增量索引](../v1/guide.md#2-安装与首次使用)：未变化的文件会跳过，Codex 标题单独更新，内容变化时保留未变化的历史记录。长会话仍需要合并历史内容并计算差异，因此更新耗时也会受到单个会话大小的影响。
+本地会话采用增量索引：未变化的文件会跳过，Codex 标题单独更新，内容变化时保留未变化的历史记录。长会话仍需要合并历史内容并计算差异，因此更新耗时也会受到单个会话大小的影响。
 
 ### 会话来源
 
@@ -97,7 +95,7 @@ Session 详情会显示关联调用的用途、状态和时间。如果调用没
 
 多人 Chat 已移除，应用不再创建房间、发送消息或恢复待处理的聊天任务。升级会保留已有聊天数据及其关联的 Runtime 调用和 Session，历史 `chat` 分类仍可用于筛选；对应 Session 详情中的聊天来源入口不可再打开。
 
-V2 不提供 Workflow。升级时已有 Workflow、运行记录和产物会被删除；由 Workflow 发起的 Session 及其调用记录保留，仍可用历史 `workflow` 分类筛选，详情显示 Workflow 来源但不提供打开入口。
+AgentRecall 不提供 Workflow。升级时已有 Workflow、运行记录和产物会被删除；由 Workflow 发起的 Session 及其调用记录保留，仍可用历史 `workflow` 分类筛选，详情显示 Workflow 来源但不提供打开入口。
 
 ### 搜索和筛选
 
@@ -155,7 +153,7 @@ V2 不提供 Workflow。升级时已有 Workflow、运行记录和产物会被�
 
 SSH 环境中的 Claude Code 和 Codex 会话可以在同一台远程主机上互相迁移。迁移完成后，AgentRecall 会打开一个新终端，重新连接原 SSH 主机并自动 Resume 新会话。
 
-本地 ZCode 会话支持迁移到 Claude Code、Codex 等 Agent，也可将其他 Agent 的会话迁入 ZCode。操作入口、初始化要求、子代理行为和迁移范围见 [ZCode 迁移说明](../v1/guide.md#迁移会话)。迁入 ZCode 后重启 ZCode，在任务列表中继续。
+本地 ZCode 会话支持迁移到 Claude Code、Codex 等 Agent，也可将其他 Agent 的会话迁入 ZCode。迁移会创建新会话，不修改原会话；迁移主会话时会一并迁移已索引的子代理会话，只承接对话文本，不转换工具调用。迁入 ZCode 时会写入本地 ZCode 数据库，写入前自动备份；首次迁入前需要先在 ZCode 中创建一次会话来初始化任务列表，任务列表缺失或不兼容时迁移会报错。直接选中子代理会话迁入时，它会成为独立任务；随主会话迁入的子代理仍挂在主会话下。迁入 ZCode 后重启 ZCode，在任务列表中继续。
 
 ### SSH、WSL 和跨设备同步
 
@@ -303,12 +301,12 @@ Skills 页的 **表现** 视图根据已索引的会话统计每个 Skill 的触
 - **Skills**：查看 AI 探索使用的模型，并配置 Skills、Rules 和 Memories 同步。
 - **外观**：切换主题、语言、macOS Dock 显示方式，以及配置灵动岛开关、提示音、前台防打扰、自动收起时间和测试提醒。
 
-v2 仍是预览版。执行 `agent-recall-v2 --update`，或在 **设置 → 关于** 中检查并安装更新。
+执行 `agent-recall --update`，或在 **设置 → 关于** 中检查并安装更新。
 
 ## 本地与团队范围
 
-V2 各功能页顶部区分「本地 / 团队」。默认关闭的团队功能在「设置 → 团队」中启用，并连接资产仓库；进入「团队」范围后先选团队、再选项目，在项目的 Skills 页手动同步、预览并安装 Skill 和工作配置。其他页面的团队能力尚未开放。开关、项目归属及版本管理与独立 CLI 共用；不会自动上传 Session。配置、确认与失败恢复见[团队工作区指南](team-workspace.md)。
+各功能页顶部区分「本地 / 团队」。默认关闭的团队功能在「设置 → 团队」中启用，并连接资产仓库；进入「团队」范围后先选团队、再选项目，在项目的 Skills 页手动同步、预览并安装 Skill 和工作配置。其他页面的团队能力尚未开放。开关、项目归属及版本管理与独立 CLI 共用；不会自动上传 Session。配置、确认与失败恢复见[团队工作区指南](team-workspace.md)。
 
 ## 界面与窗口宽度
 
-V2 的浅色和深色界面使用中性底色，浅色主内容保持白底、侧栏与卡片使用轻底色，并以少量蓝紫色标识主操作、当前选择和焦点；状态和 Agent 来源仍保留各自的语义颜色。主导航是一列图标栏，图标下方显示名称：Skills、MCP、指令和 Memory 合并为 **资产库**，进入后由页面顶部的分区切换栏切换，再次点击会回到上次打开的分区；Agent 观测、网关状态、实时会话数、主题和更新提示保留在图标栏中。按钮保留名称提示和键盘可访问标签。暖色主题继续保留。在 macOS 上，窗口框架和图标栏使用半透明的系统侧栏材质，页面卡片保持不透明；窗口材质、标题栏和系统菜单跟随应用内选择的主题，而不只是系统外观。
+浅色和深色界面使用中性底色，浅色主内容保持白底、侧栏与卡片使用轻底色，并以少量蓝紫色标识主操作、当前选择和焦点；状态和 Agent 来源仍保留各自的语义颜色。主导航是一列图标栏，图标下方显示名称：Skills、MCP、指令和 Memory 合并为 **资产库**，进入后由页面顶部的分区切换栏切换，再次点击会回到上次打开的分区；Agent 观测、网关状态、实时会话数、主题和更新提示保留在图标栏中。按钮保留名称提示和键盘可访问标签。暖色主题继续保留。在 macOS 上，窗口框架和图标栏使用半透明的系统侧栏材质，页面卡片保持不透明；窗口材质、标题栏和系统菜单跟随应用内选择的主题，而不只是系统外观。

@@ -1,13 +1,13 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/zszz3/AgentRecall/main/apps/main-2.0/assets/logo.png" alt="agent-recall-v2 Logo" width="860">
+  <img src="https://raw.githubusercontent.com/zszz3/AgentRecall/main/apps/main-2.0/assets/logo.png" alt="AgentRecall Logo" width="860">
 </p>
 
-<h1 align="center">agent-recall-v2</h1>
+<h1 align="center">AgentRecall</h1>
 
-<p align="center">AgentRecall 的独立 V2 预览版</p>
+<p align="center">本地桌面工具 · 搜索、查看、恢复 AI Coding Agent 会话</p>
 
 <p align="center">
-  简体中文 ｜ <a href="./docs/README.en.md">English</a>
+  简体中文 ｜ <a href="../../docs/README.en.md">English</a>
 </p>
 
 <p align="center">
@@ -20,21 +20,21 @@
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/zszz3/AgentRecall/main/apps/main-2.0/assets/show.png" alt="agent-recall-v2 界面预览" width="860">
+  <img src="https://raw.githubusercontent.com/zszz3/AgentRecall/main/apps/main-2.0/assets/show.png" alt="AgentRecall 界面预览" width="860">
 </p>
 
-`agent-recall-v2` 是仓库中的独立预览版应用。它和 AgentRecall 1.0 拥有不同的包名、命令、应用数据目录、数据库、更新缓存与 MCP 标识，可以同时运行；当前不读取或导入 V1 的 SQLite 数据。
+`agent-recall` 是 AgentRecall 的桌面应用与 CLI 安装包，同时提供 `agent-recall` 和 `agentrecall` 两个等价命令。完整的产品介绍见[项目首页](../../README.md)。
 
 ## 快速开始
 
-准备 **Node.js 22.13+**，安装最新的 V2 Release：
+准备 **Node.js 22.13+**，安装最新的 Release：
 
 ```bash
-npm install -g https://github.com/zszz3/AgentRecall/releases/download/v2-latest/agent-recall-v2.tgz
-agent-recall-v2
+npm install -g https://github.com/zszz3/AgentRecall/releases/latest/download/agent-recall.tgz --registry=https://registry.npmjs.org/
+agent-recall
 ```
 
-`agent-recall-v2` 使用与 AgentRecall 1.0 分开的 Release 安装包和更新通道；执行 `agent-recall-v2 --update` 可以升级到最新版本。完整的安装、更新、卸载和数据边界说明见 [Install.md](./Install.md)。
+应用使用本地 SQLite 保存索引和设置，不需要另外安装数据库。执行 `agent-recall --update` 可以升级到最新版本。完整的安装、更新、回滚和卸载说明见[安装指南](../../Install.md)，详细使用说明见[使用指南](../../docs/v2/guide.md)。
 
 ## 核心能力
 
@@ -70,11 +70,11 @@ WorkBuddy 首版是只读本地来源，可搜索、查看和导出会话中的�
 
 ## MCP 工具
 
-应用内置一个 stdio MCP 服务器（`agent-recall-v2-mcp`），让 Claude Code / Codex / CodeBuddy 在对话里直接搜索、读取历史会话，并管理标签、收藏、可见性，以及跨 Agent 迁移会话。应用会自动安装并管理本地数据运行时，不需要用户另外安装 PostgreSQL。首次打开后会写入权限受限的连接指针（`~/.agent-recall-v2/database-url`），MCP 服务器据此连接同一份数据；高级部署也可用 `AGENT_RECALL_DATABASE_URL` 环境变量覆盖。
+应用为 Codex 和 Claude Code 提供统一的 `agent-recall` MCP Gateway，内置会话与 Skill 检索，并按需代理外部 STDIO / HTTP MCP 服务；连接方式见[使用指南](../../docs/v2/guide.md#4-通过-mcp-gateway-使用工具)。安装包还附带独立的 stdio MCP 服务器 `agent-recall-mcp`，可搜索、读取历史会话，并管理标签、收藏、可见性和跨 Agent 迁移。应用首次打开后会写入权限受限的连接指针（`~/.agent-recall-v2/database-url`），独立服务据此读取同一个本地 SQLite 数据库；也可用 `AGENT_RECALL_DATABASE_URL` 环境变量指定。
 
 ## Skills 与数字资产
 
-`agent-recall-v2` 也提供轻量的 Skills、Rules 和 Memories 管理能力：
+AgentRecall 也提供轻量的 Skills、Rules 和 Memories 管理能力：
 
 - 查看、筛选和管理本机 Codex / Claude Code Skills；
 - 使用 Supabase 在多台机器间同步用户 Skills；
@@ -97,33 +97,28 @@ Skills 页的「表现」视图按 Skill 回看真实使用情况，安装使用
 ```bash
 git clone https://github.com/zszz3/AgentRecall.git
 cd AgentRecall
-npm run setup:v2
-npm run dev:v2
+npm run setup
+npm run dev
 ```
 
-常用命令：
+常用命令（在仓库根目录运行）：
 
 | 命令 | 用途 |
 | --- | --- |
-| `npm run dev:v2` | 启动 `agent-recall-v2` |
-| `npm run test:v2` | 运行 V2 自动化测试 |
-| `npm run typecheck` | 检查 V1 和 V2 的 TypeScript 类型 |
-| `npm run build` | 构建 V1 和 V2 |
+| `npm run dev` | 从源码启动桌面应用 |
+| `npm test` | 运行仓库与应用自动化测试 |
+| `npm run typecheck` | 检查 TypeScript 类型与源码入口 |
+| `npm run build` | 构建桌面应用、CLI 与 MCP 产物 |
+| `npm run package:smoke` | 构建后在临时目录安装生成的包并验证 |
 | `npm run release-note:check` | 检查当前分支的用户更新说明 |
 
-验证正式安装包可运行：
-
-```bash
-npm run build
-npm run package:smoke:v2
-```
-
-更多安装和故障排查见 [Install.md](./Install.md)。
+本地开发环境和数据目录见 [本地开发说明](./Install.md)，贡献流程见 [CONTRIBUTING.md](../../CONTRIBUTING.md)。
 
 ## 仓库文档
 
-- [Install.md](./Install.md)：安装、更新、卸载和环境说明。
-- [docs/README.en.md](./docs/README.en.md)：英文 README。
+- [安装指南](../../Install.md)：安装、更新、回滚和卸载。
+- [文档入口](../../docs/README.md)：使用指南、功能规格与架构决策。
+- [English README](../../docs/README.en.md)：英文说明。
 
 ## 开源协议
 

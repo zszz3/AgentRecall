@@ -2,7 +2,7 @@
 
 Read the [team asset spec](../../docs/spec/team-assets.md) and [ownership decision](../../docs/adr/0002-owned-team-asset-updates.md).
 
-- This package is headless and shared by CLI and V2 main-process services. Do not import Electron, renderer state or native confirmation UI.
+- This package is headless and shared by CLI and desktop main-process services. Do not import Electron, renderer state or native confirmation UI.
 - Validate untrusted configuration, manifests, snapshots and subprocess results at their boundaries. Keep schema versions explicit; unknown formats must fail rather than lose fields silently.
 - Preserve installation ownership, lock lifetime, backup and recovery semantics. Recheck team/directory context before committing writes; identical personal content does not confer management ownership.
 - Treat paths, links and complete serialized-size limits as cross-platform contracts. Do not bypass conflict checks to make Pull succeed.

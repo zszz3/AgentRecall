@@ -61,10 +61,10 @@ Follow the [session data and indexing contract](docs/spec/session-indexing.md), 
 - Test observable behavior through the owning function, service, IPC boundary, or component. Tests describe the behavior being preserved; when the product behavior changes intentionally, update the obsolete expectation instead of adding compatibility solely for the test.
 - Keep regression coverage minimal. Prefer extending the owning test file, retain only tests that protect a distinct user-visible contract or failure boundary, and remove temporary scaffolding or redundant assertions before submission.
 - Match evidence to risk: focused unit tests for pure logic, integration tests for persistence and IPC, renderer tests for interactions, builds for process-boundary/import changes, and package smokes for install/update surfaces.
-- Tests that exercise installation, update, uninstall, hooks, MCP setup, Skills, session discovery, or agent configuration must use a temporary `HOME`, temporary npm prefix, and synthetic fixtures. Never read, upload, rewrite, or delete the developer's real Claude, Codex, Skills, Supabase, Electron, PostgreSQL, or session data.
+- Tests that exercise installation, update, uninstall, hooks, MCP setup, Skills, session discovery, or agent configuration must use a temporary `HOME`, temporary npm prefix, and synthetic fixtures. Never read, upload, rewrite, or delete the developer's real Claude, Codex, Skills, Supabase, Electron, AgentRecall database, or session data.
 - Do not run global install or uninstall tests against the active Node.js prefix. Build first, install the generated package into a temporary prefix, verify it there, and remove all temporary files and child processes.
 - Validate macOS and Windows path behavior. Keep platform-specific assertions behind explicit branches; do not bake `/Users/...`, POSIX commands, symlink support, or path separators into cross-platform contracts.
-- If a test starts Electron, PostgreSQL, a UI window, watcher, or subprocess, stop it before reporting completion. Do not leave update locks, ports, temporary runtimes, databases, or package archives behind.
+- If a test starts Electron, a UI window, watcher, or subprocess, or opens a SQLite database file, stop or close it before reporting completion. Do not leave update locks, ports, temporary runtimes, databases, or package archives behind.
 
 ## Type safety, UI, and documentation
 
