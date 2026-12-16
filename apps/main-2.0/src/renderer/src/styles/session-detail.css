@@ -1203,7 +1203,11 @@
   background: var(--accent-soft);
 }
 
+/* Bleeds into the detail padding so the avatar stays aligned with the
+   neighbouring messages while clearing the accent bar. */
 .turn-card .msg.match-target {
+  margin: 2px -6px 2px -10px;
+  padding: 8px 6px 8px 10px;
   border-radius: 7px;
   background: var(--accent-soft);
   box-shadow: inset 3px 0 0 var(--brand);
@@ -1669,6 +1673,9 @@
 .turn-selection-toolbar button { border: 1px solid var(--border); border-radius: 7px; padding: 5px 9px; background: var(--panel-bg); color: var(--text); }
 .turn-selection-toolbar .turn-share-button { background: var(--brand); border-color: var(--brand); color: white; }
 .turn-selection-toolbar button:disabled { opacity: .45; cursor: default; }
+.turn-failure-nav { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 6px; padding: 6px 12px; border-bottom: 1px solid var(--border); background: var(--panel-bg); font-size: var(--type-xs); }
+.turn-failure-nav > span { margin-right: auto; color: var(--danger); }
+.turn-failure-nav button { display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--border); border-radius: 7px; padding: 4px 6px; background: var(--panel-bg); color: var(--text); }
 .turn-card-heading { display: flex; align-items: center; }
 .turn-card-heading > .turn-card-summary { min-width: 0; flex: 1; }
 .turn-selection-checkbox { margin: 0 0 0 12px; width: 15px; height: 15px; accent-color: var(--brand); flex-shrink: 0; }

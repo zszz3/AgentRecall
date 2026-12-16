@@ -2,7 +2,7 @@ import { MAX_SHARED_TURNS } from "../../../../shared/team-sessions";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
-import { AlertCircle, BotMessageSquare, ChevronDown, ChevronRight, Clock3, GitFork, LoaderCircle, RotateCw, Wrench } from "lucide-react";
+import { AlertCircle, BotMessageSquare, ChevronDown, ChevronRight, ChevronUp, Clock3, GitFork, LoaderCircle, RotateCw, Wrench } from "lucide-react";
 
 import { formatMessageTime } from "../../../../core/format-session";
 import type {
@@ -175,6 +175,10 @@ export function TurnAccordion({
 
   const virtualized = turns.length > 100 && !loading;
   const [focusedTurn, setFocusedTurn] = useState<string | null>(null);
+  const failedTurnIds = useMemo(() => turns.filter((turn) => turn.status === "failed").map((turn) => turn.id), [turns]);
+  const [failedCursor, setFailedCursor] = useState<{ sessionKey: string; turnId: string } | null>(null);
+  const targetTurnId = failedCursor?.sessionKey === sessionKey ? failedCursor.turnId : matchedTurnId;
+  const failedPosition = targetTurnId ? failedTurnIds.indexOf(targetTurnId) : -1;
   const displayStates = useMemo(() => new Map<string, Map<string, boolean>>(), [sessionKey]);
   const turnIndexes = useMemo(() => new Map(turns.map((turn, index) => [turn.id, index])), [turns]);
   const getTurnKey = useCallback((index: number) => `${sessionKey}:${turns[index].id}`, [sessionKey, turns]);
@@ -194,12 +198,12 @@ export function TurnAccordion({
       if (focused !== undefined) for (const index of [focused - 1, focused, focused + 1]) {
         if (index >= 0 && index < turns.length) indexes.add(index);
       }
-      for (const id of [matchedTurnId, activeFindMatch?.turnId]) {
+      for (const id of [targetTurnId, activeFindMatch?.turnId]) {
         const index = id ? turnIndexes.get(id) : undefined;
         if (index !== undefined) indexes.add(index);
       }
       return [...indexes].sort((a, b) => a - b);
-    }, [activeFindMatch?.turnId, focusedTurn, matchedTurnId, turnIndexes, turns.length]),
+    }, [activeFindMatch?.turnId, focusedTurn, targetTurnId, turnIndexes, turns.length]),
   });
   const scrollToTurn = useCallback((id: string) => {
     const index = turnIndexes.get(id);
@@ -266,18 +270,30 @@ export function TurnAccordion({
     };
   }, [migrationMenu]);
 
-  useEffect(() => {
-    if (!matchedTurnId || !turns.some((turn) => turn.id === matchedTurnId)) return;
-    dispatch({ type: "open", turnId: matchedTurnId });
-    void loadTurn(matchedTurnId);
-    scrollToTurn(matchedTurnId);
+  const revealTurn = useCallback((turnId: string): (() => void) => {
+    dispatch({ type: "open", turnId });
+    void loadTurn(turnId);
+    scrollToTurn(turnId);
     const frame = window.requestAnimationFrame(() => {
       [...(rootRef.current?.querySelectorAll<HTMLElement>("[data-turn-id]") ?? [])]
-        .find((element) => element.dataset.turnId === matchedTurnId)
+        .find((element) => element.dataset.turnId === turnId)
         ?.scrollIntoView({ behavior: "auto", block: "center" });
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [loadTurn, matchedTurnId, scrollToTurn, sessionKey, turns]);
+  }, [loadTurn, scrollToTurn]);
+
+  useEffect(() => {
+    if (!matchedTurnId || !turns.some((turn) => turn.id === matchedTurnId)) return;
+    return revealTurn(matchedTurnId);
+  }, [matchedTurnId, revealTurn, sessionKey, turns]);
+
+  function stepFailedTurn(step: 1 | -1): void {
+    const count = failedTurnIds.length;
+    const next = failedPosition < 0 ? (step > 0 ? 0 : count - 1) : (failedPosition + step + count) % count;
+    const turnId = failedTurnIds[next];
+    setFailedCursor({ sessionKey, turnId });
+    revealTurn(turnId);
+  }
 
   const matchedTurnDetail = matchedTurnId ? currentDetailsById[matchedTurnId] : undefined;
   useEffect(() => {
@@ -349,6 +365,13 @@ export function TurnAccordion({
       <button type="button" className="turn-share-button" disabled={selectedIds.length === 0 || selectedIds.length > MAX_SHARED_TURNS} onClick={() => onShareTurns?.(selectedIds)}>{localize(language, "Share to team…", "分享到团队…")}</button>
       <button type="button" onClick={() => setSelection(null)}>{localize(language, "Cancel", "取消")}</button>
       {selectedIds.length > MAX_SHARED_TURNS && <small role="alert">{localize(language, `Select at most ${MAX_SHARED_TURNS} turns.`, `一次最多分享 ${MAX_SHARED_TURNS} 个轮次。`)}</small>}
+    </div>}
+    {failedTurnIds.length > 0 && <div className="turn-failure-nav" role="toolbar" aria-label={localize(language, "Failed turns", "失败轮次")}>
+      <span role="status">{failedPosition >= 0
+        ? localize(language, `Failed turn ${failedPosition + 1} of ${failedTurnIds.length}`, `失败轮次 ${failedPosition + 1} / ${failedTurnIds.length}`)
+        : localize(language, `${failedTurnIds.length} failed turns`, `${failedTurnIds.length} 个失败轮次`)}</span>
+      <button type="button" title={localize(language, "Previous failed turn", "上一个失败轮次")} aria-label={localize(language, "Previous failed turn", "上一个失败轮次")} onClick={() => stepFailedTurn(-1)}><ChevronUp size={14} /></button>
+      <button type="button" title={localize(language, "Next failed turn", "下一个失败轮次")} aria-label={localize(language, "Next failed turn", "下一个失败轮次")} onClick={() => stepFailedTurn(1)}><ChevronDown size={14} /></button>
     </div>}
     <div className="turn-list" ref={rootRef} data-virtualized={virtualized}
       onFocusCapture={(event) => {
@@ -459,7 +482,7 @@ export function TurnAccordion({
               </div>
             ) : null}
             <article
-              className={`turn-card ${selecting && selection?.ids.has(turn.id) ? "is-selected" : ""} ${displayStatus} ${presentation.origin ? `turn-origin-${presentation.origin}` : ""} ${turn.id === matchedTurnId ? "match-target" : ""}`}
+              className={`turn-card ${selecting && selection?.ids.has(turn.id) ? "is-selected" : ""} ${displayStatus} ${presentation.origin ? `turn-origin-${presentation.origin}` : ""} ${turn.id === targetTurnId ? "match-target" : ""}`}
               data-turn-id={turn.id}
               data-turn-origin={presentation.origin ?? undefined}
               onContextMenu={onShareTurns || (onMigrateTurn && !turn.synthetic && turn.sourceMessageIndex !== null)

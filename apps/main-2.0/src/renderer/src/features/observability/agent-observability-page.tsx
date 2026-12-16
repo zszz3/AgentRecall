@@ -38,6 +38,8 @@ export interface AgentObservabilityPageProps {
   language: LanguageMode;
   refreshTrigger?: string | number;
   onOpenSessionByKey: (sessionKey: string) => void;
+  /** Opens the Session focused on its first failed Turn. */
+  onOpenFailedTurn: (sessionKey: string) => void;
   loadStats?: (period: SessionStatsPeriod) => Promise<SessionStats>;
   focusRequest?: { harnessId: string; requestId: number };
 }
@@ -107,6 +109,7 @@ export function AgentObservabilityPage({
   language,
   refreshTrigger,
   onOpenSessionByKey,
+  onOpenFailedTurn,
   loadStats,
   focusRequest,
 }: AgentObservabilityPageProps): ReactElement {
@@ -425,11 +428,13 @@ export function AgentObservabilityPage({
                     const fillTone = row.peakFillPercent >= NEAR_WINDOW_FILL_PERCENT ? "danger" : row.peakFillPercent >= 60 ? "warn" : undefined;
                     return (
                       <tr key={row.sessionKey}>
-                        <td className="obs-session-cell">
-                          <button type="button" className="obs-session-title" onClick={() => onOpenSessionByKey(row.sessionKey)} title={row.title}>
-                            {row.title}
-                          </button>
-                          <span className="obs-muted">{projectName(row.projectPath)}</span>
+                        <td>
+                          <div className="obs-session-cell">
+                            <button type="button" className="obs-session-title" onClick={() => onOpenSessionByKey(row.sessionKey)} title={row.title}>
+                              {row.title}
+                            </button>
+                            <span className="obs-muted">{projectName(row.projectPath)}</span>
+                          </div>
                         </td>
                         <td>
                           <span className="obs-agent-name is-plain" title={row.harnessLabel}>
@@ -445,7 +450,14 @@ export function AgentObservabilityPage({
                           </span>
                         </td>
                         <td>{row.compactionCount}</td>
-                        <td data-tone={row.errorTurnCount > 0 ? "danger" : undefined}>{row.errorTurnCount}</td>
+                        <td data-tone={row.errorTurnCount > 0 ? "danger" : undefined}>
+                          {row.errorTurnCount > 0 ? (
+                            <button type="button" className="obs-failed-turns" onClick={() => onOpenFailedTurn(row.sessionKey)}
+                              title={l("Open the first failed turn", "打开第一个失败轮次")}>
+                              {row.errorTurnCount}
+                            </button>
+                          ) : row.errorTurnCount}
+                        </td>
                         <td>{row.subagentCount > 0 ? row.subagentCount : <span className="obs-muted">—</span>}</td>
                         <td>{formatUsd(row.estimatedCostUsd + row.subagentCostUsd)}</td>
                         <td>{formatRelativeTime(row.lastActivityAt, language === "zh" ? "zh" : "en")}</td>

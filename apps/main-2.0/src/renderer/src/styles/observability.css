@@ -806,6 +806,20 @@
   text-decoration: underline;
 }
 
+.obs-failed-turns {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline dotted;
+  cursor: pointer;
+}
+
+.obs-failed-turns:hover {
+  text-decoration: underline;
+}
+
 .obs-fill {
   display: inline-flex;
   align-items: center;
@@ -876,9 +890,13 @@
 
 .obs-search > input {
   width: 200px;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
   border: 0;
   outline: none;
   background: none;
+  box-shadow: none;
   color: var(--ink);
   font: inherit;
   font-size: var(--type-xs);
