@@ -1,0 +1,17 @@
+{
+  "source": "https://github.com/HoneyMeta/ccfingerprint",
+  "commit": "c997d87658c9a482ba108ea50872d19f10d8554a",
+  "importedAt": "2026-12-15",
+  "license": "MIT",
+  "files": [
+    { "path": "src/audio.js", "sha256": "05e6653eca7932063391ddce82a233e44f5c99aab6e234c93ed3210de3462a31" },
+    { "path": "src/dataset.json", "sha256": "25328e962709f70cd564648b03ffd7aa737ea8a0e32d67dbd6fbad684beb8203" },
+    { "path": "src/history.js", "sha256": "cb37a5a40176dd89aa63df2deadc52807a26450bcc539fb55bcb2cf3502ff23e" },
+    { "path": "src/html.js", "sha256": "c6fbdd20d59b21b0f9c00cbc5b21a50541767265e173bdba95159c26e0065cd1" },
+    { "path": "src/init.js", "sha256": "8a6852c53a30b1ce2c048b8b2ced26902bdbd85a1c5e7fb22fb3f686fb7dadd9", "patched": "loadDataset imports dataset.json instead of reading it beside the module" },
+    { "path": "src/iq.js", "sha256": "d867e3576a5413b5a5499254f6b6f27c41f95edd2ab82e84a0f5485b1619c65a", "patched": "scoreIq ignores prompts too long to reveal the measured hidden-prompt overhead when deciding whether requests were split between channels" },
+    { "path": "src/probe.js", "sha256": "8952aa443d3fc5e57f2b179621c6c22f97fa5d11ca849e7472ca31f93482a01f" },
+    { "path": "src/record.js", "sha256": "82ffb24154398dc5b6a7bfe160d408a9bae215a9ef7e0bf1f7ae8e4ffc14cc1b" },
+    { "path": "src/verify.js", "sha256": "681a34d5c7189ffcf5444f95d12fef0f39c1ca4bd7970f7d60861ede9f61d28d" }
+  ]
+}

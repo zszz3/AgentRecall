@@ -21,6 +21,7 @@
 @import "./styles/app-shell.css" layer(pages);
 @import "./styles/workbench.css" layer(pages);
 @import "./styles/observability.css" layer(pages);
+@import "./styles/model-diagnostics.css" layer(pages);
 @import "./styles/skills-page.css" layer(pages);
 @import "./styles/memory.css" layer(pages);
 @import "./styles/skill-performance.css" layer(pages);

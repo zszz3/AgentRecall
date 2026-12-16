@@ -26,6 +26,7 @@ export interface AgentModelServiceDependencies {
   };
   /** Finds the model services other local agents are set up with. */
   scanImports: () => Promise<ScannedAgentModelImports>;
+  onCompletion?: (config: AgentModelConfig, apiKey: string) => void;
 }
 
 /** Calls the model the user chose for AgentRecall's own tasks with the key saved for its provider. */
@@ -69,7 +70,9 @@ export class AgentModelService implements AgentModelIpcService {
       throw new AgentModelNotReadyError("Save the API key of the AgentRecall model in Gateway, then try again.");
     }
     const timeout = AbortSignal.timeout(CALL_TIMEOUT_MS);
-    return completeWithAgentModel(config, apiKey, prompt, signal ? AbortSignal.any([signal, timeout]) : timeout);
+    const reply = await completeWithAgentModel(config, apiKey, prompt, signal ? AbortSignal.any([signal, timeout]) : timeout);
+    this.dependencies.onCompletion?.(config, apiKey);
+    return reply;
   }
 
   /** Tests an unsaved choice; without a key it uses the key saved for the draft's provider. */

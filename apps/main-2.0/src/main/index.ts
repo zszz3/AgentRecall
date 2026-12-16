@@ -45,6 +45,7 @@ import { GATEWAY_SNAPSHOT_CHANNEL } from "../shared/ipc/model-gateway";
 import { registerDesktopIpc } from "./ipc/register-all-ipc";
 import { IslandService } from "./services/island-service";
 import { ModelGatewayService } from "./services/model-gateway-service";
+import { ModelDiagnosticsService } from "./services/model-diagnostics-service";
 import type { TeamWorkspaceService } from "./services/team-workspace-service";
 import {
   AppUpdateService,
@@ -70,7 +71,7 @@ import { SimilarSessionService } from "./services/similar-session-service";
 import { SIMILAR } from "../shared/ipc/similar-sessions";
 import { createSessionMigrationCoordinator } from "./services/remote-session-migration";
 import { ProviderService } from "./services/provider-service";
-import { collectAndProbePoolQuotas } from "./services/pool-quota-collector";
+import { collectAndProbePoolQuotas, resolvePersistedKeySalt } from "./services/pool-quota-collector";
 import {
   codexAuthPath,
   createPoolQuotaCache,
@@ -141,6 +142,7 @@ bootstrapApplicationPaths({
 
 let islandService: IslandService | null = null;
 let modelGatewayService: ModelGatewayService | null = null;
+let modelDiagnostics: ModelDiagnosticsService;
 let lastGatewayRunning = false;
 let automationService: NativeAutomationService | null = null;
 let experienceCardService: ExperienceCardService | null = null;
@@ -320,6 +322,7 @@ const providerService = new ProviderService({
 
 const agentModelService = new AgentModelService({
   config: () => getSettings().agentModel,
+  onCompletion: (config, apiKey) => modelDiagnostics.recordAgentModel(config, apiKey),
   keys: {
     get: (providerId) => store.getApiProviderKey("agent", providerId),
     set: (providerId, apiKey) => store.setApiProviderKey("agent", providerId, apiKey),
@@ -336,12 +339,14 @@ async function completeForAgentRecall(prompt: string, signal?: AbortSignal): Pro
         ? "openai-responses"
         : "openai-completions";
     const timeout = AbortSignal.timeout(5 * 60_000);
-    return completeWithAgentModel(
+    const reply = await completeWithAgentModel(
       { provider: AGENT_MODEL_CUSTOM_PROVIDER, api, baseUrl: gatewayRoute.baseUrl, model: gatewayRoute.model },
       gatewayRoute.apiKey,
       prompt,
       signal ? AbortSignal.any([signal, timeout]) : timeout,
     );
+    modelDiagnostics.recordRelay(gatewayRoute);
+    return reply;
   }
   return agentModelService.complete(prompt, signal);
 }
@@ -415,6 +420,7 @@ const sessionAiService = createSessionAiService({
   getStore: () => store,
   getSettings,
   getGatewayService: () => modelGatewayService,
+  trackSummary: (endpoint) => modelDiagnostics.trackSummary(endpoint),
   providerService,
   remoteSessionAccess,
   visibleSearchOptions,
@@ -624,6 +630,7 @@ app.whenReady().then(async () => {
       set: (providerId, apiKey) => store.setApiProviderKey("gateway", providerId, apiKey),
     },
     scanImports: () => scanAgentModelImports(app.getPath("home"), process.env),
+    onSuccessfulRoute: (route) => modelDiagnostics.recordRelay(route),
     onIslandEvent: (event) => {
       void islandService?.ingestEvent(event);
     },
@@ -637,6 +644,19 @@ app.whenReady().then(async () => {
     logError: (message) => console.error(message),
   });
 
+  const diagnosticStore = new Store<Record<string, unknown>>({ name: "model-diagnostics" });
+  modelDiagnostics = new ModelDiagnosticsService({
+    home: app.getPath("home"),
+    env: process.env,
+    salt: await resolvePersistedKeySalt(app.getPath("userData")),
+    storage: diagnosticStore,
+    gateway: () => modelGatewayService!.readConfig(),
+    gatewayKey: (id) => store.getApiProviderKey("gateway", id),
+    saved: async () => settingsStore.has("providerLibrary" as never)
+      ? Promise.all((await providerService.listSavedProviders()).map(({ id }) => providerService.readSavedProvider(id)))
+      : [],
+    balances: () => quotaService.currentBalances(),
+  });
   const registeredIpc = registerDesktopIpc({
     mainDir: __dirname,
     homePath: app.getPath("home"),
@@ -648,6 +668,7 @@ app.whenReady().then(async () => {
     experienceCardService,
     islandService,
     modelGatewayService,
+    modelDiagnostics,
     appUpdateService,
     quotaService,
     providerService,
@@ -778,6 +799,7 @@ app.on("before-quit", async (event) => {
     // Extraction calls a Runtime, so it stops before the automation service shuts down.
     (experienceCardService?.stop() ?? Promise.resolve()).then(() => automationService?.shutdown()),
     modelGatewayService?.shutdown() ?? Promise.resolve(),
+    modelDiagnostics?.cancel(),
     providerService.shutdown(),
   ]).then(async () => {
     // Quit can land during backend startup. Adopt the pending desktop lease

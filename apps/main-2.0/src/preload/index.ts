@@ -58,6 +58,7 @@ import { createTeamWorkspaceApi } from "./team-workspace";
 import { createSkillsApi } from "./skills";
 import { createIslandApi } from "./island";
 import { createModelGatewayApi } from "./model-gateway";
+import { createModelDiagnosticsApi } from "./model-diagnostics";
 
 export interface AiAssistantReply {
   reply: string;
@@ -164,6 +165,7 @@ const api = {
   ...createRemoteSessionsApi(ipcRenderer),
   ...createIslandApi(ipcRenderer),
   ...createModelGatewayApi(ipcRenderer),
+  ...createModelDiagnosticsApi(ipcRenderer),
   copyCombinedSyncSetupSql: (): Promise<void> => ipcRenderer.invoke("supabase:copy-combined-setup-sql"),
   openSupabaseSqlEditor: (target: "sessions" | "skills"): Promise<void> => ipcRenderer.invoke("supabase:open-sql-editor", target),
   copyResumeCommand: (sessionKey: string): Promise<void> => ipcRenderer.invoke("command:copy-resume", sessionKey),

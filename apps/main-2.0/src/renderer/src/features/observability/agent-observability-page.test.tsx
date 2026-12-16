@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ObservabilitySessionRow, SessionStats, SessionStatsPeriod } from "../../../../core/types";
+import type { DiagnosticProgress, DiagnosticReport, DiagnosticTarget } from "../../../../shared/ipc/model-diagnostics";
 import { AgentObservabilityPage } from "./agent-observability-page";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -16,6 +17,7 @@ afterEach(() => {
   root = null;
   host = null;
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 function sessionRow(overrides: Partial<ObservabilitySessionRow>): ObservabilitySessionRow {
@@ -191,5 +193,79 @@ describe("AgentObservabilityPage", () => {
     await act(async () => buttonWithText(page, "重试").click());
     expect(page.querySelector("[role=alert]")).toBeNull();
     expect(sessionTitles(page)).toHaveLength(3);
+  });
+});
+
+describe("Model diagnostics", () => {
+  const first: DiagnosticTarget = { id: "a".repeat(64), name: "North", model: "model-1", source: "gateway", lastUsedAt: Date.now() };
+  const second: DiagnosticTarget = { ...first, id: "b".repeat(64), name: "South", source: "import" };
+  const report: DiagnosticReport = {
+    target: first, seed: 98, dataset: "2.8.0", finishedAt: Date.now(), requests: 33, failed: 0, error: null,
+    identity: { level: "trustworthy", confidence: 100, latestKnown: "2026-04", returnedModels: [first.model], flags: [], notes: ["fixture-note"] },
+    ability: {
+      level: "trustworthy", inconclusive: false, score: 100, easy: 1, medium: 1, hard: 1,
+      context: { start: true, middle: true, end: true }, flags: [],
+    },
+  };
+
+  function bridge() {
+    const api = {
+      getModelDiagnostics: vi.fn().mockResolvedValue({
+        targets: [first, second], history: [{ ...report, seed: 3, ability: { ...report.ability, score: 70 }, finishedAt: 1000 }], requestsPerTarget: 33,
+      }),
+      runModelDiagnostics: vi.fn(),
+      onModelDiagnosticProgress: vi.fn((_progress: (progress: DiagnosticProgress) => void) => vi.fn()),
+      cancelModelDiagnostics: vi.fn().mockResolvedValue(undefined),
+    };
+    vi.stubGlobal("sessionSearch", api);
+    return api;
+  }
+
+  it("requires cost consent, compares the same test set only and keeps failed channels retryable", async () => {
+    const api = bridge();
+    const page = await renderPage(async () => statsWith([]));
+    expect(api.getModelDiagnostics).not.toHaveBeenCalled();
+    await act(async () => buttonWithText(page, "模型检测").click());
+    expect(buttonWithText(page, "模型检测").classList.contains("is-active")).toBe(true);
+    expect(buttonWithText(page, "Agent 概览").getAttribute("aria-pressed")).toBe("false");
+    await act(async () => buttonWithText(page, "检测全部").click());
+    const dialog = page.querySelector("dialog")!;
+    expect(dialog.textContent).toContain("66 次");
+    expect(dialog.textContent).toContain("费用");
+    expect(api.runModelDiagnostics).not.toHaveBeenCalled();
+    api.runModelDiagnostics.mockResolvedValue([report, {
+      ...report, target: second, failed: 33, error: "timeout", identity: null,
+      ability: { ...report.ability, level: "questionable", inconclusive: true, score: null, context: null, flags: [{ strong: false, note: false, message: "fixture-finding" }] },
+    }]);
+    await act(async () => buttonWithText(dialog, "确认检测").click());
+    expect(api.runModelDiagnostics).toHaveBeenCalledWith([first.id, second.id]);
+    expect(page.textContent).toContain("未发现异常");
+    expect(page.textContent).toContain("无法判断");
+    expect(page.querySelectorAll(".diagnostic-matrix tbody tr")).toHaveLength(2);
+    expect(page.querySelector(".diagnostic-evidence")?.textContent).toContain("超时");
+    expect(page.querySelector(".diagnostic-findings")?.textContent).toContain("fixture-finding");
+    expect(page.querySelectorAll(".diagnostic-report option")).toHaveLength(3);
+    await act(async () => buttonWithText(page, "重试").click());
+    expect(page.querySelector("dialog")?.textContent).toContain("South");
+    expect(page.querySelector("dialog")?.textContent).not.toContain("North");
+    await act(async () => buttonWithText(page.querySelector("dialog")!, "取消").click());
+    expect(api.runModelDiagnostics).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows progress and cancels a pending check when leaving, without resetting the report period", async () => {
+    const api = bridge();
+    api.runModelDiagnostics.mockReturnValue(new Promise(() => undefined));
+    const page = await renderPage(async (period) => statsWith(sampleSessions, period));
+    await act(async () => buttonWithText(page, "今天").click());
+    await act(async () => buttonWithText(page, "模型检测").click());
+    await act(async () => buttonWithText(page, "检测全部").click());
+    await act(async () => buttonWithText(page, "确认检测").click());
+    await act(async () => api.onModelDiagnosticProgress.mock.calls[0][0]({ targetId: first.id, completed: 2, total: 66, phase: "ability" }));
+    expect(page.querySelector("[role=status]")?.textContent).toContain("2 / 66");
+    expect(page.querySelector("[role=status]")?.textContent).toContain("能力");
+    await act(async () => buttonWithText(page, "Agent 概览").click());
+    expect(api.cancelModelDiagnostics).toHaveBeenCalledTimes(1);
+    expect(api.onModelDiagnosticProgress.mock.results[0].value).toHaveBeenCalledTimes(1);
+    expect(buttonWithText(page, "今天").getAttribute("aria-pressed")).toBe("true");
   });
 });

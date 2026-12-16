@@ -307,6 +307,7 @@ export function AppPageHost({
       {visitedPages.has("observability") || activePage === "observability" ? (
         <KeepAlivePane active={activePage === "observability"} fallback={pageLoadingFallback}>
           <AgentObservabilityPage
+            active={activePage === "observability"}
             language={language}
             refreshTrigger={indexStatus?.lastIndexedAt ?? 0}
             onOpenSessionByKey={openIndexedSessionByKey}

@@ -1,11 +1,12 @@
 import { createHash, randomBytes } from "node:crypto";
-import { readdir, readFile, stat } from "node:fs/promises";
+import { open, readdir, readFile, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
 import { parse as parseToml } from "smol-toml";
 import { parse as parseYaml } from "yaml";
 
+import type { GatewayProviderProtocol } from "../shared/ipc/model-gateway";
 import { catalogProviderAt, catalogProviderOrigin, listAgentModelProviders } from "./agent-model";
 import {
   AGENT_MODEL_APIS,
@@ -103,7 +104,7 @@ const OPENCODE_PROVIDERS: Record<string, string> = {
   xai: "xai",
 };
 
-/** Local gateways (magpie and AgentRecall's own gateway) use gateway-scoped keys that must never be imported back as upstreams. */
+/** Local gateways (magpie and AgentRecall's own gateway) use gateway-scoped keys that must never be imported back as upstreams; magpie's traffic is attributed to the relays its own log names instead. */
 const LOCAL_GATEWAY_ORIGINS = new Set([
   "http://127.0.0.1:3425",
   "http://localhost:3425",
@@ -142,7 +143,178 @@ export async function scanAgentModelImports(home: string, env: NodeJS.ProcessEnv
   return { imports: mergeServices(declared.flat()), problems };
 }
 
+interface RelayUsage {
+  name: string;
+  apiKey: string;
+  baseUrl: string;
+  protocol: GatewayProviderProtocol;
+  model: string;
+  lastUsedAt: number;
+}
+
+export const RELAY_PROTOCOLS: Record<AgentModelApi, GatewayProviderProtocol> = {
+  "anthropic-messages": "anthropic",
+  "openai-completions": "openai_chat",
+  "openai-responses": "openai_responses",
+};
+
+function relayUsage(service: Pick<DeclaredService, "name" | "apiKey" | "baseUrl" | "api">, model: string, lastUsedAt: number): RelayUsage | null {
+  const { apiKey, name } = service;
+  const baseUrl = service.baseUrl.replace(/\/+$/, "");
+  const origin = httpOrigin(baseUrl);
+  if (!model || !origin || LOCAL_GATEWAY_ORIGINS.has(origin) || !literalKey(apiKey) || apiKey.startsWith("ar-gw-") || apiKey === "PROXY_MANAGED") return null;
+  const url = new URL(baseUrl);
+  if (url.username || url.password || url.search || url.hash) return null;
+  return { name, apiKey, baseUrl, protocol: RELAY_PROTOCOLS[service.api], model, lastUsedAt };
+}
+
+export async function readRecentRelayUsage(home: string, since: number): Promise<RelayUsage[]> {
+  const now = Date.now();
+  const [ccSwitch, zcode, magpie] = await Promise.all([
+    readCcSwitchRelayUsage(home, since, now), readZcodeRelayUsage(home, since, now), readMagpieRelayUsage(home, since, now),
+  ]);
+  return [...ccSwitch, ...zcode, ...magpie].sort((first, second) => second.lastUsedAt - first.lastUsedAt);
+}
+
+function columnsOf(db: DatabaseSyncType, table: "providers" | "proxy_request_logs" | "model_usage" | "message"): Set<string> {
+  return new Set(db.prepare(`pragma table_info(${table})`).all().map((column) => str(column.name)));
+}
+
+async function readCcSwitchRelayUsage(home: string, since: number, now: number): Promise<RelayUsage[]> {
+  const file = path.join(home, ".cc-switch", "cc-switch.db");
+  if (await modifiedTime(file) === null) return [];
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    const providers = columnsOf(db, "providers");
+    const logs = columnsOf(db, "proxy_request_logs");
+    if (!["id", "app_type", "name", "settings_config"].every((column) => providers.has(column)) ||
+        !["provider_id", "app_type", "model", "created_at", "status_code", "error_message"].every((column) => logs.has(column))) return [];
+    const optional = ["updated_at", "created_at", "enabled"].filter((column) => providers.has(column));
+    const rows = db.prepare(`
+      select p.app_type, p.name, p.settings_config, recent.model, recent.last_used
+             ${optional.map((column) => `, p.${column}`).join("")}
+      from providers p join (
+        select provider_id, app_type, model, max(created_at) as last_used
+        from proxy_request_logs
+        where status_code between 200 and 299 and coalesce(error_message, '') = ''
+          and trim(provider_id) <> '' and trim(app_type) <> '' and created_at between ? and ?
+        group by provider_id, app_type, model
+      ) recent on p.id = recent.provider_id and p.app_type = recent.app_type
+    `).iterate(Math.ceil(since / 1000), Math.floor(now / 1000));
+    const usage: RelayUsage[] = [];
+    for (const row of rows) {
+      const lastUsedAt = normalizeEpochMs(row.last_used);
+      if (row.enabled === 0 || lastUsedAt < Math.max(normalizeEpochMs(row.updated_at), normalizeEpochMs(row.created_at))) continue;
+      const service = readCcSwitchRow(row);
+      if (!service) continue;
+      const entry = relayUsage(service, str(row.model), lastUsedAt);
+      if (entry) usage.push(entry);
+    }
+    return usage;
+  } finally {
+    db.close();
+  }
+}
+
+async function readZcodeRelayUsage(home: string, since: number, now: number): Promise<RelayUsage[]> {
+  const file = path.join(home, ".zcode", "cli", "db", "db.sqlite");
+  if (await modifiedTime(file) === null) return [];
+  const configTime = await modifiedTime(path.join(home, ".zcode", "v2", "provider_config.json"));
+  if (configTime === null) return [];
+  const services = new Map((await readZcodeProviders(home)).map((service) => [service.providerId, service]));
+  if (!services.size) return [];
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    const columns = columnsOf(db, "model_usage");
+    const provider = columns.has("provider_id") ? "provider_id" : "provider";
+    const model = columns.has("model_id") ? "model_id" : "model";
+    if (![provider, model, "completed_at", "status", "query_source"].every((column) => columns.has(column))) return [];
+    const rows = db.prepare(`
+      select ${provider} as provider_id, ${model} as model_id, max(completed_at) as last_used
+      from model_usage where status = 'completed' and query_source <> 'session_title'
+        and trim(${provider}) <> '' and completed_at between ? and ?
+      group by ${provider}, ${model}
+    `).iterate(Math.max(since, configTime), now);
+    const usage: RelayUsage[] = [];
+    for (const row of rows) {
+      const service = services.get(str(row.provider_id));
+      const modelId = str(row.model_id);
+      if (!service?.models.includes(modelId)) continue;
+      const entry = relayUsage(service, modelId, normalizeEpochMs(row.last_used));
+      if (entry) usage.push(entry);
+    }
+    return usage;
+  } finally {
+    db.close();
+  }
+}
+
+const MAGPIE_APIS: Record<string, AgentModelApi> = { chat: "openai-completions", anthropic: "anthropic-messages", responses: "openai-responses" };
+
+/**
+ * magpie logs every routed call with the relay it reached and the first 10 hex digits of the SHA-256 of that relay's key,
+ * so a call counts for the relay only while the configured key is still the one that served it.
+ */
+async function readMagpieRelayUsage(home: string, since: number, now: number): Promise<RelayUsage[]> {
+  const root = path.join(home, ".config", "magpie");
+  const providersText = await readOptionalText(path.join(root, "providers.json"));
+  if (providersText === null) return [];
+  const providers = new Map(list(record(parse("JSON", providersText, "magpie providers.json")).providers)
+    .map(record).filter((provider) => provider.off !== true).map((provider) => [str(provider.id), provider]));
+  let log: string;
+  try {
+    const file = await open(path.join(root, "usage.jsonl"), "r");
+    try {
+      // The log only grows; a week of calls sits well inside its last 16 MiB.
+      const { size } = await file.stat();
+      const length = Math.min(size, 16 * 1024 * 1024);
+      const buffer = Buffer.alloc(length);
+      await file.read(buffer, 0, length, size - length);
+      log = buffer.toString("utf8");
+    } finally {
+      await file.close();
+    }
+  } catch (error) {
+    if (missing(error)) return [];
+    throw error;
+  }
+  const latest = new Map<string, { service: Pick<DeclaredService, "name" | "apiKey" | "baseUrl" | "api">; model: string; lastUsedAt: number }>();
+  const lines = log.split("\n");
+  for (let index = lines.length - 1; index >= 0; index--) {
+    let entry: Record<string, unknown>;
+    try {
+      entry = record(JSON.parse(lines[index]));
+    } catch {
+      // The tail cut and a line magpie is still writing are partial; neither is a finished call.
+      continue;
+    }
+    const lastUsedAt = Date.parse(str(entry.t));
+    if (lastUsedAt < since) break;
+    const status = Number(entry.status);
+    const model = str(entry.model);
+    const provider = providers.get(str(entry.provider));
+    if (!provider || !model || !(lastUsedAt <= now) || !(status >= 200 && status < 300)) continue;
+    const id = `${str(provider.id)}\n${model}`;
+    if (latest.has(id)) continue;
+    const apiKey = literalKey(str(provider.key));
+    const api = MAGPIE_APIS[str(provider.baseAPI)];
+    if (!api || !apiKey || createHash("sha256").update(apiKey).digest("hex").slice(0, 10) !== str(entry.providerKeyId)) continue;
+    latest.set(id, { service: { name: str(provider.name) || str(provider.id), apiKey, api, baseUrl: str(provider[str(provider.baseAPI)]) }, model, lastUsedAt });
+  }
+  return [...latest.values()].flatMap(({ service, model, lastUsedAt }) => relayUsage(service, model, lastUsedAt) ?? []);
+}
+
 async function readZcode({ home, problem }: ScanContext): Promise<DeclaredService[]> {
+  const services = await readZcodeProviders(home, problem);
+  if (!services.length) return [];
+  const providerLastUsed = await readZcodeProviderLastUsed(home);
+  return services.map(({ providerId, templateId, ...service }) => {
+    const lastUsedAt = providerLastUsed.get(providerId) ?? (templateId ? providerLastUsed.get(templateId) : undefined);
+    return { ...service, ...(lastUsedAt ? { lastUsedAt } : {}) };
+  });
+}
+
+async function readZcodeProviders(home: string, problem?: ScanContext["problem"]) {
   const root = path.join(home, ".zcode", "v2");
   const text = await readOptionalText(path.join(root, "provider_config.json"));
   if (text === null) return [];
@@ -155,8 +327,7 @@ async function readZcode({ home, problem }: ScanContext): Promise<DeclaredServic
       .map((rule) => `${str(rule.providerId)}\n${str(rule.modelId)}`),
   );
   let templates: Map<string, Record<string, unknown>> | undefined;
-  const providerLastUsed = await readZcodeProviderLastUsed(home);
-  const services: DeclaredService[] = [];
+  const services: Array<DeclaredService & { providerId: string; templateId: string }> = [];
   for (const rule of list(record(config.providerConfigRules).providerRules).map(record)) {
     const settings = record(rule.config);
     const access = record(settings.access);
@@ -174,23 +345,24 @@ async function readZcode({ home, problem }: ScanContext): Promise<DeclaredServic
     const name = str(rule.providerName) || str(templateNames["en-US"]) || str(templateNames["zh-CN"]) || providerId;
     const templateSettings = record(template.config);
     if (templateId && !settings.api && !templateSettings.api) {
-      problem(`The built-in settings of "${name}" were not found, so it was not imported.`);
+      problem?.(`The built-in settings of "${name}" were not found, so it was not imported.`);
       continue;
     }
     const endpoint = { ...record(templateSettings.api), ...record(settings.api) };
     const api = ZCODE_APIS[str(endpoint.type)];
     if (!api) continue;
     if (Object.keys(record(endpoint.headers)).length > 0) {
-      problem(`"${name}" needs custom request headers, which AgentRecall does not send, so it was not imported.`);
+      problem?.(`"${name}" needs custom request headers, which AgentRecall does not send, so it was not imported.`);
       continue;
     }
     const ordered = list(settings.modelOrder).map(str);
     const models = (ordered.length > 0 ? ordered : [...list(settings.personalModelIds), ...list(templateSettings.builtinModelIds)].map(str))
       .filter((model) => model && !disabledModels.has(`${providerId}\n${model}`));
     const baseUrl = str(endpoint.baseUrl).replace(/\/+$/, "");
-    const lastUsedAt = providerLastUsed.get(providerId) ?? (templateId ? providerLastUsed.get(templateId) : undefined);
     services.push({
       source: "zcode",
+      providerId,
+      templateId,
       name,
       apiKey,
       provider: AGENT_MODEL_CUSTOM_PROVIDER,
@@ -198,7 +370,6 @@ async function readZcode({ home, problem }: ScanContext): Promise<DeclaredServic
       // ZCode adds a missing `/v1` before `/messages`, while pi-ai's Anthropic client always appends `/v1/messages`.
       baseUrl: api === "anthropic-messages" ? baseUrl.replace(/\/v1$/i, "") : baseUrl,
       models: unique(models),
-      ...(lastUsedAt ? { lastUsedAt } : {}),
     });
   }
   return services;
@@ -230,7 +401,7 @@ async function readZcodeProviderLastUsed(home: string): Promise<Map<string, numb
       (db.prepare("select name from sqlite_master where type in ('table', 'view')").all() as Array<Record<string, unknown>>).map((r) => str(r.name)),
     );
     if (tables.has("model_usage")) {
-      const cols = new Set((db.prepare("pragma table_info(model_usage)").all() as Array<Record<string, unknown>>).map((c) => str(c.name)));
+      const cols = columnsOf(db, "model_usage");
       const providerCol = cols.has("provider_id") ? "provider_id" : cols.has("provider") ? "provider" : "";
       const timeExpr = cols.has("completed_at") && cols.has("started_at")
         ? "coalesce(completed_at, started_at)"
@@ -249,7 +420,7 @@ async function readZcodeProviderLastUsed(home: string): Promise<Map<string, numb
       }
     }
     if (tables.has("message")) {
-      const cols = new Set((db.prepare("pragma table_info(message)").all() as Array<Record<string, unknown>>).map((c) => str(c.name)));
+      const cols = columnsOf(db, "message");
       if (cols.has("time_created") && cols.has("data")) {
         const rows = db.prepare("select time_created, data from message order by time_created desc limit 400").all() as Array<Record<string, unknown>>;
         for (const row of rows) {
@@ -446,8 +617,7 @@ async function readCcSwitch({ home, problem }: ScanContext): Promise<DeclaredSer
   let db: DatabaseSyncType | undefined;
   try {
     db = new DatabaseSync(file, { readOnly: true });
-    const columns = db.prepare("pragma table_info(providers)").all() as Array<Record<string, unknown>>;
-    const colNames = new Set(columns.map((col) => str(col.name)));
+    const colNames = columnsOf(db, "providers");
     hasIsCurrent = colNames.has("is_current");
     const selectCols = ["app_type", "name", "settings_config"];
     for (const extra of ["meta", "is_current", "updated_at", "created_at"]) {
@@ -462,22 +632,13 @@ async function readCcSwitch({ home, problem }: ScanContext): Promise<DeclaredSer
   }
   const services: DeclaredService[] = [];
   for (const row of rows) {
-    const name = str(row.name);
-    let settings: Record<string, unknown>;
-    try {
-      settings = record(JSON.parse(str(row.settings_config)));
-    } catch {
-      // CC Switch cannot apply such a row either; the other rows are still usable.
-      problem(`The CC Switch settings of "${name}" are not valid JSON.`);
-      continue;
-    }
+    const service = readCcSwitchRow(row, problem);
     const appType = str(row.app_type);
-    const service = ccSwitchService(appType, name, settings, problem);
     if (service) {
       const ccSwitchUsage = parseCcSwitchUsageMeta(str(row.meta));
       const isActive = hasIsCurrent
         ? row.is_current === 1 || row.is_current === true || str(row.is_current) === "1"
-        : name === "default";
+        : str(row.name) === "default";
       const activeSourceTag = isActive
         ? appType === "claude" || appType === "claude-desktop"
           ? "claude-code"
@@ -528,11 +689,20 @@ function parseCcSwitchUsageMeta(rawMeta: string): CcSwitchUsageAuth | undefined 
 }
 
 /** One CC Switch provider; its settings are the configuration CC Switch writes into that app. */
-function ccSwitchService(app: string, rowName: string, settings: Record<string, unknown>, problem: (message: string) => void): DeclaredService | null {
+function readCcSwitchRow(row: Record<string, unknown>, problem?: ScanContext["problem"]): DeclaredService | null {
+  const rowName = str(row.name);
+  let settings: Record<string, unknown>;
+  try {
+    settings = record(JSON.parse(str(row.settings_config)));
+  } catch {
+    // CC Switch cannot apply such a row either; the other rows are still usable.
+    problem?.(`The CC Switch settings of "${rowName}" are not valid JSON.`);
+    return null;
+  }
   // CC Switch names the live configuration it took over "default", which says nothing about the service.
   const name = rowName === "default" ? "" : rowName;
   const env = record(settings.env);
-  switch (app) {
+  switch (str(row.app_type)) {
     case "claude":
     case "claude-desktop": {
       const apiKey = str(env.ANTHROPIC_AUTH_TOKEN) || str(env.ANTHROPIC_API_KEY);
@@ -548,14 +718,14 @@ function ccSwitchService(app: string, rowName: string, settings: Record<string, 
       try {
         config = record(parseToml(str(settings.config)));
       } catch {
-        problem(`The CC Switch settings of "${rowName}" are not valid TOML.`);
+        problem?.(`The CC Switch settings of "${rowName}" are not valid TOML.`);
         return null;
       }
       const provider = record(record(config.model_providers)[str(config.model_provider)]);
       const apiKey = str(record(settings.auth).OPENAI_API_KEY) || str(provider.experimental_bearer_token);
       if (!apiKey) return null;
       if (codexNeedsMoreThanAKey(provider)) {
-        problem(extraRequestPartsProblem(rowName));
+        problem?.(extraRequestPartsProblem(rowName));
         return null;
       }
       const baseUrl = str(provider.base_url);

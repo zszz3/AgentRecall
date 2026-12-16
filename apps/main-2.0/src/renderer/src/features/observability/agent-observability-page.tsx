@@ -15,6 +15,7 @@ import type { ObservabilitySessionRow, SessionStats, SessionStatsPeriod } from "
 import { localize, type LanguageMode } from "../../language";
 import { statsPeriodLabel } from "../../session-ui";
 import { formatUsd } from "../workbench/workbench-economics";
+import { ModelDiagnostics } from "./model-diagnostics";
 import {
   AgentTable,
   AttributionCard,
@@ -35,6 +36,7 @@ const SECTION_SESSIONS = 10;
 const SECTION_TOOLS = 8;
 
 export interface AgentObservabilityPageProps {
+  active?: boolean;
   language: LanguageMode;
   refreshTrigger?: string | number;
   onOpenSessionByKey: (sessionKey: string) => void;
@@ -106,6 +108,7 @@ function coverageWarnings(stats: SessionStats, report: ObservabilityReport, lang
 }
 
 export function AgentObservabilityPage({
+  active = true,
   language,
   refreshTrigger,
   onOpenSessionByKey,
@@ -115,6 +118,7 @@ export function AgentObservabilityPage({
 }: AgentObservabilityPageProps): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
   const [period, setPeriod] = useState<SessionStatsPeriod>("sevenDay");
+  const [diagnostics, setDiagnostics] = useState(false);
   const [harnessFilter, setHarnessFilter] = useState(focusRequest?.harnessId ?? "all");
   const [stats, setStats] = useState<SessionStats | null>(null);
   const [loadState, setLoadState] = useState<LoadState>({ status: "loading" });
@@ -189,6 +193,7 @@ export function AgentObservabilityPage({
 
   useEffect(() => {
     if (!focusRequest) return;
+    setDiagnostics(false);
     setHarnessFilter(focusRequest.harnessId);
     setDimensionFilter(null);
     setNearWindowOnly(false);
@@ -486,8 +491,18 @@ export function AgentObservabilityPage({
   return (
     <div className="obs-page" ref={pageRef}>
       <header className="app-page-head obs-page-head">
-        <h2>{l("Agent Observability", "Agent 观测")}</h2>
-        <div className="obs-head-controls">
+        <section className="obs-head-controls">
+          <h2>{l("Observability", "观测")}</h2>
+          <div className="workbench-period-segmented" role="group" aria-label={l("Observability view", "观测视图")}>
+            <button type="button" className={`workbench-period-option${diagnostics ? "" : " is-active"}`} aria-pressed={!diagnostics} onClick={() => setDiagnostics(false)}>
+              {l("Agent overview", "Agent 概览")}
+            </button>
+            <button type="button" className={`workbench-period-option${diagnostics ? " is-active" : ""}`} aria-pressed={diagnostics} onClick={() => setDiagnostics(true)}>
+              {l("Model checks", "模型检测")}
+            </button>
+          </div>
+        </section>
+        {!diagnostics && <div className="obs-head-controls">
           <div className="workbench-period-segmented" role="group" aria-label={l("Period", "时间范围")}>
             {PERIODS.map((value) => (
               <button
@@ -536,10 +551,10 @@ export function AgentObservabilityPage({
           >
             <RefreshCw size={14} className={loading ? "obs-spin" : undefined} />
           </button>
-        </div>
+        </div>}
       </header>
 
-      {report && report.sessions.length > 0 && (
+      {!diagnostics && report && report.sessions.length > 0 && (
         <nav className="obs-jumps" aria-label={l("Report sections", "报告分区")}>
           <button type="button" onClick={() => scrollToSection(1)}>{l("Overview", "概览")}</button>
           <button type="button" onClick={() => scrollToSection(4)}>{l("Health", "运行健康")}</button>
@@ -550,7 +565,7 @@ export function AgentObservabilityPage({
           <button type="button" onClick={() => scrollToSection(SECTION_SESSIONS)}>{l("Sessions", "会话明细")}</button>
         </nav>
       )}
-      <div className="obs-page-content">
+      {diagnostics ? active && <ModelDiagnostics language={language} /> : <div className="obs-page-content">
         {stats && loadState.status === "error" ? (
           <div className="obs-banner" role="alert">
             <span>{l(`Refresh failed: ${loadState.message}`, `刷新失败：${loadState.message}`)}</span>
@@ -558,7 +573,7 @@ export function AgentObservabilityPage({
           </div>
         ) : null}
         {renderBody()}
-      </div>
+      </div>}
     </div>
   );
 }

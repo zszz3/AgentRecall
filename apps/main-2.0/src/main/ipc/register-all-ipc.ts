@@ -34,6 +34,7 @@ import type { InstructionCatalogService } from "../services/instruction-catalog-
 import type { IslandService } from "../services/island-service";
 import { LegacyMemoryDataService } from "../services/legacy-memory-data-service";
 import type { ModelGatewayService } from "../services/model-gateway-service";
+import type { ModelDiagnosticsService } from "../services/model-diagnostics-service";
 import type { ProviderService } from "../services/provider-service";
 import type { QuotaService } from "../services/quota-service";
 import type { RemoteSessionAccess } from "../services/remote-session-access";
@@ -62,6 +63,7 @@ import { registerInstructionsIpc } from "./instructions";
 import { registerIslandIpc } from "./island";
 import { registerLegacyMemoryDataIpc } from "./legacy-memory-data";
 import { registerModelGatewayIpc } from "./model-gateway";
+import { registerModelDiagnosticsIpc } from "./model-diagnostics";
 import { registerProvidersIpc } from "./providers";
 import { registerQuotaIpc } from "./quota";
 import { combineIpcDisposers } from "./register-ipc-handler";
@@ -83,6 +85,7 @@ export interface RegisterDesktopIpcDependencies {
   experienceCardService: ExperienceCardService;
   islandService: IslandService;
   modelGatewayService: ModelGatewayService;
+  modelDiagnostics: ModelDiagnosticsService;
   appUpdateService: AppUpdateService;
   quotaService: QuotaService;
   providerService: ProviderService;
@@ -159,6 +162,7 @@ export function registerDesktopIpc(deps: RegisterDesktopIpcDependencies): Regist
     experienceCardService,
     islandService,
     modelGatewayService,
+    modelDiagnostics,
     appUpdateService,
     quotaService,
     providerService,
@@ -336,6 +340,7 @@ export function registerDesktopIpc(deps: RegisterDesktopIpcDependencies): Regist
     registerAgentMcpIpc(ipcMain, agentMcpCatalogService),
     registerIslandIpc(ipcMain, islandService),
     registerModelGatewayIpc(ipcMain, modelGatewayService),
+    registerModelDiagnosticsIpc(ipcMain, modelDiagnostics, () => mainWindow.getWindow()?.webContents),
     registerTeamWorkspaceIpc(ipcMain, teamWorkspaceService),
     registerSimilarSessions(ipcMain, deps),
   ]);
