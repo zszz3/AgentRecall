@@ -1,11 +1,12 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { scanAgentModelImports } from "./agent-model-imports";
+import { readRecentRelayUsage, scanAgentModelImports } from "./agent-model-imports";
 
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as { DatabaseSync: typeof DatabaseSyncType };
 
@@ -56,6 +57,119 @@ async function putZcode(providerRules: unknown[], disabledModels: Array<{ provid
     },
   });
 }
+
+describe("readRecentRelayUsage", () => {
+  const since = Date.parse("2026-01-01T00:00:00Z");
+
+  it("matches successful CC Switch requests by app and provider, including local proxies and imported sessions, not the configured default model or provider name", async () => {
+    const relay = { app: "claude", name: "Relay", settings: { env: { ANTHROPIC_BASE_URL: "https://relay.example.com/", ANTHROPIC_AUTH_TOKEN: "first", ANTHROPIC_MODEL: "unused" } } };
+    await putCcSwitch([
+      relay,
+      { app: "codex", name: "Relay", settings: { auth: { OPENAI_API_KEY: "second" }, config: 'model_provider = "relay"\n[model_providers.relay]\nbase_url = "https://relay.example.com/alt/v1"' } },
+      { ...relay, settings: { env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:15721", ANTHROPIC_AUTH_TOKEN: "proxy" } } },
+      { ...relay, settings: { env: { ANTHROPIC_BASE_URL: "https://changed.example.com/", ANTHROPIC_AUTH_TOKEN: "changed" } } },
+    ]);
+    const db = new DatabaseSync(path.join(home, ".cc-switch", "cc-switch.db"));
+    try {
+      db.exec(`alter table providers add column updated_at integer;
+        update providers set id = 'p0' where app_type = 'codex';
+        create table proxy_request_logs (provider_id text, app_type text, model text, request_model text,
+          created_at integer, status_code integer, error_message text, data_source text)`);
+      db.prepare("update providers set updated_at = ? where id = 'p3'").run(since + 3000);
+      const log = db.prepare("insert into proxy_request_logs values (?, ?, ?, 'alias', ?, ?, ?, ?)");
+      const start = since / 1000;
+      log.run("p0", "claude", "model-a", start, 200, null, "proxy");
+      log.run("p0", "claude", "model-a", start + 1, 201, "", "proxy");
+      log.run("p0", "claude", "model-b", start, 200, null, "proxy");
+      log.run("p0", "codex", "model-a", start + 2, 200, null, "proxy");
+      log.run("p0", "claude", "expired", start - 1, 200, null, "proxy");
+      log.run("p0", "claude", "error", start + 2, 200, "stream error", "proxy");
+      log.run("p0", "claude", "quota", start + 2, 429, null, "proxy");
+      log.run("p0", "claude", "session", start + 4, 200, null, "omp_session");
+      log.run("p2", "claude", "proxy", start + 3, 200, null, "proxy");
+      log.run("p3", "claude", "replaced", start + 2, 200, null, "proxy");
+    } finally {
+      db.close();
+    }
+
+    const claude = { name: "Relay", apiKey: "first", baseUrl: "https://relay.example.com", protocol: "anthropic" };
+    expect(await readRecentRelayUsage(home, since)).toEqual([
+      { ...claude, model: "session", lastUsedAt: since + 4000 },
+      { name: "Relay", apiKey: "proxy", baseUrl: "http://127.0.0.1:15721", protocol: "anthropic", model: "proxy", lastUsedAt: since + 3000 },
+      { name: "Relay", apiKey: "second", baseUrl: "https://relay.example.com/alt/v1", protocol: "openai_responses", model: "model-a", lastUsedAt: since + 2000 },
+      { ...claude, model: "model-a", lastUsedAt: since + 1000 },
+      { ...claude, model: "model-b", lastUsedAt: since },
+    ]);
+  });
+
+  it("only attributes completed ZCode calls to enabled models on the exact provider after the current configuration was written", async () => {
+    const api = { type: "openai-chat-completions", baseUrl: "https://z.example.com/v1" };
+    await putZcode([
+      zcodeProvider("main", "Relay", "first", { api, modelOrder: ["ok", "off", "title", "error", "before"] }),
+      zcodeProvider("other", "Relay", "second", { api, modelOrder: ["ok"] }, { enabled: false }),
+    ], [{ providerId: "main", modelId: "off" }]);
+    await utimes(path.join(home, ".zcode/v2/provider_config.json"), new Date(since), new Date(since + 1000));
+    await mkdir(path.join(home, ".zcode/cli/db"), { recursive: true });
+    const db = new DatabaseSync(path.join(home, ".zcode/cli/db/db.sqlite"));
+    try {
+      db.exec("create table model_usage (provider_id text, model_id text, query_source text, status text, completed_at integer)");
+      const log = db.prepare("insert into model_usage values (?, ?, ?, ?, ?)");
+      log.run("main", "ok", "main", "completed", since + 2000);
+      log.run("main", "off", "main", "completed", since + 2000);
+      log.run("main", "title", "session_title", "completed", since + 2000);
+      log.run("main", "error", "main", "error", since + 2000);
+      log.run("main", "before", "main", "completed", since + 500);
+      log.run("main", "removed", "main", "completed", since + 2000);
+      log.run("other", "ok", "main", "completed", since + 3000);
+    } finally {
+      db.close();
+    }
+
+    expect(await readRecentRelayUsage(home, since)).toEqual([
+      { name: "Relay", apiKey: "first", baseUrl: api.baseUrl, protocol: "openai_chat", model: "ok", lastUsedAt: since + 2000 },
+    ]);
+  });
+
+  it("does not infer use from provider settings when request history is absent", async () => {
+    await putCcSwitch([{ app: "claude", name: "Relay", settings: { env: { ANTHROPIC_BASE_URL: "https://relay.example.com", ANTHROPIC_AUTH_TOKEN: "key", ANTHROPIC_MODEL: "unused" } } }]);
+    expect(await readRecentRelayUsage(home, since)).toEqual([]);
+  });
+
+  it("attributes magpie calls to the relay and key its own log names, not to magpie itself", async () => {
+    const fingerprint = (key: string) => createHash("sha256").update(key).digest("hex").slice(0, 10);
+    await put(".config/magpie/providers.json", { providers: [
+      { id: "relay", name: "Relay", key: "relay-key", chat: "https://relay.example.com/v1", baseAPI: "chat", models: ["model-a"] },
+      { id: "claude", name: "Claude", key: "claude-key", anthropic: "https://claude.example.com", baseAPI: "anthropic", models: ["opus"] },
+      { id: "off", name: "Off", key: "off-key", chat: "https://off.example.com/v1", baseAPI: "chat", off: true },
+    ] });
+    const call = (seconds: number, provider: string, key: string, model: string, status = 200) => JSON.stringify({
+      t: new Date(since + seconds * 1000).toISOString(), provider, providerKeyId: fingerprint(key), model, req: `${provider}/${model}`, status,
+    });
+    await put(".config/magpie/usage.jsonl", [
+      call(-1, "relay", "relay-key", "expired"),
+      call(1, "relay", "relay-key", "model-a"),
+      call(2, "relay", "relay-key", "model-a"),
+      call(3, "relay", "rotated-key", "rotated"),
+      call(3, "relay", "relay-key", "failed", 500),
+      call(4, "off", "off-key", "model-a"),
+      call(5, "claude", "claude-key", "opus"),
+      '{"t":"2026-',
+    ].join("\n"));
+    await putCcSwitch([{ app: "omp", name: "magpie", settings: { baseUrl: "http://127.0.0.1:3425/v1", apiKey: "magpie" } }]);
+    const db = new DatabaseSync(path.join(home, ".cc-switch", "cc-switch.db"));
+    try {
+      db.exec(`create table proxy_request_logs (provider_id text, app_type text, model text, created_at integer, status_code integer, error_message text);
+        insert into proxy_request_logs values ('p0', 'omp', 'relay/model-a', ${since / 1000 + 6}, 200, null)`);
+    } finally {
+      db.close();
+    }
+
+    expect(await readRecentRelayUsage(home, since)).toEqual([
+      { name: "Claude", apiKey: "claude-key", baseUrl: "https://claude.example.com", protocol: "anthropic", model: "opus", lastUsedAt: since + 5000 },
+      { name: "Relay", apiKey: "relay-key", baseUrl: "https://relay.example.com/v1", protocol: "openai_chat", model: "model-a", lastUsedAt: since + 2000 },
+    ]);
+  });
+});
 
 describe("scanAgentModelImports", () => {
   it("imports what ZCode, DeepSeek Harness, Codex and Claude Code use and merges one key on one host", async () => {

@@ -58,6 +58,7 @@ export interface LocalModelGatewayOptions {
   resolveRoutes(input: { agentId: GatewayAgentId | "external"; requestedModel: string }): Promise<ResolvedGatewayRoute[]>;
   listModels(): Promise<Array<{ id: string; ownedBy: string }>>;
   onRequestRecord?(record: GatewayRequestRecord): void;
+  onSuccessfulRoute?(route: ResolvedGatewayRoute): void;
   onLiveEvent?(event: GatewayLiveEvent): void;
   onIslandHookEvent?(payload: unknown): Promise<void>;
   fetchImpl?: typeof fetch;
@@ -283,6 +284,7 @@ export class LocalModelGateway {
         }
 
         const isSse = (upstreamResponse.headers.get("content-type") ?? "").includes("text/event-stream");
+        let completed = false;
         if (isSse && upstreamResponse.body) {
           if (res.destroyed || res.writableEnded) return;
           res.writeHead(200, {
@@ -308,9 +310,11 @@ export class LocalModelGateway {
           } else {
             telemetry = await pipeAnthropicSseAsResponses(upstreamResponse.body, res, route.model, markTtft);
           }
+          completed = telemetry.streamCompleted === true;
         } else {
           ttftMs = Date.now() - startedMs;
           const json = await upstreamResponse.json().catch(() => ({})) as Record<string, unknown>;
+          completed = !json.error && (!json.status || json.status === "completed");
           let responseBody: Record<string, unknown> = json;
           if (parsedRoute.protocol === route.protocol) {
             telemetry = extractTelemetryFromNonStreaming(route.protocol, json);
@@ -344,6 +348,9 @@ export class LocalModelGateway {
           }
         }
 
+        if (completed && !controller.signal.aborted && (telemetry.outputTokens > 0 || telemetry.replyPreview || telemetry.hasToolCall)) {
+          this.options.onSuccessfulRoute?.(route);
+        }
         const durationMs = Date.now() - startedMs;
         const generationWindowMs = durationMs - (ttftMs !== null && ttftMs < durationMs ? ttftMs : 0);
         const outputTokensPerSec = telemetry.outputTokens > 0 && generationWindowMs >= 40
@@ -524,7 +531,7 @@ function extractSessionId(
   return null;
 }
 
-function buildUpstreamUrl(baseUrl: string, pathSuffix: string): string {
+export function buildUpstreamUrl(baseUrl: string, pathSuffix: string): string {
   const trimmed = baseUrl.trim().replace(/\/+$/, "");
   if (pathSuffix === "/messages") {
     // Anthropic endpoints expect `<base>/v1/messages` unless `/v1` is already present.
@@ -533,7 +540,7 @@ function buildUpstreamUrl(baseUrl: string, pathSuffix: string): string {
   return `${trimmed}${pathSuffix}`;
 }
 
-function buildUpstreamHeaders(route: ResolvedGatewayRoute): Record<string, string> {
+export function buildUpstreamHeaders(route: Pick<ResolvedGatewayRoute, "protocol" | "apiKey">): Record<string, string> {
   if (route.protocol === "anthropic") {
     return {
       "content-type": "application/json",

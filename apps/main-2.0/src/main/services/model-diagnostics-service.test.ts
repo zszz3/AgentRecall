@@ -1,0 +1,177 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { FINGERPRINT_REQUESTS } from "../../core/model-fingerprint";
+import type { GatewayConfig } from "../../shared/ipc/model-gateway";
+import type { PoolAccountQuotaSnapshot } from "../../shared/ipc/quota";
+import { ModelDiagnosticsService } from "./model-diagnostics-service";
+import { hashAccountKey } from "./pool-quota-collector";
+
+const first = { baseUrl: "https://first.test/v1", apiKey: "credential-one", protocol: "openai_chat" as const, model: "gpt-5.4" };
+/** These fixtures report no token usage, so the hidden-prompt check never adds its request. */
+const STANDARD_REQUESTS = FINGERPRINT_REQUESTS - 1;
+const second = { ...first, baseUrl: "https://second.test", apiKey: "credential-two", protocol: "anthropic" as const };
+let home: string;
+const fetchMock = vi.fn<typeof fetch>();
+
+beforeEach(async () => {
+  home = await mkdtemp(path.join(os.tmpdir(), "ar-checks-"));
+  vi.stubGlobal("fetch", fetchMock.mockReset());
+});
+
+afterEach(async () => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+  await rm(home, { recursive: true, force: true });
+});
+
+function fixture() {
+  const storage = new Map<string, unknown>();
+  const keys = [first.apiKey, second.apiKey];
+  const pool: PoolAccountQuotaSnapshot = { generatedAt: new Date().toISOString(), entries: {} };
+  const config: GatewayConfig = {
+    enabled: false, primary: null, fallbacks: [], port: 4325, agentModels: {},
+    providers: [first, second].map(({ baseUrl, protocol }, index) => ({
+      baseUrl, protocol, id: String(index), name: `Provider ${index}`, defaultModel: "unused", models: [], enabled: true, hasApiKey: true,
+    })),
+  };
+  const deps = {
+    home, env: {}, storage, salt: "fixture", gateway: () => config,
+    gatewayKey: async (id: string) => keys[Number(id)], saved: async () => [], balances: () => ({ pool, usage: null }),
+  };
+  return { service: new ModelDiagnosticsService(deps), deps, config, keys, pool, storage };
+}
+
+describe("local model diagnostics", () => {
+  it("uses an imported account's exact successful model, not its configured default", async () => {
+    const { service } = fixture();
+    await mkdir(path.join(home, ".claude"));
+    const baseUrl = "https://relay.test/anthropic";
+    const apiKey = "credential-imported";
+    await writeFile(path.join(home, ".claude", "settings.json"), JSON.stringify({
+      env: { ANTHROPIC_BASE_URL: baseUrl, ANTHROPIC_API_KEY: apiKey, ANTHROPIC_MODEL: "default-model" },
+    }));
+    expect((await service.snapshot()).targets).toEqual([]);
+    service.recordAgentModel({ provider: "custom", model: "other-model", api: "anthropic-messages", baseUrl }, apiKey);
+    expect((await service.snapshot()).targets).toMatchObject([{ source: "import", model: "other-model" }]);
+  });
+
+  it("lists a local proxy under its own name even when its placeholder key matches that name", async () => {
+    const { service, config, keys } = fixture();
+    const proxy = { baseUrl: "http://127.0.0.1:3425/v1", apiKey: "magpie", protocol: "openai_chat" as const };
+    Object.assign(config.providers[0], { name: "magpie", baseUrl: proxy.baseUrl });
+    keys[0] = proxy.apiKey;
+    service.recordRelay({ ...proxy, model: "gpt/gpt-6.2-sol" });
+    expect((await service.snapshot()).targets).toMatchObject([{ source: "gateway", name: "magpie", model: "gpt/gpt-6.2-sol" }]);
+  });
+
+  it("binds recent successes to the exact account and model; listing never spends quota", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const { service, keys, pool, config } = fixture();
+    service.recordRelay({ ...first, model: "expired" });
+    vi.setSystemTime(Date.now() + 7 * 86400000 + 1);
+    service.recordRelay(first);
+    service.recordRelay(first);
+    service.recordRelay({ ...first, model: "second-model" });
+    service.recordRelay(second);
+    const { targets } = await service.snapshot();
+    expect(targets.map((item) => item.model).sort()).toEqual(["gpt-5.4", "gpt-5.4", "second-model"]);
+    pool.entries.test = { key: "test", accountKeyId: hashAccountKey("fixture", second.apiKey), kind: "balance", remaining: 0 };
+    expect((await service.snapshot()).targets).toHaveLength(2);
+    config.providers[0].enabled = false;
+    expect((await service.snapshot()).targets).toEqual([]);
+    config.providers[0].enabled = true;
+    keys[0] = "rotated";
+    await expect(service.run([targets[0].id], vi.fn())).rejects.toThrow(/Refresh/);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("pins each channel, shares one task seed and keeps only sanitized reports after restart", async () => {
+    const { service, deps, storage } = fixture();
+    service.recordRelay(first);
+    service.recordRelay(second);
+    const snapshot = await service.snapshot();
+    expect(snapshot.requestsPerTarget).toBe(FINGERPRINT_REQUESTS);
+    const activity = JSON.stringify(storage.get("activity"));
+    const progress = vi.fn();
+    fetchMock.mockImplementation(async (url) => Response.json(String(url).includes("first.test")
+      ? { id: "chatcmpl-1", choices: [{ finish_reason: "stop", message: { content: "private-response" } }], model: "gpt-5-mini" }
+      : { id: "msg_1", stop_reason: "end_turn", content: [{ type: "text", text: "private-response" }], model: "gpt-5.4" }));
+    const reports = await service.run(snapshot.targets.map((target) => target.id), progress);
+    expect(fetchMock).toHaveBeenCalledTimes(2 * STANDARD_REQUESTS);
+    expect(progress).toHaveBeenLastCalledWith(expect.objectContaining({ completed: 2 * FINGERPRINT_REQUESTS, total: 2 * FINGERPRINT_REQUESTS }));
+    expect(new Set(reports.map((report) => report.seed)).size).toBe(1);
+    expect(reports.every((report) => report.requests === STANDARD_REQUESTS && report.error === null)).toBe(true);
+    const swapped = reports.find((report) => report.target.name === "Provider 0")!;
+    expect(swapped.identity).toMatchObject({ returnedModels: ["gpt-5-mini"], level: "untrustworthy" });
+    for (const [url, options] of fetchMock.mock.calls) {
+      expect(JSON.parse(String(options?.body)).model).toBe(first.model);
+      expect(options?.redirect).toBe("error");
+      if (String(url).includes("first.test")) {
+        expect(url).toBe("https://first.test/v1/chat/completions");
+        expect(options?.headers).toMatchObject({ authorization: `Bearer ${first.apiKey}` });
+      } else {
+        expect(url).toBe("https://second.test/v1/messages");
+        expect(options?.headers).toMatchObject({ "x-api-key": second.apiKey });
+      }
+    }
+    expect(JSON.stringify(storage.get("activity"))).toBe(activity);
+    expect((await new ModelDiagnosticsService(deps).snapshot()).history).toEqual(reports);
+    expect(JSON.stringify([snapshot, ...storage.values()])).not.toMatch(/private-response|credential-|https:/);
+  });
+
+  it("stops spending on an account that fails authentication and keeps no response body", async () => {
+    const { service } = fixture();
+    service.recordRelay(first);
+    service.recordRelay({ ...first, model: "another-model" });
+    const { targets } = await service.snapshot();
+    fetchMock.mockImplementation(async () => new Response("confidential", { status: 401 }));
+    const reports = await service.run(targets.map((target) => target.id), vi.fn());
+    expect(fetchMock.mock.calls.length).toBeLessThanOrEqual(4);
+    expect(reports).toHaveLength(2);
+    for (const report of reports) {
+      expect(report).toMatchObject({ failed: STANDARD_REQUESTS, error: "auth", identity: null, ability: { inconclusive: true, score: null } });
+    }
+    expect(JSON.stringify(reports)).not.toContain("confidential");
+  });
+
+  it("rechecks later selections and preserves completed reports when an account changes", async () => {
+    const { service, config, keys } = fixture();
+    config.providers[0].protocol = "openai_responses";
+    service.recordRelay({ ...first, protocol: "openai_responses" });
+    service.recordRelay(second);
+    const { targets } = await service.snapshot();
+    fetchMock.mockImplementation(async () => {
+      keys[1] = "changed";
+      return Response.json({ id: "resp_1", status: "completed", model: first.apiKey, output: [{ type: "message", content: [{ type: "output_text", text: "0" }] }] });
+    });
+    const ids = targets.sort((left, right) => left.name.localeCompare(right.name)).map((target) => target.id);
+    await expect(service.run(ids, vi.fn())).rejects.toThrow(/Refresh/);
+    expect(fetchMock).toHaveBeenCalledTimes(STANDARD_REQUESTS);
+    expect(fetchMock.mock.calls[0][0]).toBe("https://first.test/v1/responses");
+    const { history } = await service.snapshot();
+    expect(history).toHaveLength(1);
+    expect(history[0].identity?.returnedModels).toEqual([]);
+  });
+
+  it("aborts active requests, rejects concurrent batches and saves no unfinished report", async () => {
+    const { service } = fixture();
+    service.recordRelay(first);
+    const ids = (await service.snapshot()).targets.map((target) => target.id);
+    let started!: () => void;
+    const ready = new Promise<void>((resolve) => { started = resolve; });
+    fetchMock.mockImplementation((_url, options) => new Promise<Response>((_resolve, reject) => {
+      options?.signal?.addEventListener("abort", () => reject(options.signal?.reason), { once: true });
+      started();
+    }));
+    const pending = service.run(ids, vi.fn());
+    await ready;
+    await expect(service.run(ids, vi.fn())).rejects.toThrow(/already running/);
+    await service.cancel();
+    expect(await pending).toEqual([]);
+    const calls = fetchMock.mock.calls.length;
+    expect(calls).toBeLessThanOrEqual(4);
+    expect((await service.snapshot()).history).toEqual([]);
+  });
+});

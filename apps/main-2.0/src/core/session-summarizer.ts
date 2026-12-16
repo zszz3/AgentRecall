@@ -33,6 +33,7 @@ export interface SummaryEndpoint {
    */
   env?: Record<string, string>;
   onTemporarySession?: (sessionKey: string) => void;
+  onClaudeModel?: (model: string) => void;
   /** Main-process transport for direct HTTP providers; Electron injection honors the system proxy. */
   fetch?: SummaryFetch;
 }
@@ -566,13 +567,13 @@ function terminateWindowsProcessTree(proc: ChildProcess): void {
 // batch wrappers are unwrapped to direct `node.exe` / `.exe` calls (`shell: false`)
 // and abort signals tear down the full Windows process tree via `taskkill /T /F`.
 // The prompt is sent through stdin so Windows command-line length limits never apply.
-function spawnCli(
+export function spawnCli(
   command: string,
   args: string[],
-  options: { cwd: string; signal: AbortSignal; input: string; env?: Record<string, string> },
+  options: { cwd: string; signal: AbortSignal; input: string; env?: Record<string, string>; isolatedEnv?: NodeJS.ProcessEnv },
 ) {
   const stdio: ["pipe", "pipe", "pipe"] = ["pipe", "pipe", "pipe"];
-  const env: NodeJS.ProcessEnv = options.env ? { ...process.env, ...options.env } : process.env;
+  const env = options.isolatedEnv ?? (options.env ? { ...process.env, ...options.env } : process.env);
   if (process.platform !== "win32") {
     const proc = spawn(command, args, { cwd: options.cwd, env, stdio, signal: options.signal });
     proc.stdin.on("error", () => {
@@ -781,6 +782,7 @@ async function claudeExecCompletion(endpoint: SummaryEndpoint, messages: ChatMes
     let stderr = "";
     let streamedContent = "";
     let resultContent = "";
+    let resultModel: string | undefined;
     let stdoutBuffer = "";
     const notifiedSessionIds = new Set<string>();
     const recordTemporarySession = (sessionId: string): void => {
@@ -790,18 +792,22 @@ async function claudeExecCompletion(endpoint: SummaryEndpoint, messages: ChatMes
       endpoint.onTemporarySession?.(`claude:${sessionId}`);
     };
 
+    const consumeEvent = (line: string) => {
+      const event = parseJsonLine(line);
+      const sessionId = extractClaudeSessionId(event);
+      if (sessionId) recordTemporarySession(sessionId);
+      if (isRecord(event) && event.type === "result") {
+        const result = typeof event.result === "string" ? event.result : "";
+        if (result) resultContent = result;
+        const models = isRecord(event.modelUsage) ? Object.keys(event.modelUsage) : [];
+        resultModel = result.trim() && event.subtype === "success" && !event.is_error && models.length === 1
+          && /^[a-z\d][a-z\d._-]{0,95}$/i.test(models[0]) ? models[0] : undefined;
+      } else {
+        streamedContent += extractClaudeEventText(event);
+      }
+    };
     proc.stdout.on("data", (chunk: Buffer) => {
-      stdoutBuffer = consumeJsonLines(stdoutBuffer + chunk.toString(), (line) => {
-        const event = parseJsonLine(line);
-        const sessionId = extractClaudeSessionId(event);
-        if (sessionId) recordTemporarySession(sessionId);
-        if (isRecord(event) && event.type === "result") {
-          const result = typeof event.result === "string" ? event.result : "";
-          if (result) resultContent = result;
-        } else {
-          streamedContent += extractClaudeEventText(event);
-        }
-      });
+      stdoutBuffer = consumeJsonLines(stdoutBuffer + chunk.toString(), consumeEvent);
     });
     proc.stderr.on("data", (chunk: Buffer) => {
       stderr += chunk.toString();
@@ -811,13 +817,7 @@ async function claudeExecCompletion(endpoint: SummaryEndpoint, messages: ChatMes
       else reject(error);
     });
     proc.on("close", (code, signalName) => {
-      if (stdoutBuffer.trim()) {
-        const event = parseJsonLine(stdoutBuffer.trim());
-        const sessionId = extractClaudeSessionId(event);
-        if (sessionId) recordTemporarySession(sessionId);
-        if (isRecord(event) && event.type === "result" && typeof event.result === "string") resultContent = event.result;
-        else streamedContent += extractClaudeEventText(event);
-      }
+      if (stdoutBuffer.trim()) consumeEvent(stdoutBuffer.trim());
       void deleteClaudeTemporarySessions(cwd, sessionIds, claudeHomeFor(endpoint));
       if (mergedSignal.aborted) {
         reject(new Error(`AI summary request timed out after ${(REQUEST_TIMEOUT_MS * 2) / 1000}s.`));
@@ -833,6 +833,7 @@ async function claudeExecCompletion(endpoint: SummaryEndpoint, messages: ChatMes
         reject(new Error("AI summary response had no content."));
         return;
       }
+      if (resultModel) endpoint.onClaudeModel?.(resultModel);
       resolve(content);
     });
   });

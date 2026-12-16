@@ -59,10 +59,19 @@ export class QuotaService {
   private active: Promise<UsageQuotaSnapshot> | null = null;
   private activePool: Promise<PoolAccountQuotaSnapshot> | null = null;
   private cachedPool: { savedAt: number; snapshot: PoolAccountQuotaSnapshot } | null = null;
+  private latestUsage: UsageQuotaSnapshot | null = null;
   private stopWatching: (() => void) | null = null;
   private authChangeTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(private readonly dependencies: QuotaServiceDependencies) {}
+
+  currentBalances() {
+    const now = this.dependencies.now();
+    return {
+      pool: this.cachedPool && now - this.cachedPool.savedAt < POOL_FRESH_TTL_MS ? this.cachedPool.snapshot : null,
+      usage: this.latestUsage && now - Date.parse(this.latestUsage.generatedAt) < POOL_FRESH_TTL_MS ? this.latestUsage : null,
+    };
+  }
 
   getSnapshot(force = false): Promise<UsageQuotaSnapshot> {
     if (this.active) return this.active;
@@ -173,6 +182,7 @@ export class QuotaService {
               snapshot: next,
             }).catch(() => undefined);
           }
+          this.latestUsage = next;
           this.dependencies.publish(next);
           return next;
         }

@@ -12,6 +12,7 @@ describe("LocalModelGateway", () => {
   it("translates Anthropic /agent/claude-code/v1/messages to an OpenAI Chat upstream, falls back on 429, and emits live completion events", async () => {
     const records: GatewayRequestRecord[] = [];
     const liveEvents: GatewayLiveEvent[] = [];
+    const succeeded: string[] = [];
     let callCount = 0;
 
     const fakeFetch: typeof fetch = vi.fn(async (input, init) => {
@@ -55,6 +56,7 @@ describe("LocalModelGateway", () => {
       ],
       listModels: async () => [{ id: "deepseek-chat", ownedBy: "DeepSeek Backup" }],
       onRequestRecord: (record) => records.push(record),
+      onSuccessfulRoute: (route) => succeeded.push(route.providerId),
       onLiveEvent: (event) => liveEvents.push(event),
       fetchImpl: fakeFetch,
     });
@@ -82,6 +84,7 @@ describe("LocalModelGateway", () => {
     expect(body.content).toEqual([{ type: "text", text: "修复完成" }]);
 
     expect(records).toHaveLength(1);
+    expect(succeeded).toEqual(["p2"]);
     expect(records[0]).toMatchObject({
       agentId: "claude-code",
       upstreamProviderName: "DeepSeek Backup",
@@ -128,6 +131,32 @@ describe("LocalModelGateway", () => {
     const text = await response.text();
     expect(text).not.toContain("sk-top-secret-999");
     expect(text).toContain("[redacted]");
+  });
+
+  it("does not mark a partial stream ending in response.failed as recent successful use", async () => {
+    const success = vi.fn();
+    const gateway = new LocalModelGateway({
+      port: 0, localToken: "ar-gw-test", onSuccessfulRoute: success,
+      listModels: async () => [],
+      resolveRoutes: async () => [{
+        providerId: "relay", providerName: "Relay", protocol: "openai_responses",
+        baseUrl: "https://relay.test/v1", apiKey: "fixture-key", model: "gpt-5",
+      }],
+      fetchImpl: async () => new Response([
+        'data: {"type":"response.output_text.delta","delta":"partial"}\n\n',
+        'data: {"type":"response.failed","response":{"status":"failed"}}\n\n',
+      ].join(""), { headers: { "content-type": "text/event-stream" } }),
+    });
+    runningGateways.push(gateway);
+    const { baseUrl } = await gateway.start();
+    for (const route of ["responses", "chat/completions", "messages"]) {
+      const response = await fetch(`${baseUrl}/agent/codex/v1/${route}`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: "gpt-5", stream: true, messages: [{ role: "user", content: "Hello" }] }),
+      });
+      expect(await response.text()).toContain("partial");
+    }
+    expect(success).not.toHaveBeenCalled();
   });
 
   it("streams OpenAI Chat SSE upstream back to Codex as valid OpenAI Responses SSE events", async () => {
