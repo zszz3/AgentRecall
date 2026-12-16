@@ -7,11 +7,10 @@ import {
   type AppSettings,
 } from "./platform";
 
-// electron-store writes config.json inside the Electron app's userData dir.
-// On macOS that is ~/Library/Application Support/<appName>. The packaged app
-// sets its name to "AgentRecall"; in dev the lowercase package `name`
-// is used, so we probe both to be safe.
-const CONFIG_CANDIDATE_DIRS = ["AgentRecall", "agent-recall-v2"];
+// electron-store writes config.json inside the desktop app's userData directory,
+// which the app pins to `<appData>/agent-recall-v2` in dev and packaged builds.
+// `<appData>/AgentRecall` belongs to the retired V1 app and is never read.
+const CONFIG_DIR = "agent-recall-v2";
 
 export interface McpSettingsOptions {
   env?: Record<string, string | undefined>;
@@ -36,17 +35,15 @@ export function resolveMcpConfigPath(options: McpSettingsOptions = {}): string |
       : [env.XDG_CONFIG_HOME?.trim(), path.join(home, ".config")];
 
   for (const root of new Set(roots.filter((value): value is string => Boolean(value)))) {
-    for (const dir of CONFIG_CANDIDATE_DIRS) {
-      const candidate = path.join(root, dir, "config.json");
-      if (existsSync(candidate)) return candidate;
-    }
+    const candidate = path.join(root, CONFIG_DIR, "config.json");
+    if (existsSync(candidate)) return candidate;
   }
   return null;
 }
 
 // Reads the persisted app config.json (electron-store format) and normalizes it
 // through `mergeAppSettings`, so partial or missing keys fall back to defaults.
-// Returns null when no config file exists (the MCP server then uses defaults).
+// Without a config file the MCP server uses the defaults.
 export function readMcpAppSettings(options: McpSettingsOptions = {}): AppSettings {
   const env = options.env ?? process.env;
   const configPath = resolveMcpConfigPath({ env, home: options.home, platform: options.platform });
