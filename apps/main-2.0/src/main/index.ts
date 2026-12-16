@@ -66,6 +66,8 @@ import { createConfiguredAutomationService, createMcpClientManager, type McpSetu
 import { createSessionAiService } from "./services/session-ai-service";
 import { createSessionIndexingRuntime, enabledRemoteOptionalSources } from "./services/session-indexing-runtime";
 import { SessionStatsService } from "./services/session-stats-service";
+import { SimilarSessionService } from "./services/similar-session-service";
+import { SIMILAR } from "../shared/ipc/similar-sessions";
 import { createSessionMigrationCoordinator } from "./services/remote-session-migration";
 import { ProviderService } from "./services/provider-service";
 import { collectAndProbePoolQuotas } from "./services/pool-quota-collector";
@@ -150,6 +152,7 @@ let databaseRuntime: SessionDatabaseRuntime | null = null;
 let databaseRuntimeStartup: Promise<SessionDatabaseRuntime> | null = null;
 let appDatabase: SqliteDatabase | null = null;
 let sessionStats: SessionStatsService | null = null;
+let similarSessions: SimilarSessionService | null = null;
 let sessionBackend: DesktopSessionBackend | null = null;
 let store: SessionStore;
 let quotaService: QuotaService;
@@ -216,6 +219,7 @@ const indexingRuntime = createSessionIndexingRuntime({
     void sessionAiService.maybeAutoBackfillSummaries();
     // The service owns this run and aborts it on quit; it never rejects.
     void experienceCardService?.afterIndexRun();
+    similarSessions?.indexPending();
   },
 });
 
@@ -244,6 +248,7 @@ async function applySettingsUpdate(settings: AppSettingsUpdate): Promise<AppSett
     trayController.refreshMenu();
   }
   experienceCardService?.settingsChanged();
+  if ("semanticIndexEnabled" in settings) similarSessions?.settingsChanged();
   return providerService.addStoredKeys(next);
 }
 
@@ -519,6 +524,17 @@ app.whenReady().then(async () => {
   // Desktop services retain their own connection for UI and automation queries.
   appDatabase = connectSqliteDatabase(databaseRuntime.connectionUrl);
   sessionStats = new SessionStatsService(__dirname, databaseRuntime.connectionUrl);
+  similarSessions = new SimilarSessionService({
+    mainDir: __dirname,
+    userDataPath: app.getPath("userData"),
+    connectionUrl: databaseRuntime.connectionUrl,
+    appDatabase,
+    isEnabled: () => getSettings().semanticIndexEnabled,
+    publish: (status) => mainWindow.send(SIMILAR.status, status),
+    fetchModel: (url, init) => net.fetch(url, init),
+  });
+  // Catches up on questions added while the app was closed; a no-op when the index is off.
+  similarSessions.indexPending();
   store = new SessionStore(
     appDatabase,
     Promise.resolve(),
@@ -660,6 +676,7 @@ app.whenReady().then(async () => {
     visibleSearchOptions,
     visibleStatsOptions,
     sessionStats,
+    similarSessions,
     visibleProjectOptions,
     runSshSessionCommand,
     runSshHealthCommand,
@@ -760,6 +777,7 @@ app.on("before-quit", async (event) => {
   disposeRegisteredIpc = null;
   void Promise.allSettled([
     sessionStats?.stop(),
+    similarSessions?.stop(),
     teamWorkspaceService?.close() ?? Promise.resolve(),
     appUpdateService.clearRunningProcess(),
     // Extraction calls a Runtime, so it stops before the automation service shuts down.

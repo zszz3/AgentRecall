@@ -58,6 +58,7 @@ import type { SidebarSectionId, SidebarSectionsState } from "../../sidebar-secti
 import type { LanguageMode } from "../../language";
 import { environmentTarget } from "../environments/environment-display";
 import { SearchBox } from "../search/search-box";
+import { SimilarSessions } from "../search/similar-sessions";
 import { GroupedResults } from "../search/grouped-results";
 import type { GroupMode } from "../search/group-logic";
 import { MenuButton } from "../../ui/menu";
@@ -93,6 +94,7 @@ export interface SessionScopeFilter {
 }
 
 export interface SessionsPageModel {
+  active: boolean;
   language: LanguageMode;
   indexStatus: IndexStatus | null;
   sessionTotalCount: number;
@@ -775,6 +777,9 @@ export function SessionsPage({
         </div>
 
         <div key={model.currentPage} className="results">
+          {model.active && model.query.trim() && !model.bulkSelectionActive && (
+            <SimilarSessions model={model} openMatch={actions.openMatch} />
+          )}
           {renderSessionResults(model.sessions)}
           {model.sessions.length === 0
             ? <div className="empty">{l("No sessions found.", "没有找到会话。")}</div>

@@ -114,6 +114,43 @@ describe("SessionsPage search tools", () => {
     expect(actions.openSession).toHaveBeenCalledTimes(1);
   });
 
+  it("only searches for similar local sessions on demand and opens the suggested turn separately", async () => {
+    const model = { ...createModel(), query: "download", projectPath: "app", tag: "important" };
+    const actions = createActions();
+    const hit = { messageIndex: 6, turnIndex: 3, snippet: "resume transfer", matchedTerms: [] };
+    const suggestion = session("nearby", false);
+    const similarSessions = vi.fn(async () => ({ matches: [{ session: suggestion, hit }], semantic: false }));
+    const semanticIndex = vi.fn(async () => ({ phase: "indexing", done: 3, total: 9, installed: true }));
+    Object.assign(window.sessionSearch, { similarSessions, semanticIndex, onSemanticIndexStatus: () => vi.fn() });
+    await act(async () => root.render(<SessionsPage model={model} actions={actions} />));
+    expect(similarSessions).not.toHaveBeenCalled();
+    await act(async () => container.querySelector<HTMLButtonElement>(".similar-sessions > button")!.click());
+    expect(similarSessions).toHaveBeenCalledWith(expect.objectContaining({
+      query: "download", projectPath: "app", tag: "important", exclude: ["ordinary", "agentrecall"],
+    }));
+    expect(container.querySelector(".similar-controls")?.textContent).toContain("3/9");
+    await act(async () => container.querySelector<HTMLButtonElement>(".similar-match")!.click());
+    expect(actions.openMatch).toHaveBeenCalledWith(suggestion, hit);
+    expect(container.querySelectorAll(".session-row")).toHaveLength(2);
+    await act(async () => root.render(<SessionsPage model={{ ...model, environmentId: "ssh" }} actions={actions} />));
+    expect(container.querySelector(".similar-sessions")).toBeNull();
+  });
+
+  it("ignores a late suggestion reply after the scope changes", async () => {
+    const model = { ...createModel(), query: "first" };
+    const actions = createActions();
+    let finish!: () => void;
+    Object.assign(window.sessionSearch, {
+      semanticIndex: async () => ({ phase: "off", done: 0, total: 0, installed: false }), onSemanticIndexStatus: () => vi.fn(),
+      similarSessions: () => new Promise(resolve => { finish = () => resolve({ matches: [], semantic: false }); }),
+    });
+    await act(async () => root.render(<SessionsPage model={model} actions={actions} />));
+    await act(async () => container.querySelector<HTMLButtonElement>(".similar-sessions > button")!.click());
+    await act(async () => root.render(<SessionsPage model={{ ...model, query: "second" }} actions={actions} />));
+    await act(async () => finish());
+    expect(container.querySelector(".similar-sessions button")?.getAttribute("aria-expanded")).toBe("false");
+  });
+
   it("wires advanced, saved, grouped, and sorted search controls", async () => {
     const savedSearch: SavedSearch = {
       id: 7,
@@ -405,6 +442,7 @@ describe("SessionsPage search tools", () => {
 
 function createModel(): SessionsPageModel {
   return {
+    active: true,
     language: "en",
     indexStatus: null,
     sessionTotalCount: 0,

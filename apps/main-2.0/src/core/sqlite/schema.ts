@@ -1200,4 +1200,20 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
         AND json_extract(payload, '$.eventType') = 'codex.turn.started'`,
     ],
   },
+  {
+    version: 17,
+    name: "Cache optional local question embeddings",
+    statements: [
+      `CREATE TABLE question_embeddings (
+        turn_id TEXT PRIMARY KEY REFERENCES session_turns(id) ON DELETE CASCADE,
+        encoder TEXT NOT NULL,
+        vector BLOB NOT NULL CHECK (length(vector) = 512),
+        norm REAL NOT NULL CHECK (norm > 0)
+      )`,
+      `CREATE TRIGGER invalidate_question_embedding AFTER UPDATE OF user_text, synthetic ON session_turns
+        WHEN NEW.user_text <> OLD.user_text OR NEW.synthetic <> OLD.synthetic BEGIN
+          DELETE FROM question_embeddings WHERE turn_id = OLD.id;
+        END`,
+    ],
+  },
 ];

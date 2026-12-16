@@ -1098,6 +1098,29 @@
 }
 
 
+.similar-sessions {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  font-size: var(--type-xs);
+}
+
+.similar-sessions button {
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  padding: 5px 8px;
+  text-align: left;
+}
+
+.similar-sessions button:hover { background: var(--panel-subtle); }
+.similar-controls { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0; }
+.similar-controls button { border: 1px solid var(--border-subtle); }
+.similar-match { display: grid; gap: 3px; width: 100%; margin-top: 4px; }
+.similar-match > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.similar-match span { color: var(--text-muted); }
+
 .session-pagination {
   display: flex;
   min-height: 42px;

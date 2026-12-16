@@ -13,6 +13,7 @@ const productionEntries = [
   "src/main/live-session-worker.ts",
   "src/main/session-stats-worker.ts",
   "src/main/session-index-worker.ts",
+  "src/main/similar-session-worker.ts",
   "src/main/session-backend-entry.ts",
   "src/main/team-session-download-worker.ts",
   "src/preload/index.ts",

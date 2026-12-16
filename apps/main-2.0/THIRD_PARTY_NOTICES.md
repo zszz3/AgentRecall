@@ -18,6 +18,12 @@ AgentRecall remains licensed under the MIT License. Bundled third-party componen
 - Source: https://github.com/melodic-software/claude-code-plugins/tree/main/plugins/soft-skills/skills/resume-optimization
 - License text: `assets/bundled-skills/resume-optimization/LICENSE`
 
+## Local session search
+
+- ONNX Runtime Web and its CPU WebAssembly runtime: Copyright (c) Microsoft Corporation. MIT License, permission and warranty terms reproduced below. Source: https://github.com/microsoft/onnxruntime
+- `@huggingface/tokenizers`: Apache License 2.0, included at `out/main/tokenizers-LICENSE.txt`. Source: https://github.com/huggingface/tokenizers.js
+- BGE-small-zh-v1.5 is an optional, separately downloaded model, not bundled in the application. Source: https://huggingface.co/Xenova/bge-small-zh-v1.5/tree/75c43b069aac4d136ba6bc1122f995fedcfd2781
+
 ## TanStack Virtual
 
 - Components: `@tanstack/react-virtual` and `@tanstack/virtual-core`

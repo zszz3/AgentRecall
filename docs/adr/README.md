@@ -38,5 +38,6 @@ ADR 记录重要边界的背景、取舍和后果，当前行为由 [功能规�
 | 0032 | [标准 Streamable HTTP MCP Hub、双暴露模式与多客户端接入](0032-streamable-http-mcp-hub-and-exposure-modes.md) | 已采用 |
 | 0033 | [统一使用单引擎本地 SQLite 存储并移除内置 PostgreSQL](0033-single-engine-sqlite-storage.md) | 已采用 |
 | 0034 | [移除 Runtime、Agent 与 Eval，保留历史数据](0034-remove-runtime-agent-eval.md) | 已采用 |
+| 0035 | [本机相似会话按需检索](0035-local-similar-sessions.md) | 已采用 |
 
 新增记录包含：状态、背景、决策、影响、考虑的替代方案、关联规格和实现。编号不复用；废弃决策保留并指向替代记录。只在进程边界、数据归属、持久化兼容或团队冲突策略发生重要变化时新增或修订，不为每次修复创建 ADR。维护规则见 [文档约定](../AGENTS.md)。
