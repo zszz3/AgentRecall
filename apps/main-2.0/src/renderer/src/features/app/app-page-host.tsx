@@ -3,7 +3,7 @@ import type { Dispatch, MouseEvent as ReactMouseEvent, ReactElement, SetStateAct
 
 import type { IndexStatus } from "../../../../core/indexer";
 import type { AppSettings } from "../../../../core/platform";
-import type { SessionMatchHit, SessionSearchResult } from "../../../../core/types";
+import type { SessionMatchHit, SessionSearchResult, SessionTurnSummary } from "../../../../core/types";
 import type { TeamPushDraft } from "../../../../shared/team-push";
 import type { AppPage } from "../../components/app-navigation";
 import { localize, type LanguageMode } from "../../language";
@@ -136,6 +136,23 @@ export function AppPageHost({
   const [observabilityFocus, setObservabilityFocus] = useState<{ harnessId: string; requestId: number }>();
   const openIndexedSessionByKey = (sessionKey: string): void => {
     void window.sessionSearch.getSession(sessionKey).then((s) => (s ? sessionDetail.openLocal(s) : undefined), reportSessionDetailError);
+  };
+  const turnHit = (turn: SessionTurnSummary): SessionMatchHit => ({
+    messageIndex: turn.sourceMessageIndex ?? 0,
+    role: "user",
+    timestamp: turn.startedAt ?? "",
+    snippet: "",
+    matchedTerms: [],
+    turnId: turn.id,
+    turnIndex: turn.turnIndex,
+  });
+  const openFirstFailedTurn = (sessionKey: string): void => {
+    void (async () => {
+      const session = await window.sessionSearch.getSession(sessionKey);
+      if (!session) throw new Error(localize(language, "This Session is no longer indexed. Refresh and try again.", "该会话已不在索引中，请刷新后重试。"));
+      const turn = (await window.sessionSearch.listSessionTurns(sessionKey)).find((item) => item.status === "failed");
+      await sessionDetail.openLocal(session, turn ? turnHit(turn) : undefined);
+    })().catch(reportSessionDetailError);
   };
 
   return (
@@ -293,6 +310,7 @@ export function AppPageHost({
             language={language}
             refreshTrigger={indexStatus?.lastIndexedAt ?? 0}
             onOpenSessionByKey={openIndexedSessionByKey}
+            onOpenFailedTurn={openFirstFailedTurn}
             focusRequest={observabilityFocus}
           />
         </KeepAlivePane>
@@ -355,15 +373,7 @@ export function AppPageHost({
                 if (!session) throw new Error(localize(language, "The source Session is no longer indexed.", "来源会话已不在索引中。"));
                 const turn = (await window.sessionSearch.listSessionTurns(sessionKey)).find((item) => item.turnIndex === turnIndex);
                 navigateToPage("sessions");
-                window.requestAnimationFrame(() => void sessionDetail.openLocal(session, turn ? {
-                  messageIndex: turn.sourceMessageIndex ?? 0,
-                  role: "user",
-                  timestamp: turn.startedAt ?? "",
-                  snippet: "",
-                  matchedTerms: [],
-                  turnId: turn.id,
-                  turnIndex,
-                } : undefined));
+                window.requestAnimationFrame(() => void sessionDetail.openLocal(session, turn ? turnHit(turn) : undefined));
               })().catch(reportSessionDetailError);
             }}
           />

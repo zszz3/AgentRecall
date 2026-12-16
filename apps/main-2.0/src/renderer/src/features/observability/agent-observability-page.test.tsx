@@ -96,12 +96,12 @@ const sampleSessions = [
   }),
 ];
 
-async function renderPage(loadStats: (period: SessionStatsPeriod) => Promise<SessionStats>, onOpenSessionByKey = vi.fn()) {
+async function renderPage(loadStats: (period: SessionStatsPeriod) => Promise<SessionStats>, onOpenSessionByKey = vi.fn(), onOpenFailedTurn = vi.fn()) {
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
   await act(async () => {
-    root!.render(<AgentObservabilityPage language="zh" onOpenSessionByKey={onOpenSessionByKey} loadStats={loadStats} />);
+    root!.render(<AgentObservabilityPage language="zh" onOpenSessionByKey={onOpenSessionByKey} onOpenFailedTurn={onOpenFailedTurn} loadStats={loadStats} />);
   });
   return host;
 }
@@ -150,6 +150,18 @@ describe("AgentObservabilityPage", () => {
 
     await act(async () => page.querySelector<HTMLButtonElement>(".obs-session-title")!.click());
     expect(onOpenSessionByKey).toHaveBeenCalledWith("claude:hot");
+  });
+
+  it("opens a session at its failed turns from the failure count", async () => {
+    const onOpenSessionByKey = vi.fn();
+    const onOpenFailedTurn = vi.fn();
+    const page = await renderPage(async () => statsWith([sessionRow({ sessionKey: "claude:broken", errorTurnCount: 2 }), sessionRow({ sessionKey: "claude:fine" })]), onOpenSessionByKey, onOpenFailedTurn);
+
+    const counts = page.querySelectorAll<HTMLButtonElement>(".obs-failed-turns");
+    expect(counts).toHaveLength(1);
+    await act(async () => counts[0].click());
+    expect(onOpenFailedTurn).toHaveBeenCalledExactlyOnceWith("claude:broken");
+    expect(onOpenSessionByKey).not.toHaveBeenCalled();
   });
 
   it("ignores a slower response from a period the user already left", async () => {
