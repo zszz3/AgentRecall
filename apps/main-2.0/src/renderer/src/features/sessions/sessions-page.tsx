@@ -1023,7 +1023,7 @@ function SessionSidebar({
         <nav className="nav-group">
           {model.sourceFilters.map((item) => (
             <button
-              key={item.label}
+              key={item.value}
               className={model.source === item.value ? "active" : ""}
               aria-pressed={model.source === item.value}
               onClick={() => actions.setSource(item.value)}

@@ -54,4 +54,21 @@ describe("Session catalog IPC Runtime owner boundary", () => {
     expect(() => handler?.({}, { ownerReference: {} })).toThrow(/between 1 and 32 fields/i);
     expect(() => handler?.({}, { surface: "unknown", ownerReference: { runId: "1" } })).toThrow(/invalid surface/i);
   });
+
+  test("forwards a known origin to detected-source listing and rejects anything else", async () => {
+    const handlers = new Map<string, (...args: unknown[]) => unknown>();
+    const listDetectedSources = vi.fn(async () => ["claude", "gemini-cli"]);
+    registerSessionCatalogIpc({
+      handle: (channel, listener) => {
+        handlers.set(channel, listener as (...args: unknown[]) => unknown);
+        return undefined as never;
+      },
+    }, { listDetectedSources } as unknown as SessionCatalogService);
+    const handler = handlers.get("sources:detected");
+
+    await expect(handler?.({}, "ordinary")).resolves.toEqual(["claude", "gemini-cli"]);
+    expect(listDetectedSources).toHaveBeenCalledWith("ordinary");
+    expect(() => handler?.({}, "remote")).toThrow(/Invalid input for IPC channel "sources:detected"/);
+    expect(listDetectedSources).toHaveBeenCalledTimes(1);
+  });
 });

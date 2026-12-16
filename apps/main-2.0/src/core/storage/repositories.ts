@@ -52,6 +52,7 @@ import type {
   SessionSearchPage,
   SessionSearchResult,
   SessionSource,
+  SessionSourceFilter,
   SessionSourceMetadata,
   SessionStats,
   SessionStatsOptions,
@@ -210,6 +211,9 @@ export interface SessionTurnRepository {
 export interface SessionSearchRepository {
   searchSessions(options?: SearchOptions): Promise<SessionSearchResult[]>;
   searchSessionPage(options?: SearchOptions): Promise<SessionSearchPage>;
+  listDetectedSources(
+    options?: Pick<SearchOptions, "origin" | "excludeSubagents" | "excludeEmptyCodexSessions">,
+  ): Promise<SessionSourceFilter[]>;
 }
 
 export interface SessionStatsRepository {
