@@ -534,4 +534,36 @@ describe("SqliteDatabase & schema", () => {
       { session_key: "ssh:claude:remote", content_indexed_mtime_ms: 100, estimated_cost_usd: null },
     ]);
   });
+
+  it("returns local StepCode rows to native sources for re-reading and keeps other and team rows", async () => {
+    const dbPath = makeTempDbPath();
+    const legacy = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS.filter(({ version }) => version < 16) });
+    openDbs.push(legacy);
+    await legacy.initialize();
+    legacy.run(
+      `INSERT INTO team_session_snapshots (cache_key, repository, asset_id, digest, metadata, source)
+       VALUES ('team-cache', 'team/repo', 1, 'digest', '{}', 'stepcode-claude')`,
+    );
+    const insertSession = `INSERT INTO sessions (
+      session_key, raw_id, source, environment_id, project_path, file_path, original_title,
+      first_question, started_at, file_mtime_ms, file_size, indexed_at, content_indexed_mtime_ms, team_snapshot_key
+    ) VALUES (?, 'example', ?, 'local', '', '/example.jsonl', 'Kept', '', 100, 100, 42, 100, 100, ?)`;
+    legacy.run(insertSession, "stepcode-claude:example", "stepcode-claude", null);
+    legacy.run(insertSession, "stepcode:example", "stepcode-codex", null);
+    legacy.run(insertSession, "claude:example", "claude-cli", null);
+    legacy.run(insertSession, "team:example", "stepcode-claude", "team-cache");
+    await legacy.close();
+
+    const upgraded = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS });
+    openDbs.push(upgraded);
+    await upgraded.initialize();
+    expect(upgraded.all(
+      "SELECT session_key, source, content_indexed_mtime_ms FROM sessions ORDER BY session_key",
+    )).toEqual([
+      { session_key: "claude:example", source: "claude-cli", content_indexed_mtime_ms: 100 },
+      { session_key: "stepcode-claude:example", source: "claude-cli", content_indexed_mtime_ms: 0 },
+      { session_key: "stepcode:example", source: "codex-cli", content_indexed_mtime_ms: 0 },
+      { session_key: "team:example", source: "stepcode-claude", content_indexed_mtime_ms: 100 },
+    ]);
+  });
 });

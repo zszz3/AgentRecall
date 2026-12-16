@@ -59,9 +59,6 @@ export function normalizeHarnessFamily(source: SessionSource): HarnessFamilyInfo
     case "qoder":
     case "qoder-ide":
       return { id: "qoder", label: "Qoder", iconSource: "qoder" };
-    case "stepcode-claude":
-    case "stepcode-codex":
-      return { id: "stepcode", label: "StepCode", iconSource: "stepcode-claude" };
     case "codebuddy-cli":
     case "workbuddy-cli":
     case "codewiz-cli":

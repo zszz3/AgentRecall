@@ -119,14 +119,7 @@ function buildResumeRuntimeProcessSpec(
     throw new Error(`Resume is not supported for ${sourceDisplayName(session.source)} sessions yet.`);
   }
 
-  const stepcodeAgent = session.source === "stepcode-codex"
-    ? "codex"
-    : session.source === "stepcode-claude"
-      ? "claude"
-      : null;
-  const args = stepcodeAgent
-    ? [stepcodeAgent, ...migrationResumeArgs(target, session.rawId)]
-    : migrationResumeArgs(target, session.rawId);
+  const args = migrationResumeArgs(target, session.rawId);
   const legacyProvider = legacyMigratedCodexProvider(session, target);
   if (legacyProvider) args.splice(1, 0, "-c", `model_provider=${JSON.stringify(legacyProvider)}`);
   if (skipPermissions) {
@@ -142,11 +135,9 @@ function buildResumeRuntimeProcessSpec(
   // Local absolute CLI settings do not describe the SSH host. Interactive SSH
   // resolves these stable command names through the remote user's own shell.
   return {
-    command: useRemoteBinary && !stepcodeAgent && ["claude", "codex", "tclaude", "tcodex", "codebuddy", "omp"].includes(target)
+    command: useRemoteBinary && ["claude", "codex", "tclaude", "tcodex", "codebuddy", "omp"].includes(target)
       ? target
-      : stepcodeAgent
-        ? settings.stepcodeBinary
-        : migrationBinary(target, settings),
+      : migrationBinary(target, settings),
     args,
     cwd: session.projectPath || undefined,
   };

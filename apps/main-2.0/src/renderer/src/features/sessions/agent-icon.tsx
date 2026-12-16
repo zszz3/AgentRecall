@@ -10,8 +10,6 @@ const ICON_FILE: Partial<Record<SessionSource, string>> = {
   "claude-app": "claude-color",
   "codex-cli": "codex-color",
   "codex-app": "codex-color",
-  "stepcode-claude": "stepfun-color",
-  "stepcode-codex": "stepfun-color",
   "tclaude-cli": "claudecode-color",
   "tcodex-cli": "codex-color",
   "codebuddy-cli": "codebuddy-color",

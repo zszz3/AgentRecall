@@ -26,6 +26,9 @@ it("serves only the main window and removes the index only after native confirma
   await expect(index({ sender: new EventEmitter() }, "remove")).rejects.toThrow("Main window required");
   expect(() => handlers.get(SIMILAR.search.channel)!({ sender }, { query: "test", environmentId: "ssh" })).toThrow("Invalid input");
   await expect(index({ sender }, "remove")).resolves.toBe(status);
+  expect(() => handlers.get(SIMILAR.search.channel)!({ sender }, {
+    query: "test", source: "stepcode", origin: "all", invocationSurface: "all", visibility: "default", exclude: [],
+  })).toThrow("Invalid input");
   expect(order).toEqual([]);
   confirmModelRemoval.mockResolvedValue(true);
   await index({ sender }, "remove");

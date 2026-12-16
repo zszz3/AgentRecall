@@ -684,7 +684,7 @@ describe("SQLite core session/search/stats/family contract", () => {
     await expect(h.sessions.resolveRuntimeInvocationSession({ ownerReference: { runId: "run-1" } }))
       .resolves.toMatchObject({ status: "found", session: { sessionKey: "codex:one" } });
 
-    // 6. StepCode family merging + Windows drive-letter normalization
+    // 6. Claude family merging + Windows drive-letter normalization
     await h.sessions.upsertIndexedSession(mk("claude:shared-win", "Win", "2026-07-24T08:00:00.000Z", {
       rawId: "shared-win", source: "claude-cli", projectPath: "C:\\repo",
     }), [msg("user", "win cli", "2026-07-24T08:00:00.000Z", 0)]);

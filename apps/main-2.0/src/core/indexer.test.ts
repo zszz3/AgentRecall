@@ -577,28 +577,37 @@ describe("indexer", () => {
     }
   });
 
-  it("indexes a StepCode Claude variant when enabled after the native session was already indexed", async () => {
-    const store = createInMemoryStore();
-    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-recall-stepcode-claude-"));
+  it("moves upgraded StepCode sessions to their native keys with user state and prunes StepCode-only files", async () => {
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-recall-stepcode-upgrade-"));
+    const dbPath = path.join(homeDir, "agent-recall.sqlite");
+    let store: SessionStore | null = null;
     try {
-      writeClaudeSession(homeDir, "stepcode-claude", "shared Claude question");
-      await syncDefaultSessionsInBatches(store, { batchSize: 1, loadOptions: { homeDir } });
-      fs.mkdirSync(path.join(homeDir, ".stepcode", "sessions"), { recursive: true });
-      fs.writeFileSync(
-        path.join(homeDir, ".stepcode", "sessions", "claude-session.jsonl"),
-        JSON.stringify({ type: "hook.trigger", agent: "claude", ccSessionId: "stepcode-claude" }),
-      );
-
-      const enabled = await syncDefaultSessionsInBatches(store, {
-        batchSize: 1,
-        loadOptions: { homeDir, includeStepcode: true },
+      const filePath = writeClaudeSession(homeDir, "shared", "shared Claude question");
+      const stat = fs.statSync(filePath);
+      const legacy = SqliteDatabase.open(dbPath, {
+        migrations: SQLITE_MIGRATIONS.filter(({ version }) => version < 16),
       });
-      const results = await store.searchSessions({ query: "shared Claude question", limit: 10 });
+      await legacy.initialize();
+      const insertSession = `INSERT INTO sessions (
+        session_key, raw_id, source, environment_id, storage_environment_id, project_path, file_path,
+        original_title, custom_title, favorited, first_question, started_at, file_mtime_ms, file_size,
+        indexed_at, content_indexed_mtime_ms, content_indexed_size
+      ) VALUES (?, ?, ?, 'local', 'local', '/repo', ?, 'Old title', 'Kept title', 1, '', 100, ?, ?, ?, ?, ?)`;
+      legacy.run(insertSession, "stepcode-claude:shared", "shared", "stepcode-claude", filePath,
+        stat.mtimeMs, stat.size, Date.now(), stat.mtimeMs, stat.size);
+      legacy.run(insertSession, "stepcode:stepcode-only", "stepcode-only", "stepcode-codex",
+        path.join(homeDir, ".stepcode", "codex", "sessions", "rollout-stepcode-only.jsonl"), 100, 42, 100, 100, 42);
+      await legacy.close();
 
-      expect(enabled).toMatchObject({ indexed: 1, skipped: 0, total: 1 });
-      expect(results.map((item) => item.source)).toEqual(["stepcode-claude"]);
+      const database = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS });
+      store = new SessionStore(database, database.initialize());
+      await syncDefaultSessionsInBatches(store, { batchSize: 1, loadOptions: { homeDir } });
+
+      expect(database.all("SELECT session_key, source, custom_title, favorited FROM local_sessions")).toEqual([
+        { session_key: "claude:shared", source: "claude-cli", custom_title: "Kept title", favorited: 1 },
+      ]);
     } finally {
-      await store.close();
+      await store?.close();
       fs.rmSync(homeDir, { recursive: true, force: true });
     }
   });

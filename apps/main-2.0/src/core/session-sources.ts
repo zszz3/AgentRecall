@@ -1,7 +1,6 @@
 import type { LiveSessionFamily, MigrationSourceAgent, MigrationTarget, RemoteSessionAgent, SessionFormat, SessionSource } from "./types";
 
 export type OptionalSessionSourceSetting =
-  | "includeStepcode"
   | "includeTclaude"
   | "includeTcodex"
   | "includeCodeBuddyCli"
@@ -27,7 +26,6 @@ export type OptionalSessionSourceSetting =
 export type SessionSourceFamily =
   | "claude"
   | "codex"
-  | "stepcode"
   | "tclaude"
   | "tcodex"
   | "codebuddy"
@@ -106,18 +104,6 @@ export const SESSION_SOURCE_REGISTRY = {
     id: "codex-app", label: "Codex", format: "codex", family: "codex", uiFamily: "codex", statsGroup: "codex",
     optionalSetting: null, pendingKey: null, remoteCollectorOptional: false, liveFamily: "codex", migrationAgent: "codex",
     resumeTarget: "codex", remoteFamily: "codex", nativeAppFamily: "codex", capabilities: fullCapabilities(),
-  },
-  "stepcode-claude": {
-    id: "stepcode-claude", label: "StepCode", format: "claude", family: "claude", uiFamily: "claude", statsGroup: null,
-    optionalSetting: "includeStepcode", pendingKey: "stepcode", remoteCollectorOptional: false, liveFamily: "claude", migrationAgent: "claude",
-    resumeTarget: "claude", remoteFamily: "claude", nativeAppFamily: null,
-    capabilities: { live: true, resume: true, migrate: true, sessionSync: true, openApp: false },
-  },
-  "stepcode-codex": {
-    id: "stepcode-codex", label: "StepCode", format: "codex", family: "codex", uiFamily: "codex", statsGroup: null,
-    optionalSetting: "includeStepcode", pendingKey: "stepcode", remoteCollectorOptional: false, liveFamily: "codex", migrationAgent: "codex",
-    resumeTarget: "codex", remoteFamily: "codex", nativeAppFamily: null,
-    capabilities: { live: true, resume: true, migrate: true, sessionSync: true, openApp: false },
   },
   "tclaude-cli": {
     id: "tclaude-cli", label: "TClaude", format: "claude", family: "tclaude", uiFamily: "other", statsGroup: null,

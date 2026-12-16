@@ -20,13 +20,11 @@ export interface AppSettings {
   globalShortcut: GlobalShortcut;
   claudeBinary: string;
   codexBinary: string;
-  stepcodeBinary: string;
   codeBuddyBinary: string;
   codeWizBinary: string;
   cursorBinary: string;
   tclaudeBinary: string;
   tcodexBinary: string;
-  includeStepcode: boolean;
   deepseekBinary: string;
   antigravityCliBinary: string;
   ompBinary: string;
@@ -120,13 +118,11 @@ export const defaultSettings: AppSettings = {
   globalShortcut: DEFAULT_GLOBAL_SHORTCUT,
   claudeBinary: "claude",
   codexBinary: "codex",
-  stepcodeBinary: "stepcode",
   codeBuddyBinary: "codebuddy",
   codeWizBinary: "codewiz",
   cursorBinary: "cursor-agent",
   tclaudeBinary: "tclaude",
   tcodexBinary: "tcodex",
-  includeStepcode: true,
   deepseekBinary: "dsh",
   antigravityCliBinary: "agy",
   ompBinary: "omp",
@@ -215,6 +211,9 @@ export function mergeAppSettings(previous: AppSettings, updates: AppSettingsUpda
     // Quota-card visibility toggles, kept by settings files written before both cards were always loaded.
     hideCodexQuota: _legacyHideCodexQuota,
     hideClaudeQuota: _legacyHideClaudeQuota,
+    // StepCode source settings, kept by settings files written before StepCode support was removed.
+    includeStepcode: _legacyIncludeStepcode,
+    stepcodeBinary: _legacyStepcodeBinary,
     ...combined
   } = { ...previous, ...updates } as AppSettings & {
     hideSubagentSessions?: unknown;
@@ -226,6 +225,8 @@ export function mergeAppSettings(previous: AppSettings, updates: AppSettingsUpda
     evalScriptCommandsEnabled?: unknown;
     hideCodexQuota?: unknown;
     hideClaudeQuota?: unknown;
+    includeStepcode?: unknown;
+    stepcodeBinary?: unknown;
   };
   // Settings files written while directory Memory existed still carry its `openViking*` keys.
   // They are dropped here so the next save no longer persists them.

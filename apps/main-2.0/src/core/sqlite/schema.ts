@@ -1216,4 +1216,18 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
         END`,
     ],
   },
+  {
+    version: 18,
+    name: "Return StepCode-labelled sessions to their native Claude Code and Codex sources",
+    statements: [
+      // StepCode rows hold Claude Code and Codex transcripts under another label, and no current code
+      // reads either StepCode source. The forced re-read lets the next scan move them, with favorites,
+      // tags and titles, to their native keys; rows whose transcript lived only under ~/.stepcode are
+      // pruned with other local files that the scan no longer visits. Team cache rows stay as shared.
+      `UPDATE sessions
+        SET source = CASE source WHEN 'stepcode-claude' THEN 'claude-cli' ELSE 'codex-cli' END,
+          content_indexed_mtime_ms = 0
+        WHERE team_snapshot_key IS NULL AND source IN ('stepcode-claude', 'stepcode-codex')`,
+    ],
+  },
 ];

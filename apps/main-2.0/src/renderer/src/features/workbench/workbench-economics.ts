@@ -196,7 +196,6 @@ const IMPORT_SOURCE_TO_SESSION_SOURCES: Partial<Record<AgentModelImportSource, S
   codex: ["codex-cli", "codex-app", "tcodex-cli"],
   dsh: ["deepseek-cli"],
   zcode: ["zcode-cli"],
-  stepcode: ["stepcode-claude", "stepcode-codex"],
   pi: ["pi-cli", "omp-cli"],
   opencode: ["opencode-cli"],
 };

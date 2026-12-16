@@ -22,24 +22,6 @@ export function SourcesSettings({
       </header>
       <label className="settings-field settings-toggle">
         <div className="settings-field-text">
-          <span className="settings-field-title">StepCode</span>
-          <span className="settings-field-sub">
-            {l(
-              "Adds StepCode variants for Claude Code and Codex sessions, resumed through StepCode.",
-              "为 Claude Code 和 Codex 会话添加 StepCode 来源，并通过 StepCode 恢复。",
-            )}
-          </span>
-        </div>
-        <input
-          type="checkbox"
-          className="switch"
-          checked={Boolean(settings?.includeStepcode)}
-          disabled={!settings}
-          onChange={(event) => onSettingsChange({ includeStepcode: event.currentTarget.checked })}
-        />
-      </label>
-      <label className="settings-field settings-toggle">
-        <div className="settings-field-text">
           <span className="settings-field-title">Kimi Code</span>
           <span className="settings-field-sub">{l("Indexes local Kimi Code sessions read-only.", "以只读方式索引本地 Kimi Code 会话。")}</span>
         </div>

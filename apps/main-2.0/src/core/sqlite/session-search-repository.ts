@@ -32,8 +32,8 @@ const MAX_TURN_HITS = 3;
 
 const LIVE_SESSION_KEY_SQL = `
   case
-    when sessions.source in ('claude-cli', 'claude-app', 'claude-internal', 'stepcode-claude') then 'claude:' || sessions.raw_id
-    when sessions.source in ('codex-cli', 'codex-app', 'codex-internal', 'stepcode-codex') then 'codex:' || sessions.raw_id
+    when sessions.source in ('claude-cli', 'claude-app', 'claude-internal') then 'claude:' || sessions.raw_id
+    when sessions.source in ('codex-cli', 'codex-app', 'codex-internal') then 'codex:' || sessions.raw_id
     when sessions.source = 'tclaude-cli' then 'tclaude:' || sessions.raw_id
     when sessions.source = 'tcodex-cli' then 'tcodex:' || sessions.raw_id
     when sessions.source = 'codebuddy-cli' then 'codebuddy:' || sessions.raw_id
@@ -177,8 +177,6 @@ export class SqliteSessionSearchRepository {
         baseFilters.push("exists (select 1 from json_each(sessions.base_available_sources) where value in ('claude-cli', 'claude-app'))");
       } else if (options.source === "codex") {
         baseFilters.push("exists (select 1 from json_each(sessions.base_available_sources) where value in ('codex-cli', 'codex-app'))");
-      } else if (options.source === "stepcode") {
-        baseFilters.push("exists (select 1 from json_each(sessions.base_available_sources) where value in ('stepcode-claude', 'stepcode-codex'))");
       } else {
         baseFilters.push("exists (select 1 from json_each(sessions.base_available_sources) where value = ?)");
         baseFilterParams.push(options.source);
@@ -341,22 +339,6 @@ export class SqliteSessionSearchRepository {
     const limit = Number.isFinite(options.limit) ? Math.max(0, Math.floor(options.limit as number)) : 200;
     const offset = Number.isFinite(options.offset) ? Math.max(0, Math.floor(options.offset as number)) : 0;
 
-    const preferredSourceOrder = options.source === "stepcode"
-      || options.source === "stepcode-claude"
-      || options.source === "stepcode-codex"
-      ? `
-              case
-                when base_sessions.source in ('stepcode-claude', 'stepcode-codex') then 0
-                when base_sessions.source in ('claude-cli', 'claude-app', 'codex-cli', 'codex-app') then 1
-                else 0
-              end,`
-      : `
-              case
-                when base_sessions.source in ('claude-cli', 'claude-app', 'codex-cli', 'codex-app') then 0
-                when base_sessions.source in ('stepcode-claude', 'stepcode-codex') then 1
-                else 0
-              end,`;
-
     const primarySort = sortBy === "created"
       ? "sessions.started_at asc"
       : sortBy === "activity"
@@ -402,18 +384,16 @@ export class SqliteSessionSearchRepository {
               base_sessions.is_subagent,
               base_sessions.parent_session_id,
               case
-                when base_sessions.source in ('claude-cli', 'claude-app', 'stepcode-claude') then 'claude'
-                when base_sessions.source in ('codex-cli', 'codex-app', 'stepcode-codex') then 'codex'
+                when base_sessions.source in ('claude-cli', 'claude-app') then 'claude'
+                when base_sessions.source in ('codex-cli', 'codex-app') then 'codex'
                 else base_sessions.source
               end
-            order by
-              ${preferredSourceOrder}
-              base_sessions.session_key
+            order by base_sessions.session_key
           ) as source_rank
         from sessions base_sessions
         where base_sessions.team_snapshot_key is null
         ${options.excludeEmptyCodexSessions
-          ? "and (base_sessions.message_count > 0 or base_sessions.source not in ('codex-cli', 'codex-app', 'stepcode-codex', 'tcodex-cli'))"
+          ? "and (base_sessions.message_count > 0 or base_sessions.source not in ('codex-cli', 'codex-app', 'tcodex-cli'))"
           : ""}
       ) sessions
       join environments on environments.id = sessions.environment_id

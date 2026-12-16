@@ -213,18 +213,6 @@ export function SessionOverlaysHost(props: SessionOverlaysHostProps): ReactEleme
           showMacActions={showMacActions}
           canResume={supportsResumeSource(contextMenu.session.source)}
           canOpenApp={supportsOpenAppSource(contextMenu.session.source)}
-          canStepcodeResume={Boolean(
-            appSettings?.includeStepcode
-            && contextMenu.session.environmentKind === "local"
-            && (
-              contextMenu.session.source === "claude-cli"
-              || contextMenu.session.source === "claude-app"
-              || contextMenu.session.source === "stepcode-claude"
-              || contextMenu.session.source === "codex-cli"
-              || contextMenu.session.source === "codex-app"
-              || contextMenu.session.source === "stepcode-codex"
-            ),
-          )}
           canMigrate={canMigrateSession(contextMenu.session, appSettings ?? DEFAULT_MIGRATION_TARGET_SETTINGS)}
           onShareTeam={() => {
             const session = contextMenu.session;
@@ -259,13 +247,6 @@ export function SessionOverlaysHost(props: SessionOverlaysHostProps): ReactEleme
               resumeActionLabel(contextMenu.session.source, language),
               () => window.sessionSearch.resumeSession(contextMenu.session.sessionKey),
               (result) => resumeRouteMessage(result, language),
-            )
-          }
-          onStepcodeResume={() =>
-            void runAction(
-              t("Opening StepCode", "正在通过 StepCode 恢复"),
-              () => window.sessionSearch.resumeSessionWithStepcode(contextMenu.session.sessionKey),
-              t("StepCode resume command sent to terminal.", "StepCode 恢复命令已发送到终端。"),
             )
           }
           onResumeIterm={() =>

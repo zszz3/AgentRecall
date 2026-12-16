@@ -20,8 +20,6 @@ export type TraceEventDraft = Omit<SessionTraceEvent, "index">;
 
 export interface SessionLoadOptions {
   homeDir?: string;
-  includeStepcode?: boolean;
-  stepcodeSessionAgents?: ReadonlyMap<string, "claude" | "codex">;
   includeTclaude?: boolean;
   includeTcodex?: boolean;
   includeCodeBuddyCli?: boolean;
@@ -337,9 +335,6 @@ export function createIndexedSession(input: {
   keyPrefix:
     | "claude"
     | "codex"
-    | "stepcode"
-    | "stepcode-claude"
-    | "stepcode-codex"
     | "tclaude"
     | "tcodex"
     | "codebuddy"
