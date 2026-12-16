@@ -610,7 +610,6 @@ describe("probePoolAccountQuotas", () => {
       const snapshot = await loadUsageQuotaSnapshot({
         homeDir: tempHome,
         env: {},
-        hideCodexQuota: true,
         now: new Date("2026-12-07T12:00:00Z"),
         claudeFetcher: async (token) => {
           expect(token).toBe("sk-ant-oat01-temp-fixture");
@@ -621,6 +620,10 @@ describe("probePoolAccountQuotas", () => {
         },
       });
 
+      expect(snapshot.providers.map((item) => [item.provider, item.status])).toEqual([
+        ["codex", "not_configured"],
+        ["claude-code", "supported"],
+      ]);
       const claudeCard = snapshot.providers.find((item) => item.provider === "claude-code");
       expect(claudeCard).toMatchObject({
         status: "supported",

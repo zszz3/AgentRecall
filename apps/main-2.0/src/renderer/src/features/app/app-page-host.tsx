@@ -157,7 +157,6 @@ export function AppPageHost({
             onStatsPeriodChange={workbench.setStatsPeriod}
             onRefreshStats={() => void workbench.refreshStats()}
             onRefreshQuotas={() => { void workbench.loadQuotas("manual"); void feeds.refreshPoolQuotas(); }}
-            onOpenSettings={() => { setSettingsInitialSection("usage"); setSettingsOpen(true); }}
             onShowSessions={showSessionsByQuery}
             onSelectTrendDay={(day) => {
               catalog.setQuery(""); catalog.setSource("all"); catalog.selectEnvironment("all"); catalog.clearProjectFilter();

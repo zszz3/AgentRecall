@@ -44,7 +44,6 @@ interface AppSettingsOptions {
   reloadSessions(): Promise<void>;
   invalidateRemoteSessions(): void;
   refreshSessionHookStatus(): void;
-  loadQuotas(): Promise<void>;
   t(en: string, zh: string): string;
 }
 
@@ -111,12 +110,9 @@ export function useAppSettings(options: AppSettingsOptions): AppSettingsControll
   }, [refreshQueue]);
 
   const performUpdate = useCallback(async (next: AppSettingsUpdate): Promise<void> => {
-    const { api, invalidateRemoteSessions, refreshSessionHookStatus, loadQuotas, t } = optionsRef.current;
+    const { api, invalidateRemoteSessions, refreshSessionHookStatus, t } = optionsRef.current;
     const current = settingsRef.current;
     const changedSources = OPTIONAL_SOURCE_SETTINGS.filter((item) => item.key in next && next[item.key] !== current?.[item.key]);
-    const quotaVisibilityChanged =
-      ("hideCodexQuota" in next && next.hideCodexQuota !== current?.hideCodexQuota) ||
-      ("hideClaudeQuota" in next && next.hideClaudeQuota !== current?.hideClaudeQuota);
     const remoteSyncConfigurationChanged =
       ("remoteSyncEnabled" in next && next.remoteSyncEnabled !== current?.remoteSyncEnabled) ||
       ("remoteSyncSupabaseUrl" in next && next.remoteSyncSupabaseUrl !== current?.remoteSyncSupabaseUrl) ||
@@ -127,7 +123,6 @@ export function useAppSettings(options: AppSettingsOptions): AppSettingsControll
       replaceSettings(nextSettings);
       if (remoteSyncConfigurationChanged) invalidateRemoteSessions();
       if ("remoteSyncEnabled" in next) refreshSessionHookStatus();
-      if (quotaVisibilityChanged) void loadQuotas();
 
       if (changedSources.length > 0) {
         setPendingSources((pending) => {

@@ -30,8 +30,7 @@ export interface QuotaCacheRecord {
 }
 
 export interface QuotaServiceDependencies {
-  load(options: { hideCodexQuota: boolean; hideClaudeQuota: boolean }): Promise<UsageQuotaSnapshot>;
-  getSettings(): { hideCodexQuota: boolean; hideClaudeQuota: boolean };
+  load(): Promise<UsageQuotaSnapshot>;
   authPath(): string | null;
   identity(path: string | null): Promise<string | null>;
   readCache(): Promise<QuotaCacheRecord | null>;
@@ -155,7 +154,7 @@ export class QuotaService {
     for (const delayMs of RETRY_DELAYS_MS) {
       if (delayMs) await this.dependencies.delay(delayMs);
       try {
-        const loaded = await this.dependencies.load(this.dependencies.getSettings());
+        const loaded = await this.dependencies.load();
         const codexFailure = loaded.providers.find(
           (card) => card.provider === "codex" && card.status === "error",
         );
@@ -222,7 +221,6 @@ export class QuotaService {
     return {
       generatedAt,
       providers: failure?.snapshot?.providers ?? [],
-      hiddenProviders: failure?.snapshot?.hiddenProviders,
       freshness: failure?.kind === "auth" ? "auth-required" : "unavailable",
       error: failure?.message,
     };

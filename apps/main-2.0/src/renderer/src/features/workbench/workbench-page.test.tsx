@@ -228,7 +228,6 @@ describe("workbench economics and multi-account quota pool", () => {
           onStatsPeriodChange={vi.fn()}
           onRefreshStats={vi.fn()}
           onRefreshQuotas={vi.fn()}
-          onOpenSettings={vi.fn()}
           onShowSessions={vi.fn()}
           onSelectTrendDay={vi.fn()}
           gatewaySnapshot={gatewaySnapshot}
@@ -312,7 +311,6 @@ describe("workbench economics and multi-account quota pool", () => {
           onStatsPeriodChange={vi.fn()}
           onRefreshStats={vi.fn()}
           onRefreshQuotas={vi.fn()}
-          onOpenSettings={vi.fn()}
           onShowSessions={onShowSessions}
           onSelectTrendDay={vi.fn()}
         />,
@@ -497,6 +495,20 @@ describe("workbench economics and multi-account quota pool", () => {
 
     expect(dsRows[0]?.fiveHourLabel).toBe("余额 ¥35.82");
     expect(dsRows[0]?.sevenDayLabel).toMatch(/^≈ ¥\d+\.\d{2}$/);
+  });
+
+  it("leaves out subscription cards without a usable login unless Claude Code is in use", () => {
+    const quotas: UsageQuotaSnapshot = {
+      generatedAt: new Date().toISOString(),
+      providers: [
+        { provider: "codex", displayName: "Codex", status: "unsupported_api_key", quotas: [] },
+        { provider: "claude-code", displayName: "Claude Code", status: "not_configured", quotas: [] },
+      ],
+    };
+    expect(buildQuotaPoolRows({ quotas, language: "zh" })).toEqual([]);
+
+    const usedClaude = buildQuotaPoolRows({ quotas, sessions: [{ source: "claude-cli", lastActivityAt: 5_000 }], language: "zh" });
+    expect(usedClaude.map((row) => [row.name, row.statusLabel, row.fiveHourLabel])).toEqual([["Claude Code", "待刷新", "5h —"]]);
   });
 
   it("orders pool rows by most recently used timestamp descending, keeping unused and disabled rows at the bottom", () => {

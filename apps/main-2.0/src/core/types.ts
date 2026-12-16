@@ -881,7 +881,6 @@ export interface UsageQuotaCard {
 export interface UsageQuotaSnapshot {
   generatedAt: string;
   providers: UsageQuotaCard[];
-  hiddenProviders?: UsageQuotaProvider[];
   freshness?: UsageQuotaFreshness;
   lastSuccessfulAt?: string;
   error?: string;

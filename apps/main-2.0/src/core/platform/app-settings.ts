@@ -51,8 +51,6 @@ export interface AppSettings {
   includeAntigravity: boolean;
   includeAntigravityCli: boolean;
   includeOmp: boolean;
-  hideCodexQuota: boolean;
-  hideClaudeQuota: boolean;
   autoCheckUpdates: boolean;
   showInDock: boolean;
   islandEnabled: boolean;
@@ -153,8 +151,6 @@ export const defaultSettings: AppSettings = {
   includeAntigravity: true,
   includeAntigravityCli: true,
   includeOmp: true,
-  hideCodexQuota: false,
-  hideClaudeQuota: false,
   autoCheckUpdates: true,
   showInDock: true,
   islandEnabled: false,
@@ -216,6 +212,9 @@ export function mergeAppSettings(previous: AppSettings, updates: AppSettingsUpda
     evalEnabled: _legacyEvalEnabled,
     evalMcpEnabled: _legacyEvalMcpEnabled,
     evalScriptCommandsEnabled: _legacyEvalScriptCommandsEnabled,
+    // Quota-card visibility toggles, kept by settings files written before both cards were always loaded.
+    hideCodexQuota: _legacyHideCodexQuota,
+    hideClaudeQuota: _legacyHideClaudeQuota,
     ...combined
   } = { ...previous, ...updates } as AppSettings & {
     hideSubagentSessions?: unknown;
@@ -225,6 +224,8 @@ export function mergeAppSettings(previous: AppSettings, updates: AppSettingsUpda
     evalEnabled?: unknown;
     evalMcpEnabled?: unknown;
     evalScriptCommandsEnabled?: unknown;
+    hideCodexQuota?: unknown;
+    hideClaudeQuota?: unknown;
   };
   // Settings files written while directory Memory existed still carry its `openViking*` keys.
   // They are dropped here so the next save no longer persists them.
