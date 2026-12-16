@@ -340,21 +340,13 @@ describe("app settings", () => {
     expect(windowsCommand).toContain("^&^&");
   });
 
-  it("indexes Gemini CLI, DeepSeek Harness, Pi and ZCode by default and leaves the rest opt-in", () => {
-    const enabled = OPTIONAL_SESSION_SOURCE_DESCRIPTORS
+  it("indexes every optional source by default while accepting an explicit disable", () => {
+    const disabled = OPTIONAL_SESSION_SOURCE_DESCRIPTORS
       .map((descriptor) => descriptor.optionalSetting)
-      .filter((key, index, keys) => keys.indexOf(key) === index && defaultSettings[key]);
-    expect(enabled).toEqual(["includeZcode", "includePi", "includeGeminiCli", "includeDeepSeekCli"]);
-    expect(mergeAppSettings(defaultSettings, { includeGeminiCli: false }).includeGeminiCli).toBe(false);
+      .filter((key) => !defaultSettings[key]);
+    expect(disabled).toEqual([]);
+    expect(mergeAppSettings(defaultSettings, { includeWorkBuddy: false }).includeWorkBuddy).toBe(false);
   });
-
-  it.each(["includeWorkBuddy", "includeQwenCode"] as const)(
-    "keeps %s indexing opt-in while accepting an explicit enable",
-    (key) => {
-      expect(defaultSettings[key]).toBe(false);
-      expect(mergeAppSettings(defaultSettings, { [key]: true })[key]).toBe(true);
-    },
-  );
 
   it("keeps Dynamic Island alerts disabled by default while allowing opt-in", () => {
     expect(defaultSettings.islandEnabled).toBe(false);
@@ -362,8 +354,7 @@ describe("app settings", () => {
     expect(mergeAppSettings(defaultSettings, { islandEnabled: true }).islandEnabled).toBe(true);
   });
 
-  it("keeps StepCode opt-in and resumes Codex and Claude sessions through the StepCode wrapper", () => {
-    expect(defaultSettings.includeStepcode).toBe(false);
+  it("resumes Codex and Claude sessions through the StepCode wrapper", () => {
     const session = {
       source: "stepcode-codex",
       rawId: "native-codex-session",

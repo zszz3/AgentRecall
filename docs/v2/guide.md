@@ -44,8 +44,8 @@ agent-recall-v2 --update
 
 首次打开后，只需完成与你相关的步骤：
 
-1. 如果只想搜索历史会话，打开 **Session**，点击 **更新索引**。Claude Code、Codex、Gemini CLI、DeepSeek Harness、Pi 和 ZCode 默认启用。
-2. 如果还使用其他编码 Agent，在 **设置 → 可选来源** 中开启对应来源，再更新索引。
+1. 如果只想搜索历史会话，打开 **Session**，点击 **更新索引**。Claude Code、Codex 和全部可选来源默认启用。
+2. 如果不想索引某些编码 Agent 的会话，在 **设置 → 可选来源** 中关闭对应来源。
 3. 如果要从 Codex 或 Claude Code 使用 AgentRecall 工具，打开 **MCP** 连接客户端。
 4. 如果要使用 AI 摘要、AI 找会话、Memory 经验卡或 AI 探索 Skill，在 **网关 → 模型网关** 中导入或添加一个模型服务（无需开启本地网关端口即可直接供 AgentRecall 内置功能使用）。
 
@@ -78,11 +78,10 @@ Session 页面用于索引、搜索、查看和整理不同编码 Agent 的历�
 | 类型 | 包含的来源 |
 | --- | --- |
 | 默认来源 | Claude Code CLI、Claude Desktop、Codex CLI、Codex Desktop |
-| 默认开启的可选来源 | Gemini CLI、DeepSeek Harness、Pi、ZCode |
-| 默认关闭的可选来源 | CodeBuddy、WorkBuddy、CodeWiz、TClaude、TCodex、OpenClaw、Hermes、OpenCode、Cursor Agent、Trae、Qoder、Qoder IDE、Kimi Code、Qwen Code、Antigravity、Antigravity CLI、Oh My Pi |
+| 可选来源（默认开启） | StepCode、Gemini CLI、DeepSeek Harness、Pi、ZCode、CodeBuddy、WorkBuddy、CodeWiz、TClaude、TCodex、OpenClaw、Hermes、OpenCode、Cursor Agent、Trae、Qoder、Qoder IDE、Kimi Code、Qwen Code、Antigravity、Antigravity CLI、Oh My Pi |
 | 扩展环境 | SSH 远程环境、Windows WSL |
 
-Claude Code 和 Codex 始终启用。Gemini CLI、DeepSeek Harness、Pi 和 ZCode 在新安装时默认开启，可以在 **设置 → 可选来源** 中关闭；其他可选来源需要在这里手动开启。已经保存过来源设置的安装保留原来的选择。V1 仍然只默认启用 Claude Code 和 Codex。不同来源支持的 Resume、迁移、删除、同步和用量统计能力不同，页面只会显示当前可执行的操作。
+Claude Code 和 Codex 始终启用。可选来源在新安装时全部默认开启，可以在 **设置 → 可选来源** 中逐个关闭；从旧版本升级时保留原来的开关状态。不同来源支持的 Resume、迁移、删除、同步和用量统计能力不同，页面只会显示当前可执行的操作。
 
 WorkBuddy 首版是只读本地来源，可搜索、查看和导出会话中的消息、工具轨迹、标题及用量信息；暂不支持实时跟踪、Resume、迁移、同步或从 AgentRecall 打开 WorkBuddy。
 
@@ -162,7 +161,7 @@ SSH 环境中的 Claude Code 和 Codex 会话可以在同一台远程主机上�
 
 SSH 环境同步完成后，可直接在全局搜索中查找出现在用户或助手正文里的词，包括“卸载”这样的两字词。已同步的文字在主机离线时仍可搜索。历史会话在首次同步时补齐，后续追加的消息增量传输。查看完整工具轨迹可能需要重新连接主机。
 
-Codex 压缩后的历史日志也支持搜索和分页。使用较旧 Python 的主机需要能使用 `zstd`、`libzstd` 或 Python 的 `zstandard` 模块。在设置中的会话来源里分别开启 **Antigravity** 和 **Antigravity CLI**，再同步 SSH 主机，即可按各自来源查看会话。
+Codex 压缩后的历史日志也支持搜索和分页。使用较旧 Python 的主机需要能使用 `zstd`、`libzstd` 或 Python 的 `zstandard` 模块。**Antigravity** 和 **Antigravity CLI** 来源开启时（新安装默认开启），同步 SSH 主机后即可按各自来源查看会话。
 
 在 **设置 → 连接** 中添加 SSH 主机；Windows 用户还可以添加 WSL 发行版。连接成功后，对应环境和项目会显示在 Session 左侧。SSH 中的 Claude Code 和 Codex 会话支持在原主机上互相迁移；WSL 中的 Claude Code、Codex、TClaude、TCodex 和 CodeBuddy 支持搜索、详情、Resume、手动云备份，以及选择本地或 WSL 目标创建会话副本。迁移到 WSL 时必须输入 Linux 项目目录或明确选择无项目路径，CodeWiz 共享数据库暂不作为 WSL/SSH 目标。
 

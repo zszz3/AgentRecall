@@ -46,7 +46,7 @@ agent-recall-v2
 
 ## 支持的数据源
 
-默认支持 Claude Code 和 Codex。更多来源可在 Settings -> Optional sources 中开启。
+默认索引 Claude Code、Codex 和全部可选来源；不需要的来源可在 Settings -> Optional sources 中关闭。
 
 | 类型 | 来源 |
 | --- | --- |

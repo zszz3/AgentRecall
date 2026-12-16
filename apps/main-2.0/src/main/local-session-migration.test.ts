@@ -52,7 +52,7 @@ function runtime(): LocalSessionMigrationRuntime<object, object> {
 describe("runLocalSessionMigration", () => {
   it.each([
     ["invalid", "hermes", defaultSettings, "Migration target hermes is not supported."],
-    ["disabled", "tcodex", defaultSettings, "TCodex migration target is disabled in Settings."],
+    ["disabled", "tcodex", { ...defaultSettings, includeTcodex: false }, "TCodex migration target is disabled in Settings."],
   ] as const)("rejects %s targets before endpoint, compressor, or migration work", async (_label, target, settings, message) => {
     const deps = runtime();
 
