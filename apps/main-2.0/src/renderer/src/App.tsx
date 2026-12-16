@@ -118,13 +118,11 @@ export function App(): ReactElement {
     setFeedback: setSettingsFeedback,
     visibleSourceFilters,
     update: updateSettings,
-    importV1Data,
   } = useAppSettings({
     api: window.sessionSearch,
     reloadSessions: async () => {
       await Promise.all([catalog.load(), loadSidebarMetadata(), workbench.loadStats(true)]);
     },
-    setEnvironments,
     invalidateRemoteSessions: () => remoteSessions.invalidate(),
     refreshSessionHookStatus: () => refreshSessionHookRef.current(),
     loadQuotas: () => workbench.loadQuotas(),
@@ -542,7 +540,7 @@ export function App(): ReactElement {
         remoteSessions={remoteSessions} appUpdate={appUpdate} environmentActions={environmentActions}
         settingsOpen={settingsOpen} setSettingsOpen={setSettingsOpen}
         settingsInitialSection={settingsInitialSection} setSettingsInitialSection={setSettingsInitialSection}
-        settingsFeedback={settingsFeedback} updateSettings={updateSettings} importV1Data={importV1Data}
+        settingsFeedback={settingsFeedback} updateSettings={updateSettings}
         theme={theme} setTheme={setTheme} setLanguage={setLanguage}
         messageFontSize={messageFontSize} setMessageFontSize={setMessageFontSize}
         sessionHookStatus={sessionSyncHook.status} sessionHookBusy={sessionSyncHook.busy}

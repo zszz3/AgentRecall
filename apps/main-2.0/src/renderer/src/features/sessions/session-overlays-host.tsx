@@ -92,7 +92,6 @@ export interface SessionOverlaysHostProps {
   setSettingsInitialSection: (section: SettingsSection) => void;
   settingsFeedback: ReturnType<typeof useAppSettings>["feedback"];
   updateSettings: (update: AppSettingsUpdate) => Promise<void>;
-  importV1Data: ReturnType<typeof useAppSettings>["importV1Data"];
   theme: ThemeMode;
   setTheme: (theme: ThemeMode) => void;
   setLanguage: (language: LanguageMode) => void;
@@ -144,7 +143,6 @@ export function SessionOverlaysHost(props: SessionOverlaysHostProps): ReactEleme
     setSettingsInitialSection,
     settingsFeedback,
     updateSettings,
-    importV1Data,
     theme,
     setTheme,
     setLanguage,
@@ -455,7 +453,6 @@ export function SessionOverlaysHost(props: SessionOverlaysHostProps): ReactEleme
             onSaveEnvironment={environmentActions.save}
             onAddSsh={() => setSshDialogOpen(true)}
             onAddWsl={() => setWslDialogOpen(true)}
-            onImportV1={importV1Data}
             onOpenApiConfig={() => {
               setSettingsOpen(false);
               onOpenProviders();

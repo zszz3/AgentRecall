@@ -490,60 +490,6 @@
   color: var(--ink);
 }
 
-.v1-import-card {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 18px;
-  padding: 16px;
-  border: 1px solid var(--line-subtle);
-  border-radius: 12px;
-  background: var(--inset);
-}
-
-.update-v1-import {
-  display: grid;
-  gap: 10px;
-  width: min(100%, 560px);
-}
-
-.v1-import-copy {
-  display: grid;
-  gap: 5px;
-}
-
-.v1-import-copy strong {
-  color: var(--ink);
-  font-size: var(--type-base);
-}
-
-.v1-import-copy span,
-.v1-import-result {
-  color: var(--ink-muted);
-  font-size: var(--type-sm);
-  line-height: 1.5;
-}
-
-.v1-import-button {
-  min-width: 132px;
-}
-
-.v1-import-result {
-  padding: 10px 12px;
-  border-radius: 8px;
-  background: var(--inset);
-}
-
-.v1-import-result.success {
-  background: var(--success-soft);
-  color: var(--success);
-}
-
-.v1-import-result.error {
-  background: var(--danger-soft);
-  color: var(--danger);
-}
-
 .connection-list {
   display: grid;
   gap: 8px;
