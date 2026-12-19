@@ -86,7 +86,7 @@ export async function createSessionBackend(options: { userDataPath: string; home
       await prune(settings);
       const loadOptions: SessionIndexWorkerOptions = { homeDir: options.homeDir };
       for (const item of OPTIONAL_SESSION_SOURCE_DESCRIPTORS) loadOptions[item.optionalSetting] = settings[item.optionalSetting];
-      current = { ...current, running: true, error: null };
+      current = { ...current, running: true, failedSessions: 0, error: null };
       try {
         current = await ownedIndexer.run(loadOptions, retryFailures, {
           onProgress: (status) => { current = { ...status, lastIndexedAt: current.lastIndexedAt }; },
@@ -98,6 +98,14 @@ export async function createSessionBackend(options: { userDataPath: string; home
         throw new Error(current.error!);
       }
     });
+    const refreshForRead = async () => {
+      const { error, failedSessions, total } = await refresh();
+      if (!error) return {};
+      // Unchanged sessions count toward total even when no new rows were written.
+      if (!failedSessions || failedSessions >= total) throw new Error(`索引未完成：${error}`);
+      // Detailed diagnostics may include local paths. Keep them in the index status.
+      return { warning: `${failedSessions} 条会话未能更新索引，结果可能不完整。请在桌面端查看索引状态并重试。` };
+    };
     return {
       connectionUrl,
       refresh,
@@ -107,9 +115,8 @@ export async function createSessionBackend(options: { userDataPath: string; home
         if (!parsed.success) throw new SessionBackendRequestError(400, "搜索参数无效，请检查字段、范围和结果数量。");
         const args = parsed.data;
         await assertToolEnabled(options.userDataPath, await readSessionBackendSettings(options.userDataPath), "search_sessions");
-        const status = await refresh();
-        if (status.error) throw new Error(`索引未完成：${status.error}`);
-        return searchLocalKnowledge(store, args);
+        const notice = await refreshForRead();
+        return { ...await searchLocalKnowledge(store, args), ...notice };
       },
       get: async (input) => {
         const parsed = readInput.safeParse(input);
@@ -117,15 +124,14 @@ export async function createSessionBackend(options: { userDataPath: string; home
         const args = parsed.data;
         const settings = await readSessionBackendSettings(options.userDataPath);
         await assertToolEnabled(options.userDataPath, settings, "get_session");
-        const status = await refresh();
-        if (status.error) throw new Error(`索引未完成：${status.error}`);
+        const notice = await refreshForRead();
         const session = await store.getSession(args.sessionKey);
         if (!session) throw new SessionBackendRequestError(404, "会话不存在，请重新搜索。");
         if (OPTIONAL_SESSION_SOURCE_DESCRIPTORS.some((item) => item.id === session.source && !settings[item.optionalSetting])) {
           throw new SessionBackendRequestError(403, "该会话来源已在设置中关闭。");
         }
         const messages = await store.getMessages(args.sessionKey, args.offset, args.maxMessages, args.turnIndex);
-        return { sessionKey: session.sessionKey, title: session.displayTitle, source: session.source, project: session.projectPath,
+        return { ...notice, sessionKey: session.sessionKey, title: session.displayTitle, source: session.source, project: session.projectPath,
           timestamp: session.timestamp, summary: session.aiSummary, totalMessages: session.messageCount,
           messages: messages.map((message) => ({ index: message.index, role: message.role, content: message.content })) };
       },

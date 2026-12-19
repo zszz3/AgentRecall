@@ -25,6 +25,8 @@ export interface IndexStatus {
   running: boolean;
   indexed: number;
   skipped: number;
+  /** Session failures (including deferred retries) are a subset of skipped. */
+  failedSessions?: number;
   total: number;
   lastIndexedAt: number | null;
   error: string | null;
@@ -276,6 +278,7 @@ export async function syncLoadedSessionsInBatches(
     skipped,
     total,
     lastIndexedAt: Date.now(),
+    ...(failures.length ? { failedSessions: failures.length } : {}),
     error: indexFailureMessage(failures, options.indexFailureLogPath, diagnosticLogFailed),
   };
 }

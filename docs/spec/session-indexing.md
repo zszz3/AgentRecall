@@ -114,7 +114,7 @@ Session 页提交非空查询后可展开「相似会话 · 仅本机」。此�
 
 ## 调用和结果
 
-`syncLoadedSessionsInBatches` 消费同步或异步 LoadedSession 序列，接收批量大小、时间预算、强制重建、失败状态和进度回调等选项，返回 IndexStatus。indexed 是写入项数，skipped 可能包含未变化或失败退避项，不能只看 skipped 判断失败数量。
+`syncLoadedSessionsInBatches` 消费同步或异步 LoadedSession 序列，接收批量大小、时间预算、强制重建、失败状态和进度回调等选项，返回 IndexStatus。indexed 是写入项数，skipped 可能包含未变化或失败退避项，不能只看 skipped 判断失败数量。存在会话级失败时，failedSessions 给出失败条数，包含仍在退避的会话。
 
 IndexStatus 的 running、indexed、skipped、total、lastIndexedAt 和 error 是一次索引过程状态；total 是本次处理范围，不保证等于所有历史会话总量。进度回调中的无错误不代替最终错误报告。页面应保留最终状态，不因最后一次刷新成功就抹去索引失败。
 

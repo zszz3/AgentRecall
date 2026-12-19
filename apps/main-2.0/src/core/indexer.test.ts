@@ -55,7 +55,7 @@ describe("indexer", () => {
       expect(await syncLoadedSessionsInBatches(store, [session(1), session(2)], options))
         .toMatchObject({ indexed: 1, skipped: 1, error: expect.stringContaining("1 session") });
       expect(await syncLoadedSessionsInBatches(store, [session(1), session(2)], options))
-        .toMatchObject({ indexed: 0, skipped: 2, error: expect.stringContaining("1 session") });
+        .toMatchObject({ indexed: 0, skipped: 2, failedSessions: 1, error: expect.stringContaining("1 session") });
       expect(upsert).toHaveBeenCalledTimes(2);
       expect(logIndexFailure).toHaveBeenCalledTimes(1);
       expect(await syncLoadedSessionsInBatches(store, [session(1)], { ...options, retryFailures: true }))
