@@ -9,7 +9,7 @@ import { sessionSourceDeletionPaths } from "./session-source-delete";
 import { readSessionSourceArtifacts } from "./session-source-archive";
 import type { LoadedSession, SessionSearchResult } from "./types";
 import { createInMemoryStore } from "./sqlite/test-session-store";
-import { syncDefaultSessionsInBatches } from "./indexer";
+import { syncDefaultSessionsInBatches, syncLoadedSessionsInBatches } from "./indexer";
 import { extractSessionContextComponents } from "./session-context-components";
 import { resolveCodexResponsesRequest } from "./codex-request-export";
 import { defaultSettings, getResumeCommand } from "./platform";
@@ -73,6 +73,40 @@ function localSession(loaded: LoadedSession): SessionSearchResult {
 }
 
 describe("Codex SQLite paginated history", () => {
+  it("indexes unanchored lifecycle records before a projected turn without duplicating preambles", async () => {
+    const f = fixture();
+    const rollout = f.thread("preamble");
+    fs.mkdirSync(path.dirname(rollout), { recursive: true });
+    const rows = [
+      { type: "session_meta", payload: { id: "preamble", cwd: f.home, history_mode: "paginated" } },
+      { type: "event_msg", timestamp: "1970-01-01T00:01:35Z", payload: { type: "task_complete" } },
+      { type: "event_msg", timestamp: "1970-01-01T00:01:36Z", payload: { type: "turn_aborted" } },
+    ];
+    fs.writeFileSync(rollout, rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
+    f.db.prepare("UPDATE thread_history_projection_state SET next_rollout_byte_offset = ? WHERE thread_id = ?")
+      .run(fs.statSync(rollout).size, "preamble");
+    f.item("preamble", 2, { type: "userMessage", id: "question", content: [{ type: "text", text: "question" }] });
+    f.item("preamble", 3, { type: "agentMessage", id: "answer", text: "answer" });
+    const store = createInMemoryStore();
+    cleanup.push(() => store.close());
+    const index = async () => {
+      const result = await syncLoadedSessionsInBatches(store, loadCodexSessionsAsyncIterator(f.root), {
+        forceReindex: () => true,
+      });
+      expect(result).toMatchObject({ indexed: 1, error: null });
+      return store.listSessionTurns("codex:preamble");
+    };
+    const turns = await index();
+    expect(turns).toMatchObject([
+      { synthetic: true, sourceMessageIndex: null },
+      { synthetic: false, sourceTurnId: "turn-1", userPreview: "question", assistantPreview: "answer" },
+    ]);
+    expect((await index()).map((turn) => turn.id)).toEqual(turns.map((turn) => turn.id));
+    expect((await store.getTraceEvents("codex:preamble")).map((event) => event.eventType)).toEqual([
+      "codex.turn.completed", "codex.turn.aborted", "codex.turn.started", "codex.turn.completed",
+    ]);
+  });
+
   it.each(["sync", "async"])("discovers database-only threads with ordered messages and tools (%s)", async (mode) => {
     const f = fixture();
     f.thread("history");
