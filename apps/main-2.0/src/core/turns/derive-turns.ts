@@ -360,7 +360,9 @@ function buildTurnDrafts(
     }
     target ??= findTurnForTimestamp(occurredAt);
     if (!target) target = ensureSyntheticTurn(turns);
-    if (isLifecycle) {
+    // An unanchored terminal event must leave the shared preamble reusable.
+    // Only a source-backed lifecycle can establish a turn without a user message.
+    if (isLifecycle && target.sourceTurnId) {
       target.synthetic = false;
     }
     target.traceEvents.push(event);
