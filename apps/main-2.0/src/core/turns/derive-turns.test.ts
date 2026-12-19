@@ -787,6 +787,49 @@ describe("deriveSessionTimeline", () => {
     ]);
   });
 
+  it.each([
+    { when: "before completion", abortedAt: "10:00:03", completed: true },
+    { when: "after completion", abortedAt: "10:00:09", completed: true },
+    { when: "while running", abortedAt: "10:00:09", completed: false },
+  ])("retains an orphan abort $when without changing the identified turn", ({ abortedAt, completed }) => {
+    const startedAt = "2026-07-30T10:00:01.000Z";
+    const endedAt = "2026-07-30T10:00:05.000Z";
+    const start: SessionTraceEvent = {
+      index: 0, kind: "event", source: "codex", title: "Turn started", detail: "",
+      timestamp: startedAt, eventType: "codex.turn.started", status: "running", sourceTurnId: "turn-a",
+    };
+    const abort: SessionTraceEvent = {
+      index: 1, kind: "event", source: "codex", title: "Turn aborted", detail: "interrupted",
+      timestamp: `2026-07-30T${abortedAt}.000Z`, eventType: "codex.turn.aborted", status: "aborted",
+      attributes: { abortReason: "interrupted" },
+    };
+    const traceEvents = [start, abort];
+    if (completed) {
+      traceEvents.push({
+        index: 2, kind: "event", source: "codex", title: "Turn completed", detail: "",
+        timestamp: endedAt, eventType: "codex.turn.completed", status: "completed", sourceTurnId: "turn-a",
+      });
+    }
+
+    const timeline = deriveSessionTimeline({
+      sessionKey: "codex:orphan-abort",
+      messages: [{ role: "user", content: "work", timestamp: startedAt, index: 0, sourceTurnId: "turn-a" }],
+      traceEvents,
+    });
+
+    expect(timeline.turns).toMatchObject([{
+      sourceTurnId: "turn-a",
+      status: completed ? "completed" : "running",
+      startedAt,
+      endedAt: completed ? endedAt : startedAt,
+      abortReason: null,
+    }]);
+    expect(timeline.rawEvents).toContainEqual(expect.objectContaining({
+      kind: "trace", occurredAt: abort.timestamp,
+      payload: expect.objectContaining({ eventType: "codex.turn.aborted", sourceTurnId: null }),
+    }));
+  });
+
   it("keeps a started Codex Turn running until a lifecycle terminal arrives", () => {
     const timeline = deriveSessionTimeline({
       sessionKey: "codex:active-turn",
