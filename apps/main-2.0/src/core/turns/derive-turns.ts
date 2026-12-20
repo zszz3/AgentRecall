@@ -10,7 +10,7 @@ import type {
 import { sumEstimatedCostUsd, summarizeModelUsage } from "../model-pricing";
 import { tracePresentation } from "../trace-presentation";
 
-export const TURN_DERIVATION_VERSION = 11;
+export const TURN_DERIVATION_VERSION = 12;
 
 export interface DerivedRawEvent {
   eventIndex: number;
@@ -538,10 +538,16 @@ function buildSpans(turnId: string, traceEvents: readonly SessionTraceEvent[]): 
   return spans;
 }
 
+function matchesTurnId(turn: TurnDraft, event: SessionTraceEvent): boolean {
+  return !turn.sourceTurnId || event.sourceTurnId === turn.sourceTurnId;
+}
+
 function turnTimeRange(turn: TurnDraft): { startedAt: string | null; endedAt: string | null } {
   const timestamps = [
     ...turn.messages.map((message) => timestampMs(message.timestamp)),
-    ...turn.traceEvents.map((event) => timestampMs(event.timestamp)),
+    ...turn.traceEvents
+      .filter((event) => !isTurnLifecycleEvent(event) || matchesTurnId(turn, event))
+      .map((event) => timestampMs(event.timestamp)),
     ...turn.tokenEvents.map((event) => timestampMs(event.timestamp)),
   ].filter((value): value is number => value !== null);
   if (timestamps.length === 0) return { startedAt: null, endedAt: null };
@@ -571,8 +577,8 @@ function lifecycleProjection(turn: TurnDraft): {
   timeToFirstTokenMs: number | null;
   abortReason: string | null;
 } {
-  const lifecycle = [...turn.traceEvents]
-    .filter((event) => tracePresentation(event).category === "lifecycle")
+  const lifecycle = turn.traceEvents
+    .filter((event) => isTurnLifecycleEvent(event) && matchesTurnId(turn, event))
     .sort(compareTimestamped);
   const started = lifecycle.find((event) => event.eventType === "codex.turn.started");
   let terminal: SessionTraceEvent | undefined;
