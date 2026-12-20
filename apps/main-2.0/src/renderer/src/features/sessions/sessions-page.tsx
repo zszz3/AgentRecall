@@ -317,7 +317,7 @@ export function SessionsPage({
     ["source", l("By agent", "按 Agent")],
     ["flat", l("No groups", "不分组")],
   ];
-  const hasFilters = model.environmentId !== "all" || Boolean(model.projectPath || model.tag || model.customDateRange)
+  const hasFilters = model.activeScopeFilters.length > 0 || model.environmentId !== "all" || Boolean(model.projectPath || model.tag || model.customDateRange)
     || model.source !== "all" || model.liveStatus !== "all" || model.visibility !== "default"
     || model.origin !== "ordinary" || model.dateRange !== "all";
 

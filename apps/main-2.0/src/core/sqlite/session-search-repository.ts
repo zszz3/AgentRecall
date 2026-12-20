@@ -2,6 +2,7 @@ import type { SQLInputValue } from "node:sqlite";
 import type {
   SearchOptions,
   SessionMatchHit,
+  SessionModelFilter,
   SessionMessage,
   SessionSearchPage,
   SessionSearchResult,
@@ -11,6 +12,8 @@ import { AGENT_RECALL_INVOCATION_SURFACES } from "../../shared/runtime-invocatio
 import { LIVE_SESSION_INACTIVITY_TIMEOUT_MS } from "../refresh-policy";
 import { escapeLike, parseSearchClauses } from "../session-search-query";
 import { isSessionSource } from "../session-sources";
+import { canonicalModelName } from "../model-pricing";
+import { rankedModelEvents } from "./model-events";
 import type { SqliteDatabase } from "./database";
 import {
   SQLITE_AGENTRECALL_CREATED_SESSION_SQL,
@@ -221,6 +224,18 @@ export class SqliteSessionSearchRepository {
       value === "claude" || value === "codex" || isSessionSource(value) ? [value] : []);
   }
 
+  private modelSessionKeys({ model, range }: SessionModelFilter): string[] {
+    const { sql, params } = rankedModelEvents(range, "sessions");
+    const rows = this.database.all<{ session_key: string; model: string }>(
+      `select distinct session_key, model from (${sql}) where row_rank = 1`, ...params,
+    );
+    const keys = new Set<string>();
+    for (const row of rows) {
+      if (canonicalModelName(row.model) === model) keys.add(row.session_key);
+    }
+    return [...keys];
+  }
+
   private searchPlan(options: SearchOptions) {
     const query = options.query?.trim() || "";
     const clauses = parseSearchClauses(query);
@@ -229,6 +244,11 @@ export class SqliteSessionSearchRepository {
 
     const baseFilters = sessionVisibilityFilters(options);
     const baseFilterParams: SQLInputValue[] = [];
+
+    if (options.modelUsage) {
+      baseFilters.push("sessions.session_key in (select value from json_each(?))");
+      baseFilterParams.push(JSON.stringify(this.modelSessionKeys(options.modelUsage)));
+    }
 
     if (options.projectPath) {
       const variants = projectPathMatchVariants(options.projectPath);

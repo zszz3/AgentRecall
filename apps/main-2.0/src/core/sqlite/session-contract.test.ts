@@ -255,6 +255,36 @@ describe("SQLite core session/search/stats/family contract", () => {
     await h.close();
   });
 
+  it("matches workbench model calls by event time, canonical name and winning usage before pagination", async () => {
+    const now = Date.parse("2026-07-21T12:00:00Z");
+    const start = now - 7 * 86_400_000;
+    const model = "claude-opus-5-5";
+    const call = (name: string, timestamp: number, dedupeKey: string, totalTokens = 175) =>
+      ({ ...baseTokens[0], model: name, timestamp, dedupeKey, totalTokens });
+    const add = (id: string, events: TokenUsageEvent[], text = "Fix login") =>
+      h.sessions.upsertIndexedSession(
+        makeSession({ rawId: id, sessionKey: `codex:${id}`, filePath: `/fixtures/${id}.jsonl` }),
+        [{ ...baseMessages[0], content: text }], events,
+      );
+    await add("mixed", [call("anthropic/claude-opus-5.5", start, "first"), call("gpt-5", now, "last")]);
+    await add("old", [call(model, start - 1, "old"), call("gpt-5", now, "recent")]);
+    await add("mention", [call("gpt-5", now, "shared", 350)], `Compare ${model}`);
+    await add("loser", [call(model, now, "shared")]);
+    await add("boundary", [call(model, now, "edge")]);
+    await add("future", [call("gpt-5", now + 1, "edge", 350)]);
+    const stats = await h.stats.getStats({ origin: "all", period: "sevenDay" }, now);
+    expect(stats.byModel?.find(row => row.model === model)?.sessionCount).toBe(2);
+    const modelUsage = { model, range: stats.range };
+    const first = await h.search.searchSessionPage({ modelUsage, limit: 1 });
+    const second = await h.search.searchSessionPage({ modelUsage, limit: 1, offset: 1 });
+    expect(first).toMatchObject({ totalCount: 2, hasMore: true, originCounts: { all: 2 } });
+    expect([...first.sessions, ...second.sessions].map(row => row.rawId).sort()).toEqual(["boundary", "mixed"]);
+    const allTime = await h.stats.getStats({ period: "allTime" }, now);
+    const all = await h.search.searchSessions({ modelUsage: { model, range: allTime.range } });
+    expect(all.map(row => row.rawId).sort()).toEqual(["mixed", "old"]);
+    expect((await h.search.searchSessions({ query: model })).map(row => row.rawId)).toEqual(["mention"]);
+  });
+
   it("refreshes summaries for changed conversation text, not changed file metadata", async () => {
     const key = "codex:session-a";
     await h.sessions.upsertIndexedSession(makeSession({ fileMtimeMs: 200 }), baseMessages);

@@ -444,7 +444,14 @@ export interface LoadedSession {
 export type SessionSourceFilter = SessionSource | "claude" | "codex" | "all";
 /** Selects ordinary Sessions, AgentRecall-created Sessions, or both. */
 export type SessionOriginFilter = "ordinary" | "agentrecall" | "all";
+/** Model spend row and the exact time window displayed by the workbench. */
+export interface SessionModelFilter {
+  model: string;
+  range: SessionStats["range"];
+}
+
 export interface SearchOptions {
+  modelUsage?: SessionModelFilter;
   query?: string;
   tag?: string;
   projectPath?: string;

@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SavedSearch } from "../../../../core/storage/types";
 import { customDateRangeFromInputs, naturalDateRange } from "./date-presets";
+import { buildSessionScopeFilters } from "./session-scope-filters";
 import { SessionsPage, type SessionsPageActions, type SessionsPageModel } from "./sessions-page";
 
 describe("SessionsPage search tools", () => {
@@ -27,6 +28,22 @@ describe("SessionsPage search tools", () => {
     container.remove();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it("shows the workbench model and period as a removable filter outside the keyword box", async () => {
+    const model = createModel();
+    const clearModelUsage = vi.fn();
+    model.activeScopeFilters = buildSessionScopeFilters({
+      language: "en", environment: null, project: null, tag: undefined,
+      modelUsage: { model: "gpt-5", range: { period: "sevenDay", since: 0, until: 604800000 } },
+      clearModelUsage, clearEnvironment: vi.fn(), clearProject: vi.fn(), clearTag: vi.fn(),
+    });
+    await act(async () => root.render(<SessionsPage model={model} actions={createActions()} />));
+    const chip = container.querySelector<HTMLButtonElement>(".scope-filter-chip")!;
+    expect(chip.textContent).toContain("gpt-5 · 7D");
+    expect(container.querySelector<HTMLInputElement>(".searchbox input")?.value).toBe("");
+    await act(async () => chip.click());
+    expect(clearModelUsage).toHaveBeenCalledOnce();
   });
 
   it("resizes the session sidebar and persists its independent width", async () => {

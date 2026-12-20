@@ -287,6 +287,7 @@ export function App(): ReactElement {
     catalog.visibility,
     catalog.dateRange,
     catalog.customDateRange,
+    catalog.modelUsage,
     catalog.sortBy,
     catalog.liveStatus,
   ]);
@@ -434,6 +435,8 @@ export function App(): ReactElement {
     environment: environments.find((environment) => environment.id === catalog.environmentId) ?? null,
     project: selectedProject,
     tag: catalog.tag,
+    modelUsage: catalog.modelUsage,
+    clearModelUsage: catalog.clearModelUsage,
     clearEnvironment: catalog.clearEnvironmentScopeFilter,
     clearProject: catalog.clearProjectScopeFilter,
     clearTag: () => catalog.setTag(undefined),
