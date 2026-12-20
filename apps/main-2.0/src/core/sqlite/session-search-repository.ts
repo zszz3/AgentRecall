@@ -246,7 +246,21 @@ export class SqliteSessionSearchRepository {
     const baseFilterParams: SQLInputValue[] = [];
 
     if (options.modelUsage) {
-      baseFilters.push("sessions.session_key in (select value from json_each(?))");
+      // The desktop lists main sessions only. UNION folds shared ancestors and stops parent cycles.
+      const matches = options.excludeSubagents ? `
+        with recursive owners(session_key) as (
+          select value from json_each(?)
+          union
+          select parent.session_key
+          from owners
+          join local_sessions child on child.session_key = owners.session_key
+          join local_sessions parent on parent.environment_id = child.environment_id
+            and parent.source = child.source and parent.raw_id = child.parent_session_id
+          where child.is_subagent = 1 and child.hidden = 0
+        )
+        select session_key from owners
+      ` : "select value from json_each(?)";
+      baseFilters.push(`sessions.session_key in (${matches})`);
       baseFilterParams.push(JSON.stringify(this.modelSessionKeys(options.modelUsage)));
     }
 

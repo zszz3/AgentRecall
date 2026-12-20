@@ -285,6 +285,35 @@ describe("SQLite core session/search/stats/family contract", () => {
     expect((await h.search.searchSessions({ query: model })).map(row => row.rawId)).toEqual(["mention"]);
   });
 
+  it("shows the owning session once for model calls made only by nested subagents", async () => {
+    const model = "gpt-5";
+    await h.sessions.upsertIndexedSession(makeSession(), baseMessages);
+    await h.environments.upsertEnvironment({ id: "ssh-work", kind: "ssh", label: "Work SSH", host: "work" });
+    await h.sessions.upsertIndexedSession(makeSession({
+      sessionKey: "ssh:work:codex:session-a", environmentId: "ssh-work", filePath: "/remote/session-a.jsonl",
+    }), baseMessages);
+    await h.sessions.upsertIndexedSession(makeSession({
+      sessionKey: "claude:session-a", source: "claude-cli", filePath: "/fixtures/claude.jsonl",
+    }), baseMessages);
+    await h.sessions.upsertIndexedSession(makeSession({
+      sessionKey: "codex:child", rawId: "child", filePath: "/fixtures/child.jsonl", isSubagent: true, parentSessionId: "session-a",
+    }), baseMessages);
+    for (const rawId of ["worker-1", "worker-2"]) {
+      await h.sessions.upsertIndexedSession(makeSession({
+        sessionKey: `codex:${rawId}`, rawId, filePath: `/fixtures/${rawId}.jsonl`, isSubagent: true, parentSessionId: "child",
+      }), baseMessages, [{ ...baseTokens[0], model, dedupeKey: rawId }]);
+    }
+    const { range } = await h.stats.getStats({ period: "allTime", excludeSubagents: true });
+    const modelUsage = { model, range };
+    const visible = { modelUsage, excludeSubagents: true, excludeEmptyCodexSessions: true, limit: 1 };
+    expect(await h.search.searchSessionPage(visible)).toMatchObject({
+      sessions: [{ sessionKey: "codex:session-a" }], totalCount: 1, hasMore: false,
+    });
+    expect((await h.search.searchSessions({ modelUsage })).map(row => row.rawId).sort()).toEqual(["worker-1", "worker-2"]);
+    await h.sessions.setHidden("codex:session-a", true);
+    expect(await h.search.searchSessions(visible)).toEqual([]);
+  });
+
   it("refreshes summaries for changed conversation text, not changed file metadata", async () => {
     const key = "codex:session-a";
     await h.sessions.upsertIndexedSession(makeSession({ fileMtimeMs: 200 }), baseMessages);
