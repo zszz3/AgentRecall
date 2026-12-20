@@ -20,6 +20,25 @@ test("workbench reads and refreshes use background statistics with desktop visib
   expect(stats.getRecentAgentObservability).toHaveBeenCalledWith(true);
 });
 
+test("passes the displayed usage window through search and rejects invalid model filters", () => {
+  const handlers = new Map<string, (...args: unknown[]) => unknown>();
+  const searchSessionPage = vi.fn();
+  const service = new SessionCatalogService({
+    store: { searchSessionPage },
+    visibleSearchOptions: (options: object) => ({ ...options, excludeSubagents: true }),
+  } as unknown as SessionCatalogServiceDependencies);
+  registerSessionCatalogIpc({ handle: (key, listener) => {
+    handlers.set(key, listener as (...args: unknown[]) => unknown);
+  } }, service);
+  const search = handlers.get("search:session-page")!;
+  const modelUsage = { model: "gpt-5", range: { period: "today", since: 100, until: 200 } };
+  search({}, { modelUsage });
+  expect(searchSessionPage).toHaveBeenCalledWith({ modelUsage, excludeSubagents: true });
+  expect(() => search({}, { modelUsage: { ...modelUsage, model: " " } })).toThrow();
+  expect(() => search({}, { modelUsage: { ...modelUsage, range: { ...modelUsage.range, since: null } } })).toThrow();
+  expect(searchSessionPage).toHaveBeenCalledTimes(1);
+});
+
 describe("Session catalog IPC Runtime owner boundary", () => {
   test("accepts an exact bounded lookup and rejects malformed owner references", async () => {
     const handlers = new Map<string, (...args: unknown[]) => unknown>();

@@ -25,6 +25,7 @@ import type {
   SessionStatsTrendGranularity,
 } from "../types";
 import type { SqliteDatabase } from "./database";
+import { rankedModelEvents, TOKEN_DEDUPE_ORDER_SQL } from "./model-events";
 import {
   normalizedTokenUsage,
   numberValue,
@@ -32,18 +33,6 @@ import {
   sqliteSessionOriginPredicate,
   timeValue,
 } from "./session-records";
-
-const TOKEN_DEDUPE_ORDER_SQL = `
-  events.total_tokens desc,
-  case sessions.source
-    when 'codex-cli' then 1
-    when 'claude-cli' then 1
-    when 'codex-app' then 2
-    when 'claude-app' then 2
-    else 9
-  end,
-  events.occurred_at
-`;
 
 const MAX_HARNESS_OBSERVABILITY_EVENTS = 10_000;
 /** The observability page reads far more calls than the Workbench cards; the page reports when this cap is hit. */
@@ -895,15 +884,9 @@ export class SqliteSessionStatsRepository {
     range: StatsRange,
     tokenPredicates: readonly string[],
   ): SessionPeriodModelStats[] {
+    const { sql, params } = rankedModelEvents(range, "usage", tokenPredicates);
     const since = range.since === null ? null : Math.trunc(range.since);
     const until = Math.trunc(range.until);
-    const whereClauses = [
-      "events.model is not null",
-      "trim(events.model) <> ''",
-      ...(since === null ? [] : ["events.occurred_at >= ? and events.occurred_at <= ?"]),
-      ...tokenPredicates,
-    ];
-    const params: SQLInputValue[] = since === null ? [] : [since, until];
     const rows = this.database.all<{
       model: string;
       session_key: string;
@@ -923,26 +906,7 @@ export class SqliteSessionStatsRepository {
       unpriced_reasoning_output_tokens: number | string;
     }>(
       `
-        with ranked as (
-          select
-            events.model,
-            events.session_key,
-            sessions.is_subagent,
-            events.input_tokens,
-            events.output_tokens,
-            events.cached_input_tokens,
-            events.cache_creation_input_tokens,
-            events.reasoning_output_tokens,
-            events.total_tokens,
-            events.estimated_cost_usd,
-            row_number() over (
-              partition by events.dedupe_key
-              order by ${TOKEN_DEDUPE_ORDER_SQL}
-            ) as row_rank
-          from token_events events
-          join local_sessions sessions on sessions.session_key = events.session_key
-          where ${whereClauses.join(" and ")}
-        )
+        with ranked as (${sql})
         select
           model,
           session_key,

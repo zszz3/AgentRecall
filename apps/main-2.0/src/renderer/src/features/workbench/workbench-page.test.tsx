@@ -322,7 +322,7 @@ describe("workbench economics and multi-account quota pool", () => {
     expect(modelRows[0]?.textContent).toContain("claude-opus-5-5");
     expect(modelRows[0]?.textContent).toContain("$32.00");
     await act(async () => modelRows[0]?.click());
-    expect(onShowSessions).toHaveBeenCalledWith("claude-opus-5-5");
+    expect(onShowSessions).toHaveBeenCalledWith({ model: "claude-opus-5-5", range: sampleStats.range });
 
     // Agent health lives in the overview card; the separate Harness panel is gone.
     expect(host.textContent).not.toContain("Harness 架构观测");

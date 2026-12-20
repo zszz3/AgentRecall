@@ -128,11 +128,6 @@ export function AppPageHost({
   onRowContextMenu,
 }: AppPageHostProps): ReactElement {
   const pageLoadingFallback = <div className="app-page-loading" role="status">{t("Loading feature...", "正在加载功能...")}</div>;
-  const showSessionsByQuery = (submittedQuery: string): void => {
-    catalog.setQuery(submittedQuery);
-    catalog.setLiveStatus("all");
-    navigateToPage("sessions");
-  };
   const [observabilityFocus, setObservabilityFocus] = useState<{ harnessId: string; requestId: number }>();
   const openIndexedSessionByKey = (sessionKey: string): void => {
     void window.sessionSearch.getSession(sessionKey).then((s) => (s ? sessionDetail.openLocal(s) : undefined), reportSessionDetailError);
@@ -174,7 +169,10 @@ export function AppPageHost({
             onStatsPeriodChange={workbench.setStatsPeriod}
             onRefreshStats={() => void workbench.refreshStats()}
             onRefreshQuotas={() => { void workbench.loadQuotas("manual"); void feeds.refreshPoolQuotas(); }}
-            onShowSessions={showSessionsByQuery}
+            onShowSessions={(filter) => {
+              catalog.showModelSessions(filter);
+              navigateToPage("sessions");
+            }}
             onSelectTrendDay={(day) => {
               catalog.setQuery(""); catalog.setSource("all"); catalog.selectEnvironment("all"); catalog.clearProjectFilter();
               catalog.setTag(undefined); catalog.setVisibility("default"); catalog.setLiveStatus("all"); catalog.setDateRange("all");
@@ -248,7 +246,10 @@ export function AppPageHost({
             actions={{
               refresh: () => void sessionActions.refreshNow(),
               toggleSidebarSection: sessionTree.toggleSection,
-              selectAllSessions: catalog.clearEnvironmentScopeFilter,
+              selectAllSessions: () => {
+                catalog.clearEnvironmentScopeFilter();
+                catalog.clearModelUsage();
+              },
               toggleEnvironment: sessionTree.toggleEnvironment,
               selectEnvironment: (nextEnvironmentId) => {
                 catalog.selectEnvironment(nextEnvironmentId);

@@ -10,6 +10,7 @@ import type { AgentModelImport } from "../../../../core/agent-model-config";
 import type {
   RecentAgentObservability,
   SessionDailyTokenUsage,
+  SessionModelFilter,
   SessionSearchResult,
   SessionStats,
   SessionStatsPeriod,
@@ -78,7 +79,7 @@ export interface WorkbenchPageProps {
   onStatsPeriodChange: (period: SessionStatsPeriod) => void;
   onRefreshStats: () => void;
   onRefreshQuotas: () => void;
-  onShowSessions: (query: string) => void;
+  onShowSessions: (filter: SessionModelFilter) => void;
   onSelectTrendDay: (day: SessionDailyTokenUsage) => void;
   savedProviders?: SavedProvider[] | null;
   modelImports?: AgentModelImport[] | null;
@@ -376,7 +377,7 @@ export function WorkbenchPage({
                         type="button"
                         className="workbench-model-row is-interactive"
                         role="listitem"
-                        onClick={() => onShowSessions(row.model)}
+                        onClick={() => onShowSessions({ model: row.model, range: usage.range })}
                         title={l(
                           `Filter sessions by ${row.model}`,
                           `查看使用 ${row.model} 的会话`,

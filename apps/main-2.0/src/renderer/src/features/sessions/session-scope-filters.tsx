@@ -1,21 +1,33 @@
 import { GitBranch } from "lucide-react";
-import type { ProjectSummary, SessionEnvironment } from "../../../../core/types";
+import type { ProjectSummary, SessionEnvironment, SessionModelFilter } from "../../../../core/types";
 import type { LanguageMode } from "../../language";
-import { displayTagName, isBranchTag } from "../../session-ui";
+import { displayTagName, isBranchTag, statsPeriodLabel } from "../../session-ui";
 import { environmentTarget } from "../environments/environment-display";
 import type { SessionScopeFilter } from "./sessions-page";
 
-/** The removable environment, project and tag chips shown above the session list, in that order. */
+/** The removable scope chips shown above the session list. */
 export function buildSessionScopeFilters(input: {
   language: LanguageMode;
   environment: SessionEnvironment | null;
   project: ProjectSummary | null;
   tag: string | undefined;
+  modelUsage?: SessionModelFilter;
+  clearModelUsage(): void;
   clearEnvironment(): void;
   clearProject(): void;
   clearTag(): void;
 }): SessionScopeFilter[] {
   const filters: SessionScopeFilter[] = [];
+  if (input.modelUsage) {
+    const { model, range } = input.modelUsage;
+    const label = `${model} · ${statsPeriodLabel(range.period, input.language)}`;
+    filters.push({
+      key: "model",
+      label,
+      title: input.language === "zh" ? `清除模型筛选（${label}）` : `Clear model filter (${label})`,
+      onClear: input.clearModelUsage,
+    });
+  }
   if (input.environment) {
     filters.push({
       key: "environment",
