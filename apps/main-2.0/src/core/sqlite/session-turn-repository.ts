@@ -1,3 +1,4 @@
+import { diagnosticColumns, diagnosticFeatures, type DiagnosticColumns } from "./diagnostic-features";
 import type {
   CodexIncrementalState,
   LoadedSession,
@@ -131,7 +132,7 @@ type TrajectoryMessageRow = {
   phase: unknown;
 };
 
-type TrajectorySpanRow = {
+type TrajectorySpanRow = DiagnosticColumns & {
   turn_id: string;
   id: string;
   parent_span_id: string | null;
@@ -144,7 +145,6 @@ type TrajectorySpanRow = {
   call_id: string | null;
   input_preview: unknown;
   output_preview: unknown;
-  error: string | null;
   attr_trace_kind: unknown;
   attr_event_type: unknown;
   attr_title: unknown;
@@ -310,7 +310,7 @@ export class SqliteSessionTurnRepository {
           spans.status, spans.started_at, spans.ended_at, spans.call_id,
           ${sqlitePayloadPreviewSql("spans.input", INPUT_PREVIEW_KEYS)} as input_preview,
           ${sqlitePayloadPreviewSql("spans.output", OUTPUT_PREVIEW_KEYS)} as output_preview,
-          substr(spans.error, 1, ${SESSION_TRAJECTORY_PREVIEW_LENGTH}) as error,
+          ${diagnosticColumns},
           spans.attributes ->> '$.traceKind' as attr_trace_kind,
           spans.attributes ->> '$.eventType' as attr_event_type,
           spans.attributes ->> '$.title' as attr_title,
@@ -367,6 +367,7 @@ export class SqliteSessionTurnRepository {
         input: previewPayloadFromText(row.input_preview),
         output: previewPayloadFromText(row.output_preview),
         error: row.error,
+        ...(row.kind === "tool" ? { diagnostics: diagnosticFeatures(row) } : {}),
         attributes: trajectorySpanAttributesFromRow(row),
       });
       spansByTurn.set(row.turn_id, list);

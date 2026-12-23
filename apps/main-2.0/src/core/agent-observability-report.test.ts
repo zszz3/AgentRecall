@@ -54,6 +54,10 @@ describe("computeHealthScore", () => {
     expect(computeHealthScore([row({ turnCount: 2 })]).score).toBeNull();
   });
 
+  it("keeps context pressure and compactions out of health scores", () => {
+    expect(computeHealthScore([row({ peakFillPercent: 98, compactionCount: 4 })]).score).toBe(100);
+  });
+
   it("drops dimensions the source cannot measure and renormalizes the remaining weights", () => {
     const sessions = [
       ...rows(5, { steadyCacheHitPercent: null }),
@@ -63,12 +67,12 @@ describe("computeHealthScore", () => {
     const cache = result.dimensions.find((dimension) => dimension.key === "cache")!;
     const stability = result.dimensions.find((dimension) => dimension.key === "stability")!;
     expect(cache.score).toBeNull();
-    expect(result.supportedDimensionCount).toBe(3);
+    expect(result.supportedDimensionCount).toBe(2);
     expect(stability.score).toBe(50);
     expect(stability.problemSessionKeys).toHaveLength(5);
-    // Stability carries 30 of the 80 remaining weight points.
-    expect(stability.pointsLost).toBe(18.8);
-    expect(result.score).toBe(81);
+    // Stability carries 30 of the 55 remaining weight points.
+    expect(stability.pointsLost).toBe(27.3);
+    expect(result.score).toBe(73);
   });
 });
 
@@ -91,7 +95,8 @@ describe("buildObservabilityReport", () => {
     expect(all.attribution.agent.reduce((sum, item) => sum + item.costUsd, 0)).toBe(7);
     expect(all.totals.cacheHitPercent).toBe(45);
     expect(all.tools.map((tool) => tool.scope)).toEqual(["all"]);
-    expect(all.findings.map((finding) => finding.kind)).toEqual(["tool-errors", "near-window"]);
+    expect(all.findings.map((finding) => finding.kind)).toEqual(["tool-errors"]);
+    expect(all.totals.nearWindowCount).toBe(1);
 
     const codex = buildObservabilityReport(detail, "codex");
     expect(codex.totals.sessionCount).toBe(1);

@@ -345,6 +345,13 @@ export interface SessionTraceSpan {
   startedAt: string | null;
   endedAt: string | null;
   callId: string | null;
+  /** Compact comparisons for trajectory previews, independent of display truncation. */
+  diagnostics?: {
+    inputKey: string | null;
+    resultKey: string | null;
+    path: string | null;
+    outputChars: number;
+  };
   input: Record<string, unknown> | null;
   output: Record<string, unknown> | null;
   error: string | null;
@@ -759,6 +766,25 @@ export interface HarnessObservabilityCard {
   cacheSavingsUsd?: number;
 }
 
+export interface DiagnosticEvidence {
+  spanId: string;
+  turnId: string;
+  turnIndex: number;
+  tool: string;
+  failed: boolean;
+  startedAt: number | null;
+  endedAt: number | null;
+  outputChars: number;
+}
+
+export interface AgentDiagnostic {
+  rule: "repeat" | "editRetry" | "errors";
+  severity: "critical" | "warning";
+  occurredAt: number;
+  count: number;
+  evidence: DiagnosticEvidence[];
+}
+
 /** One main session active in the observed period; its subagents are merged into it. */
 export interface ObservabilitySessionRow {
   sessionKey: string;
@@ -795,7 +821,9 @@ export interface ObservabilitySessionRow {
   interruptedTurnCount: number;
   toolCallCount: number;
   toolErrorCount: number;
-  /** Tool calls repeating an earlier call with the same tool and input in the same session. */
+  largeOutputs?: DiagnosticEvidence[];
+  diagnostics?: AgentDiagnostic[];
+  /** Calls after the first in diagnosed consecutive repeat runs. */
   repeatedToolCallCount: number;
   subagentCount: number;
   subagentTotalTokens: number;

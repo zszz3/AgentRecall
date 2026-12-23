@@ -3,6 +3,8 @@ import { canonicalModelName, lookupModelPrice } from "./model-pricing";
 import type { SessionContextComponents } from "./session-context-components";
 import { tracePresentation } from "./trace-presentation";
 import type {
+  AgentDiagnostic,
+  DiagnosticEvidence,
   SessionContextSample,
   SessionTraceSpan,
   SessionTurnDetail,
@@ -10,15 +12,15 @@ import type {
 
 const CHARS_PER_TOKEN_ESTIMATE = 3.8;
 const PAYLOAD_WALK_CHAR_CAP = 320_000;
-const SINGLE_SPAN_POLLUTION_WARN_CHARS = 18_000;
-const SINGLE_SPAN_POLLUTION_CRITICAL_CHARS = 48_000;
+const LARGE_OUTPUT_CHARS = 18_000;
 const CACHE_TTL_EXPIRY_MS = 5 * 60 * 1_000;
 
-export type SessionAnomalyKind = "doom_loop" | "error_storm" | "context_pollution";
+export type SessionAnomalyKind = "doom_loop" | "error_storm";
 export type SessionAnomalySeverity = "critical" | "warning";
 
 export interface SessionAnomaly {
   id: string;
+  rule: AgentDiagnostic["rule"];
   kind: SessionAnomalyKind;
   severity: SessionAnomalySeverity;
   /** Short target or tool signature (e.g. "Bash · npm test" or "Read · gateway-protocol.ts"). */
@@ -30,7 +32,9 @@ export interface SessionAnomaly {
   primarySpanId: string | null;
   turnIds: string[];
   spanIds: string[];
-  /** Repetition cycles, consecutive failures, or distinct blind-read files. */
+  /** Separate runs in a tool-wide rate finding. The rate itself is not an occurrence. */
+  failureRuns?: string[][];
+  /** Repeat count, edit cycles or distinct failing calls. */
   count: number;
   /** Estimated tokens wasted or injected by this anomaly. */
   estimatedTokens: number;
@@ -218,24 +222,19 @@ function normalizeShellCommand(raw: string): string {
 function extractSpanTarget(span: SessionTraceSpan): {
   rawTarget: string;
   shortTarget: string;
-  callSignature: string;
 } {
   const input = span.input;
   if (!input) {
-    return { rawTarget: "", shortTarget: "", callSignature: span.name.toLowerCase() };
+    return { rawTarget: "", shortTarget: "" };
   }
 
   for (const pathKey of ["file_path", "path", "target_file", "notebook_path", "filePath", "Path"]) {
     const val = input[pathKey];
     if (typeof val === "string" && val.trim()) {
       const clean = val.trim();
-      const rangeKey = [input.offset, input.limit, input.StartLine, input.EndLine, input.start_line, input.end_line]
-        .filter((part) => typeof part === "number" || typeof part === "string")
-        .join(":");
       return {
         rawTarget: clean,
         shortTarget: basenameLabel(clean),
-        callSignature: `${span.name.toLowerCase()}:path:${clean}${rangeKey ? `@${rangeKey}` : ""}`,
       };
     }
   }
@@ -252,7 +251,6 @@ function extractSpanTarget(span: SessionTraceSpan): {
       return {
         rawTarget: normalized,
         shortTarget: normalized.length > 56 ? `${normalized.slice(0, 56)}…` : normalized,
-        callSignature: `${span.name.toLowerCase()}:cmd:${normalized}`,
       };
     }
   }
@@ -264,7 +262,6 @@ function extractSpanTarget(span: SessionTraceSpan): {
       return {
         rawTarget: clean,
         shortTarget: clean.length > 52 ? `${clean.slice(0, 52)}…` : clean,
-        callSignature: `${span.name.toLowerCase()}:q:${clean}`,
       };
     }
   }
@@ -273,7 +270,6 @@ function extractSpanTarget(span: SessionTraceSpan): {
   return {
     rawTarget: fallback,
     shortTarget: fallback.length > 48 ? `${fallback.slice(0, 48)}…` : fallback,
-    callSignature: `${span.name.toLowerCase()}:raw:${fallback}`,
   };
 }
 
@@ -354,6 +350,14 @@ function isSpanFailed(span: SessionTraceSpan): boolean {
   return span.status === "failed" || Boolean(span.error && span.error.trim().length > 0);
 }
 
+export type DiagnosticTurn = Pick<SessionTurnDetail,
+  "id" | "turnIndex" | "spans" | "startedAt"
+>;
+
+function outputSize(span: SessionTraceSpan): number {
+  return span.diagnostics?.outputChars ?? (estimatePayloadChars(span.output) || span.error?.length || 0);
+}
+
 function spanDurationMs(span: SessionTraceSpan): number {
   const start = parseTimestampMs(span.startedAt);
   const end = parseTimestampMs(span.endedAt);
@@ -363,22 +367,22 @@ function spanDurationMs(span: SessionTraceSpan): number {
 
 /**
  * Deterministically inspects a Session's Turn & Span trajectory for concrete behavioral
- * anti-patterns: doom loops / edit-test thrashing, tool/MCP error storms, and context pollution.
+ * anti-patterns: doom loops, edit-test thrashing and tool/MCP error storms.
  */
 export function analyzeSessionAnomalies(
-  turns: readonly SessionTurnDetail[],
+  turns: readonly DiagnosticTurn[],
 ): SessionAnomalyReport {
   const anomalies: SessionAnomaly[] = [];
   const doomLoopCoveredSpanIds = new Set<string>();
 
   interface FlatToolCall {
-    turn: SessionTurnDetail;
+    turn: DiagnosticTurn;
     span: SessionTraceSpan;
     role: ToolRole;
     failed: boolean;
     rawTarget: string;
     shortTarget: string;
-    callSignature: string;
+    callSignature: string | null;
     outputChars: number;
     durationMs: number;
   }
@@ -388,18 +392,21 @@ export function analyzeSessionAnomalies(
     for (const span of turn.spans) {
       if (!isExecutableToolSpan(span)) continue;
       const target = extractSpanTarget(span);
-      const outputChars = estimatePayloadChars(span.output) + (span.error ? span.error.length : 0);
-      flatCalls.push({
-        turn,
-        span,
+      const features = span.diagnostics;
+      const path = features?.path;
+      const input = features ? features.inputKey : span.input && JSON.stringify(span.input);
+      const result = features ? features.resultKey : span.error || (span.output && JSON.stringify(span.output));
+      const call = {
+        turn, span,
         role: classifyToolRole(span),
         failed: isSpanFailed(span),
-        rawTarget: target.rawTarget,
-        shortTarget: target.shortTarget,
-        callSignature: target.callSignature,
-        outputChars,
+        rawTarget: features ? path || features.inputKey || "" : target.rawTarget,
+        shortTarget: path ? basenameLabel(path) : target.shortTarget,
+        callSignature: input && result ? JSON.stringify([span.name, span.status, input, result]) : null,
+        outputChars: outputSize(span),
         durationMs: spanDurationMs(span),
-      });
+      };
+      flatCalls.push(call);
     }
   }
 
@@ -410,6 +417,7 @@ export function analyzeSessionAnomalies(
     let streakEnd = streakStart + 1;
     while (
       streakEnd < flatCalls.length
+      && first.callSignature !== null && first.role !== "edit" && first.role !== "subagent"
       && flatCalls[streakEnd]!.callSignature === first.callSignature
     ) {
       streakEnd += 1;
@@ -426,6 +434,7 @@ export function analyzeSessionAnomalies(
       const wastedDurationMs = streakSlice.reduce((sum, item) => sum + item.durationMs, 0);
       const label = first.shortTarget ? `${first.span.name} · ${first.shortTarget}` : first.span.name;
       anomalies.push({
+        rule: "repeat",
         id: `doom-streak:${first.span.id}`,
         kind: "doom_loop",
         severity: streakLen >= 5 || failedInStreak >= 2 ? "critical" : "warning",
@@ -436,10 +445,7 @@ export function analyzeSessionAnomalies(
         turnIds,
         spanIds,
         count: streakLen,
-        estimatedTokens: Math.max(
-          Math.round(wastedChars / CHARS_PER_TOKEN_ESTIMATE),
-          streakLen * 450,
-        ),
+        estimatedTokens: Math.round(wastedChars / CHARS_PER_TOKEN_ESTIMATE),
         wastedDurationMs,
         detail: failedInStreak > 0
           ? `同一调用连续重复 ${streakLen} 次（失败 ${failedInStreak} 次）`
@@ -450,48 +456,58 @@ export function analyzeSessionAnomalies(
   }
 
   // 1b. Edit-Test Thrashing: editing the same file >= 3 times interleaved with failing exec commands.
-  const editCyclesByFile = new Map<string, {
+  interface EditRun {
+    filePath: string;
     shortFile: string;
     cycles: Array<{ edit: FlatToolCall; failExec: FlatToolCall }>;
-  }>();
-  let pendingEditsByFile = new Map<string, FlatToolCall>();
+  }
+  const editRuns: EditRun[] = [];
+  const editCyclesByFile = new Map<string, EditRun>();
+  const pendingEditsByFile = new Map<string, FlatToolCall>();
   for (const call of flatCalls) {
-    if (call.role === "edit" && call.rawTarget) {
+    if (call.role === "edit" && call.rawTarget && !call.failed && (!call.span.diagnostics || call.span.diagnostics.path)) {
       pendingEditsByFile.set(call.rawTarget, call);
     } else if (call.role === "exec" && call.failed && pendingEditsByFile.size > 0) {
       for (const [filePath, editCall] of pendingEditsByFile.entries()) {
-        const entry = editCyclesByFile.get(filePath) ?? {
-          shortFile: editCall.shortTarget || basenameLabel(filePath),
-          cycles: [],
-        };
+        let entry = editCyclesByFile.get(filePath);
+        if (!call.callSignature) {
+          editCyclesByFile.delete(filePath);
+          continue;
+        }
+        if (!entry || entry.cycles.at(-1)?.failExec.callSignature !== call.callSignature) {
+          entry = { filePath, shortFile: editCall.shortTarget || basenameLabel(filePath), cycles: [] };
+          editRuns.push(entry);
+          editCyclesByFile.set(filePath, entry);
+        }
         entry.cycles.push({ edit: editCall, failExec: call });
-        editCyclesByFile.set(filePath, entry);
       }
-      pendingEditsByFile = new Map();
+      pendingEditsByFile.clear();
     } else if (call.role === "exec" && !call.failed) {
-      // Passing command breaks the thrashing chain for preceding edits.
-      pendingEditsByFile = new Map();
+      editCyclesByFile.clear();
+      pendingEditsByFile.clear();
     }
   }
-  for (const [filePath, record] of editCyclesByFile.entries()) {
-    if (record.cycles.length < 3) continue;
+  for (const record of editRuns) {
+    // One failed command can follow edits to several files or start a repeat streak.
+    const cycles = record.cycles.filter(({ failExec }) => !doomLoopCoveredSpanIds.has(failExec.span.id));
+    if (cycles.length < 3) continue;
     const spanIds: string[] = [];
     const turnIdSet = new Set<string>();
     let wastedDurationMs = 0;
     let wastedChars = 0;
-    for (const cycle of record.cycles) {
+    for (const cycle of cycles) {
       spanIds.push(cycle.edit.span.id, cycle.failExec.span.id);
       turnIdSet.add(cycle.edit.turn.id);
       turnIdSet.add(cycle.failExec.turn.id);
       wastedDurationMs += cycle.edit.durationMs + cycle.failExec.durationMs;
       wastedChars += cycle.edit.outputChars + cycle.failExec.outputChars;
     }
-    if (spanIds.every((id) => doomLoopCoveredSpanIds.has(id))) continue;
     for (const id of spanIds) doomLoopCoveredSpanIds.add(id);
-    const firstEdit = record.cycles[0]!.edit;
-    const lastFailCmd = record.cycles.at(-1)!.failExec.shortTarget;
+    const firstEdit = cycles[0]!.edit;
+    const lastFailCmd = cycles.at(-1)!.failExec.shortTarget;
     anomalies.push({
-      id: `doom-thrash:${filePath}:${firstEdit.span.id}`,
+      rule: "editRetry",
+      id: `doom-thrash:${record.filePath}:${firstEdit.span.id}`,
       kind: "doom_loop",
       severity: "critical",
       targetLabel: record.shortFile,
@@ -500,33 +516,31 @@ export function analyzeSessionAnomalies(
       primarySpanId: firstEdit.span.id,
       turnIds: [...turnIdSet],
       spanIds: [...new Set(spanIds)],
-      count: record.cycles.length,
-      estimatedTokens: Math.max(
-        Math.round(wastedChars / CHARS_PER_TOKEN_ESTIMATE),
-        record.cycles.length * 1_200,
-      ),
+      count: cycles.length,
+      estimatedTokens: Math.round(wastedChars / CHARS_PER_TOKEN_ESTIMATE),
       wastedDurationMs,
       detail: lastFailCmd
-        ? `围绕 ${record.shortFile} 反复「修改 → 报错 (${lastFailCmd})」${record.cycles.length} 轮`
-        : `围绕 ${record.shortFile} 反复修改并执行失败 ${record.cycles.length} 轮`,
+        ? `围绕 ${record.shortFile} 反复「修改 → 报错 (${lastFailCmd})」${cycles.length} 轮`
+        : `围绕 ${record.shortFile} 反复修改并执行失败 ${cycles.length} 轮`,
     });
   }
 
   // 2. Tool / MCP Error Storms: >= 3 consecutive failed tool calls, or a tool failing >= 4 times (>= 50% rate).
+  // Already attributed calls break a run. Never attach them to another diagnosis.
   const coveredErrorSpans = new Set<string>(doomLoopCoveredSpanIds);
+  const unclaimedFailure = (item: FlatToolCall) => item.failed && !coveredErrorSpans.has(item.span.id);
   let errIdx = 0;
   while (errIdx < flatCalls.length) {
-    if (!flatCalls[errIdx]!.failed) {
+    if (!unclaimedFailure(flatCalls[errIdx]!)) {
       errIdx += 1;
       continue;
     }
     let endIdx = errIdx + 1;
-    while (endIdx < flatCalls.length && flatCalls[endIdx]!.failed) {
+    while (endIdx < flatCalls.length && unclaimedFailure(flatCalls[endIdx]!)) {
       endIdx += 1;
     }
     const burst = flatCalls.slice(errIdx, endIdx);
-    const uncovered = burst.filter((item) => !coveredErrorSpans.has(item.span.id));
-    if (burst.length >= 3 && uncovered.length >= 2) {
+    if (burst.length >= 3) {
       for (const item of burst) coveredErrorSpans.add(item.span.id);
       const first = burst[0]!;
       const distinctTools = [...new Set(burst.map((item) => item.span.name))];
@@ -535,6 +549,7 @@ export function analyzeSessionAnomalies(
         : `${distinctTools[0]!} +${distinctTools.length - 1}`;
       const sampleErr = (first.span.error ?? "").replace(/\s+/g, " ").trim().slice(0, 96);
       anomalies.push({
+        rule: "errors",
         id: `error-burst:${first.span.id}`,
         kind: "error_storm",
         severity: burst.length >= 5 ? "critical" : "warning",
@@ -557,19 +572,29 @@ export function analyzeSessionAnomalies(
     errIdx = endIdx;
   }
 
-  const statsByTool = new Map<string, { total: number; failed: FlatToolCall[] }>();
+  const statsByTool = new Map<string, { total: number; failed: number; runs: FlatToolCall[][] }>();
+  let previous: FlatToolCall | undefined;
   for (const call of flatCalls) {
-    const entry = statsByTool.get(call.span.name) ?? { total: 0, failed: [] };
+    const entry = statsByTool.get(call.span.name) ?? { total: 0, failed: 0, runs: [] };
     entry.total += 1;
-    if (call.failed) entry.failed.push(call);
+    if (call.failed) entry.failed += 1;
+    if (unclaimedFailure(call)) {
+      if (previous?.span.name !== call.span.name) entry.runs.push([]);
+      entry.runs.at(-1)!.push(call);
+      previous = call;
+    } else {
+      previous = undefined;
+    }
     statsByTool.set(call.span.name, entry);
   }
   for (const [toolName, stat] of statsByTool.entries()) {
-    const uncovered = stat.failed.filter((item) => !coveredErrorSpans.has(item.span.id));
-    if (stat.failed.length >= 4 && stat.failed.length / stat.total >= 0.5 && uncovered.length >= 2) {
-      const first = stat.failed[0]!;
-      const ratePct = Math.round((stat.failed.length / stat.total) * 100);
+    // The rate uses all executions, but only unclaimed failures supply evidence and impact.
+    const uncovered = stat.runs.flat();
+    if (stat.failed >= 4 && stat.failed / stat.total >= 0.5 && uncovered.length >= 2) {
+      const first = uncovered[0]!;
+      const ratePct = Math.round((stat.failed / stat.total) * 100);
       anomalies.push({
+        rule: "errors",
         id: `error-tool:${toolName}:${first.span.id}`,
         kind: "error_storm",
         severity: ratePct >= 75 ? "critical" : "warning",
@@ -577,74 +602,15 @@ export function analyzeSessionAnomalies(
         primaryTurnId: first.turn.id,
         primaryTurnIndex: first.turn.turnIndex,
         primarySpanId: first.span.id,
-        turnIds: [...new Set(stat.failed.map((item) => item.turn.id))],
-        spanIds: stat.failed.map((item) => item.span.id),
-        count: stat.failed.length,
+        turnIds: [...new Set(uncovered.map((item) => item.turn.id))],
+        spanIds: uncovered.map((item) => item.span.id),
+        failureRuns: stat.runs.map((run) => run.map((item) => item.span.id)),
+        count: uncovered.length,
         estimatedTokens: Math.round(
-          stat.failed.reduce((sum, item) => sum + item.outputChars, 0) / CHARS_PER_TOKEN_ESTIMATE,
+          uncovered.reduce((sum, item) => sum + item.outputChars, 0) / CHARS_PER_TOKEN_ESTIMATE,
         ),
-        wastedDurationMs: stat.failed.reduce((sum, item) => sum + item.durationMs, 0),
-        detail: `${toolName} 累计报错 ${stat.failed.length}/${stat.total} 次（失败率 ${ratePct}%）`,
-      });
-    }
-  }
-
-  // 3a. Context Pollution — single tool calls injecting massive raw outputs into prompt history.
-  const megaOutputs = flatCalls
-    .filter((call) => call.outputChars >= SINGLE_SPAN_POLLUTION_WARN_CHARS)
-    .sort((left, right) => right.outputChars - left.outputChars)
-    .slice(0, 4);
-  for (const mega of megaOutputs) {
-    const estTokens = Math.round(mega.outputChars / CHARS_PER_TOKEN_ESTIMATE);
-    const kb = Math.round(mega.outputChars / 1_024);
-    const label = mega.shortTarget ? `${mega.span.name} · ${mega.shortTarget}` : mega.span.name;
-    anomalies.push({
-      id: `pollution-span:${mega.span.id}`,
-      kind: "context_pollution",
-      severity: mega.outputChars >= SINGLE_SPAN_POLLUTION_CRITICAL_CHARS ? "critical" : "warning",
-      targetLabel: label,
-      primaryTurnId: mega.turn.id,
-      primaryTurnIndex: mega.turn.turnIndex,
-      primarySpanId: mega.span.id,
-      turnIds: [mega.turn.id],
-      spanIds: [mega.span.id],
-      count: 1,
-      estimatedTokens: estTokens,
-      wastedDurationMs: mega.durationMs,
-      detail: `单次工具输出灌入约 ${kb} KB（~${estTokens.toLocaleString()} tok），长期驻留后续轮次前缀`,
-    });
-  }
-
-  // 3b. Blind Read Exploration — reading >= 10 times across >= 8 targets in one turn with 0 edits and heavy output.
-  for (const turn of turns) {
-    const turnCalls = flatCalls.filter((item) => item.turn.id === turn.id);
-    const reads = turnCalls.filter((item) => item.role === "read");
-    const edits = turnCalls.filter((item) => item.role === "edit");
-    const distinctTargets = new Set(reads.map((item) => item.rawTarget).filter(Boolean));
-    const readChars = reads.reduce((sum, item) => sum + item.outputChars, 0);
-    const promptSent = turn.inputTokens + turn.cachedInputTokens + (turn.cacheCreationInputTokens ?? 0);
-    if (
-      reads.length >= 10
-      && distinctTargets.size >= 8
-      && edits.length === 0
-      && (readChars >= 36_000 || promptSent >= 80_000)
-    ) {
-      const firstRead = reads[0]!;
-      const estTokens = Math.max(Math.round(readChars / CHARS_PER_TOKEN_ESTIMATE), Math.round(promptSent * 0.15));
-      anomalies.push({
-        id: `pollution-blind-read:${turn.id}`,
-        kind: "context_pollution",
-        severity: reads.length >= 16 ? "critical" : "warning",
-        targetLabel: `第 ${turn.turnIndex + 1} 轮连续检索 ${distinctTargets.size} 处`,
-        primaryTurnId: turn.id,
-        primaryTurnIndex: turn.turnIndex,
-        primarySpanId: firstRead.span.id,
-        turnIds: [turn.id],
-        spanIds: reads.map((item) => item.span.id),
-        count: reads.length,
-        estimatedTokens: estTokens,
-        wastedDurationMs: reads.reduce((sum, item) => sum + item.durationMs, 0),
-        detail: `单轮连续执行 ${reads.length} 次只读检索（横跨 ${distinctTargets.size} 个目标）且未产生代码修改`,
+        wastedDurationMs: uncovered.reduce((sum, item) => sum + item.durationMs, 0),
+        detail: `${toolName} 累计报错 ${stat.failed}/${stat.total} 次（失败率 ${ratePct}%），其中 ${uncovered.length} 次未归入其他问题`,
       });
     }
   }
@@ -654,7 +620,6 @@ export function analyzeSessionAnomalies(
     const kindOrder: Record<SessionAnomalyKind, number> = {
       doom_loop: 0,
       error_storm: 1,
-      context_pollution: 2,
     };
     return (
       kindOrder[left.kind] - kindOrder[right.kind]
@@ -681,8 +646,7 @@ export function analyzeSessionAnomalies(
   let penalty = 0;
   for (const anomaly of anomalies) {
     if (anomaly.kind === "doom_loop") penalty += anomaly.severity === "critical" ? 24 : 14;
-    else if (anomaly.kind === "error_storm") penalty += anomaly.severity === "critical" ? 18 : 10;
-    else penalty += anomaly.severity === "critical" ? 12 : 6;
+    else penalty += anomaly.severity === "critical" ? 18 : 10;
   }
   const healthScore = Math.max(15, 100 - Math.min(85, penalty));
 
@@ -691,6 +655,58 @@ export function analyzeSessionAnomalies(
     byTurnId,
     bySpanId,
     healthScore,
+  };
+}
+
+/** Keep payloads, paths and error text out of the cross-session report. */
+export function diagnoseTurns(turns: readonly DiagnosticTurn[]) {
+  const largeOutputs: DiagnosticEvidence[] = [];
+  const { anomalies, bySpanId } = analyzeSessionAnomalies(turns);
+  const evidence = new Map<string, DiagnosticEvidence>();
+  const times = new Map<string, number>();
+  for (const turn of turns) {
+    for (const span of turn.spans) {
+      const outputChars = outputSize(span);
+      const large = outputChars >= LARGE_OUTPUT_CHARS && isExecutableToolSpan(span);
+      if (!large && !bySpanId.has(span.id)) continue;
+      const startedAt = parseTimestampMs(span.startedAt);
+      times.set(span.id, startedAt ?? parseTimestampMs(turn.startedAt) ?? 0);
+      const item = {
+        spanId: span.id, turnId: turn.id, turnIndex: turn.turnIndex, tool: span.name,
+        failed: isSpanFailed(span), startedAt, endedAt: parseTimestampMs(span.endedAt),
+        outputChars,
+      };
+      evidence.set(span.id, item);
+      if (large) largeOutputs.push(item);
+    }
+  }
+  const diagnostics: AgentDiagnostic[] = [];
+  for (const { rule, severity, count, spanIds, failureRuns } of anomalies) {
+    for (const ids of failureRuns ?? [spanIds]) {
+      diagnostics.push({
+        rule, severity, count: failureRuns ? ids.length : count, occurredAt: times.get(ids[0]!)!,
+        evidence: ids.map((id) => evidence.get(id)!),
+      });
+    }
+  }
+  return { diagnostics, largeOutputs };
+}
+
+export function diagnosticImpact(findings: readonly AgentDiagnostic[]) {
+  const spans = new Map<string, DiagnosticEvidence>();
+  for (const finding of findings) for (const item of finding.evidence) spans.set(item.spanId, item);
+  const intervals = [];
+  let chars = 0;
+  for (const item of spans.values()) {
+    chars += item.outputChars;
+    const { startedAt, endedAt } = item;
+    if (startedAt !== null && endedAt !== null && endedAt >= startedAt && endedAt - startedAt <= 1_800_000) {
+      intervals.push({ start: startedAt, end: endedAt });
+    }
+  }
+  return {
+    tokens: chars ? Math.round(chars / CHARS_PER_TOKEN_ESTIMATE) : null,
+    duration: intervals.length ? mergeIntervals(intervals, 0).reduce((ms, i) => ms + i.end - i.start, 0) : null,
   };
 }
 
@@ -790,14 +806,14 @@ interface RawSpanInterval {
   exactDurationMs: number | null;
 }
 
-function mergeIntervals(intervals: ReadonlyArray<{ start: number; end: number }>): Array<{ start: number; end: number }> {
+function mergeIntervals(intervals: ReadonlyArray<{ start: number; end: number }>, tolerance = 10): Array<{ start: number; end: number }> {
   if (intervals.length === 0) return [];
   const sorted = [...intervals].sort((a, b) => a.start - b.start || a.end - b.end);
   const merged: Array<{ start: number; end: number }> = [{ ...sorted[0]! }];
   for (let i = 1; i < sorted.length; i += 1) {
     const current = sorted[i]!;
     const last = merged[merged.length - 1]!;
-    if (current.start <= last.end + 10) {
+    if (current.start <= last.end + tolerance) {
       last.end = Math.max(last.end, current.end);
     } else {
       merged.push({ ...current });

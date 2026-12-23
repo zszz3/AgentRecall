@@ -129,8 +129,14 @@ export function AppPageHost({
 }: AppPageHostProps): ReactElement {
   const pageLoadingFallback = <div className="app-page-loading" role="status">{t("Loading feature...", "正在加载功能...")}</div>;
   const [observabilityFocus, setObservabilityFocus] = useState<{ harnessId: string; requestId: number }>();
-  const openIndexedSessionByKey = (sessionKey: string): void => {
-    void window.sessionSearch.getSession(sessionKey).then((s) => (s ? sessionDetail.openLocal(s) : undefined), reportSessionDetailError);
+  const openIndexedSessionByKey = async (sessionKey: string, spanIds?: readonly string[]): Promise<void> => {
+    try {
+      const session = await window.sessionSearch.getSession(sessionKey);
+      if (!session) throw new Error(localize(language, "This Session is no longer indexed. Refresh and try again.", "该会话已不在索引中，请刷新后重试。"));
+      await sessionDetail.openLocal(session, undefined, spanIds);
+    } catch (error) {
+      reportSessionDetailError(error);
+    }
   };
   const turnHit = (turn: SessionTurnSummary): SessionMatchHit => ({
     messageIndex: turn.sourceMessageIndex ?? 0,
@@ -310,7 +316,7 @@ export function AppPageHost({
           <AgentObservabilityPage
             active={activePage === "observability"}
             language={language}
-            refreshTrigger={indexStatus?.lastIndexedAt ?? 0}
+            indexStatus={indexStatus}
             onOpenSessionByKey={openIndexedSessionByKey}
             onOpenFailedTurn={openFirstFailedTurn}
             focusRequest={observabilityFocus}
