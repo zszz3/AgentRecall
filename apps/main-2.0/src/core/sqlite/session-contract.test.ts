@@ -639,6 +639,26 @@ describe("SQLite core session/search/stats/family contract", () => {
     expect(await h.sessions.listTags()).not.toContain("only-on-parent");
   });
 
+  it("returns the same cross-turn hits and ordering for list and page searches across visibility filters", async () => {
+    for (const id of ["a", "b", "c"]) {
+      await h.sessions.upsertIndexedSession(makeSession({
+        sessionKey: `codex:${id}`, rawId: id, filePath: `/fixtures/${id}.jsonl`,
+      }), baseMessages);
+    }
+    await h.sessions.setFavorited("codex:b", true);
+    await h.sessions.setHidden("codex:c", true);
+    const options = { query: "failure retry", limit: 1, sortBy: "smart" } as const;
+    for (const [visibility, offset, expected] of [
+      ["default", 1, "a"], ["favorites", 0, "b"], ["hidden", 0, "c"], ["default", 2, null],
+    ] as const) {
+      const filters = { ...options, visibility, offset };
+      const page = await h.search.searchSessionPage(filters);
+      expect(page.totalCount).toBe(visibility === "default" ? 2 : 1);
+      expect(page.sessions.map((row) => row.rawId)).toEqual(expected ? [expected] : []);
+      expect(await h.search.searchSessions(filters)).toEqual(page.sessions);
+    }
+  });
+
   it("omits empty Codex sessions before source deduplication and pagination without removing their records", async () => {
     const originalTitle = "Codex search fixture";
     const shared = makeSession({ originalTitle, rawId: "shared" });
@@ -769,6 +789,7 @@ describe("SQLite core session/search/stats/family contract", () => {
     expect(crossTurn.sessions.map((s) => s.sessionKey)).toEqual(["codex:one"]);
     expect(crossTurn.sessions[0]).toMatchObject({ turnMatchCount: 2, metadataMatch: null });
     expect(crossTurn.sessions[0].matchHits?.map((hit) => [hit.turnIndex, hit.messageIndex])).toEqual([[0, 0], [1, 2]]);
+    expect(await h.search.searchSessions({ query: "登录 timeout", excludeSubagents: true })).toEqual(crossTurn.sessions);
 
     // 3. Chinese 5-char trigram + tool exclusion
     const cnPage = await h.search.searchSessionPage({ query: "中文关键词", excludeSubagents: true });
