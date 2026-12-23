@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import * as zlib from "node:zlib";
 import { createRequire } from "node:module";
 import type { DatabaseSync as Database } from "node:sqlite";
 
@@ -41,7 +42,7 @@ export function resolveCodexSqliteRolloutPath(filePath: string, rawId: string): 
     const row = state.prepare("SELECT * FROM threads WHERE id = ?").get(rawId);
     const source = text(row?.source);
     const sourceValue: unknown = source.startsWith("{") ? parseHistoryJson(source) : source;
-    if (isCodexGuardianReviewSource(sourceValue)) return null;
+    if (isCodexGuardianReviewSource(sourceValue) || isCodexGuardianReviewSource(row?.thread_source)) return null;
     const rolloutPath = text(row?.rollout_path);
     if (!rolloutPath.endsWith(".jsonl")) return null;
     let descriptor: number;
@@ -124,6 +125,54 @@ function parseHistoryJson(value: string): unknown {
   }
 }
 
+/** Read only the owning header. A fork can include unrelated session_meta rows from its parent. */
+function compressedHeader(file: string, size: number, id: string): Record<string, unknown> {
+  if (typeof zlib.zstdDecompressSync !== "function") {
+    throw new Error("Reading compressed Codex session metadata requires Node.js with Zstandard support.");
+  }
+  const fd = fs.openSync(file, "r");
+  try {
+    const input = Buffer.allocUnsafe(Math.min(size, 512 * 1024));
+    let length = 0;
+    let upper = input.length;
+    let end = Math.min(32 * 1024, upper);
+    let lower = 0;
+    while (end > lower) {
+      while (length < end) {
+        const read = fs.readSync(fd, input, length, end - length, length);
+        if (!read) throw new Error("Codex compressed rollout changed while reading its header.");
+        length += read;
+      }
+      let decoded: Buffer;
+      try {
+        decoded = zlib.zstdDecompressSync(input.subarray(0, end), {
+          finishFlush: zlib.constants.ZSTD_e_flush, maxOutputLength: 1024 * 1024,
+        });
+      } catch (error) {
+        // A highly compressible prefix may contain many blocks past the header.
+        if ((error as NodeJS.ErrnoException).code !== "ERR_BUFFER_TOO_LARGE") throw error;
+        upper = end - 1;
+        end = Math.ceil((lower + upper) / 2);
+        continue;
+      }
+      const newline = decoded.indexOf(10);
+      if (newline >= 0 || end === size) {
+        const row = parseHistoryJson(decoded.toString("utf8", 0, newline < 0 ? decoded.length : newline));
+        if (!isPlainObject(row) || row.type !== "session_meta" || !isPlainObject(row.payload)
+          || (row.payload.id ?? row.payload.session_id) !== id) {
+          throw new Error("Codex history metadata points to a compressed rollout belonging to a different thread.");
+        }
+        return row.payload;
+      }
+      lower = end;
+      end = Math.min(upper, end * 2);
+    }
+    throw new Error("Could not read the Codex compressed rollout header.");
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 /**
  * Reads one committed projection per thread. Connections are read-only, and no
  * cursor or transaction survives a yield. The optional ID also scopes exports
@@ -172,30 +221,51 @@ export function* readCodexSqliteHistory(
       const updatedAt = number(thread.updated_at_ms, number(thread.updated_at) * 1000);
       const source = text(thread.source);
       const sourceValue: unknown = source.startsWith("{") ? parseHistoryJson(source) : source;
-      const isGuardianReview = isCodexGuardianReviewSource(sourceValue);
+      const isGuardianReview = isCodexGuardianReviewSource(sourceValue) || isCodexGuardianReviewSource(thread.thread_source);
       if (rawId !== undefined && isGuardianReview) continue;
-      const rows: unknown[] = [{
-        type: "session_meta",
-        timestamp: timestamp(createdAt),
-        payload: {
-          id, cwd: text(thread.cwd), title: text(thread.title), history_mode: "paginated",
-          originator: text(thread.originator) || (source === "appServer" ? "Codex Desktop" : undefined),
-          git: { branch: text(thread.git_branch) || undefined },
-          source: sourceValue,
-          agent_path: text(thread.agent_path) || undefined,
-          forked_from_id: thread.forked_from_id,
-          forked_from_ordinal_exclusive: thread.forked_from_ordinal_exclusive,
-        },
-      }];
+      const payload = {
+        id, cwd: text(thread.cwd), title: text(thread.title), history_mode: "paginated",
+        originator: text(thread.originator) || (source === "appServer" ? "Codex Desktop" : undefined),
+        git: { branch: text(thread.git_branch) || undefined },
+        source: sourceValue,
+        thread_source: thread.thread_source,
+        parent_thread_id: thread.parent_thread_id,
+        agent_path: text(thread.agent_path) || undefined,
+        forked_from_id: thread.forked_from_id,
+        forked_from_ordinal_exclusive: thread.forked_from_ordinal_exclusive,
+      };
+      const rows: unknown[] = [{ type: "session_meta", timestamp: timestamp(createdAt), payload }];
       const snapshot = { filePath, rawId: id, rolloutPath: text(thread.rollout_path), updatedAt: timestamp(updatedAt), projectionOffset: null, rows, stat };
       if (number(thread.archived) !== 0 || isGuardianReview) {
         // Suppress surviving rollout files too, without marking this thread as indexed.
         yield { ...snapshot, archived: true };
         continue;
       }
+      // Include the compressed sibling in freshness even for indexes built before header support.
+      const rollout = snapshot.rolloutPath;
+      const candidate = rollout.endsWith(".jsonl") && !fs.existsSync(rollout) ? rollout + ".zst" : rollout;
+      const compressed = candidate.endsWith(".jsonl.zst")
+        ? fs.statSync(candidate, { throwIfNoEntry: false }) : undefined;
+      if (compressed) {
+        snapshot.rolloutPath = candidate;
+        snapshot.stat = { size: stat.size + compressed.size, mtimeMs: Math.max(stat.mtimeMs, compressed.mtimeMs) };
+      }
       if (shouldSkip?.(snapshot)) {
         yield { ...snapshot, skipped: true };
         continue;
+      }
+      if (compressed) {
+        const header = compressedHeader(snapshot.rolloutPath, compressed.size, id);
+        if (isCodexGuardianReviewSource(header.source) || isCodexGuardianReviewSource(header.thread_source)) {
+          if (rawId === undefined) yield { ...snapshot, archived: true };
+          continue;
+        }
+        if (typeof header.thread_source === "string") payload.thread_source ??= header.thread_source;
+        if (typeof header.parent_thread_id === "string") payload.parent_thread_id ??= header.parent_thread_id;
+        if (typeof header.forked_from_id === "string") payload.forked_from_id ??= header.forked_from_id;
+        if (payload.forked_from_id === header.forked_from_id && typeof header.forked_from_ordinal_exclusive === "number") {
+          payload.forked_from_ordinal_exclusive ??= header.forked_from_ordinal_exclusive;
+        }
       }
       history.exec("BEGIN");
       let turns: Record<string, unknown>[];
@@ -267,7 +337,7 @@ export function* readCodexSqliteHistory(
       }
       events.sort((left, right) => left.ordinal - right.ordinal || left.order - right.order);
       for (const event of events) rows.push(event.row);
-      yield { filePath, rawId: id, rolloutPath: text(thread.rollout_path), updatedAt: timestamp(updatedAt), projectionOffset, rows, stat };
+      yield { ...snapshot, projectionOffset };
     }
   } catch (error) {
     throw new Error("Cannot read Codex paginated history at " + filePath + ": "

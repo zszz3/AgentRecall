@@ -37,6 +37,7 @@ import type {
   SessionDailyTokenUsage,
   SessionEnvironment,
   SessionMatchHit,
+  SessionSearchPage,
   SessionSearchResult,
   SessionSortBy,
 } from "../../../../core/types";
@@ -109,7 +110,7 @@ export interface SessionsPageModel {
   expandedTreeProjects: ReadonlySet<string>;
   source: SearchOptions["source"];
   origin: NonNullable<SearchOptions["origin"]>;
-  originCounts: { ordinary: number; agentRecall: number; all: number };
+  originCounts: SessionSearchPage["originCounts"];
   invocationSurface: NonNullable<SearchOptions["invocationSurface"]>;
   invocationSurfaceCounts: Record<NonNullable<SearchOptions["invocationSurface"]>, number>;
   sourceFilters: Array<{ label: string; value: SearchOptions["source"] }>;
@@ -734,6 +735,17 @@ export function SessionsPage({
                   </div>
                 ) : null}
               </div>
+              <button
+                type="button"
+                className={model.origin === "automatic" ? "active" : ""}
+                onClick={() => {
+                  setInvocationMenuOpen(false);
+                  actions.setInvocationSurface("all");
+                  actions.setOrigin("automatic");
+                }}
+              >
+                {l(`Automated tasks (${model.originCounts.automatic})`, `自动任务 (${model.originCounts.automatic})`)}
+              </button>
               <button
                 type="button"
                 className={model.origin === "all" ? "active" : ""}

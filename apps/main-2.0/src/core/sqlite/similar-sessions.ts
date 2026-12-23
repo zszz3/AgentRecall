@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { SimilarIndexBatch, SimilarMatch, SimilarProgress, SimilarRequest } from "../../shared/ipc/similar-sessions";
 import type { SqliteDatabase } from "./database";
 import { SqliteSessionSearchRepository } from "./session-search-repository";
-import { hydrateSqliteSession, SQLITE_SESSION_SELECT_SQL, type SqliteSessionRow } from "./session-records";
+import { AUTOMATION_PREFIXES, hydrateSqliteSession, SQLITE_SESSION_SELECT_SQL, type SqliteSessionRow } from "./session-records";
 
 export interface Embedding { vector: Int8Array; norm: number }
 export interface QuestionEncoder {
@@ -19,16 +19,8 @@ const handoffPrefix = "[Conversation context carried over";
  * marker is an unknown variant and is skipped rather than indexed as a whole.
  */
 const ENVELOPES: ReadonlyArray<{ prefix: string; request?: string }> = [
-  { prefix: "[Orca:" },
-  { prefix: "You are working inside Orca" },
-  { prefix: "──── From: " },
+  ...AUTOMATION_PREFIXES.map(prefix => ({ prefix })),
   { prefix: handoffPrefix },
-  { prefix: "[AgentHerd]" },
-  { prefix: "[Your SOUL.md was updated" },
-  { prefix: "[Wait interrupted by message" },
-  { prefix: "<send_user_message_question_" },
-  { prefix: "Call the herd_report tool" },
-  { prefix: "Complete assignment thoroughly" },
   { prefix: "# Files mentioned by the user", request: "## My request" },
   { prefix: "# 划选引用与上下文", request: "## 用户需求与指示" },
   { prefix: "你是专注解答旁问的独立专家", request: "" },

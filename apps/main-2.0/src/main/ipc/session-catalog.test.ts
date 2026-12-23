@@ -87,7 +87,9 @@ describe("Session catalog IPC Runtime owner boundary", () => {
 
     await expect(handler?.({}, "ordinary")).resolves.toEqual(["claude", "gemini-cli"]);
     expect(listDetectedSources).toHaveBeenCalledWith("ordinary");
+    await handler?.({}, "automatic");
+    expect(listDetectedSources).toHaveBeenCalledWith("automatic");
     expect(() => handler?.({}, "remote")).toThrow(/Invalid input for IPC channel "sources:detected"/);
-    expect(listDetectedSources).toHaveBeenCalledTimes(1);
+    expect(listDetectedSources).toHaveBeenCalledTimes(2);
   });
 });

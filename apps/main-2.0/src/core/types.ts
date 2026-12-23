@@ -449,8 +449,8 @@ export interface LoadedSession {
 }
 
 export type SessionSourceFilter = SessionSource | "claude" | "codex" | "all";
-/** Selects ordinary Sessions, AgentRecall-created Sessions, or both. */
-export type SessionOriginFilter = "ordinary" | "agentrecall" | "all";
+/** Automated tasks are kept separate from confirmed AgentRecall invocations. */
+export type SessionOriginFilter = "ordinary" | "agentrecall" | "automatic" | "all";
 /** Model spend row and the exact time window displayed by the workbench. */
 export interface SessionModelFilter {
   model: string;
@@ -627,6 +627,7 @@ export interface SessionSearchPage {
   originCounts: {
     ordinary: number;
     agentRecall: number;
+    automatic: number;
     all: number;
   };
   /** AgentRecall-created Session counts under active non-origin and non-surface filters. */

@@ -208,8 +208,12 @@ describe("SessionsPage search tools", () => {
     expect(originButtons.map((button) => button.textContent)).toEqual([
       "Regular (3)",
       "AgentRecall calls (2)",
-      "All (5)",
+      "Automated tasks (1)",
+      "All (6)",
     ]);
+    await act(async () => originButtons[2].click());
+    expect(actions.setOrigin).toHaveBeenCalledWith("automatic");
+    expect(actions.setInvocationSurface).toHaveBeenCalledWith("all");
     expect(originButtons[1]?.querySelector("svg")).not.toBeNull();
     expect(container.querySelector(".session-origin-agentrecall-menu")).toBeNull();
     await act(async () => originButtons[1]?.click());
@@ -464,7 +468,7 @@ function createModel(): SessionsPageModel {
     indexStatus: null,
     sessionTotalCount: 0,
     origin: "all",
-    originCounts: { ordinary: 3, agentRecall: 2, all: 5 },
+    originCounts: { ordinary: 3, agentRecall: 2, automatic: 1, all: 6 },
     invocationSurface: "all",
     invocationSurfaceCounts: {
       workflow: 1,

@@ -671,6 +671,27 @@ describe("SQLite core session/search/stats/family contract", () => {
     expect(await h.sessions.listTags()).not.toContain("only-on-parent");
   });
 
+  it("separates automatic Codex tasks while keeping mixed and handed-off conversations visible", async () => {
+    for (const [rawId, firstQuestion] of [
+      ["worker", "You are working inside Orca on a task"],
+      ["failed", "Call the herd_report tool now"],
+      ["mixed", "[Orca: started]"],
+      ["user", "[Conversation context carried over from an earlier agent]"],
+    ]) {
+      const messages = [{ ...baseMessages[0], content: firstQuestion }];
+      if (rawId === "mixed") messages.push(...baseMessages.slice(1));
+      await h.sessions.upsertIndexedSession(makeSession({ rawId, sessionKey: rawId, firstQuestion }), messages);
+    }
+    const ordinary = await h.search.searchSessionPage({ origin: "ordinary" });
+    expect(ordinary.sessions.map(s => s.rawId).sort()).toEqual(["mixed", "user"]);
+    expect(ordinary.originCounts).toEqual({ ordinary: 2, automatic: 2, agentRecall: 0, all: 4 });
+    expect(await h.search.searchSessionPage({ origin: "automatic", offset: 2 })).toMatchObject({ totalCount: 2, sessions: [] });
+    expect((await h.search.searchSessions({ origin: "automatic", query: "herd_report" })).map(s => s.rawId)).toEqual(["failed"]);
+    expect((await h.sessions.listProjects({ origin: "automatic" }))[0]?.sessionCount).toBe(2);
+    expect((await h.stats.getStats({ period: "allTime", origin: "automatic" })).total.sessionCount).toBe(2);
+    expect(await h.search.searchSessions({ origin: "all" })).toHaveLength(4);
+  });
+
   it("returns the same cross-turn hits and ordering for list and page searches across visibility filters", async () => {
     for (const id of ["a", "b", "c"]) {
       await h.sessions.upsertIndexedSession(makeSession({
@@ -851,7 +872,7 @@ describe("SQLite core session/search/stats/family contract", () => {
     await h.invocations.finish("inv-created", "completed", Date.parse("2026-07-20T08:00:02.000Z"));
 
     const ordinary = await h.search.searchSessionPage({ origin: "ordinary", excludeSubagents: true });
-    expect(ordinary.originCounts).toEqual({ ordinary: 2, agentRecall: 1, all: 3 });
+    expect(ordinary.originCounts).toEqual({ ordinary: 2, automatic: 0, agentRecall: 1, all: 3 });
     expect(ordinary.invocationSurfaceCounts).toEqual({
       workflow: 0, evaluation: 1, team_chat: 0, agent: 0, skill: 0, system: 0, all: 1,
     });
