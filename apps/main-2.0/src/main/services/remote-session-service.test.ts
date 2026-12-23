@@ -2,13 +2,16 @@ import { describe, expect, it, vi } from "vitest";
 import { defaultSettings, type AppSettings } from "../../core/platform";
 import { STALE_SESSION_SYNC_EVENT_AGE_MS } from "../../core/refresh-policy";
 import type { RemoteSessionRestoreDependencies } from "../../core/remote-session-restore";
-import type {
-  RemoteSessionDetailSnapshot,
-  RemoteSessionListItem,
-  RemoteSessionSourceArchive,
-  RemoteSessionStatus,
+import {
+  buildSessionSyncItems,
+  type RemoteSessionDetailSnapshot,
+  type RemoteSessionListItem,
+  type RemoteSessionSourceArchive,
+  type RemoteSessionStatus,
 } from "../../core/remote-session-sync";
-import type { SessionSyncBinding } from "../../core/session-store";
+import { SessionStore, type SessionSyncBinding } from "../../core/session-store";
+import { SqliteDatabase } from "../../core/sqlite/database";
+import { SQLITE_MIGRATIONS } from "../../core/sqlite/schema";
 import type { SessionSyncQueueEvent } from "../../core/session-sync-queue";
 import type {
   PortableSession,
@@ -156,6 +159,7 @@ function queueEvent(overrides: Partial<SessionSyncQueueEvent> = {}): SessionSync
 }
 
 function createHarness(options: {
+  store?: RemoteSessionStorePort;
   settings?: AppSettings;
   sessions?: SessionSearchResult[];
   bindings?: SessionSyncBinding[];
@@ -232,10 +236,8 @@ function createHarness(options: {
     getAttachmentFile: vi.fn(async () => null),
     getSessionSourceArtifacts: vi.fn(async () => []),
     isSessionContentFresh: vi.fn(async (sessionKey: string) => !uncachedSessionKeys.has(sessionKey)),
-    searchSessions: vi.fn((searchOptions?: { excludeSubagents?: boolean }) =>
-      searchOptions?.excludeSubagents
-        ? sessions.filter((session) => session.isSubagent !== true)
-        : sessions),
+    listSyncCandidates: vi.fn(async (rawId?: string, transcriptPath?: string | null) =>
+      sessions.filter((session) => rawId === undefined || session.rawId === rawId || session.filePath === transcriptPath)),
     getEnvironment: vi.fn((environmentId: string) =>
       environment?.id === environmentId ? environment : null),
     setSessionSourceAvailable,
@@ -274,7 +276,7 @@ function createHarness(options: {
   const removeQueueFiles = vi.fn();
   const clearQueue = vi.fn();
   const restorePortable = vi.fn(async () => migrationResult());
-  const buildSyncItems = vi.fn(() => []);
+  const buildSyncItems = vi.fn<RemoteSessionServiceOperations["buildSyncItems"]>(() => []);
   const operations: RemoteSessionServiceOperations = {
     buildSetupSql: vi.fn(() => "setup sql"),
     buildRevision,
@@ -309,7 +311,7 @@ function createHarness(options: {
   const clearInterval = vi.fn();
   const logError = vi.fn();
   const service = new RemoteSessionService({
-    getStore: () => store,
+    getStore: () => options.store ?? store,
     getSettings: () => settings,
     getHookSetup: () => hookSetup,
     createClient,
@@ -544,7 +546,7 @@ describe("RemoteSessionService cloud orchestration", () => {
       new Set(sessions.map((session) => session.sessionKey)),
     );
     expect(harness.store.listDescendantSessions).toHaveBeenCalledWith(parent.sessionKey);
-    expect(harness.store.searchSessions).not.toHaveBeenCalled();
+    expect(harness.store.listSyncCandidates).not.toHaveBeenCalled();
     expect(peakHydrations).toBe(4);
     expect(harness.buildUpload).toHaveBeenCalledOnce();
     expect(harness.client.uploadSession).toHaveBeenCalledOnce();
@@ -779,10 +781,7 @@ describe("RemoteSessionService cloud orchestration", () => {
 
     expect(harness.client.listRemoteSessionsForSync).toHaveBeenCalledOnce();
     expect(harness.client.listRemoteSessions).not.toHaveBeenCalled();
-    expect(harness.store.searchSessions).toHaveBeenCalledWith({
-      limit: 100_000,
-      excludeSubagents: false,
-    });
+    expect(harness.store.listSyncCandidates).toHaveBeenCalledWith();
     expect(harness.ensureSessionDetails).not.toHaveBeenCalled();
     expect(harness.buildRevision).not.toHaveBeenCalled();
     expect(harness.buildSyncItems).toHaveBeenCalledWith(
@@ -1018,7 +1017,7 @@ describe("RemoteSessionService cloud orchestration", () => {
       deps: harness.localRestoreDependencies,
     }));
     expect(harness.store.findSessionsByRawId).toHaveBeenCalledWith("restored-session", "local");
-    expect(harness.store.searchSessions).not.toHaveBeenCalled();
+    expect(harness.store.listSyncCandidates).not.toHaveBeenCalled();
     expect(harness.store.upsertSessionSyncBinding).toHaveBeenCalledWith({
       localSessionKey: "local:restored",
       remoteSessionId: "remote-1",
@@ -1115,6 +1114,57 @@ describe("RemoteSessionService cloud orchestration", () => {
 });
 
 describe("RemoteSessionService automatic queue lifecycle", () => {
+  it("uploads the oldest session beyond the search limit before removing its event", async () => {
+    const db = SqliteDatabase.open(":memory:", { migrations: SQLITE_MIGRATIONS });
+    try {
+      await db.initialize();
+      const store = new SessionStore(db);
+      db.exec(`
+        with recursive seq(n) as (values(1) union all select n + 1 from seq where n < 100001)
+        insert into sessions(session_key, raw_id, source, environment_id, project_path, file_path,
+          original_title, first_question, started_at, file_mtime_ms, file_size, indexed_at)
+        select 'local:session-' || n, 'session-' || n, 'claude-cli', 'local', '/tmp/project',
+          '/tmp/session-' || n || '.jsonl', '', '', 1, n, 1, 1 from seq
+      `);
+      const event = queueEvent();
+      const harness = createHarness({
+        store, settings: configuredSettings(), queueEvents: [event],
+        now: Date.parse(event.queuedAt) + STALE_SESSION_SYNC_EVENT_AGE_MS,
+      });
+      const saveBinding = vi.spyOn(store, "upsertSessionSyncBinding");
+      await harness.service.drainQueue();
+      expect(harness.client.uploadSession).toHaveBeenCalledOnce();
+      expect(harness.ensureSessionDetails).toHaveBeenCalledWith("local:session-1");
+      expect(harness.removeQueueFiles).toHaveBeenCalledWith([event.filePath]);
+      const removal = harness.removeQueueFiles.mock.calls.findIndex(([files]) => files.includes(event.filePath));
+      expect(harness.removeQueueFiles.mock.invocationCallOrder[removal])
+        .toBeGreaterThan(saveBinding.mock.invocationCallOrder[0]);
+
+      harness.buildSyncItems.mockImplementation(buildSessionSyncItems);
+      const items = await harness.service.listSyncItems();
+      expect(items).toHaveLength(100_001);
+      expect(items.some((item) => item.local?.sessionKey === "local:session-1")).toBe(true);
+    } finally {
+      await db.close();
+    }
+  }, 120_000);
+
+  it("retains an expired event through lookup and upload failures for a later retry", async () => {
+    const event = queueEvent();
+    const harness = createHarness({
+      settings: configuredSettings(), queueEvents: [event],
+      now: Date.parse(event.queuedAt) + STALE_SESSION_SYNC_EVENT_AGE_MS,
+    });
+    vi.mocked(harness.store.listSyncCandidates).mockRejectedValueOnce(new Error("lookup failed"));
+    await expect(harness.service.drainQueue()).rejects.toThrow("lookup failed");
+    expect(harness.removeQueueFiles).not.toHaveBeenCalledWith([event.filePath]);
+
+    vi.mocked(harness.client.uploadSession).mockRejectedValueOnce(new Error("offline"));
+    await harness.service.drainQueue();
+    expect(harness.service.getHookStatus().lastError).toBe("offline");
+    expect(harness.removeQueueFiles).not.toHaveBeenCalledWith([event.filePath]);
+  });
+
   it("keeps a fresh unmatched event for a later index retry", async () => {
     const event = queueEvent();
     const queuedAt = Date.parse(event.queuedAt);
@@ -1171,7 +1221,7 @@ describe("RemoteSessionService automatic queue lifecycle", () => {
 
   it("uploads the parent bundle when a subagent event changes", async () => {
     const event = queueEvent({
-      sessionId: "child",
+      sessionId: "hook-id",
       transcriptPath: "/tmp/child.jsonl",
     });
     const parent = localSession();
@@ -1184,7 +1234,12 @@ describe("RemoteSessionService automatic queue lifecycle", () => {
     });
     const harness = createHarness({
       settings: configuredSettings(),
-      sessions: [parent, child],
+      sessions: [
+        localSession({ ...child, sessionKey: "ssh:child", environmentId: "ssh", environmentKind: "ssh" }),
+        localSession({ ...child, sessionKey: "codex:child", source: "codex-cli" }),
+        parent, child,
+        localSession({ sessionKey: "codex:other", source: "codex-cli" }),
+      ],
       queueEvents: [event],
     });
 

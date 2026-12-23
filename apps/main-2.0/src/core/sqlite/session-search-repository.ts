@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { SQLInputValue } from "node:sqlite";
 import type {
   SearchOptions,
@@ -155,7 +156,11 @@ function sourceFilterValueSql(column: string): string {
  * Local (non team-cache) Session rows joined to their environment. Related copies of one Session within a
  * source family are ranked so that only one of them has `source_rank = 1`; the list reads that row only.
  */
-function rankedSessionRowsSql(excludeEmptyCodexSessions: boolean | undefined, includeAvailableSources: boolean): string {
+function rankedSessionRowsSql(
+  excludeEmptyCodexSessions: boolean | undefined,
+  includeAvailableSources: boolean,
+  scope = "",
+): string {
   return `
     from (
       select
@@ -174,6 +179,7 @@ function rankedSessionRowsSql(excludeEmptyCodexSessions: boolean | undefined, in
         ) as source_rank
       from sessions base_sessions
       where base_sessions.team_snapshot_key is null
+      ${scope}
       ${excludeEmptyCodexSessions
         ? "and (base_sessions.message_count > 0 or base_sessions.source not in ('codex-cli', 'codex-app', 'tcodex-cli'))"
         : ""}
@@ -196,6 +202,28 @@ function sessionVisibilityFilters(options: Pick<SearchOptions, "visibility" | "e
 
 export class SqliteSessionSearchRepository {
   constructor(private readonly database: SqliteDatabase) {}
+
+  /** The overview includes every environment. Hook lookups only need local source families. */
+  async listSyncCandidates(rawId?: string, transcriptPath?: string | null): Promise<SessionSearchResult[]> {
+    const params: SQLInputValue[] = [];
+    let scope = "";
+    if (rawId !== undefined) {
+      // Rank the whole family even when the transcript belongs to a non-representative copy.
+      const ids = transcriptPath
+        ? "select ? union select raw_id from local_sessions where file_path in (?, ?)"
+        : "?";
+      scope = `and base_sessions.environment_id = 'local' and base_sessions.raw_id in (${ids})`;
+      params.push(rawId);
+      if (transcriptPath) params.push(transcriptPath, path.resolve(transcriptPath));
+    }
+    const rows = this.database.all<SqliteSessionRow>(`
+      select ${SQLITE_SESSION_SELECT_SQL}
+      ${rankedSessionRowsSql(false, false, scope)}
+      where sessions.source_rank = 1 and sessions.hidden = 0
+      order by sessions.favorited desc, last_activity_at desc, sessions.session_key
+    `, ...params);
+    return rows.map((row) => hydrateSqliteSession(row));
+  }
 
   async searchSessions(options: SearchOptions = {}): Promise<SessionSearchResult[]> {
     return (await this.searchSessionPage(options)).sessions;

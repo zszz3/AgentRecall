@@ -209,6 +209,7 @@ export interface SessionTurnRepository {
 }
 
 export interface SessionSearchRepository {
+  listSyncCandidates(rawId?: string, transcriptPath?: string | null): Promise<SessionSearchResult[]>;
   searchSessions(options?: SearchOptions): Promise<SessionSearchResult[]>;
   searchSessionPage(options?: SearchOptions): Promise<SessionSearchPage>;
   listDetectedSources(
