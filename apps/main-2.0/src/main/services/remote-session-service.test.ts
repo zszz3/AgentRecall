@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import type { IndexStatus } from "../../core/indexer";
 import { defaultSettings, type AppSettings } from "../../core/platform";
 import { STALE_SESSION_SYNC_EVENT_AGE_MS } from "../../core/refresh-policy";
 import type { RemoteSessionRestoreDependencies } from "../../core/remote-session-restore";
@@ -297,7 +298,9 @@ function createHarness(options: {
     sessionSyncHookStatus: vi.fn(() => ({ installed: true, claude: true, codex: true })),
   };
   const ensureSessionDetails = vi.fn(async (_sessionKey: string) => undefined);
-  const runIndexSync = vi.fn(async () => undefined);
+  const runIndexSync = vi.fn(async (): Promise<IndexStatus> => ({
+    running: false, indexed: sessions.length, skipped: 0, total: sessions.length, lastIndexedAt: 1, error: null,
+  }));
   const localRestoreDependencies = restoreDependencies();
   const sourceRestoreDependencies = restoreDependencies();
   const createLocalRestoreDependencies = vi.fn(async () => localRestoreDependencies);
@@ -1180,6 +1183,26 @@ describe("RemoteSessionService automatic queue lifecycle", () => {
     expect(harness.removeQueueFiles).not.toHaveBeenCalledWith([event.filePath]);
     expect(harness.createClient).not.toHaveBeenCalled();
     expect(harness.ensureSessionDetails).not.toHaveBeenCalled();
+  });
+
+  it("keeps unmatched events after a failed refresh and uploads matches after partial success", async () => {
+    const matched = queueEvent();
+    const missing = queueEvent({ sessionId: "missing", transcriptPath: null, filePath: "/tmp/queue/missing.json" });
+    const harness = createHarness({
+      settings: configuredSettings(), queueEvents: [missing, matched],
+      now: Date.parse(missing.queuedAt) + STALE_SESSION_SYNC_EVENT_AGE_MS,
+    });
+    const failed = { running: false, indexed: 0, skipped: 0, total: 0, lastIndexedAt: 1, error: "refresh failed" };
+    harness.runIndexSync.mockResolvedValueOnce(failed);
+    await harness.service.drainQueue();
+    expect(harness.removeQueueFiles).not.toHaveBeenCalledWith([missing.filePath]);
+    expect(harness.client.uploadSession).not.toHaveBeenCalled();
+
+    harness.runIndexSync.mockResolvedValueOnce({ ...failed, skipped: 2, total: 2, failedSessions: 1 });
+    await harness.service.drainQueue();
+    expect(harness.removeQueueFiles).not.toHaveBeenCalledWith([missing.filePath]);
+    expect(harness.client.uploadSession).toHaveBeenCalledOnce();
+    expect(harness.removeQueueFiles).toHaveBeenCalledWith([matched.filePath]);
   });
 
   it("removes an unmatched event when its grace period expires", async () => {

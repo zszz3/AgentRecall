@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import * as path from "node:path";
+import type { IndexStatus } from "../../core/indexer";
 import type { AppSettings } from "../../core/platform";
 import { restoreRemotePortableSession, type RemoteSessionRestoreDependencies } from "../../core/remote-session-restore";
 import {
@@ -109,7 +110,7 @@ export interface RemoteSessionServiceDependencies {
   getHookSetup(): SessionSyncHookSetup;
   createClient?(options: { url: string; anonKey: string }): RemoteSessionClientPort;
   ensureSessionDetails(sessionKey: string): Promise<void>;
-  runIndexSync(): Promise<unknown>;
+  runIndexSync(): Promise<IndexStatus>;
   chooseLocalProject(): Promise<string | null>;
   createLocalRestoreDependencies(
     onProgress: (progress: SessionMigrationProgress) => void,
@@ -503,7 +504,11 @@ export class RemoteSessionService {
     this.queueRunning = true;
     this.hookLastError = null;
     try {
-      await this.dependencies.runIndexSync();
+      const { running, lastIndexedAt, error, failedSessions = 0, total } = await this.dependencies.runIndexSync();
+      // A partial refresh can supply matches, but cannot establish that a session is absent.
+      const indexComplete = error === null && failedSessions === 0;
+      const partialSuccess = failedSessions > 0 && failedSessions < total;
+      if (running || lastIndexedAt === null || (!indexComplete && !partialSuccess)) return;
       const store = this.dependencies.getStore();
       const grouped = new Map<string, { session: SessionSearchResult; events: SessionSyncQueueEvent[] }>();
       for (const event of coalesced.events) {
@@ -514,7 +519,7 @@ export class RemoteSessionService {
           && ((event.transcriptPath && path.resolve(candidate.filePath) === path.resolve(event.transcriptPath))
             || candidate.rawId === event.sessionId));
         if (!session) {
-          if (this.dependencies.now() - Date.parse(event.queuedAt) >= STALE_SESSION_SYNC_EVENT_AGE_MS) {
+          if (indexComplete && this.dependencies.now() - Date.parse(event.queuedAt) >= STALE_SESSION_SYNC_EVENT_AGE_MS) {
             this.operations.removeQueueFiles([event.filePath]);
           }
           continue;
