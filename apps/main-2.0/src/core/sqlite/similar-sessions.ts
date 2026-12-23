@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { SimilarMatch, SimilarProgress, SimilarRequest } from "../../shared/ipc/similar-sessions";
+import type { SimilarIndexBatch, SimilarMatch, SimilarProgress, SimilarRequest } from "../../shared/ipc/similar-sessions";
 import type { SqliteDatabase } from "./database";
 import { SqliteSessionSearchRepository } from "./session-search-repository";
 import { hydrateSqliteSession, SQLITE_SESSION_SELECT_SQL, type SqliteSessionRow } from "./session-records";
@@ -9,6 +9,8 @@ export interface QuestionEncoder {
   version: string;
   encode(text: string, query: boolean): Promise<Embedding>;
 }
+
+const handoffPrefix = "[Conversation context carried over";
 
 /**
  * Prompts that coding-agent orchestrators inject as user turns. Envelopes without `request` are
@@ -20,7 +22,7 @@ const ENVELOPES: ReadonlyArray<{ prefix: string; request?: string }> = [
   { prefix: "[Orca:" },
   { prefix: "You are working inside Orca" },
   { prefix: "──── From: " },
-  { prefix: "[Conversation context carried over" },
+  { prefix: handoffPrefix },
   { prefix: "[AgentHerd]" },
   { prefix: "[Your SOUL.md was updated" },
   { prefix: "[Wait interrupted by message" },
@@ -33,20 +35,26 @@ const ENVELOPES: ReadonlyArray<{ prefix: string; request?: string }> = [
 ];
 
 const quote = (text: string) => `'${text.replaceAll("'", "''")}'`;
-const lead = "ltrim(turns.user_text, char(32,9,10,13))";
-/** The user's own question in a `session_turns turns` row, or NULL for automation messages. */
-const questionSql = `CASE ${ENVELOPES.map(({ prefix, request }) => {
+// Keep the handoff body in a subquery so every envelope check sees the same extracted message.
+const handoffEnd = quote("\n[End of prior conversation context. Respond to the user’s message below.]\n");
+const lead = "ltrim(body, char(32,9,10,13))";
+const questionSql = `(SELECT CASE ${ENVELOPES.map(({ prefix, request }) => {
   const match = `substr(${lead},1,${[...prefix].length}) = ${quote(prefix)}`;
   if (request === undefined) return `WHEN ${match} THEN NULL`;
   const at = `instr(${lead}, ${quote(request)})`;
   return `WHEN ${match} AND ${at} = 0 THEN NULL
     WHEN ${match} THEN substr(${lead}, ${at} + instr(substr(${lead}, ${at}), char(10)))`;
-}).join("\n")} ELSE turns.user_text END`;
+}).join("\n")} ELSE body END FROM (
+  SELECT CASE WHEN substr(ltrim(turns.user_text, char(32,9,10,13)),1,${handoffPrefix.length}) = ${quote(handoffPrefix)}
+    THEN (SELECT ltrim(substr(history, instr(history, ${handoffEnd}) + length(${handoffEnd})), char(32,9,10,13))
+      FROM (SELECT replace(turns.user_text, char(13,10), char(10)) AS history)
+      WHERE instr(history, ${handoffEnd}) > 0)
+    ELSE turns.user_text END AS body LIMIT 1 OFFSET 0))`;
 /** Encoder input for a `question` column: long questions keep their head and tail. */
 const inputSql = `CASE WHEN length(question) > 4096 THEN substr(question,1,2048) || ' ' || substr(question,-2048)
   ELSE question END`;
 /** Local, non-subagent turns: every turn any local similarity scope can reach. */
-const indexedTurnsSql = `FROM session_turns turns JOIN sessions ON sessions.session_key = turns.session_key
+const indexedTurnsSql = `FROM session_turns turns NOT INDEXED JOIN local_sessions sessions ON sessions.session_key = turns.session_key
   AND sessions.environment_id = 'local' AND sessions.is_subagent = 0 WHERE turns.synthetic = 0`;
 
 /**
@@ -85,17 +93,27 @@ function questionIndexProgress(db: SqliteDatabase, version: string): SimilarProg
 }
 
 /**
- * Embeds up to `limit` unindexed questions, newest first, and discards vectors of other encoder
- * versions. The encoder is loaded only when work remains, so a caught-up index stays cheap.
+ * Pass the last unfinished batch only within this run. A missing cursor resumes at the newest
+ * row after reconciliation. The encoder is loaded only when work remains.
  */
 export async function indexQuestions(
   db: SqliteDatabase, version: string, load: () => Promise<QuestionEncoder>, limit: number,
-): Promise<SimilarProgress> {
-  db.run("DELETE FROM question_embeddings WHERE encoder <> ?", version);
-  const rows = db.all<{ id: string; key: string; text: string }>(`SELECT id, key, ${inputSql} AS text
+  previous?: SimilarIndexBatch,
+): Promise<SimilarIndexBatch> {
+  if (!previous) {
+    db.run(`DELETE FROM question_embeddings WHERE encoder <> ? OR turn_id IN (
+      SELECT turns.id FROM sessions JOIN session_turns turns USING(session_key) WHERE team_snapshot_key IS NOT NULL
+    )`, version);
+  }
+  const progress = previous ?? questionIndexProgress(db, version);
+  if (progress.done === progress.total) return progress;
+  const cursor = previous?.cursor;
+  const rows = db.all<{ cursor: number; id: string; key: string; text: string }>(`SELECT cursor, id, key, ${inputSql} AS text
     FROM (SELECT turns.rowid AS cursor, turns.id, turns.session_key AS key, ${questionSql} AS question ${indexedTurnsSql}
+      ${cursor === undefined ? "" : "AND turns.rowid < ?"}
       AND NOT EXISTS (SELECT 1 FROM question_embeddings cache WHERE cache.turn_id = turns.id AND cache.encoder = ?))
-    WHERE trim(question) <> '' ORDER BY cursor DESC LIMIT ?`, version, limit);
+    WHERE trim(question) <> '' ORDER BY cursor DESC LIMIT ?`, ...(cursor === undefined ? [] : [cursor]), version, limit);
+  let done = progress.done;
   if (rows.length) {
     const encoder = await load();
     if (encoder.version !== version) throw new Error("Question encoder version mismatch");
@@ -103,12 +121,16 @@ export async function indexQuestions(
     for (const row of rows) embeddings.push(await encoder.encode(row.text, false));
     db.transactionSync(tx => rows.forEach((row, index) => {
       // The guard drops a vector whose question changed while it was being encoded.
-      tx.run(`INSERT OR REPLACE INTO question_embeddings(turn_id,encoder,vector,norm)
-        SELECT id, ?, ?, ? FROM (SELECT turns.id, ${questionSql} AS question FROM session_turns turns
-          WHERE turns.id = ? AND turns.session_key = ? AND turns.synthetic = 0) WHERE (${inputSql}) = ?`,
-      version, embeddings[index].vector, embeddings[index].norm, row.id, row.key, row.text);
+      done += tx.run(`INSERT OR REPLACE INTO question_embeddings(turn_id,encoder,vector,norm)
+        SELECT id, ?, ?, ? FROM (SELECT turns.id, ${questionSql} AS question ${indexedTurnsSql}
+          AND turns.rowid = ? AND turns.id = ? AND turns.session_key = ?) WHERE (${inputSql}) = ?`,
+      version, embeddings[index].vector, embeddings[index].norm, row.cursor, row.id, row.key, row.text).changes;
     }));
   }
+  if (rows.length === limit && progress.done + rows.length < progress.total) {
+    return { done, total: progress.total, cursor: rows[rows.length - 1].cursor };
+  }
+  // Reconcile edits, deletions and inserts above the cursor before declaring completion.
   return questionIndexProgress(db, version);
 }
 

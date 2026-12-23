@@ -64,6 +64,36 @@ it("skips agent automation prompts and matches the request inside known envelope
   expect(encode.mock.calls.map(([text]) => text).sort()).toEqual(["下载异常", "为什么卡住了"]);
 });
 
+it("uses only the user request following a complete Orca handoff", async () => {
+  const history = "[Conversation context carried over from an earlier agent in this chat.]\n历史内容";
+  const handoff = history + "\n[End of prior conversation context. Respond to the user’s message below.]\r\n\r\n";
+  add("orca", handoff + "下载异常");
+  add("broken", history + "\n下载异常");
+  add("empty", handoff + " \t");
+  add("notice", handoff + "[Orca: 下载异常]");
+  expect((await similarSessions(db, request, null)).map(row => row.hit.snippet)).toEqual(["下载异常"]);
+  expect(await similarSessions(db, { ...request, query: "历史内容" }, null)).toEqual([]);
+  expect(await indexQuestions(db, "test", load, 16)).toEqual({ done: 1, total: 1 });
+  expect(encode.mock.calls).toEqual([["下载异常", false]]);
+});
+
+it("removes team vectors and rechecks local scope after inference", async () => {
+  add("local", "断点续传");
+  add("team", "下载异常");
+  add("moved", "迁移");
+  db.exec(`INSERT INTO team_session_snapshots VALUES ('snapshot','repo',1,'digest','{}','codex-cli');
+    UPDATE sessions SET team_snapshot_key='snapshot' WHERE session_key='team';
+    INSERT INTO question_embeddings VALUES ('team','test',zeroblob(512),1)`);
+  encode.mockImplementationOnce(async () => {
+    db.exec("UPDATE sessions SET team_snapshot_key='snapshot' WHERE session_key='moved'");
+    return { vector: new Int8Array(512), norm: 1 };
+  });
+  expect(await indexQuestions(db, "test", load, 16)).toEqual({ done: 1, total: 1 });
+  expect(encode.mock.calls.map(([text]) => text)).toEqual(["迁移", "断点续传"]);
+  expect(db.all("SELECT turn_id FROM question_embeddings")).toEqual([{ turn_id: "local" }]);
+  expect(db.get("SELECT user_text FROM session_turns WHERE id='team'")).toEqual({ user_text: "下载异常" });
+});
+
 it("returns the strongest matching question once per session across batch boundaries", async () => {
   add("words", "下载异常和恢复代码");
   db.exec(`WITH RECURSIVE numbers(idx) AS (SELECT 3 UNION ALL SELECT idx+1 FROM numbers WHERE idx<300)
@@ -79,8 +109,9 @@ it("indexes only missing questions and re-embeds changed questions or encoders",
   const version = (name: string) => async () => ({ ...encoder, version: name });
   add("target", "断点续传");
   add("second", "下载异常");
-  await expect(indexQuestions(db, "first", version("first"), 1)).resolves.toEqual({ done: 1, total: 2 });
-  await expect(indexQuestions(db, "first", version("first"), 1)).resolves.toEqual({ done: 2, total: 2 });
+  const first = await indexQuestions(db, "first", version("first"), 1);
+  expect(first).toMatchObject({ done: 1, total: 2 });
+  await expect(indexQuestions(db, "first", version("first"), 1, first)).resolves.toEqual({ done: 2, total: 2 });
   const idle = vi.fn(version("first"));
   await expect(indexQuestions(db, "first", idle, 1)).resolves.toEqual({ done: 2, total: 2 });
   expect(idle).not.toHaveBeenCalled();
@@ -94,11 +125,28 @@ it("indexes only missing questions and re-embeds changed questions or encoders",
   expect(db.get("SELECT * FROM question_embeddings")).toBeUndefined();
 });
 
+it("reconciles additions and edits above the cursor and deletions below it", async () => {
+  add("old", "旧问题");
+  add("deleted", "删除");
+  add("recent", "最新");
+  const first = await indexQuestions(db, "test", load, 1);
+  add("new", "新增");
+  db.exec(`DELETE FROM sessions WHERE session_key='deleted';
+    UPDATE session_turns SET user_text='编辑' WHERE id='recent'`);
+  const next = await indexQuestions(db, "test", load, 2, first);
+  expect(next).toEqual({ done: 1, total: 3 });
+  expect(await indexQuestions(db, "test", load, 2, next)).toEqual({ done: 3, total: 3 });
+  expect(encode.mock.calls.map(([text]) => text)).toEqual(["最新", "旧问题", "新增", "编辑"]);
+});
+
 it("does not attach a late embedding to a replaced question", async () => {
   add("changed", "下载失败");
   encode.mockImplementationOnce(async () => {
     db.exec("UPDATE session_turns SET user_text='新问题' WHERE id='changed'");
     return { vector: new Int8Array(512).fill(1), norm: Math.sqrt(512) };
   });
-  await expect(indexQuestions(db, "test", load, 1)).resolves.toEqual({ done: 0, total: 1 });
+  const rejected = await indexQuestions(db, "test", load, 1);
+  expect(rejected).toEqual({ done: 0, total: 1 });
+  expect(await indexQuestions(db, "test", load, 1, rejected)).toEqual({ done: 1, total: 1 });
+  expect(encode).toHaveBeenLastCalledWith("新问题", false);
 });

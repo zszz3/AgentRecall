@@ -54,7 +54,7 @@ port.on("message", async (request: SimilarWorkerRequest) => {
   const database = connectSqliteDatabase(data.connectionUrl, { cacheSizeKiB: 4000 });
   try {
     const result = request.type === "index"
-      ? await indexQuestions(database, encoderVersion, loadOnce, request.limit)
+      ? await indexQuestions(database, encoderVersion, loadOnce, request.limit, request.previous)
       : await similarSessions(database, request.request, request.semantic ? await loadOnce() : null);
     port.postMessage({ result });
   } catch (error) {
