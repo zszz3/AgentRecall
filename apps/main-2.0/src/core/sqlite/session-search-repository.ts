@@ -95,6 +95,45 @@ function buildTurnMatchesCte(clauses: readonly string[]): { sql: string; params:
   };
 }
 
+// Rank before LIMIT so an older exact match cannot fall out of the agent's response.
+// Each term contributes its turn ID once, so only IDs repeated for all terms need message reads.
+function agentMatchRank(clauses: readonly string[], title: string, params: SQLInputValue[]): string {
+  if (clauses.length === 1) {
+    const [term] = clauses;
+    // Skip ordinary lowercase words. Only compare ASCII token boundaries for code-like terms.
+    if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/u.test(term) || !/[A-Z0-9_]/u.test(term)) return "";
+    // A GLOB starting with a character class after '*' tries every character. Accept
+    // whitespace-delimited hits and reject embedded prefixes before paying that cost.
+    const suffix = `${term.toLowerCase()}[^a-z0-9_]*`;
+    const pattern = `*[^a-z0-9_]${suffix}`;
+    params.push(pattern, `% ${escapeLike(term)} %`, `*${suffix}`, pattern);
+    return `(' ' || ${title} || ' ') glob ? or exists (
+      select 1 from json_each(candidates.turn_ids) hits
+      cross join turn_messages m on m.turn_id = hits.value
+      where m.role in ('user', 'assistant') and (
+        (' ' || m.content || ' ') like ? escape '\\'
+        or ((lower(m.content) || ' ') glob ? and (' ' || lower(m.content) || ' ') glob ?)
+      )
+    )`;
+  }
+  const phrase = clauses.join(" ");
+  params.push(`%${escapeLike(phrase)}%`, fts5TrigramQuery(phrase), ...clauses.map(term => `%${escapeLike(term)}%`));
+  return `case when ${title} like ? escape '\\' or (candidates.turn_ids is not null and sessions.session_key in (
+    select turns.session_key from session_turns_fts
+    join session_turns turns on turns.rowid = session_turns_fts.rowid
+    where session_turns_fts match ?
+  )) then 3 else (
+    with hits as materialized (
+      select value from json_each(candidates.turn_ids)
+      group by value having count(*) = ${clauses.length}
+    )
+    select case when exists (
+      select 1 from hits cross join turn_messages m on m.turn_id = hits.value
+      where m.role in ('user', 'assistant') and ${clauses.map(() => "m.content like ? escape '\\'").join(" and ")}
+    ) then 2 when exists (select 1 from hits) then 1 else 0 end
+  ) end`;
+}
+
 /** The `source` filter value a row answers to: app and CLI copies of Claude Code or Codex share one value. */
 function sourceFilterValueSql(column: string): string {
   return `
@@ -373,6 +412,7 @@ export class SqliteSessionSearchRepository {
 
     const sortBy = options.sortBy ?? "smart";
     let rankingColumns = "";
+    let agentRank = "";
     const rankingParams: SQLInputValue[] = [];
     if (sortBy !== "created" && clauses.length > 0) {
       const smartQuery = clauses.join(" ").toLocaleLowerCase();
@@ -404,7 +444,9 @@ export class SqliteSessionSearchRepository {
         containsQuery,
       ];
       if (sortBy === "smart") {
+        if (options.agentSearch) agentRank = agentMatchRank(clauses, titleText, rankingParams);
         rankingColumns = `
+          ${agentRank ? `(${agentRank}) as agent_rank,` : ""}
           (
             (${relevanceSql})
             * (
@@ -450,7 +492,7 @@ export class SqliteSessionSearchRepository {
           ? "relevance_score desc, last_activity_at desc"
           : "last_activity_at desc"
         : clauses.length > 0
-          ? "smart_score desc, last_activity_at desc"
+          ? `${agentRank ? "agent_rank desc, " : ""}smart_score desc, last_activity_at desc`
           : "last_activity_at desc";
 
     const needsAvailableSources = Boolean(options.source && options.source !== "all");
