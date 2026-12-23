@@ -21,7 +21,7 @@ SSH 正文搜索也由本机 SQLite 持有。同步以可见消息的内容摘�
    - 统一使用 Node.js / Electron 42 内置的 `node:sqlite`（`DatabaseSync`），零原生编译、零额外 C++ addon；
    - 默认数据文件为 `<userData>/agent-recall.sqlite`（发现指针 `~/.agent-recall-v2/database-url` 记录 `sqlite:<path>`），开启 `journal_mode=WAL`、`synchronous=NORMAL`、`foreign_keys=ON`、`busy_timeout=10000`、`temp_store=MEMORY`；
    - 写事务通过 `BEGIN IMMEDIATE` + 单线程异步串行队列（含可重入 `SAVEPOINT`）与跨进程 WAL 并发保障读写不互阻；
-   - 全文检索（含中日韩子串与长会话正文）使用内置 FTS5 `trigram` 虚拟表（`sessions_fts`、`session_turns_fts`、`memory_cards_fts`），短于 3 个 Unicode 码点的查询自动退回参数化 `LIKE` 匹配（`ESCAPE '\'`），同时保留与既有搜索契约一致的排序与片段高亮。
+   - 全文检索使用内置 FTS5 `trigram` 虚拟表（`sessions_fts`、`session_turns_fts`、`memory_cards_fts`）。本地轮次正文另用无正文的 FTS5 表保存一字和两字汉字词项，其余短查询保留参数化 `LIKE`。持久触发器只依赖 SQLite 内置能力，旧写入端不必注册分词函数。待处理轮次的记录与正文同事务提交，索引线程负责分词和提交新命中，避免在启动迁移时同步处理全部正文。见[中文关键词](../spec/session-indexing.md#中文关键词)。
    - 启动器与搜索后台可能使用不同的 Node.js 构建，因此由后台在迁移前验证自身连接的全文检索能力。仅在启动期间通过子进程 IPC 传回缺失能力的诊断，避免读取可能含其他信息的历史日志，详见[桌面生命周期](../spec/desktop-lifecycle.md#常驻搜索后台)。
 2. **移除所有内置 PostgreSQL 运行时、代码与依赖**：
    - 从 `apps/main-2.0/package.json` 及锁文件中移除 `embedded-postgres`、`@embedded-postgres/*`、`pg`、`@types/pg` 与 `@electric-sql/pglite`；

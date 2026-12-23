@@ -2,6 +2,7 @@ import path from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
 import { syncDefaultSessionsInBatches } from "../core/indexer";
 import { redactConnectionText } from "../core/sqlite/database";
+import { indexPendingHanTurns } from "../core/sqlite/han-search";
 import { SessionStore } from "../core/session-store";
 import { SessionIndexFailures } from "../core/session-index-failures";
 import { createSessionIndexFailureLogger } from "./session-index-failure-log";
@@ -28,7 +29,7 @@ port.on("message", (request: SessionIndexWorkerRequest) => {
     const database = connectSqliteDatabase(data.connectionUrl, { cacheSizeKiB: 8_000 });
     const store = new SessionStore(database, Promise.resolve(), path.join(data.userDataPath, "session-attachments"));
     try {
-      return await syncDefaultSessionsInBatches(store, {
+      const status = await syncDefaultSessionsInBatches(store, {
         batchSize: 50,
         timeBudgetMs: 8,
         loadOptions: request.loadOptions,
@@ -41,6 +42,8 @@ port.on("message", (request: SessionIndexWorkerRequest) => {
         },
         onEnvironmentsChanged: () => emit({ type: "environments-changed", requestId: request.requestId }),
       });
+      await indexPendingHanTurns(database);
+      return status;
     } finally {
       await store.close();
     }

@@ -11,7 +11,8 @@ export function searchHighlightTerms(query: string): string[] {
   for (const match of query.matchAll(expression)) {
     const quoted = Boolean(match[1]);
     const value = (match[1] ?? match[2] ?? "").trim().toLocaleLowerCase();
-    if (!value || value === "and" || (!quoted && [...value].length < 2)) continue;
+    if (!value || value === "and") continue;
+    if (!quoted && [...value].length < 2 && !/^\p{Script=Han}$/u.test(value)) continue;
     if (!terms.includes(value)) terms.push(value);
   }
   return terms;

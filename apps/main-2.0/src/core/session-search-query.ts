@@ -6,8 +6,7 @@ export function parseSearchClauses(query: string): string[] {
     const quoted = Boolean(match[1]);
     const value = (match[1] || match[2] || "").trim();
     if (!value || value.toLocaleLowerCase() === "and") continue;
-    // Single characters are noisy substring matches unless explicitly quoted.
-    if (!quoted && [...value].length < 2) continue;
+    if (!quoted && [...value].length < 2 && !/^\p{Script=Han}$/u.test(value)) continue;
     if (!clauses.includes(value)) clauses.push(value);
   }
   return clauses;

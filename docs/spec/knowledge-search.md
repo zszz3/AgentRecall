@@ -38,7 +38,7 @@ CLI 不直接打开本地数据库，也不解析原始 Agent 日志。本机会
 | searchResources | 本机托管 Skill 条目 | 团队工作副本里的 Skill、文档、共享指令 |
 | getResource | 用 id 与 type 定位正文 | 同时用团队范围、id 与 type 定位正文 |
 
-本机会话的多个查询词无需出现在同一轮次：会话的对话正文合起来覆盖全部词即算正文命中，覆盖词最多的轮次作为最佳命中；只有标题、项目等元数据覆盖全部词时不返回部分命中的轮次。工具输出不参与本机正文匹配。
+本机会话和经验卡采用相同的[中文关键词规则](session-indexing.md#中文关键词)。本机会话的多个查询词无需出现在同一轮次。会话的对话正文合起来覆盖全部词即算正文命中，覆盖词最多的轮次作为最佳命中。只有标题、项目等元数据覆盖全部词时不返回部分命中的轮次。工具输出不参与本机正文匹配。
 
 本机搜索在会话结果前返回匹配的[经验卡](memory.md)：查询非空时，按项目筛选后在问题、做法、无效做法和关键词中匹配查询词，只返回 `active` 卡片。卡片至少包含一半查询词才返回，因此查询里多写了卡片没有的细节也能找到；包含的词越多越靠前，相同时最近被会话创建、修改或确认的卡片在前。每张卡片含 id、kind、problem、solution、failedAttempts、keywords、project、updatedAt 和 sources（sessionKey、firstTurnIndex、lastTurnIndex、lastTurnAt），调用方可用 get_session 的 turnIndex 读取来源原文，用 lastTurnAt 判断结论的新旧。团队搜索不返回经验卡。
 

@@ -6,14 +6,14 @@ import { SqliteDatabase } from "./database";
 import { SQLITE_MIGRATIONS } from "./schema";
 import { SqliteSessionRepository } from "./session-repository";
 import { SqliteSessionSearchRepository } from "./session-search-repository";
-import { installPrototype } from "./short-query-prototype";
+import { indexPendingHanTurns } from "./han-search";
 
 let dir: string;
 let db: SqliteDatabase;
 
 beforeEach(async () => {
   dir = mkdtempSync(path.join(tmpdir(), "han-index-"));
-  db = SqliteDatabase.open(path.join(dir, "test.sqlite"), { migrations: SQLITE_MIGRATIONS });
+  db = SqliteDatabase.open(path.join(dir, "test.sqlite"), { migrations: SQLITE_MIGRATIONS.filter(m => m.version < 19) });
   await db.initialize();
   await new SqliteSessionRepository(db).upsertIndexedSession({
     sessionKey: "codex:test",
@@ -34,6 +34,9 @@ beforeEach(async () => {
     { role: "assistant", content: "ok", timestamp: "2026-01-01T00:00:01Z", index: 1 },
     { role: "user", content: "缓存区 𠀀𠀁", timestamp: "2026-01-01T00:00:02Z", index: 2 },
   ]);
+  await db.close();
+  db = SqliteDatabase.open(db.filePath, { migrations: SQLITE_MIGRATIONS });
+  await db.initialize();
 });
 
 afterEach(async () => {
@@ -45,12 +48,19 @@ function hits(term: string) {
   return db.all("select rowid from session_turns_han where session_turns_han match ?", term);
 }
 
-it("backfills overlapping Han pairs and preserves cross-turn results and other query paths", async () => {
-  installPrototype(db);
+it("matches pending and indexed Han characters and overlapping pairs across turns", async () => {
   const search = new SqliteSessionSearchRepository(db);
-  for (const query of ["登录", "录登", "登登", "𠀀𠀁", "缓存区", "甲x", "乙"]) {
-    expect(await search.searchSessions({ query })).toHaveLength(1);
+  const queries = ["登录", "录登", "登登", "𠀀𠀁", "缓存区", "甲x", "乙", "𠀀", "登 AND 存"];
+  const pending = await Promise.all(queries.map(query => search.searchSessions({ query })));
+  await indexPendingHanTurns(db);
+  expect(hits("乙")).toHaveLength(1);
+  expect(hits("𠀀")).toHaveLength(1);
+  for (const [i, query] of queries.entries()) {
+    expect(pending[i]).toHaveLength(1);
+    expect(await search.searchSessions({ query })).toEqual(pending[i]);
   }
+  expect(await search.searchSessions({ query: "龘" })).toEqual([]);
+  expect(await search.searchSessions({ query: '"乙"' })).toEqual(await search.searchSessions({ query: "乙" }));
   expect(await search.searchSessions({ query: "甲乙" })).toEqual([]);
   const query = "登录 AND 𠀀𠀁";
   const page = await search.searchSessionPage({ query });
@@ -59,20 +69,42 @@ it("backfills overlapping Han pairs and preserves cross-turn results and other q
   expect(await search.searchSessions({ query })).toEqual(page.sessions);
 });
 
-it("rolls back a failed install and maintains postings across reopen, rollback and cascade", async () => {
-  db.exec("create trigger session_turns_han_ai after insert on session_turns begin select 1; end");
-  expect(() => installPrototype(db)).toThrow(/already exists/);
-  db.exec("drop trigger session_turns_han_ai");
-  installPrototype(db);
+it("combines indexed and pending matches while a backfill is interrupted", async () => {
+  db.exec(`with recursive numbers(n) as (values(2) union all select n + 1 from numbers where n < 80)
+    insert into session_turns(id, session_key, turn_index, derivation_version, search_text)
+    select 'extra-' || n, 'codex:test', n, 1, '会话' from numbers`);
+  const search = new SqliteSessionSearchRepository(db);
+  const indexing = indexPendingHanTurns(db);
+  try {
+    expect(hits("会话").length).toBeGreaterThan(0);
+    expect(hits("会话").length).toBeLessThan(79);
+    db.run("update session_turns set search_text = '改动' where id = 'extra-2'");
+    db.run("delete from session_turns where id = 'extra-80'");
+    expect(await search.searchSessions({ query: "改 AND 会话" })).toMatchObject([{ turnMatchCount: 78 }]);
+  } finally {
+    await indexing;
+  }
+  await indexPendingHanTurns(db);
+  expect(hits("改")).toHaveLength(1);
+  expect(hits("会话")).toHaveLength(77);
+});
+
+it("includes legacy writes immediately, removes stale terms, and respects rollback and cascade", async () => {
+  await indexPendingHanTurns(db);
   await db.close();
   db = SqliteDatabase.open(db.filePath);
+  const search = new SqliteSessionSearchRepository(db);
   expect(hits("登录")).toHaveLength(1);
   db.run(`insert into session_turns(id, session_key, turn_index, derivation_version, search_text)
     values ('extra', 'codex:test', 2, 1, ?)`, "a".repeat(200_000) + "甲\0乙𠀀");
+  expect(await search.searchSessions({ query: "乙𠀀" })).toHaveLength(1);
+  await indexPendingHanTurns(db);
   expect(hits("甲乙")).toEqual([]);
   expect(hits("乙𠀀")).toHaveLength(1);
   db.run("update session_turns set search_text = '更新' where id = 'extra'");
-  expect(hits("乙𠀀")).toEqual([]);
+  expect(await search.searchSessions({ query: "乙𠀀" })).toEqual([]);
+  expect(await search.searchSessions({ query: "更" })).toHaveLength(1);
+  await indexPendingHanTurns(db);
   expect(() => db.transactionSync(() => {
     db.run("delete from session_turns where id = 'extra'");
     expect(hits("更新")).toEqual([]);

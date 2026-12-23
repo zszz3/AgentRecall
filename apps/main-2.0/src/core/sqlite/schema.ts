@@ -1230,4 +1230,29 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
         WHERE team_snapshot_key IS NULL AND source IN ('stepcode-claude', 'stepcode-codex')`,
     ],
   },
+  {
+    version: 19,
+    name: "Index single Han characters and adjacent pairs in session turns",
+    statements: [
+      `CREATE VIRTUAL TABLE session_turns_han USING fts5(
+        terms, content='', contentless_delete=1, detail=none, tokenize='ascii'
+      )`,
+      // Old writers must be able to invalidate postings without a connection-local tokenizer.
+      "CREATE TABLE session_turns_han_pending (turn_rowid INTEGER PRIMARY KEY)",
+      "INSERT INTO session_turns_han_pending SELECT rowid FROM session_turns",
+      `CREATE TRIGGER session_turns_han_ai AFTER INSERT ON session_turns BEGIN
+        INSERT INTO session_turns_han_pending VALUES (new.rowid);
+      END`,
+      `CREATE TRIGGER session_turns_han_ad AFTER DELETE ON session_turns BEGIN
+        DELETE FROM session_turns_han WHERE rowid = old.rowid;
+        DELETE FROM session_turns_han_pending WHERE turn_rowid = old.rowid;
+      END`,
+      `CREATE TRIGGER session_turns_han_au AFTER UPDATE ON session_turns
+      WHEN old.rowid != new.rowid OR old.search_text != new.search_text BEGIN
+        DELETE FROM session_turns_han WHERE rowid = old.rowid;
+        DELETE FROM session_turns_han_pending WHERE turn_rowid = old.rowid;
+        INSERT INTO session_turns_han_pending VALUES (new.rowid);
+      END`,
+    ],
+  },
 ];
