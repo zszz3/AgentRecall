@@ -126,13 +126,6 @@ tbody tr:hover {background:color-mix(in srgb,var(--tint) 40%,transparent)}
 .group summary {cursor:pointer}
 .group summary strong {margin-left:6px}
 .group .item {margin:12px 0 0;padding:12px 8px;border:0;background:var(--inset);border-radius:9px}
-.baseline {display:grid;grid-template-columns:27% minmax(0,1fr)}
-.side {padding:18px 12px;border-right:1px solid var(--line);background:color-mix(in srgb,var(--inset) 50%,transparent);border-radius:15px 0 0 15px}
-.side h3 {margin:0 10px 12px}
-.side button {display:flex;text-align:left;flex-direction:column;align-items:stretch;gap:5px;padding:12px;border:1px solid transparent;width:100%;border-radius:10px}
-.side button small {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.side button[aria-pressed=true] {background:var(--tint);border-color:color-mix(in srgb,var(--blue) 30%,transparent);color:var(--blue)}
-.baseline td {height:62px}
 dialog {margin:0 0 0 auto;position:fixed;width:min(520px,100%);max-width:none;height:100%;max-height:100%;padding:0;background:var(--panel);color:var(--ink);border:0;box-shadow:-10px 0 60px #07142a1f}
 dialog::backdrop {background:#101e3d55;backdrop-filter:blur(2px)}
 dialog .between {padding:16px 22px;position:sticky;top:0;background:var(--panel);z-index:1;border-bottom:1px solid var(--line)}
@@ -170,13 +163,9 @@ button:disabled {cursor:default;opacity:.7}
   .top {height:auto;flex-wrap:wrap;padding-top:10px;gap:0}
   nav {order:3;width:100%;height:48px;gap:26px}
   .top>strong:after {display:none}
-  .baseline {grid-template-columns:220px minmax(0,1fr)}
 }
 @media(max-width:700px) {
-  .baseline {grid-template-columns:minmax(0,1fr)}
-  .side {display:flex;gap:6px;overflow-x:auto;border:0;border-bottom:1px solid var(--line);padding:10px}
-  .side h3,.rank .track {display:none}
-  .side button {flex:none;width:185px}
+  .rank .track {display:none}
   .seg button {padding:5px 9px}
   .metrics {gap:10px}
   .kpi {padding:12px}
@@ -201,7 +190,6 @@ button:disabled {cursor:default;opacity:.7}
   .rank .name {max-width:116px}
   .compact-count {display:block;font-size:11px}
   .item .tag {font-size:11px}
-  .side button {width:155px}
 }
 </style>
 </head>
@@ -242,7 +230,7 @@ function icon(name,size=16) {
   return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name]}"/></svg>`;
 }
 
-const tabs = {overview:"Agent 概览",diagnosis:"智能诊断",resources:"资源洞察",baseline:"历史基线",models:"模型检测"};
+const tabs = {overview:"Agent 概览",diagnosis:"智能诊断",resources:"资源洞察",models:"模型检测"};
 const types = {file:"文件",cmd:"命令",mcp:"MCP"};
 const color = {file:"var(--bar)",cmd:"var(--violet)",mcp:"var(--teal)"};
 const agents = ["Codex","Claude Code","Oh My Pi"];
@@ -252,7 +240,7 @@ const anchors = ["AGENTS.md","npm test","github / search_code","src/router.ts","
 const kinds = ["file","cmd","mcp","file","cmd","mcp","file","file","cmd"];
 const titles = ["排查登录回调失败","检查项目约定","修复分页状态丢失","定位测试超时","重构主题切换逻辑","核对接口字段"];
 const reasons = ["调用间隔较长","切换模型","指令前缀变化","压缩后重建"];
-const state = {tab:"resources",days:"7",agent:"all",project:"all",kind:"all",section:"repeat",expanded:false,more:false,group:"",changes:false,hidden:false};
+const state = {tab:"resources",days:"7",agent:"all",project:"all",kind:"all",section:"repeat",expanded:false,more:false,hidden:false};
 const ignored = new Set();
 const sum = (items,fn) => items.reduce((n,x)=>n+fn(x),0);
 const qty = n => n>=1e6 ? (n/1e6).toFixed(2)+"M" : n>=1000 ? (n/1000).toFixed(1)+"K" : Math.round(n).toLocaleString();
@@ -262,9 +250,9 @@ const dayLabel = offset => {
   return (date.getUTCMonth()+1)+"/"+String(date.getUTCDate()).padStart(2,"0");
 };
 
-// One deterministic set of synthetic sessions for both the current and reference periods.
+// Derive all four views from the same 30 days of synthetic sessions.
 const sessions=[];
-for(let day=0;day<58;day++) {
+for(let day=0;day<30;day++) {
   for(let p=0;p<3;p++) for(let a=0;a<3;a++) {
     const seed=day*37+p*11+a*5;
     const recent=day<7 && p===0;
@@ -285,12 +273,12 @@ for(let day=0;day<58;day++) {
     const reason=compression?3:seed%7===0?seed%3:null;
     sessions.push({id:sessions.length,day,p,a,files,output,turns,input,hit,issue,compression,reason,
       title:titles[seed%titles.length],time:dayLabel(day)+" "+(10+seed%10)+":"+String(seed%60).padStart(2,"0"),
-      duration:turns*(22+seed%16+(recent?13:0)),tokens:output+input,model:models[a]});
+      tokens:output+input});
   }
 }
-function scope(previous=false) {
+function scope() {
   const days=Number(state.days);
-  return sessions.filter(s=>(previous?s.day>=days&&s.day<days+28:s.day<days)
+  return sessions.filter(s=>s.day<days
     && (state.agent==="all"||agents[s.a]===state.agent)
     && (state.project==="all"||projects[s.p]===state.project));
 }
@@ -301,7 +289,6 @@ function stats(list) {
     tokens:sum(list,s=>s.tokens),output:sum(list,s=>s.output),turns,
     reads:sum(list,s=>s.files[0].count-1),
     cache:input?sum(list,s=>s.input*s.hit)/input:0,
-    duration:turns?sum(list,s=>s.duration)/turns:0,
     compressions:list.filter(s=>s.compression).length,
     failures:list.filter(s=>s.issue==="errors").length,
   };
@@ -343,7 +330,7 @@ function metrics(list,summary=false) {
   const daily=Array.from({length:Number(state.days)},(_,i)=>stats(list.filter(s=>s.day===Number(state.days)-1-i)));
   const trend=key=>daily.map(d=>d[key]);
   return `<div class="metrics">
-    ${summary ? metric("layers","总 Token",qty(t.tokens),t.turns+" 轮对话",color.file,trend("tokens"),"go","baseline")
+    ${summary ? metric("layers","总 Token",qty(t.tokens),t.turns+" 轮对话",color.file,trend("tokens"),"rank","all")
       :metric("layers","估算工具输出",qty(t.output)+" tok",sum(list,s=>sum(s.files,x=>x.count))+" 次调用",color.file,trend("output"),"rank","all")}
     ${summary ? metric("pulse","工具失败会话",t.failures+" 个","查看执行异常",color.cmd,trend("failures"),"go","diagnosis")
       :metric("repeat","文件重读",t.reads+" 次","含合理的重读",color.cmd,trend("reads"),"inspect","repeat")}
@@ -428,7 +415,7 @@ function overview(list) {
   return `${metrics(list,true)}
     <div class="note">${icon("info")}<span>${leader.name} 的估算输出占全部工具的 ${pct(leader.amount/stats(list).output)}。</span>${action("查看排行","rank","all")}</div>
     <div class="split">
-      <section class="card pad"><div class="head"><h2>Agent 用量</h2>${action("历史对比","go","baseline")}</div>
+      <section class="card pad"><div class="head"><h2>Agent 用量</h2></div>
         <div class="scroll"><table><thead><tr><th>Agent</th><th>主会话</th><th>Token</th><th>缓存读取</th><th>估算费用</th></tr></thead>
           <tbody>${active.map(name=>{
             const subset=list.filter(s=>agents[s.a]===name), t=stats(subset);
@@ -458,52 +445,6 @@ function diagnosis(list) {
     </div>`).join("")||'<div class="empty">当前筛选下没有记录</div>'}
   </section>`;
 }
-function baseline(list) {
-  const prior=scope(true);
-  const groups=[...new Set(list.map(s=>s.p*3+s.a))].sort((a,b)=>a-b);
-  const key=groups.includes(Number(state.group))&&state.group!==""?Number(state.group):groups[0];
-  const p=Math.floor(key/3),a=key%3;
-  const same=s=>s.p===p&&s.a===a;
-  const current=list.filter(same),history=prior.filter(same);
-  const t=stats(current),h=stats(history);
-  const latency=rows=>{
-    const values=rows.flatMap(s=>s.files.filter(f=>f.i===2).flatMap(f=>Array.from({length:f.count},(_,j)=>
-      (s.day<7&&s.p===0?2.8:0.7)+(s.day%5)*0.1+j*0.1))).sort((x,y)=>x-y);
-    return [values[Math.ceil(values.length*0.95)-1],values.length];
-  };
-  const [ms,mn]=latency(current),[hs,hn]=latency(history);
-  const rows=[
-    ["单轮平均 Token",h.tokens/h.turns,t.tokens/t.turns,h.turns,t.turns,"tok"],
-    ["单轮平均耗时",h.duration,t.duration,h.turns,t.turns,"s"],
-    ["缓存读取占比",h.cache,t.cache,h.turns,t.turns,"%"],
-    ["轮次失败率",h.failures/h.turns,t.failures/t.turns,h.turns,t.turns,"%"],
-    ["MCP P95 · github",hs,ms,hn,mn,"s"]
-  ].map(([label,old,value,before,after,unit])=>{
-    const enough=before>=20&&after>=(unit==="%"||label.startsWith("MCP")?20:5);
-    const diff=unit==="%"?value-old:(value-old)/old;
-    const changed=enough&&Math.abs(diff)>=(unit==="%"?0.1:0.3);
-    const better=unit==="%"&&label==="缓存读取占比"?diff>0:diff<0;
-    const format=v=>v==null?"—":unit==="%"?pct(v):unit==="s"?v.toFixed(1)+"s":qty(v);
-    return {label,old:format(old),value:format(value),before,after,changed,
-      delta:enough?(diff>0?"+":"")+(diff*100).toFixed(1)+(unit==="%"?" 个百分点":"%"):"—",
-      status:!enough?"样本不足":!changed?"平稳":better?"改善":"需关注",tone:!changed?"":better?"good":"warn"};
-  });
-  return `<div class="card baseline"><div class="side"><h3>项目与模型</h3>
-    ${groups.map(k=>`<button data-action="group" data-value="${k}" aria-pressed="${k===key}">
-      <span class="between"><b>${icon("folder")} ${projects[Math.floor(k/3)]}</b><small>${agents[k%3]}</small></span>
-      <small>${models[k%3]}</small></button>`).join("")}
-    </div>
-    <div class="pad">
-      <div class="head"><h2>指标对比</h2><button class="btn" data-action="changes" aria-pressed="${state.changes}">${state.changes?"全部指标":"仅看变化"}</button></div>
-      <div class="scroll"><table><thead><tr><th>指标</th><th>此前 28 天</th><th>所选时段</th><th>变化</th></tr></thead><tbody>
-        ${rows.filter(r=>!state.changes||r.changed).map(r=>`<tr><td>${r.label}</td><td>${r.old}<small>${r.before} 个样本</small></td>
-          <td><b>${r.value}</b><small>${r.after} 个样本</small></td><td>${r.delta} <span class="tag ${r.tone}">${r.status}</span></td></tr>`).join("")}
-      </tbody></table></div>
-      ${state.changes&&!rows.some(r=>r.changed)?'<p class="empty">当前没有达到变化阈值的指标</p>':""}
-      <p class="sub" style="margin:16px 0">演示阈值为 30% 或 10 个百分点。历史至少 20 个样本，当前至少 5 个，比例和 P95 至少 20 个。变化不直接计入异常。</p>
-      <div class="note">${icon("info")}<span>${projects[p]} · ${agents[a]}</span>${action("分析资源用量","compare",key,"btn primary")}</div>
-    </div></div>`;
-}
 function modelReports(list) {
   return `<div class="note">${icon("info")}以下是模拟检测报告，原型不连接模型服务，也不会发起付费请求。</div>
     <div class="card pad"><div class="head"><h2>模型检测记录</h2><small>按当前使用范围展示</small></div>
@@ -511,7 +452,7 @@ function modelReports(list) {
       <div class="grow"><b>${models[a]}</b><small>${agents[a]} · 示例渠道 ${a+1}</small></div>
       <span class="tag ${a===2?"":"good"}">${a===2?"未检测":"已检测"}</span>${action("查看报告","model",a)}</div>`).join("")}</div>`;
 }
-const views={overview,diagnosis,resources,baseline,models:modelReports};
+const views={overview,diagnosis,resources,models:modelReports};
 function render() {
   const list=scope();
   const left=$("nav").scrollLeft;
@@ -595,8 +536,6 @@ const handlers={
   go:navigate,
   theme(){document.documentElement.classList.toggle("dark");theme()},
   set(value,button){state[button.dataset.key]=value;state.more=false;state.expanded=false;render()},
-  group(value){state.group=value;render()},
-  changes(){state.changes=!state.changes;render()},
   expand(){state.expanded=!state.expanded;render()},
   more(){state.more=!state.more;render()},
   ignored(){state.hidden=!state.hidden;render()},
@@ -613,12 +552,6 @@ const handlers={
     state.more=false;
     if(state.tab!=="resources") navigate("resources");
     else render();
-  },
-  compare(value){
-    state.project=projects[Math.floor(value/3)];
-    state.agent=agents[value%3];
-    state.kind="all";state.more=false;
-    navigate("resources");
   },
   resource:i=>resource(Number(i)),
   session(id){drawer.scroll=dialog.scrollTop;evidence(sessions[id],drawer.i,false,true)},
@@ -643,13 +576,13 @@ const handlers={
       <div class="note">以上均为模拟结果，不代表真实模型表现。</div>`);
   },
   help(){
-    show("关于原型",`<h2>从用量变化找到执行证据</h2>
-    <p>用同一组模拟会话体验五个观测页签。左侧应用导航只用于标示页面位置。</p>
-    <ol><li>打开历史基线，选中 atlas-web。</li><li>点击「分析资源用量」，查看消耗排行。</li><li>点击 AGENTS.md，选择会话，切换执行轨迹与上下文。</li></ol>
+    show("关于原型",`<h2>从资源排行找到执行证据</h2>
+    <p>用同一组模拟会话体验四个观测页签。左侧应用导航只用于标示页面位置。</p>
+    <ol><li>在 Agent 概览选中 atlas-web 项目。</li><li>点击「查看排行」，查看该项目的工具输出。</li><li>点击 AGENTS.md，选择会话，切换执行轨迹与上下文。</li></ol>
     <small>所有数据均为虚构。页面不读取本机记录，不发起网络请求，刷新后恢复初始状态。</small>
     ${action("开始体验","start","","btn primary")}`);
   },
-  start(){dialog.close();state.agent="all";state.project="all";state.days="7";state.group="0";state.changes=false;navigate("baseline")}
+  start(){dialog.close();state.agent="all";state.project="all";state.days="7";state.kind="all";state.more=false;navigate("overview")}
 };
 document.addEventListener("click",event=>{
   const button=event.target.closest("button[data-action]");
@@ -660,7 +593,7 @@ document.addEventListener("click",event=>{
 document.addEventListener("change",event=>{
   const select=event.target;
   if(!select.matches("select[data-key]")) return;
-  state[select.dataset.key]=select.value;state.more=false;state.expanded=false;state.group="";
+  state[select.dataset.key]=select.value;state.more=false;state.expanded=false;
   render();
   $(`select[data-key="${select.dataset.key}"]`).focus({preventScroll:true});
 });
