@@ -1151,7 +1151,7 @@ button.obs-hist-col:hover {
   user-select: text;
 }
 .diag-drawer::backdrop { background: rgb(10 17 32 / 30%); }
-.diag-drawer h2 { margin: 24px 0 6px; font-size: 19px; }
+.diag-drawer h2 { margin: 24px 0 6px; font-size: var(--type-xl); }
 .diag-drawer p { margin: 14px 0; }
 .diag-drawer h3 { margin: 0; font-size: var(--type-md); }
 .diag-evidence { grid-template-columns: auto 1fr auto; padding: 6px 0; }
