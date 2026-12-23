@@ -6,6 +6,7 @@ import type {
   SQLInputValue,
   StatementSync,
 } from "node:sqlite";
+import { hanBigrams } from "./short-query-prototype";
 
 const moduleRequire = createRequire(import.meta.url);
 const { DatabaseSync } = moduleRequire("node:sqlite") as {
@@ -148,6 +149,7 @@ export class SqliteDatabase implements SqliteQueryable {
     });
     const cacheSizeKiB = Math.max(2_000, Math.floor(options.cacheSizeKiB ?? DEFAULT_CACHE_SIZE_KIB));
     try {
+      db.function("han_bigrams", { deterministic: true }, hanBigrams);
       db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
       db.exec("PRAGMA foreign_keys = ON");
       db.exec("PRAGMA temp_store = MEMORY");

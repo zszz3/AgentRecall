@@ -74,6 +74,13 @@ function buildTurnMatchesCte(clauses: readonly string[]): { sql: string; params:
   const params: SQLInputValue[] = [];
   const matches = clauses.map((clause, index) => {
     const columns = `turns.session_key, turns.id, ${index} as term`;
+    if (/^\p{Script=Han}{2}$/u.test(clause)) {
+      params.push(clause);
+      return `select ${columns}
+        from session_turns_han
+        join session_turns turns on turns.rowid = session_turns_han.rowid
+        where session_turns_han match ?`;
+    }
     if (canUseFts5Trigram(clause)) {
       params.push(fts5TrigramQuery(clause));
       return `select ${columns}
