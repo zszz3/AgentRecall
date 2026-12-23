@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
@@ -6,6 +7,8 @@ import { OPTIONAL_SESSION_SOURCE_DESCRIPTORS, sessionSourcesForOptionalSetting }
 import type { IndexStatus } from "../core/indexer";
 import { redactConnectionText, toSqliteConnectionUrl, type SqliteDatabase } from "../core/sqlite/database";
 import { SessionStore } from "../core/session-store";
+import { isLocalSessionStorage, isSharedSessionSourceDatabase } from "../core/session-environment";
+import type { SessionSearchResult } from "../core/types";
 import { createIndexRunCoordinator } from "../core/index-run-coordinator";
 import { LocalSessionIndexService } from "./services/local-session-index-service";
 import {
@@ -24,10 +27,36 @@ const searchInput = z.object({
 }).strict();
 const readInput = z.object({
   sessionKey: z.string().trim().min(1).max(4096),
+  indexVersion: z.string().min(1).max(128).optional(),
   offset: z.number().int().min(0).max(200000).default(0),
   maxMessages: z.number().int().min(1).max(200).default(40),
   turnIndex: z.number().int().min(0).max(200000).optional(),
 }).strict();
+
+interface SearchVersion {
+  id: string;
+  dataVersion: number;
+  expiresAt: number;
+  sources: string;
+  sessionKeys: Set<string>;
+}
+
+function enabledSources(settings: AppSettings): string {
+  return OPTIONAL_SESSION_SOURCE_DESCRIPTORS.filter(item => settings[item.optionalSetting]).map(item => item.id).join(",");
+}
+
+async function matchesIndexedFile(session: SessionSearchResult): Promise<boolean> {
+  if (!isLocalSessionStorage(session) || isSharedSessionSourceDatabase(session)
+    || !session.sourceAvailable || session.hidden || !path.isAbsolute(session.filePath)) return false;
+  try {
+    const file = await fs.stat(session.filePath);
+    return file.isFile() && file.size === session.fileSize && Math.abs(file.mtimeMs - session.fileMtimeMs) < 1;
+  } catch (error) {
+    // A removed or inaccessible transcript must go through normal discovery and pruning.
+    if (["ENOENT", "ENOTDIR", "EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) return false;
+    throw error;
+  }
+}
 
 async function readObject(file: string): Promise<Record<string, unknown>> {
   let contents: string;
@@ -80,7 +109,10 @@ export async function createSessionBackend(options: { userDataPath: string; home
     let current: IndexStatus = { running: false, indexed: 0, skipped: 0, total: 0, lastIndexedAt: null, error: null };
     let stopped = false;
     let stopping: Promise<void> | null = null;
-    const refresh = (retryFailures = false): Promise<IndexStatus> => coordinator.request(async () => {
+    let lastSearch: SearchVersion | undefined;
+    let refreshGeneration = 0;
+    const dataVersion = () => ownedDatabase.get<{ data_version: number }>("pragma data_version")!.data_version;
+    const runIndex = async (retryFailures: boolean): Promise<IndexStatus> => {
       if (stopped) throw new Error("搜索后台正在退出，请重试。");
       const settings = await readSessionBackendSettings(options.userDataPath);
       await prune(settings);
@@ -97,7 +129,13 @@ export async function createSessionBackend(options: { userDataPath: string; home
         current = { ...current, running: false, error: redactConnectionText(error instanceof Error ? error.message : String(error)) };
         throw new Error(current.error!);
       }
-    });
+    };
+    const refresh = (retryFailures = false): Promise<IndexStatus> => {
+      // Invalidate before queuing, including runs which fail before the worker starts.
+      lastSearch = undefined;
+      refreshGeneration++;
+      return coordinator.request(() => runIndex(retryFailures));
+    };
     const refreshForRead = async () => {
       const { error, failedSessions, total } = await refresh();
       if (!error) return {};
@@ -114,9 +152,21 @@ export async function createSessionBackend(options: { userDataPath: string; home
         const parsed = searchInput.safeParse(input);
         if (!parsed.success) throw new SessionBackendRequestError(400, "搜索参数无效，请检查字段、范围和结果数量。");
         const args = parsed.data;
-        await assertToolEnabled(options.userDataPath, await readSessionBackendSettings(options.userDataPath), "search_sessions");
-        const notice = await refreshForRead();
-        return { ...await searchLocalKnowledge(store, args), ...notice };
+        const settings = await readSessionBackendSettings(options.userDataPath);
+        await assertToolEnabled(options.userDataPath, settings, "search_sessions");
+        const pending = refreshForRead();
+        const generation = refreshGeneration;
+        const notice = await pending;
+        const version = dataVersion();
+        const result = await searchLocalKnowledge(store, args);
+        if (notice.warning || !result.sessions.length || generation !== refreshGeneration || version !== dataVersion()) {
+          return { ...result, ...notice };
+        }
+        lastSearch = {
+          id: randomUUID(), dataVersion: version, expiresAt: performance.now() + 30_000,
+          sources: enabledSources(settings), sessionKeys: new Set(result.sessions.map(s => s.sessionKey)),
+        };
+        return { ...result, indexVersion: lastSearch.id };
       },
       get: async (input) => {
         const parsed = readInput.safeParse(input);
@@ -124,14 +174,32 @@ export async function createSessionBackend(options: { userDataPath: string; home
         const args = parsed.data;
         const settings = await readSessionBackendSettings(options.userDataPath);
         await assertToolEnabled(options.userDataPath, settings, "get_session");
-        const notice = await refreshForRead();
-        const session = await store.getSession(args.sessionKey);
-        if (!session) throw new SessionBackendRequestError(404, "会话不存在，请重新搜索。");
-        if (OPTIONAL_SESSION_SOURCE_DESCRIPTORS.some((item) =>
-          !settings[item.optionalSetting] && sessionSourcesForOptionalSetting(item.optionalSetting).includes(session.source))) {
-          throw new SessionBackendRequestError(403, "该会话来源已在设置中关闭。");
-        }
-        const messages = await store.getMessages(args.sessionKey, args.offset, args.maxMessages, args.turnIndex);
+
+        const readSession = async () => {
+          const session = await store.getSession(args.sessionKey);
+          if (!session) throw new SessionBackendRequestError(404, "会话不存在，请重新搜索。");
+          if (OPTIONAL_SESSION_SOURCE_DESCRIPTORS.some((item) => 
+            !settings[item.optionalSetting] && sessionSourcesForOptionalSetting(item.optionalSetting).includes(session.source))) {
+            throw new SessionBackendRequestError(403, "该会话来源已在设置中关闭。");
+          }
+          return session;
+        };
+        const readMessages = () => store.getMessages(args.sessionKey, args.offset, args.maxMessages, args.turnIndex);
+        const version = lastSearch;
+        const reuse = async () => {
+          if (!version || version.id !== args.indexVersion || !version.sessionKeys.has(args.sessionKey)
+            || version.expiresAt <= performance.now() || version.sources !== enabledSources(settings)
+            || version.dataVersion !== dataVersion()) return;
+          const session = await readSession();
+          if (!await matchesIndexedFile(session)) return;
+          const messages = await readMessages();
+          // Discard the read if a refresh started or another connection committed during I/O.
+          if (version === lastSearch && version.dataVersion === dataVersion()) return { session, messages };
+        };
+        const reused = args.indexVersion ? await reuse() : undefined;
+        const notice = reused ? {} : await refreshForRead();
+        const session = reused?.session ?? await readSession();
+        const messages = reused?.messages ?? await readMessages();
         return { ...notice, sessionKey: session.sessionKey, title: session.displayTitle, source: session.source, project: session.projectPath,
           timestamp: session.timestamp, summary: session.aiSummary, totalMessages: session.messageCount,
           messages: messages.map((message) => ({ index: message.index, role: message.role, content: message.content })) };

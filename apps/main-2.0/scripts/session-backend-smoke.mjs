@@ -106,8 +106,20 @@ export async function runSessionBackendSmoke(packagePath) {
     };
     await assert.rejects(client.callTool({ name: "search_sessions", arguments: { query: "headlessfixture", scope: "team", teamId: "fixture" } }), /desktop app first/);
     await assert.rejects(client.callTool({ name: "search_resources", arguments: { query: "fixture" } }), /desktop app first/);
-    const fresh = (await tool("search_sessions", { query: "freshappendfixture" })).sessions;
+    const { sessions: fresh, indexVersion } = await tool("search_sessions", { query: "freshappendfixture" });
     assert.equal(fresh.length, 1);
+
+    assert.equal(typeof indexVersion, "string");
+    const hit = { sessionKey: fresh[0].sessionKey, indexVersion };
+    const indexed = await tool("get_session", hit);
+    assert.ok(indexed.messages.some((item) => item.content.includes("freshappendfixture")));
+    await appendFile(codexFile, JSON.stringify(message("aftersearchfixture")) + "\n");
+    const changed = await tool("get_session", hit);
+    assert.ok(changed.messages.some((item) => item.content.includes("aftersearchfixture")));
+    for (const query of ["搜", "搜索"]) {
+      const matches = (await tool("search_sessions", { query })).sessions;
+      assert.deepEqual(matches.map(item => item.sessionKey), [fresh[0].sessionKey]);
+    }
     const read = await tool("get_session", { sessionKey: fresh[0].sessionKey });
     assert.ok(read.messages.some((item) => item.content.includes("freshappendfixture")));
     assert.equal((await readDiscovery()).pid, first.pid);

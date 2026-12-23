@@ -31,8 +31,9 @@ it("keeps resource and session searches separate and pages resource content", as
   expect(localRead).not.toHaveBeenCalled();
 });
 it("reads a local Session from the Turn reported by a search hit", async () => {
-  await service.getSession({ sessionKey: "codex:test", turnIndex: 4, maxMessages: 6 });
-  expect(localRead).toHaveBeenCalledWith({ sessionKey: "codex:test", offset: 0, maxMessages: 6, turnIndex: 4 });
+  await service.getSession({ sessionKey: "codex:test", turnIndex: 4, maxMessages: 6, indexVersion: "version" });
+  expect(localRead).toHaveBeenCalledWith({ sessionKey: "codex:test", offset: 0, maxMessages: 6, turnIndex: 4, indexVersion: "version" });
+  await expect(service.getSession({ sessionKey: "shared:team", indexVersion: "version" })).rejects.toThrow("indexVersion");
 });
 it("team resource search uses the working copy, validates scope and never exposes config secrets", async () => {
   const read = vi.spyOn(TeamAssetService.prototype, "resourceEntries").mockResolvedValue(resources);

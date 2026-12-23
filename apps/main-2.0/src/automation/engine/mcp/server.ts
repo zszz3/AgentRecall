@@ -99,6 +99,7 @@ export function mcpToolDefinitions(): McpToolDefinition[] {
         record: { type: "integer", minimum: 0, maximum: 127, description: "团队分享中的会话序号，默认 0；可用命中的 record。" },
         turnId: { type: "string", description: "团队轮次 ID，从搜索命中或轮次列表获得。" },
         turnIndex: { type: "integer", minimum: 0, description: "仅本机：从该轮次开始读取，offset 从该轮第一条消息算起。" },
+        indexVersion: { type: "string", minLength: 1, maxLength: 128, description: "仅本机：传回最近一次 search_sessions 的 indexVersion，可在 30 秒内按该次索引快速读取命中会话。失效会重新刷新。需要最新内容时省略。" },
         sessionKey: { type: "string", minLength: 1 },
         maxMessages: { type: "integer", minimum: 1, maximum: 200 },
         offset: { type: "integer", minimum: 0 },
