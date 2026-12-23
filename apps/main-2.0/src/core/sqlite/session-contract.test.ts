@@ -1139,6 +1139,9 @@ describe("SQLite core session/search/stats/family contract", () => {
     await h.markTeamSnapshot("team");
     const candidates = await h.search.listSyncCandidates("unknown", "fixtures/./session-a.jsonl");
     expect(candidates.map((row) => row.sessionKey)).toEqual(["app"]);
+    expect(await h.search.searchSessionPage({
+      query: "login", environmentId: "work", projectPath: "/projects/agent-recall", source: "codex",
+    })).toMatchObject({ totalCount: 1, sessions: [{ sessionKey: "ssh", availableSources: ["codex-cli"] }] });
     await h.sessions.setHidden("app", true);
     expect(await h.search.listSyncCandidates("session-a", "/fixtures/cli.jsonl")).toEqual([]);
     expect((await h.search.listSyncCandidates()).map((row) => row.sessionKey).sort()).toEqual(["other", "ssh"]);

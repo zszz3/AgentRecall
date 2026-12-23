@@ -119,7 +119,6 @@ function rankedSessionRowsSql(
     from (
       select
         base_sessions.rowid as session_rowid,
-        base_sessions.*,
         ${includeAvailableSources ? `${sqliteAvailableSourcesSql("base_sessions")} as base_available_sources,` : ""}
         row_number() over (
           partition by
@@ -137,7 +136,8 @@ function rankedSessionRowsSql(
       ${excludeEmptyCodexSessions
         ? "and (base_sessions.message_count > 0 or base_sessions.source not in ('codex-cli', 'codex-app', 'tcodex-cli'))"
         : ""}
-    ) sessions
+    ) ranked
+    join sessions on sessions.rowid = ranked.session_rowid
     join environments on environments.id = sessions.environment_id
   `;
 }
@@ -173,7 +173,7 @@ export class SqliteSessionSearchRepository {
     const rows = this.database.all<SqliteSessionRow>(`
       select ${SQLITE_SESSION_SELECT_SQL}
       ${rankedSessionRowsSql(false, false, scope)}
-      where sessions.source_rank = 1 and sessions.hidden = 0
+      where ranked.source_rank = 1 and sessions.hidden = 0
       order by sessions.favorited desc, last_activity_at desc, sessions.session_key
     `, ...params);
     return rows.map((row) => hydrateSqliteSession(row));
@@ -198,7 +198,7 @@ export class SqliteSessionSearchRepository {
     const rows = this.database.all<{ source_filter: string }>(`
       select distinct ${sourceFilterValueSql("sessions.source")} as source_filter
       ${rankedSessionRowsSql(options.excludeEmptyCodexSessions, false)}
-      where sessions.source_rank = 1
+      where ranked.source_rank = 1
         and ${filters.join(" and ")}
     `);
     // Rows of a source this build no longer recognizes cannot be chosen as a filter value.
@@ -226,6 +226,13 @@ export class SqliteSessionSearchRepository {
 
     const baseFilters = sessionVisibilityFilters(options);
     const baseFilterParams: SQLInputValue[] = [];
+
+    // Environment partitions source families, so restrict the window input before ranking.
+    let scope = "";
+    if (options.environmentId && options.environmentId !== "all") {
+      scope = "and base_sessions.environment_id = ?";
+      baseFilterParams.push(options.environmentId);
+    }
 
     if (options.modelUsage) {
       // The desktop lists main sessions only. UNION folds shared ancestors and stops parent cycles.
@@ -257,18 +264,13 @@ export class SqliteSessionSearchRepository {
       }
     }
 
-    if (options.environmentId && options.environmentId !== "all") {
-      baseFilters.push("sessions.environment_id = ?");
-      baseFilterParams.push(options.environmentId);
-    }
-
     if (options.source && options.source !== "all") {
       if (options.source === "claude") {
-        baseFilters.push("exists (select 1 from json_each(sessions.base_available_sources) where value in ('claude-cli', 'claude-app'))");
+        baseFilters.push("exists (select 1 from json_each(ranked.base_available_sources) where value in ('claude-cli', 'claude-app'))");
       } else if (options.source === "codex") {
-        baseFilters.push("exists (select 1 from json_each(sessions.base_available_sources) where value in ('codex-cli', 'codex-app'))");
+        baseFilters.push("exists (select 1 from json_each(ranked.base_available_sources) where value in ('codex-cli', 'codex-app'))");
       } else {
-        baseFilters.push("exists (select 1 from json_each(sessions.base_available_sources) where value = ?)");
+        baseFilters.push("exists (select 1 from json_each(ranked.base_available_sources) where value = ?)");
         baseFilterParams.push(options.source);
       }
     }
@@ -334,7 +336,7 @@ export class SqliteSessionSearchRepository {
         if (canUseFts5Trigram(clause)) {
           baseFilterParams.push(fts5TrigramQuery(clause));
           baseFilterParams.push(fts5TrigramQuery(clause));
-          return `(sessions.session_rowid in (select rowid from sessions_fts where sessions_fts match ?)
+          return `(ranked.session_rowid in (select rowid from sessions_fts where sessions_fts match ?)
             or sessions.session_key in (select body.session_key from ssh_search_fts
               join ssh_search_messages body on body.rowid = ssh_search_fts.rowid where ssh_search_fts match ?))`;
         }
@@ -442,9 +444,9 @@ export class SqliteSessionSearchRepository {
 
     const needsAvailableSources = Boolean(options.source && options.source !== "all");
     const baseSql = `
-      ${rankedSessionRowsSql(options.excludeEmptyCodexSessions, needsAvailableSources)}
+      ${rankedSessionRowsSql(options.excludeEmptyCodexSessions, needsAvailableSources, scope)}
       ${turnMatchesJoin}
-      where sessions.source_rank = 1
+      where ranked.source_rank = 1
         and ${baseFilters.join(" and ")}
     `;
 
@@ -484,7 +486,7 @@ export class SqliteSessionSearchRepository {
       `
         with ${turnMatchesCte.sql}
         candidates as ${mode === "page" ? "materialized" : ""} (
-          select sessions.session_rowid ${withTurns ? ", turn_matches.turn_ids" : ""}
+          select ranked.session_rowid ${withTurns ? ", turn_matches.turn_ids" : ""}
           ${baseSql}
         ),
         ${counts}
