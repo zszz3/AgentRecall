@@ -459,6 +459,8 @@ export interface SessionModelFilter {
 }
 
 export interface SearchOptions {
+  /** Local CLI and MCP knowledge search, independent of desktop list ordering. */
+  agentSearch?: boolean;
   modelUsage?: SessionModelFilter;
   query?: string;
   tag?: string;
