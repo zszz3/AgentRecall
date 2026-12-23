@@ -935,6 +935,25 @@ describe("SQLite core session/search/stats/family contract", () => {
     await h.sessions.deleteSessionRecords(["claude:prev-night", "claude:next-morning"]);
   });
 
+  it("bounds descendant traversal and applies list copy ranking before following visible branches", async () => {
+    for (const [sessionKey, rawId, parentSessionId] of [
+      ["root", "root", "second"], ["first", "first", "root"], ["second", "second", "root"],
+      ["a", "duplicate", "root"], ["b", "duplicate", "root"], ["nested", "nested", "duplicate"],
+      ["hidden", "hidden", "root"], ["below-hidden", "below-hidden", "hidden"],
+    ] as const) {
+      await h.sessions.upsertIndexedSession(makeSession({
+        sessionKey, rawId, parentSessionId, isSubagent: true, filePath: sessionKey,
+        source: sessionKey === "a" ? "codex-app" : "codex-cli",
+      }), [], [], []);
+    }
+    await h.sessions.setHidden("hidden", true);
+    await h.sessions.setFavorited("second", true);
+    const descendants = (sessionListLimit: number) => h.sessions.listDescendantSessions("root", { sessionListLimit });
+    expect((await descendants(128)).map(row => row.sessionKey)).toEqual(["second", "first"]);
+    expect(await descendants(1)).toHaveLength(1);
+    expect((await h.sessions.listDescendantSessions("root")).map(row => row.sessionKey)).toContain("nested");
+  });
+
   it("resolves session families, spawn turns, unmatched-turn fallbacks, and nested descendants identically", async () => {
     const msgs: SessionMessage[] = [
       { index: 0, role: "user", content: "first", timestamp: "2026-08-12T09:00:00.000Z", sourceTurnId: "turn-1" },

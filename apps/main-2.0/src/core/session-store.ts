@@ -496,9 +496,9 @@ export class SessionStore {
     return this.sessions.findSessionsByRawId(rawId, environmentId);
   }
 
-  async listDescendantSessions(sessionKey: string): Promise<SessionSearchResult[]> {
+  async listDescendantSessions(sessionKey: string, options?: { sessionListLimit: number }): Promise<SessionSearchResult[]> {
     await this.ready;
-    return this.sessions.listDescendantSessions(sessionKey);
+    return this.sessions.listDescendantSessions(sessionKey, options);
   }
 
   /** Resolves a Runtime invocation owner and preserves binding diagnostics. */

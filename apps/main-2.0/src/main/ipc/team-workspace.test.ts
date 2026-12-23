@@ -198,7 +198,7 @@ describe("V2 team workspace IPC", () => {
 
 it("enforces team/project scope for sessions and cancels retained previews on window destruction", async () => {
   const sharing = new TeamSessionSharing({
-    store: { getSession: vi.fn(), searchSessions: vi.fn(), getAllMessages: vi.fn(), getTraceEvents: vi.fn(), getSessionTurn: vi.fn(), getSessionSourceArtifacts: vi.fn(), getAttachmentFile: vi.fn() },
+    store: { getSession: vi.fn(), listDescendantSessions: vi.fn(), getAllMessages: vi.fn(), getTraceEvents: vi.fn(), getSessionTurn: vi.fn(), getSessionSourceArtifacts: vi.fn(), getAttachmentFile: vi.fn() },
     ensureDetails: vi.fn(), confirm: vi.fn(), save: vi.fn(),
   });
   const list = vi.spyOn(sharing, "list").mockResolvedValue({ page: 1, items: [], hasMore: false });
@@ -250,7 +250,7 @@ it("disabling teams cancels the current download before persisting disabled mode
 });
 
 it("creates a name-only space and exposes asset previews and sessions without a checkout", async () => {
-  const sharing = new TeamSessionSharing({ store: { getSession: vi.fn(), searchSessions: vi.fn(), getAllMessages: vi.fn(), getTraceEvents: vi.fn(), getSessionTurn: vi.fn(), getSessionSourceArtifacts: vi.fn(), getAttachmentFile: vi.fn() }, ensureDetails: vi.fn(), confirm: vi.fn(), save: vi.fn() });
+  const sharing = new TeamSessionSharing({ store: { getSession: vi.fn(), listDescendantSessions: vi.fn(), getAllMessages: vi.fn(), getTraceEvents: vi.fn(), getSessionTurn: vi.fn(), getSessionSourceArtifacts: vi.fn(), getAttachmentFile: vi.fn() }, ensureDetails: vi.fn(), confirm: vi.fn(), save: vi.fn() });
   const list = vi.spyOn(sharing, "list").mockResolvedValue({ page: 1, items: [], hasMore: false });
   const { api, workspace, confirm } = harness(sharing);
   await workspace.store.initialize(); await workspace.addTeam({ id: "team", repository: "https://github.com/example/assets" }); await workspace.setTeamEnabled(true);
@@ -269,7 +269,7 @@ it("creates a name-only space and exposes asset previews and sessions without a 
 });
 
 it("opens teams without projects, reads connected local assets and guards installation clients", async () => {
-  const sharing = new TeamSessionSharing({ store: { getSession: vi.fn(), searchSessions: vi.fn(), getAllMessages: vi.fn(), getTraceEvents: vi.fn(), getSessionTurn: vi.fn(), getSessionSourceArtifacts: vi.fn(), getAttachmentFile: vi.fn() }, ensureDetails: vi.fn(), confirm: vi.fn(), save: vi.fn() });
+  const sharing = new TeamSessionSharing({ store: { getSession: vi.fn(), listDescendantSessions: vi.fn(), getAllMessages: vi.fn(), getTraceEvents: vi.fn(), getSessionTurn: vi.fn(), getSessionSourceArtifacts: vi.fn(), getAttachmentFile: vi.fn() }, ensureDetails: vi.fn(), confirm: vi.fn(), save: vi.fn() });
   const list = vi.spyOn(sharing, "list").mockResolvedValue({ page: 1, items: [], hasMore: false });
   const { api, workspace, confirm } = harness(sharing);
   await workspace.store.initialize(); await workspace.addTeam({ id: "team", repository: "https://github.com/example/assets" }); await workspace.setTeamEnabled(true);
@@ -405,7 +405,7 @@ it("includes preview tokens and the reply envelope in the authoring size limit",
 });
 
 it("validates selected turn IDs at IPC and forwards them with the authenticated window scope", async () => {
-  const sharing = new TeamSessionSharing({ store: { getSession: vi.fn(), searchSessions: vi.fn(), getAllMessages: vi.fn(), getTraceEvents: vi.fn(), getSessionTurn: vi.fn(), getSessionSourceArtifacts: vi.fn(), getAttachmentFile: vi.fn() }, ensureDetails: vi.fn(), confirm: vi.fn(), save: vi.fn() });
+  const sharing = new TeamSessionSharing({ store: { getSession: vi.fn(), listDescendantSessions: vi.fn(), getAllMessages: vi.fn(), getTraceEvents: vi.fn(), getSessionTurn: vi.fn(), getSessionSourceArtifacts: vi.fn(), getAttachmentFile: vi.fn() }, ensureDetails: vi.fn(), confirm: vi.fn(), save: vi.fn() });
   const prepare = vi.spyOn(sharing, "prepare").mockRejectedValue(new WorkspaceError("FIXTURE_PREPARE", "fixture"));
   const { api, workspace, sender } = harness(sharing);
   await workspace.store.initialize(); await workspace.addTeam({ id: "team", repository: "https://github.com/example/assets" }); await workspace.setTeamEnabled(true);
@@ -460,7 +460,7 @@ it("cancels superseded Diff reads without marking the workspace busy or preparin
 
 
 it("starts app-owned downloads through IPC while reads remain cache-only", async () => {
-  const sharing = new TeamSessionSharing({store:{ getSession:vi.fn(), searchSessions:vi.fn(), getAllMessages:vi.fn(), getTraceEvents:vi.fn(), getSessionTurn:vi.fn(), getSessionSourceArtifacts:vi.fn(), getAttachmentFile:vi.fn() },ensureDetails:vi.fn(),confirm:vi.fn(),save:vi.fn()});
+  const sharing = new TeamSessionSharing({store:{ getSession:vi.fn(), listDescendantSessions:vi.fn(), getAllMessages:vi.fn(), getTraceEvents:vi.fn(), getSessionTurn:vi.fn(), getSessionSourceArtifacts:vi.fn(), getAttachmentFile:vi.fn() },ensureDetails:vi.fn(),confirm:vi.fn(),save:vi.fn()});
   vi.spyOn(sharing,"cached").mockResolvedValue(null);
   vi.spyOn(sharing,"cachedIds").mockResolvedValue([]);
   const directOpen = vi.spyOn(sharing,"open");
@@ -480,7 +480,7 @@ it("starts app-owned downloads through IPC while reads remain cache-only", async
 });
 
 it("Pull prepares only missing shares and reports an incomplete sync instead of success", async () => {
-  const sharing = new TeamSessionSharing({ store: { getSession: vi.fn(), searchSessions: vi.fn(), getAllMessages: vi.fn(), getTraceEvents: vi.fn(), getSessionTurn: vi.fn(), getSessionSourceArtifacts: vi.fn(), getAttachmentFile: vi.fn() }, ensureDetails: vi.fn(), confirm: vi.fn(), save: vi.fn() });
+  const sharing = new TeamSessionSharing({ store: { getSession: vi.fn(), listDescendantSessions: vi.fn(), getAllMessages: vi.fn(), getTraceEvents: vi.fn(), getSessionTurn: vi.fn(), getSessionSourceArtifacts: vi.fn(), getAttachmentFile: vi.fn() }, ensureDetails: vi.fn(), confirm: vi.fn(), save: vi.fn() });
   const items = [1, 2].map(id => ({ id, digest: "a".repeat(64), title: "Fixture", author: "member", bytes: 1, createdAt: "2026-09-30", canWithdraw: false }));
   const catalog = vi.spyOn(sharing, "pullCatalog").mockResolvedValue(items);
   vi.spyOn(sharing, "cached").mockImplementation(async (_context, id) => id === 1 ? { partial: false, records: [], bytes: 0, files: [], missingAttachments: [] } : null);

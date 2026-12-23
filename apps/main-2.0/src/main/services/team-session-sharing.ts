@@ -18,6 +18,7 @@ import type { TeamSessionContent, TeamSessionPreview, TeamSharedSession } from "
 import { TeamSessionGitHub, MAX_TEAM_SESSION_BYTES } from "./team-session-github";
 
 const compress = promisify(gzip), decompress = promisify(gunzip);
+const MAX_SHARED_SESSIONS = 128;
 const SOURCE_LIMIT = 16 * 1024 * 1024;
 // Null is an internal read projection only. content() requires a matching
 // deferred-file descriptor; complete downloads and legacy packets reject it.
@@ -26,7 +27,7 @@ const attachmentSchema = z.object({ id: z.string(), fileName: z.string(), mimeTy
 const messageSchema = z.object({ role: z.enum(["user", "assistant"]), content: z.string(), timestamp: z.string(), index: z.number(), sourceTurnId: z.string().nullable().optional(), phase: z.enum(["commentary", "final_answer"]).nullable().optional(), attachments: z.array(attachmentSchema).optional() }).passthrough();
 const traceSchema = z.object({ index: z.number(), kind: z.string(), source: z.string(), title: z.string(), detail: z.string(), timestamp: z.string() }).passthrough();
 const detailSchema = z.object({ schemaVersion: z.literal(2), exportedAt: z.number(), session: z.object({ sessionKey: z.string(), originalTitle: z.string(), displayTitle: z.string(), source: z.string() }).passthrough(), messages: z.array(messageSchema).max(100_000), traceEvents: z.array(traceSchema).max(100_000) }).strict();
-const recordsSchema = z.array(z.object({ detail: detailSchema, files: z.array(fileSchema).max(512), missingAttachments: z.array(z.string()).max(512) }).strict()).min(1).max(128);
+const recordsSchema = z.array(z.object({ detail: detailSchema, files: z.array(fileSchema).max(512), missingAttachments: z.array(z.string()).max(512) }).strict()).min(1).max(MAX_SHARED_SESSIONS);
 const packetV1Schema = z.object({ schemaVersion: z.literal(1), repository: z.string(), projectRepository: z.string(), rootSessionKey: z.string(), records: recordsSchema }).strict();
 const packetV2Schema = z.object({ schemaVersion: z.literal(2), repository: z.string(), projectIdentity: z.string(), rootSessionKey: z.string(), records: recordsSchema }).strict();
 const turnSchema = z.object({
@@ -55,7 +56,7 @@ const packetSchema = z.union([packetV1Schema, packetV2Schema, packetV3Schema]).t
   : packet);
 type Packet = z.infer<typeof packetSchema>;
 export interface TeamSessionContext { repository: string; projectIdentity: string; projectId: string; root: string | null; projectName?: string; teamWide?: boolean; }
-type Store = Pick<SessionStore, "getSession" | "searchSessions" | "getAllMessages" | "getTraceEvents" | "getSessionSourceArtifacts" | "getAttachmentFile" | "getSessionTurn">;
+type Store = Pick<SessionStore, "getSession" | "listDescendantSessions" | "getAllMessages" | "getTraceEvents" | "getSessionSourceArtifacts" | "getAttachmentFile" | "getSessionTurn">;
 interface Dependencies {
   store: Store;
   cache?: TeamSessionRepository;
@@ -211,13 +212,13 @@ export class TeamSessionSharing {
       return this.remember(owner, context, { schemaVersion: 3, repository: context.repository, projectIdentity: context.projectIdentity,
         rootSessionKey: sessionKey, selectedTurns, records: [{ detail, files, missingAttachments }] }, signal, retainOtherPreviews);
     }
-    const all = await store.searchSessions({ limit: 100_000, excludeSubagents: false });
-    if (all.length >= 100_000) throw new WorkspaceError("TEAM_SESSION_TOO_LARGE", "会话索引过大，无法确认完整子会话范围，本次未分享。");
+    // The root takes one slot. One extra descendant proves overflow without truncating a packet.
+    const descendants = await store.listDescendantSessions(sessionKey, { sessionListLimit: MAX_SHARED_SESSIONS });
+    if (descendants.length >= MAX_SHARED_SESSIONS) throw new WorkspaceError("TEAM_SESSION_TOO_LARGE", `主会话和子会话合计超过 ${MAX_SHARED_SESSIONS} 条，未上传，不会自动截断。`);
     const selected: SessionSearchResult[] = [session], visited = new Set([session.sessionKey]);
-    for (let index = 0; index < selected.length; index++) {
-      for (const child of all) if (child.isSubagent && child.parentSessionId === selected[index]!.rawId && child.source === session.source && child.environmentId === session.environmentId && !visited.has(child.sessionKey)) {
+    for (const parent of selected) {
+      for (const child of descendants) if (child.parentSessionId === parent.rawId && !visited.has(child.sessionKey)) {
         selected.push(child); visited.add(child.sessionKey);
-        if (selected.length > 128) throw new WorkspaceError("TEAM_SESSION_TOO_LARGE", "子会话超过 128 个，未上传，不会自动截断。");
       }
     }
     const records: Packet["records"] = []; let retained = 0;
