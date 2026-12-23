@@ -1936,6 +1936,7 @@ function mergeCodexSqliteHistory(
   if (scanned && scanned.meta.id !== history.rawId) {
     throw new Error("Codex history metadata points to a rollout belonging to a different thread.");
   }
+  if (scanned?.meta.isGuardianReview) return null;
   const projectedTurnIds = new Set(history.rows.flatMap((row) => {
     const payload = isRecord(row) ? objectField(row, "payload") : null;
     return typeof payload?.turn_id === "string" ? [payload.turn_id] : [];

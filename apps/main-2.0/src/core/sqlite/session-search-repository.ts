@@ -401,8 +401,8 @@ export class SqliteSessionSearchRepository {
       pageFilters.push(agentRecallCreatedSurfaceSql());
       pageFilterParams.push(options.invocationSurface);
     }
-    if (options.origin === "ordinary") pageFilters.push(`not (${SQLITE_AGENTRECALL_CREATED_SESSION_SQL})`);
-    else if (options.origin === "agentrecall") pageFilters.push(SQLITE_AGENTRECALL_CREATED_SESSION_SQL);
+    const originFilter = sqliteSessionOriginPredicate(options.origin);
+    if (originFilter) pageFilters.push(originFilter);
 
     const sortBy = options.sortBy ?? "smart";
     let rankingColumns = "";
@@ -569,7 +569,7 @@ export class SqliteSessionSearchRepository {
       `
         ${bestTurnsCte.sql}
         select
-          count(*) filter (where not (${SQLITE_AGENTRECALL_CREATED_SESSION_SQL})) as ordinary_count,
+          count(*) filter (where ${sqliteSessionOriginPredicate("automatic")}) as automatic_count,
           count(*) filter (where ${SQLITE_AGENTRECALL_CREATED_SESSION_SQL}) as agentrecall_count,
           count(*) as all_count,
           ${AGENT_RECALL_INVOCATION_SURFACES.map((surface) =>
@@ -581,15 +581,15 @@ export class SqliteSessionSearchRepository {
       ...baseFilterParams,
     );
 
+    const all = numberValue(countsRow?.all_count);
+    const agentRecall = numberValue(countsRow?.agentrecall_count);
+    const automatic = numberValue(countsRow?.automatic_count);
+    const originCounts = { all, agentRecall, automatic, ordinary: all - agentRecall - automatic };
     const hasSurfaceFilter = Boolean(options.invocationSurface && options.invocationSurface !== "all");
     const totalCount = rows.length > 0
       ? numberValue(rows[0].total_count)
       : !hasSurfaceFilter
-        ? options.origin === "ordinary"
-          ? numberValue(countsRow?.ordinary_count)
-          : options.origin === "agentrecall"
-            ? numberValue(countsRow?.agentrecall_count)
-            : numberValue(countsRow?.all_count)
+        ? originCounts[options.origin === "agentrecall" ? "agentRecall" : options.origin ?? "all"]
         : numberValue(this.database.get<{ total_count: number | string }>(
             `${bestTurnsCte.sql} select count(*) as total_count ${filteredSessionsSql}`,
             ...bestTurnsCte.params,
@@ -600,11 +600,7 @@ export class SqliteSessionSearchRepository {
       sessions,
       totalCount,
       hasMore: offset + sessions.length < totalCount,
-      originCounts: {
-        ordinary: numberValue(countsRow?.ordinary_count),
-        agentRecall: numberValue(countsRow?.agentrecall_count),
-        all: numberValue(countsRow?.all_count),
-      },
+      originCounts,
       invocationSurfaceCounts: {
         workflow: numberValue(countsRow?.workflow_count),
         evaluation: numberValue(countsRow?.evaluation_count),

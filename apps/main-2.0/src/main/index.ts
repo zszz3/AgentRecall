@@ -362,7 +362,7 @@ const codexDesktopHome = (): string => process.env.CODEX_HOME?.trim() || path.jo
 
 async function listVisibleProjects(options: ProjectQueryOptions = {}): Promise<ProjectSummary[]> {
   const indexed = await store.listProjects(options);
-  if (options.origin === "agentrecall") return indexed;
+  if (options.origin === "agentrecall" || options.origin === "automatic") return indexed;
   if (options.environmentId && options.environmentId !== "all" && options.environmentId !== "local") return indexed;
   return mergeCodexDesktopProjects(indexed, await readCodexDesktopProjects(codexDesktopHome()));
 }

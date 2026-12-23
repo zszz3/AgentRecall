@@ -254,9 +254,32 @@ export const SQLITE_AGENTRECALL_CREATED_SESSION_SQL = `
   )
 `;
 
+export const AUTOMATION_PREFIXES = [
+  "[Orca:", "You are working inside Orca", "──── From: ", "[AgentHerd]",
+  "[Your SOUL.md was updated", "[Wait interrupted by message", "<send_user_message_question_",
+  "Call the herd_report tool", "Complete assignment thoroughly",
+];
+
+function automationPrefixSql(column: string): string {
+  return AUTOMATION_PREFIXES.map(prefix =>
+    `substr(${column}, 1, ${prefix.length}) = '${prefix.replaceAll("'", "''")}'`).join(" or ");
+}
+
+// Only inspect messages for likely tasks. A later user request makes the conversation regular.
+const automaticTaskSql = `(
+  sessions.environment_id = 'local' and sessions.source in ('codex-cli', 'codex-app', 'tcodex-cli')
+  and sessions.is_subagent = 0 and (${automationPrefixSql("sessions.first_question")})
+  and not exists (
+    select 1 from session_turns t join turn_messages m on m.turn_id = t.id
+    where t.session_key = sessions.session_key and m.role = 'user'
+      and not (${automationPrefixSql("ltrim(m.content, char(32,9,10,13))")})
+  )
+)`;
+
 export function sqliteSessionOriginPredicate(origin: SessionOriginFilter | undefined): string | undefined {
   if (origin === "agentrecall") return SQLITE_AGENTRECALL_CREATED_SESSION_SQL;
-  if (origin === "ordinary") return `not (${SQLITE_AGENTRECALL_CREATED_SESSION_SQL})`;
+  if (origin === "ordinary") return `not (${SQLITE_AGENTRECALL_CREATED_SESSION_SQL}) and not ${automaticTaskSql}`;
+  if (origin === "automatic") return `${automaticTaskSql} and not (${SQLITE_AGENTRECALL_CREATED_SESSION_SQL})`;
   return undefined;
 }
 

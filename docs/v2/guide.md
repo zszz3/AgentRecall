@@ -111,7 +111,11 @@ Oh My Pi（omp）是可选来源，从 `~/.omp/agent/sessions` 索引当前分�
 
 Runtime、Agent 与 Eval 已移除，应用不再发起新的调用。早期版本中由 Eval、Agent 和配置测试调用的 Runtime 被记录为 AgentRecall 调用，这些记录和 Session 升级后保留。Runtime 曾返回可靠 Session 引用的，由这些调用新建的 Session 可通过 **普通会话**右侧的 **AgentRecall 调用**切换项单独查看，不会挤占普通会话列表；切换项会显示当前搜索条件下的匹配数量。Runtime 没有提供 Session 引用时，AgentRecall 保留调用记录并说明原因，不会根据目录变化、标题、路径或时间猜测归属。
 
-选择 **AgentRecall 调用**后，可以查看全部 AgentRecall Session；点击数量右侧的倒三角，可以从折叠菜单继续按 `workflow`、`eval`、`chat`、`agent`、`skill` 和 `system` 类型筛选。切换到 **全部**会同时显示普通 Session 与 AgentRecall 创建的 Session。Workbench 用量和项目计数可按相同口径切换。收藏、标签、隐藏和批量操作仍按原有规则工作，调用分类不会修改这些状态。
+选择 **AgentRecall 调用**后，可以查看全部 AgentRecall Session；点击数量右侧的倒三角，可以从折叠菜单继续按 `workflow`、`eval`、`chat`、`agent`、`skill` 和 `system` 类型筛选。
+
+**普通会话**默认保留有用户提问的对话。只含已识别的 Orca、AgentHerd 等自动消息的本机 Codex 任务可在 **自动任务** 中查看，包括没有收到回复的任务。后续加入普通提问后，会话会回到普通列表。选择 **全部** 可一起查看这三类会话。切换分类不会修改收藏、标签或隐藏状态。
+
+Codex 将本机日志压缩后，已有分页历史的普通会话仍可查看。刷新索引会补齐压缩日志中记录的父会话和分叉来源。可从父会话详情打开 Review 等子会话，自动审批线程不会列出。
 
 Session 详情会显示关联调用的用途、状态和时间。如果调用没有 Session 引用、Session 仍在等待索引，或业务记录没有可追溯的调用，页面会分别显示原因。
 
@@ -139,7 +143,7 @@ AgentRecall 不提供 Workflow。升级时已有 Workflow、运行记录和产�
 - 顶部的全部、进行中和已结束状态。
 - 今天、7 天、30 天或全部时间。
 - 最近搜索记录。
-- 普通会话、AgentRecall 调用、全部会话及 AgentRecall 调用类型。
+- 普通会话、AgentRecall 调用、自动任务、全部会话及 AgentRecall 调用类型。
 - **AI 找会话**，用自然语言描述要寻找的内容。
 
 选中的环境、项目、标签或单日范围会显示在搜索框附近，点击对应条件即可清除。

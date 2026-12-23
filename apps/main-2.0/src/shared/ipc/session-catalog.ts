@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { SessionModelFilter } from "../../core/types";
 import { defineIpcRequest } from "./contract";
 
-const originInput = z.enum(["ordinary", "agentrecall", "all"]);
+export const sessionOriginSchema = z.enum(["ordinary", "agentrecall", "automatic", "all"]);
 
 export const modelUsageFilterSchema: z.ZodType<SessionModelFilter> = z.strictObject({
   model: z.string().trim().min(1).max(1024),
@@ -14,5 +14,5 @@ export const modelUsageFilterSchema: z.ZodType<SessionModelFilter> = z.strictObj
 });
 
 export const SESSION_CATALOG_IPC = {
-  listDetectedSources: defineIpcRequest("sources:detected", z.tuple([originInput])),
+  listDetectedSources: defineIpcRequest("sources:detected", z.tuple([sessionOriginSchema])),
 } as const;

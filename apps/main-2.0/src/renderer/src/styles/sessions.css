@@ -1007,6 +1007,12 @@
 .bulk-result-actions button:hover { color: var(--text); }
 .bulk-result-actions .bulk-delete-button { color: var(--danger); }
 
+.session-origin-filter {
+  flex-wrap: wrap;
+  max-width: 100%;
+  height: auto;
+}
+
 .session-origin-agentrecall {
   position: relative;
   display: flex;

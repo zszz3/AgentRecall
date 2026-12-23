@@ -3,13 +3,14 @@ import { isSessionSource } from "../../core/session-sources";
 import type { SessionMatchHit, SessionSearchResult, SessionSource } from "../../core/types";
 import { AGENT_RECALL_INVOCATION_SURFACES } from "../runtime-invocation";
 import { defineIpcRequest } from "./contract";
+import { sessionOriginSchema } from "./session-catalog";
 
 const request = z.strictObject({
   query: z.string().trim().min(1).max(2000),
   projectPath: z.string().max(32768).optional(),
   tag: z.string().max(2000).optional(),
   source: z.union([z.enum(["all", "claude", "codex"]), z.custom<SessionSource>(isSessionSource)]).optional(),
-  origin: z.enum(["all", "ordinary", "agentrecall"]),
+  origin: sessionOriginSchema,
   invocationSurface: z.enum(["all", ...AGENT_RECALL_INVOCATION_SURFACES]),
   visibility: z.enum(["default", "favorites", "hidden"]),
   dateFrom: z.number().optional(),

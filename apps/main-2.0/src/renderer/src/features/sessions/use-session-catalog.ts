@@ -27,6 +27,7 @@ import { resolveSearchScope } from "../search/search-scope";
 export type SessionVisibility = "default" | "favorites" | "hidden";
 
 const SESSION_PAGE_SIZE = 30;
+const EMPTY_ORIGIN_COUNTS = { ordinary: 0, agentRecall: 0, automatic: 0, all: 0 };
 const EMPTY_INVOCATION_SURFACE_COUNTS = {
   workflow: 0,
   evaluation: 0,
@@ -72,7 +73,7 @@ export function useSessionCatalog({
     page: 1,
   });
   const [sessionTotalCount, setSessionTotalCount] = useState(0);
-  const [originCounts, setOriginCounts] = useState({ ordinary: 0, agentRecall: 0, all: 0 });
+  const [originCounts, setOriginCounts] = useState(EMPTY_ORIGIN_COUNTS);
   const [invocationSurfaceCounts, setInvocationSurfaceCounts] = useState(EMPTY_INVOCATION_SURFACE_COUNTS);
   const [results, setResults] = useState<SessionSearchResult[]>([]);
   const [resultsScopeKey, setResultsScopeKey] = useState<string | null>(null);
@@ -170,7 +171,7 @@ export function useSessionCatalog({
             sessions: [],
             totalCount: 0,
             hasMore: false,
-            originCounts: { ordinary: 0, agentRecall: 0, all: 0 },
+            originCounts: EMPTY_ORIGIN_COUNTS,
             invocationSurfaceCounts: EMPTY_INVOCATION_SURFACE_COUNTS,
           }
         : await window.sessionSearch.searchSessionPage(options);
@@ -185,7 +186,7 @@ export function useSessionCatalog({
         setResults(page.sessions);
         setResultsScopeKey(requestScopeKey);
         setSessionTotalCount(page.totalCount);
-        setOriginCounts(page.originCounts ?? { ordinary: page.totalCount, agentRecall: 0, all: page.totalCount });
+        setOriginCounts(page.originCounts ?? { ...EMPTY_ORIGIN_COUNTS, ordinary: page.totalCount, all: page.totalCount });
         setInvocationSurfaceCounts(page.invocationSurfaceCounts ?? EMPTY_INVOCATION_SURFACE_COUNTS);
         setSelectedKey((current) =>
           current &&
