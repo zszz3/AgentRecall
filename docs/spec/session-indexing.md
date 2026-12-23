@@ -197,6 +197,12 @@ SSH 正文回填的每次批量请求使用该环境的采集限制。按需从�
 
 验证见 [阅读缓存测试](../../apps/main-2.0/src/renderer/src/features/sessions/session-read-cache.test.ts)和 [详情交互测试](../../apps/main-2.0/src/renderer/src/features/sessions/use-session-detail.test.tsx)。
 
+## 云端同步的索引查询
+
+[同步服务](../../apps/main-2.0/src/main/services/remote-session-service.ts)通过[会话搜索仓储](../../apps/main-2.0/src/core/sqlite/session-search-repository.ts)读取各环境的完整同步候选，沿用会话列表的来源去重和隐藏规则，排除团队快照。子会话用于识别已合并的云端条目，不单独列出。
+
+自动同步按事件的原始 ID 或转录路径匹配本机同一代理的会话，沿同一来源和环境的父链合并上传。索引刷新失败时保留事件。若只有部分会话刷新失败（`0 < failedSessions < total`），已匹配的会话继续上传，未匹配事件留待重试。只有索引刷新完整成功且查询确认无匹配时，才清理入队满 5 分钟的未匹配事件。查询失败或普通上传失败保留事件，双方内容冲突仍交由用户处理。验证见[同步服务测试](../../apps/main-2.0/src/main/services/remote-session-service.test.ts)。
+
 ## 会话与轮次估算费用
 
 会话索引会提取用量事件中的模型标识以及源日志自带的费用字段，并在持久化时按离线内置的标准公开 API 费率（[模型费率表](../../apps/main-2.0/src/core/model-pricing.ts)）按互斥 token 桶（未缓存输入、输出与思考输出、缓存读取、缓存写入）计算单次调用估算费用，进而汇总保存会话与 Turn 的估算费用以及按模型聚合的调用次数、token 与费用统计。对于源日志已经记录明确费用的事件优先保留源费用；未知模型或 `:free` 模型不伪造 `$0`，保持未估算状态（`null`），界面自动隐藏。

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import * as path from "node:path";
+import type { IndexStatus } from "../../core/indexer";
 import type { AppSettings } from "../../core/platform";
 import { restoreRemotePortableSession, type RemoteSessionRestoreDependencies } from "../../core/remote-session-restore";
 import {
@@ -54,7 +55,7 @@ export type RemoteSessionStorePort = Pick<
   | "getAttachmentFile"
   | "getSessionSourceArtifacts"
   | "isSessionContentFresh"
-  | "searchSessions"
+  | "listSyncCandidates"
   | "getEnvironment"
   | "setSessionSourceAvailable"
   | "getSessionSyncBindingForLocalKey"
@@ -109,7 +110,7 @@ export interface RemoteSessionServiceDependencies {
   getHookSetup(): SessionSyncHookSetup;
   createClient?(options: { url: string; anonKey: string }): RemoteSessionClientPort;
   ensureSessionDetails(sessionKey: string): Promise<void>;
-  runIndexSync(): Promise<unknown>;
+  runIndexSync(): Promise<IndexStatus>;
   chooseLocalProject(): Promise<string | null>;
   createLocalRestoreDependencies(
     onProgress: (progress: SessionMigrationProgress) => void,
@@ -361,7 +362,7 @@ export class RemoteSessionService {
     const store = this.dependencies.getStore();
     const remoteCandidates = await this.createClient().listRemoteSessionsForSync();
     const bindings = await store.listSessionSyncBindings();
-    const indexedSessions = (await store.searchSessions({ limit: 100_000, excludeSubagents: false }))
+    const indexedSessions = (await store.listSyncCandidates())
       .filter((session) =>
         remoteSessionAgentForSource(session.source) !== null);
     const indexedBySessionKey = new Map(indexedSessions.map((session) => [session.sessionKey, session]));
@@ -503,23 +504,27 @@ export class RemoteSessionService {
     this.queueRunning = true;
     this.hookLastError = null;
     try {
-      await this.dependencies.runIndexSync();
+      const { running, lastIndexedAt, error, failedSessions = 0, total } = await this.dependencies.runIndexSync();
+      // A partial refresh can supply matches, but cannot establish that a session is absent.
+      const indexComplete = error === null && failedSessions === 0;
+      const partialSuccess = failedSessions > 0 && failedSessions < total;
+      if (running || lastIndexedAt === null || (!indexComplete && !partialSuccess)) return;
       const store = this.dependencies.getStore();
-      const localSessions = (await store.searchSessions({ limit: 100_000, excludeSubagents: false }))
-        .filter((session) => isLocalSessionEnvironment(session));
       const grouped = new Map<string, { session: SessionSearchResult; events: SessionSyncQueueEvent[] }>();
       for (const event of coalesced.events) {
-        const session = localSessions.find((candidate) =>
-          remoteSessionAgentForSource(candidate.source) === event.agent
+        const candidates = await store.listSyncCandidates(event.sessionId, event.transcriptPath);
+        const session = candidates.find((candidate) =>
+          isLocalSessionEnvironment(candidate)
+          && remoteSessionAgentForSource(candidate.source) === event.agent
           && ((event.transcriptPath && path.resolve(candidate.filePath) === path.resolve(event.transcriptPath))
             || candidate.rawId === event.sessionId));
         if (!session) {
-          if (this.dependencies.now() - Date.parse(event.queuedAt) >= STALE_SESSION_SYNC_EVENT_AGE_MS) {
+          if (indexComplete && this.dependencies.now() - Date.parse(event.queuedAt) >= STALE_SESSION_SYNC_EVENT_AGE_MS) {
             this.operations.removeQueueFiles([event.filePath]);
           }
           continue;
         }
-        const syncSession = rootSessionFor(session, localSessions);
+        const syncSession = await rootSessionFor(session, store);
         const group = grouped.get(syncSession.sessionKey) ?? { session: syncSession, events: [] };
         group.events.push(event);
         grouped.set(syncSession.sessionKey, group);
@@ -610,22 +615,20 @@ export class RemoteSessionService {
   }
 }
 
-function rootSessionFor(
+async function rootSessionFor(
   session: SessionSearchResult,
-  sessions: SessionSearchResult[],
-): SessionSearchResult {
-  const byRawId = new Map(
-    sessions
-      .filter((candidate) =>
-        candidate.source === session.source
-        && candidate.environmentId === session.environmentId)
-      .map((candidate) => [candidate.rawId, candidate]),
-  );
+  store: RemoteSessionStorePort,
+): Promise<SessionSearchResult> {
   let current = session;
   const visited = new Set([current.rawId]);
   while (current.isSubagent && current.parentSessionId) {
-    const parent = byRawId.get(current.parentSessionId);
-    if (!parent || visited.has(parent.rawId)) break;
+    const parentId = current.parentSessionId;
+    if (visited.has(parentId)) break;
+    const candidates = await store.listSyncCandidates(parentId);
+    const parent = candidates.filter((candidate) =>
+      candidate.rawId === parentId && candidate.source === session.source
+      && candidate.environmentId === session.environmentId).at(-1);
+    if (!parent) break;
     visited.add(parent.rawId);
     current = parent;
   }

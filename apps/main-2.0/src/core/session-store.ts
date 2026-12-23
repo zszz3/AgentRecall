@@ -734,6 +734,11 @@ export class SessionStore {
     return this.stats.getStatsTrend(options, now);
   }
 
+  async listSyncCandidates(rawId?: string, transcriptPath?: string | null): Promise<SessionSearchResult[]> {
+    await this.ready;
+    return this.search.listSyncCandidates(rawId, transcriptPath);
+  }
+
   async searchSessions(options: SearchOptions = {}): Promise<SessionSearchResult[]> {
     await this.ready;
     return this.search.searchSessions(options);

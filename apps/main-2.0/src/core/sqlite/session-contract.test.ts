@@ -1,3 +1,4 @@
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type {
@@ -1021,6 +1022,23 @@ describe("SQLite core session/search/stats/family contract", () => {
       "codex:root",
       "ssh:work:codex:root",
     ]);
+  });
+
+  it("ranks sync copies before visibility and limits Hook lookups to local non-team families", async () => {
+    await h.environments.upsertEnvironment({ id: "work", kind: "ssh", label: "Work", host: "work" });
+    for (const session of [
+      makeSession({ sessionKey: "app", source: "codex-app", filePath: path.resolve("fixtures/session-a.jsonl") }),
+      makeSession({ sessionKey: "cli", filePath: "/fixtures/cli.jsonl" }),
+      makeSession({ sessionKey: "ssh", environmentId: "work" }),
+      makeSession({ sessionKey: "team", rawId: "team" }),
+      makeSession({ sessionKey: "other", rawId: "other", filePath: "/fixtures/other.jsonl" }),
+    ]) await h.sessions.upsertIndexedSession(session, []);
+    await h.markTeamSnapshot("team");
+    const candidates = await h.search.listSyncCandidates("unknown", "fixtures/./session-a.jsonl");
+    expect(candidates.map((row) => row.sessionKey)).toEqual(["app"]);
+    await h.sessions.setHidden("app", true);
+    expect(await h.search.listSyncCandidates("session-a", "/fixtures/cli.jsonl")).toEqual([]);
+    expect((await h.search.listSyncCandidates()).map((row) => row.sessionKey).sort()).toEqual(["other", "ssh"]);
   });
 
   it("matches projects, tags, freshness, metadata refresh, live status, channel collision, and DST boundaries", async () => {
