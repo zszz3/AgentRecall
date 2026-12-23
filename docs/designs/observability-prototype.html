@@ -1,0 +1,677 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>AgentRecall · 观测交互原型</title>
+<style>
+:root {
+  color-scheme: light;
+  --bg:#f6f8fc; --panel:#fff; --inset:#f2f5f9; --ink:#152139; --sub:#5e6b83; --muted:#748198;
+  --line:#e2e7f0; --blue:#365eea; --tint:#edf2ff; --good:#08836a; --warn:#ae5a11;
+  --bar:#5475f1; --violet:#9972eb; --teal:#22b69e; --shadow:0 2px 4px #26335504;
+}
+:root.dark {
+  color-scheme:dark;
+  --bg:#10141d; --panel:#191f2c; --inset:#232b3b; --ink:#edf2ff; --sub:#b5c1da; --muted:#96a6c1;
+  --line:#303a4e; --blue:#96adff; --tint:#25345d; --good:#58dbc0; --warn:#ffb469;
+  --bar:#7796ff; --violet:#b191ff; --teal:#3bc4ab; --shadow:none;
+}
+* {box-sizing:border-box}
+body {margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 "Segoe UI","Microsoft YaHei",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+button,select {font:inherit;color:inherit;cursor:pointer}
+button {background:transparent;border:0;padding:0;display:inline-flex;align-items:center;justify-content:center;gap:7px}
+button:hover {color:var(--blue)}
+button:focus-visible,select:focus-visible,summary:focus-visible {outline:3px solid var(--blue);outline-offset:2px}
+svg {flex:none;vertical-align:middle}
+h1,h2,h3,p {margin:0}
+h1 {font-size:23px;letter-spacing:-.4px}
+h2 {font-size:16px;font-weight:650}
+h3 {font-size:14px}
+small,.sub {font-size:12px;color:var(--sub)}
+small {display:block}
+strong,b {font-weight:600}
+code {font:13px/1.55 Consolas,monospace;overflow-wrap:anywhere}
+.rail {width:70px;background:var(--panel);border-right:1px solid var(--line);position:fixed;inset:0 auto 0 0;display:flex;align-items:center;flex-direction:column;gap:12px;padding:17px 0;z-index:3}
+.rail .mark {background:#345be7;color:white;border-radius:11px;width:36px;height:36px;display:grid;place-items:center;margin-bottom:20px}
+.rail>span,.square {width:38px;height:38px;display:inline-grid;place-items:center;color:var(--muted);border-radius:10px}
+.rail .here,.square:hover {color:var(--blue);background:var(--tint)}
+.shell {margin-left:70px}
+header {position:sticky;top:0;z-index:2;background:var(--panel);border-bottom:1px solid var(--line)}
+.wrap {max-width:1440px;margin:auto;padding-inline:clamp(16px,3vw,48px)}
+.top,.row,.between,.actions,.filters,.identity {display:flex;align-items:center;gap:12px}
+.between {justify-content:space-between}
+.top {height:69px;gap:26px}
+.top>strong {font-size:18px;white-space:nowrap}
+.top>strong:after {content:"";margin-left:26px;border-right:1px solid var(--line)}
+.actions {margin-left:auto;gap:8px}
+nav {display:flex;gap:clamp(16px,2.4vw,34px);height:100%;overflow:auto;scrollbar-width:none}
+nav button {color:var(--sub);font-weight:500;position:relative;white-space:nowrap;padding:0 2px}
+nav button[aria-pressed=true] {color:var(--blue);font-weight:650}
+nav button[aria-pressed=true]:after {content:"";height:3px;position:absolute;bottom:0;inset-inline:0;border-radius:3px;background:currentColor}
+.tag {font-size:12px;display:inline-flex;gap:6px;align-items:center;font-weight:500;color:var(--sub);background:var(--inset);border-radius:6px;padding:3px 8px;white-space:nowrap}
+.blue,.link {color:var(--blue)}
+.link {font-size:13px;font-weight:500}
+.good {color:var(--good)}
+.warn {color:var(--warn)}
+.tag.good {background:color-mix(in srgb,var(--good) 10%,var(--panel))}
+.tag.warn {background:color-mix(in srgb,var(--warn) 10%,var(--panel))}
+.tag.blue {background:var(--tint)}
+main {padding-block:26px 48px}
+.toolbar {margin-bottom:21px;gap:18px;flex-wrap:wrap}
+.toolbar .sub {margin-top:4px}
+.filters {flex-wrap:wrap;gap:8px}
+.filters label,.btn {display:inline-flex;align-items:center;gap:8px;background:var(--panel);padding:0 12px;border:1px solid var(--line);border-radius:8px;min-height:36px;font-size:13px;box-shadow:var(--shadow)}
+.filters svg {color:var(--sub)}
+select {appearance:none;border:0;background:transparent;padding:8px 33px 8px 0;margin-right:-31px;z-index:1;max-width:210px}
+option {background:var(--panel)}
+.primary {background:var(--blue);color:var(--panel);border-color:var(--blue)}
+.primary:hover {color:var(--panel);filter:brightness(1.1)}
+.seg {background:var(--inset);border-radius:8px;display:inline-flex;padding:3px;gap:2px;max-width:100%;overflow:auto}
+.seg button {white-space:nowrap;color:var(--sub);font-size:13px;padding:5px 12px;border-radius:6px}
+.seg button[aria-pressed=true] {color:var(--blue);font-weight:600;background:var(--panel);box-shadow:0 1px 4px #1727421c}
+.card {background:var(--panel);border:1px solid var(--line);border-radius:15px;box-shadow:var(--shadow);min-width:0}
+.pad {padding:21px 23px}
+.stack {display:grid;gap:18px;grid-template-columns:minmax(0,1fr)}
+.metrics {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:15px}
+.kpi {padding:17px 19px;display:block;text-align:left;width:100%;position:relative;overflow:hidden}
+button.kpi:hover {border-color:var(--bar)}
+.kpi .row {font-size:13px;color:var(--sub);gap:7px}
+.kpi .row svg {color:var(--accent)}
+.kpi b {font-size:28px;font-weight:650;letter-spacing:-.6px;display:block;margin:6px 0 2px;color:var(--ink)}
+.spark {width:32%;height:40px;position:absolute;right:16px;top:44px;color:var(--accent)}
+.split {display:grid;grid-template-columns:minmax(0,1.95fr) minmax(300px,1fr);gap:18px}
+.head {display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:14px}
+.head h2 {display:flex;align-items:center;gap:9px}
+.head small {margin-top:4px}
+.count {font-size:12px;font-weight:500;color:var(--sub);background:var(--inset);border-radius:6px;padding:1px 7px}
+.scroll {overflow-x:auto;scrollbar-width:thin}
+table {border-spacing:0;width:100%;text-align:right;white-space:nowrap;font-size:13px}
+th {font-weight:500;font-size:12px;color:var(--sub);height:36px}
+td,th {padding:0 9px}
+td {border-top:1px solid var(--line);height:55px}
+td:first-child,th:first-child {text-align:left;padding-left:0}
+td:last-child,th:last-child {padding-right:0}
+td:first-child button {font-weight:550;text-align:left;justify-content:flex-start}
+tbody tr:hover {background:color-mix(in srgb,var(--tint) 40%,transparent)}
+.rank td:first-child {width:37%}
+.rank .name {max-width:clamp(145px,16vw,268px);overflow:hidden;text-overflow:ellipsis}
+.mini {display:grid;place-items:center;background:color-mix(in srgb,var(--accent) 12%,transparent);color:var(--accent);width:29px;height:29px;border-radius:8px;flex:none}
+.meter {display:flex;align-items:center;gap:8px;color:var(--sub);justify-content:end;font-size:12px}
+.meter span {width:42px}
+.track {width:clamp(46px,6vw,108px);height:6px;background:var(--inset);border-radius:5px;display:block}
+.track i {display:block;background:var(--accent,var(--bar));height:100%;border-radius:inherit}
+.arrow {color:var(--muted)}
+.foot {border-top:1px solid var(--line);padding-top:12px;margin-top:4px;gap:12px;display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--sub)}
+.ring {display:grid;width:186px;aspect-ratio:1;margin:15px auto 19px;place-items:center;border-radius:50%;position:relative}
+.ring div {display:grid;place-content:center;text-align:center;width:76%;aspect-ratio:1;border-radius:50%;background:var(--panel)}
+.ring strong {font-size:26px;letter-spacing:-.6px}
+.legend {display:grid;gap:3px}
+.legend button {display:grid;grid-template-columns:10px minmax(68px,1fr) auto 54px;text-align:right;padding:7px 6px;border-radius:7px;font-size:13px}
+.legend button:hover,.legend button[aria-pressed=true] {background:var(--inset)}
+.legend b {text-align:left}
+.dot {background:var(--accent);width:9px;height:9px;border-radius:3px;display:inline-block}
+.legend small {font-size:13px}
+.note {background:var(--tint);padding:12px 15px;border-radius:10px;font-size:13px;display:flex;align-items:center;gap:10px;color:var(--ink)}
+.note>svg {color:var(--blue)}
+.note button {flex:none;margin-left:auto}
+.list {display:grid;gap:0}
+.item {display:flex;align-items:center;gap:12px;padding:14px 0;width:100%;text-align:left;justify-content:start;border-top:1px solid var(--line)}
+.item:last-child {padding-bottom:2px}
+.item .grow,.grow {flex:1;min-width:0}
+.item small {margin-top:3px}
+.item:hover .arrow {color:var(--blue)}
+.group {padding:14px 0;border-top:1px solid var(--line)}
+.group summary {cursor:pointer}
+.group summary strong {margin-left:6px}
+.group .item {margin:12px 0 0;padding:12px 8px;border:0;background:var(--inset);border-radius:9px}
+.baseline {display:grid;grid-template-columns:27% minmax(0,1fr)}
+.side {padding:18px 12px;border-right:1px solid var(--line);background:color-mix(in srgb,var(--inset) 50%,transparent);border-radius:15px 0 0 15px}
+.side h3 {margin:0 10px 12px}
+.side button {display:flex;text-align:left;flex-direction:column;align-items:stretch;gap:5px;padding:12px;border:1px solid transparent;width:100%;border-radius:10px}
+.side button small {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.side button[aria-pressed=true] {background:var(--tint);border-color:color-mix(in srgb,var(--blue) 30%,transparent);color:var(--blue)}
+.baseline td {height:62px}
+dialog {margin:0 0 0 auto;position:fixed;width:min(520px,100%);max-width:none;height:100%;max-height:100%;padding:0;background:var(--panel);color:var(--ink);border:0;box-shadow:-10px 0 60px #07142a1f}
+dialog::backdrop {background:#101e3d55;backdrop-filter:blur(2px)}
+dialog .between {padding:16px 22px;position:sticky;top:0;background:var(--panel);z-index:1;border-bottom:1px solid var(--line)}
+dialog h2 {font-size:19px;overflow-wrap:anywhere}
+dialog .pad {display:grid;gap:18px}
+dialog .seg {justify-self:start}
+body:has(dialog[open]) {overflow:hidden}
+.trace {border-left:2px solid var(--line);padding-left:14px;display:grid;gap:16px}
+.trace article {padding:12px 14px;background:var(--inset);border-radius:10px}
+.trace .focus {background:var(--tint);outline:1px solid var(--bar)}
+.trace p {font-size:13px;margin-top:6px}
+.scale {height:12px;display:flex;overflow:hidden;border-radius:6px;background:var(--inset);margin:8px 0}
+.scale span {background:var(--accent)}
+.legendline {display:flex;align-items:center;gap:8px;font-size:13px}
+.legendline b {margin-left:auto}
+.empty {padding:28px 12px;text-align:center;color:var(--sub)}
+button:disabled {cursor:default;opacity:.7}
+@media(max-width:1100px) {
+  .split {grid-template-columns:minmax(0,1.7fr) minmax(250px,1fr)}
+  .spark {width:24%;right:10px}
+  .kpi {padding:15px}
+  .kpi b {font-size:24px}
+  .pad {padding:18px}
+  .top {gap:18px}
+  .top>strong:after {margin-left:18px}
+  .rank .track {display:none}
+}
+@media(max-width:940px) {
+  .rail {display:none}
+  .shell {margin:0}
+  .metrics {grid-template-columns:1fr 1fr}
+  .spark {width:31%}
+  .split {grid-template-columns:minmax(0,1fr)}
+  .rank .track {display:block;width:12vw}
+  .top {height:auto;flex-wrap:wrap;padding-top:10px;gap:0}
+  nav {order:3;width:100%;height:48px;gap:26px}
+  .top>strong:after {display:none}
+  .baseline {grid-template-columns:220px minmax(0,1fr)}
+}
+@media(max-width:700px) {
+  .baseline {grid-template-columns:minmax(0,1fr)}
+  .side {display:flex;gap:6px;overflow-x:auto;border:0;border-bottom:1px solid var(--line);padding:10px}
+  .side h3,.rank .track {display:none}
+  .side button {flex:none;width:185px}
+  .seg button {padding:5px 9px}
+  .metrics {gap:10px}
+  .kpi {padding:12px}
+  .spark {display:none}
+  .pad {padding:15px}
+  main {padding-top:16px}
+  .note {flex-wrap:wrap}
+  .filters {gap:6px}
+  .filters label {padding-inline:8px;gap:4px}
+  .filters label svg:first-child {display:none}
+  .rank .name {max-width:132px}
+  .head {align-items:start}
+  .item {flex-wrap:wrap}
+  .item .grow {min-width:120px}
+  .tag {white-space:normal}
+}
+.compact-count {display:none}
+@media(max-width:500px) {
+  .rank :is(td,th):is(:nth-child(2),:nth-child(3),:last-child) {display:none}
+  .rank td,.rank th {padding-inline:4px}
+  .rank .mini {display:none}
+  .rank .name {max-width:116px}
+  .compact-count {display:block;font-size:11px}
+  .item .tag {font-size:11px}
+  .side button {width:155px}
+}
+</style>
+</head>
+<body>
+<aside class="rail" aria-label="AgentRecall 应用导航示意"></aside>
+<div class="shell">
+  <header><div class="wrap top">
+    <strong>观测</strong>
+    <nav aria-label="观测视图"></nav>
+    <div class="actions">
+      <button class="tag blue" data-action="help">交互原型 · 示例数据</button>
+      <button class="square" data-action="theme" aria-label="切换深浅主题"></button>
+    </div>
+  </div></header>
+  <main class="wrap"></main>
+</div>
+<dialog aria-label="查看详情"></dialog>
+<script>
+"use strict";
+const $ = selector => document.querySelector(selector);
+const paths = {
+  grid:"M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+  chat:"M5 3h14a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H9l-6 4V5a2 2 0 0 1 2-2zM8 8h8M8 13h5",
+  pulse:"M2 12h5l3-9 4 18 3-9h5", layers:"M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5",
+  team:"M15 21v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2M9 10a4 4 0 1 0 0-8 4 4 0 0 0 0 8M17 3a4 4 0 0 1 0 7M22 21v-2a5 5 0 0 0-4-5",
+  file:"M14 2H5v20h14V7zM14 2v6h5M9 12h6M9 16h6",cmd:"M4 5l7 7-7 7M13 18h7",
+  mcp:"M8 3v5m8-5v5M5 8h14v3a7 7 0 0 1-14 0zM12 18v4",
+  folder:"M2 5h8l2 3h10v12H2z",calendar:"M3 5h18v16H3zM7 3v4m10-4v4M3 10h18",
+  robot:"M5 7h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2zM12 7V3H9M8 12v2m8-2v2",
+  moon:"M20.5 14A9 9 0 0 1 10 3.5 9 9 0 1 0 20.5 14Z",sun:"M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0M12 1v2m0 18v2M1 12h2m18 0h2M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2",
+  right:"M9 5l7 7-7 7",down:"M5 9l7 7 7-7",back:"M20 12H4m7 7-7-7 7-7",close:"M6 6l12 12M18 6 6 18",
+  repeat:"M3 10V8a3 3 0 0 1 3-3h14m-4-4 4 4-4 4M21 14v2a3 3 0 0 1-3 3H4m4-4-4 4 4 4",
+  compress:"M3 9h6V3m12 12h-6v6M3 3l6 6m12 12-6-6",cache:"M20 6a8 8 0 1 0 1 9M20 2v5h-5M12 8v5l3 2",
+  info:"M21 12a9 9 0 1 0-18 0 9 9 0 1 0 18 0M12 11v5m0-9v.2",arrow:"M4 12h16m-6-6 6 6-6 6",
+  logo:"M4 19 11 4h2l7 15M7 14h10M4 19h4m8 0h4"
+};
+function icon(name,size=16) {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name]}"/></svg>`;
+}
+
+const tabs = {overview:"Agent 概览",diagnosis:"智能诊断",resources:"资源洞察",baseline:"历史基线",models:"模型检测"};
+const types = {file:"文件",cmd:"命令",mcp:"MCP"};
+const color = {file:"var(--bar)",cmd:"var(--violet)",mcp:"var(--teal)"};
+const agents = ["Codex","Claude Code","Oh My Pi"];
+const projects = ["atlas-web","orbit-api","notebook"];
+const models = ["gpt-5","claude-sonnet-4-5","claude-opus-4-5"];
+const anchors = ["AGENTS.md","npm test","github / search_code","src/router.ts","npm run build","docs / query","README.md","src/theme.css","git diff"];
+const kinds = ["file","cmd","mcp","file","cmd","mcp","file","file","cmd"];
+const titles = ["排查登录回调失败","检查项目约定","修复分页状态丢失","定位测试超时","重构主题切换逻辑","核对接口字段"];
+const reasons = ["调用间隔较长","切换模型","指令前缀变化","压缩后重建"];
+const state = {tab:"resources",days:"7",agent:"all",project:"all",kind:"all",section:"repeat",expanded:false,more:false,group:"",changes:false,hidden:false};
+const ignored = new Set();
+const sum = (items,fn) => items.reduce((n,x)=>n+fn(x),0);
+const qty = n => n>=1e6 ? (n/1e6).toFixed(2)+"M" : n>=1000 ? (n/1000).toFixed(1)+"K" : Math.round(n).toLocaleString();
+const pct = n => (n*100).toFixed(1)+"%";
+const dayLabel = offset => {
+  const date = new Date(Date.UTC(2026,11,23-offset));
+  return (date.getUTCMonth()+1)+"/"+String(date.getUTCDate()).padStart(2,"0");
+};
+
+// One deterministic set of synthetic sessions for both the current and reference periods.
+const sessions=[];
+for(let day=0;day<58;day++) {
+  for(let p=0;p<3;p++) for(let a=0;a<3;a++) {
+    const seed=day*37+p*11+a*5;
+    const recent=day<7 && p===0;
+    const files=[];
+    for(let i=0;i<anchors.length;i++) {
+      if(i>1 && (seed+i*3)%7<2) continue;
+      const count=i===0 ? (recent?5:seed%5===0?4:2)+seed%3 : kinds[i]==="file"?1:i===1&&seed%4===0?3:1+(seed+i)%3;
+      const unit=[1420,2600,1740,865,1340,940,630,420,440][i];
+      const output=count*Math.round(unit*(0.8+((seed*i+day*3+i)%13)*0.04));
+      files.push({i,count,output});
+    }
+    const output=sum(files,x=>x.output);
+    const turns=3+seed%4;
+    const input=(recent?26500:16000)+seed%8*1300;
+    const hit=(recent?0.53:0.77)+(seed%9)/100;
+    const issue=seed%5===0 ? "repeat" : seed%4===0 ? "errors" : "";
+    const compression=seed%3===0 ? {before:171000+seed%9*2000,after:43800+seed%7*2000} : null;
+    const reason=compression?3:seed%7===0?seed%3:null;
+    sessions.push({id:sessions.length,day,p,a,files,output,turns,input,hit,issue,compression,reason,
+      title:titles[seed%titles.length],time:dayLabel(day)+" "+(10+seed%10)+":"+String(seed%60).padStart(2,"0"),
+      duration:turns*(22+seed%16+(recent?13:0)),tokens:output+input,model:models[a]});
+  }
+}
+function scope(previous=false) {
+  const days=Number(state.days);
+  return sessions.filter(s=>(previous?s.day>=days&&s.day<days+28:s.day<days)
+    && (state.agent==="all"||agents[s.a]===state.agent)
+    && (state.project==="all"||projects[s.p]===state.project));
+}
+function stats(list) {
+  const input=sum(list,s=>s.input);
+  const turns=sum(list,s=>s.turns);
+  return {
+    tokens:sum(list,s=>s.tokens),output:sum(list,s=>s.output),turns,
+    reads:sum(list,s=>s.files[0].count-1),
+    cache:input?sum(list,s=>s.input*s.hit)/input:0,
+    duration:turns?sum(list,s=>s.duration)/turns:0,
+    compressions:list.filter(s=>s.compression).length,
+    failures:list.filter(s=>s.issue==="errors").length,
+  };
+}
+function ranking(list) {
+  return anchors.map((name,i)=>{
+    const matches=list.flatMap(s=>s.files.filter(f=>f.i===i).map(f=>({...f,s}))).sort((a,b)=>b.output-a.output);
+    return {name,i,kind:kinds[i],matches,amount:sum(matches,m=>m.output),calls:sum(matches,m=>m.count)};
+  }).filter(r=>r.amount).sort((a,b)=>b.amount-a.amount);
+}
+function segment(key,options) {
+  return `<div class="seg">${Object.entries(options).map(([value,label])=>
+    `<button data-action="set" data-key="${key}" data-value="${value}" aria-pressed="${state[key]===value}">${label}</button>`).join("")}</div>`;
+}
+function filter(key,title,options,symbol) {
+  return `<label>${icon(symbol)}<select data-key="${key}" aria-label="${title}">${Object.entries(options).map(([value,label])=>
+    `<option value="${value}" ${state[key]===value?"selected":""}>${label}</option>`).join("")}</select>${icon("down",13)}</label>`;
+}
+function picker(key,title,values,symbol) {
+  return filter(key,title,Object.fromEntries([["all","全部"+title],...values.map(v=>[v,v])]),symbol);
+}
+function action(text,act="go",value="",style="link") {
+  return `<button class="${style}" data-action="${act}" data-value="${value}">${text}${icon("arrow",14)}</button>`;
+}
+function chart(values) {
+  if(values.length<2) return "";
+  const min=Math.min(...values),max=Math.max(...values);
+  const points=values.map((v,i)=>[i*100/(values.length-1),34-29*(v-min)/(max-min||1)].join(",")).join(" ");
+  return `<svg class="spark" viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true">
+    <polygon points="0,40 ${points} 100,40" fill="currentColor" opacity=".1"/>
+    <polyline points="${points}" stroke="currentColor" fill="none" stroke-width="2.5" stroke-linejoin="round"/></svg>`;
+}
+function metric(symbol,label,value,sub,accent,values,act,target) {
+  return `<button class="card kpi" style="--accent:${accent}" data-action="${act}" data-value="${target}">
+    <span class="row">${icon(symbol)}${label}</span><b>${value}</b>${chart(values)}<small>${sub}</small></button>`;
+}
+function metrics(list,summary=false) {
+  const t=stats(list);
+  const daily=Array.from({length:Number(state.days)},(_,i)=>stats(list.filter(s=>s.day===Number(state.days)-1-i)));
+  const trend=key=>daily.map(d=>d[key]);
+  return `<div class="metrics">
+    ${summary ? metric("layers","总 Token",qty(t.tokens),t.turns+" 轮对话",color.file,trend("tokens"),"go","baseline")
+      :metric("layers","估算工具输出",qty(t.output)+" tok",sum(list,s=>sum(s.files,x=>x.count))+" 次调用",color.file,trend("output"),"rank","all")}
+    ${summary ? metric("pulse","工具失败会话",t.failures+" 个","查看执行异常",color.cmd,trend("failures"),"go","diagnosis")
+      :metric("repeat","文件重读",t.reads+" 次","含合理的重读",color.cmd,trend("reads"),"inspect","repeat")}
+    ${metric("compress","上下文压缩",t.compressions+" 次","查看压缩前后变化","#de8e46",trend("compressions"),"inspect","compress")}
+    ${metric("cache","缓存读取占比",pct(t.cache),"按输入 Token 加权",color.mcp,trend("cache"),"inspect","cache")}
+  </div>`;
+}
+function resources(list) {
+  const rows=ranking(list);
+  const total=stats(list).output;
+  const filtered=rows.filter(r=>state.kind==="all"||r.kind===state.kind);
+  let offset=0;
+  const parts=Object.keys(types).map(kind=>{
+    const n=sum(rows.filter(x=>x.kind===kind),x=>x.amount);
+    const start=offset;
+    offset+=n/total*100;
+    return {kind,n,arc:`${color[kind]} ${start}% ${offset}%`};
+  });
+  const top=rows[0];
+  return `${metrics(list)}
+    <div class="split" id="rank">
+      <section class="card pad">
+        <div class="head"><h2>消耗排行 <span class="count">${filtered.length}</span></h2>
+          ${segment("kind",{all:"全部",...types})}</div>
+        <div class="scroll"><table class="rank"><thead><tr><th>资源</th><th>调用</th><th>会话</th><th>估算输出</th><th>总量占比</th><th></th></tr></thead>
+        <tbody>${filtered.slice(0,state.more?filtered.length:6).map(r=>`<tr style="--accent:${color[r.kind]}">
+          <td><button data-action="resource" data-value="${r.i}" title="${r.name}"><span class="mini">${icon(r.kind,15)}</span><span class="name">${r.name}<small class="compact-count">${r.calls} 次 · ${r.matches.length} 个会话</small></span></button></td>
+          <td>${r.calls}</td><td>${r.matches.length}</td><td><b>${qty(r.amount)}</b></td>
+          <td><div class="meter"><em class="track"><i style="width:${r.amount/total*100}%"></i></em><span>${pct(r.amount/total)}</span></div></td>
+          <td><button aria-label="查看 ${r.name} 关联会话" class="arrow" data-action="resource" data-value="${r.i}">${icon("right",14)}</button></td>
+        </tr>`).join("")}</tbody></table></div>
+        ${filtered.length?"":'<p class="empty">当前范围内没有这类资源</p>'}
+        <div class="foot"><span>按输出长度估算 Token，点击资源查看会话</span>
+          ${filtered.length>6?`<button class="link" data-action="more">${state.more?"收起":"查看全部 "+filtered.length+" 项"}${icon("down",13)}</button>`:""}</div>
+      </section>
+      <section class="card pad">
+        <div class="head"><h2>输出构成</h2><small>全部资源</small></div>
+        <div class="ring" style="background:conic-gradient(${parts.map(p=>p.arc).join(",")})" role="img" aria-label="工具输出构成">
+          <div><strong>${qty(total)}</strong><small>估算 Token</small></div>
+        </div>
+        <div class="legend">${parts.map(({kind,n})=>`<button data-action="rank" data-value="${state.kind===kind?"all":kind}" aria-pressed="${state.kind===kind}">
+          <i class="dot" style="--accent:${color[kind]}"></i><b>${types[kind]}</b><small>${qty(n)}</small><span>${pct(n/total)}</span>
+        </button>`).join("")}</div>
+        <div class="foot"><span>单项占比最高</span><button class="link" data-action="resource" data-value="${top.i}">${top.name} · ${pct(top.amount/total)}</button></div>
+      </section>
+    </div>
+    <section class="card pad" id="inspect">
+      <div class="head"><h2>使用详情</h2>${segment("section",{repeat:"重复读取",compress:"压缩效果",cache:"缓存重建"})}</div>
+      ${insights(list)}
+    </section>`;
+}
+function insights(list) {
+  const section=state.section;
+  const rows=list.filter(s=>section==="repeat"|| (section==="compress"?s.compression:s.reason!==null));
+  const sample=state.expanded?rows:rows.slice(0,4);
+  const messages={
+    repeat:"同一文件在会话内再次读取，含修改后复查和压缩后补读。只有命中重复执行规则的记录才关联诊断。",
+    compress:"比较相邻调用的上下文用量。窗口减少量不等同于节省的计费 Token。",
+    cache:"根据调用间隔和上下文变化推测缓存重建原因，请结合轨迹核对。"
+  };
+  return `<p class="sub">${messages[section]}</p><div class="list" style="margin-top:12px">${sample.map(s=>{
+    let summary,detail;
+    if(section==="repeat") {
+      summary="AGENTS.md · 再次读取 "+(s.files[0].count-1)+" 次";
+      detail=s.issue==="repeat"?"同范围连续重读":s.compression?"压缩后补读":"修改后复查";
+    } else if(section==="compress") {
+      summary=qty(s.compression.before)+" → "+qty(s.compression.after)+" tok";
+      detail="减少 "+pct(1-s.compression.after/s.compression.before);
+    } else {
+      summary=reasons[s.reason]; detail="缓存读取 "+pct(s.hit);
+    }
+    return `<button class="item" data-action="${section==="repeat"?"trace":"context"}" data-value="${s.id}">
+      <span class="mini" style="--accent:var(--bar)">${icon(section)}</span>
+      <span class="grow"><b>${summary}</b><small>${s.title} · ${projects[s.p]} · ${agents[s.a]} · ${s.time}</small></span>
+      <span class="tag">${detail}</span>${icon("right")}</button>`;
+  }).join("")||'<p class="empty">这段时间没有相关记录</p>'}</div>${rows.length>4?`<button class="link" data-action="expand" style="margin-top:16px">${state.expanded?"收起":"查看全部 "+rows.length+" 条"}</button>`:""}`;
+}
+
+function overview(list) {
+  const active=agents.filter(name=>list.some(s=>agents[s.a]===name));
+  const leader=ranking(list)[0];
+  return `${metrics(list,true)}
+    <div class="note">${icon("info")}<span>${leader.name} 的估算输出占全部工具的 ${pct(leader.amount/stats(list).output)}。</span>${action("查看排行","rank","all")}</div>
+    <div class="split">
+      <section class="card pad"><div class="head"><h2>Agent 用量</h2>${action("历史对比","go","baseline")}</div>
+        <div class="scroll"><table><thead><tr><th>Agent</th><th>主会话</th><th>Token</th><th>缓存读取</th><th>估算费用</th></tr></thead>
+          <tbody>${active.map(name=>{
+            const subset=list.filter(s=>agents[s.a]===name), t=stats(subset);
+            return `<tr><td><button data-action="agent" data-value="${name}">${name}${icon("right",13)}</button></td>
+              <td>${subset.length}</td><td>${qty(t.tokens)}</td><td>${pct(t.cache)}</td><td>$${(t.tokens*0.000006).toFixed(2)}</td></tr>`;
+          }).join("")}</tbody></table></div>
+        <small style="margin-top:15px">费用使用统一的模拟费率，仅用于演示。</small>
+      </section>
+      <section class="card pad"><div class="head"><h2>需要排查</h2>${action("智能诊断","go","diagnosis")}</div>
+        ${["repeat","errors"].map(key=>`<button class="item" data-action="go" data-value="diagnosis">
+          <span class="grow">${issueName(key)}</span><b>${list.filter(s=>s.issue===key&&!ignored.has(s.id)).length} 个会话</b>${icon("right")}</button>`).join("")}
+      </section>
+    </div>`;
+}
+const issueName = type => type==="errors"?"工具连续失败":"疑似无效重复执行";
+function diagnosis(list) {
+  const entries=list.filter(s=>s.issue&&ignored.has(s.id)===state.hidden);
+  return `<section class="card pad">
+    <div class="head"><div><h2>问题列表 <span class="count">${entries.length}</span></h2><small>按会话、工具和规则合并，点击记录查看调用证据。</small></div>
+      <button class="btn" data-action="ignored">${state.hidden?"返回待处理":"已忽略 ("+list.filter(s=>ignored.has(s.id)).length+")"}</button>
+    </div>
+    ${entries.map(s=>`<div class="item">
+      <span class="tag ${s.issue==="errors"?"warn":"blue"}">${s.issue==="errors"?"执行异常":"效率异常"}</span>
+      <div class="grow"><b>${issueName(s.issue)} · ${anchors[Number(s.issue==="errors")]}</b><small>${projects[s.p]} · ${s.title} · ${agents[s.a]} · ${s.time}</small></div>
+      <button class="sub" data-action="ignore" data-value="${s.id}">${state.hidden?"恢复":"忽略"}</button>
+      ${action("查看证据","issue",s.id)}
+    </div>`).join("")||'<div class="empty">当前筛选下没有记录</div>'}
+  </section>`;
+}
+function baseline(list) {
+  const prior=scope(true);
+  const groups=[...new Set(list.map(s=>s.p*3+s.a))].sort((a,b)=>a-b);
+  const key=groups.includes(Number(state.group))&&state.group!==""?Number(state.group):groups[0];
+  const p=Math.floor(key/3),a=key%3;
+  const same=s=>s.p===p&&s.a===a;
+  const current=list.filter(same),history=prior.filter(same);
+  const t=stats(current),h=stats(history);
+  const latency=rows=>{
+    const values=rows.flatMap(s=>s.files.filter(f=>f.i===2).flatMap(f=>Array.from({length:f.count},(_,j)=>
+      (s.day<7&&s.p===0?2.8:0.7)+(s.day%5)*0.1+j*0.1))).sort((x,y)=>x-y);
+    return [values[Math.ceil(values.length*0.95)-1],values.length];
+  };
+  const [ms,mn]=latency(current),[hs,hn]=latency(history);
+  const rows=[
+    ["单轮平均 Token",h.tokens/h.turns,t.tokens/t.turns,h.turns,t.turns,"tok"],
+    ["单轮平均耗时",h.duration,t.duration,h.turns,t.turns,"s"],
+    ["缓存读取占比",h.cache,t.cache,h.turns,t.turns,"%"],
+    ["轮次失败率",h.failures/h.turns,t.failures/t.turns,h.turns,t.turns,"%"],
+    ["MCP P95 · github",hs,ms,hn,mn,"s"]
+  ].map(([label,old,value,before,after,unit])=>{
+    const enough=before>=20&&after>=(unit==="%"||label.startsWith("MCP")?20:5);
+    const diff=unit==="%"?value-old:(value-old)/old;
+    const changed=enough&&Math.abs(diff)>=(unit==="%"?0.1:0.3);
+    const better=unit==="%"&&label==="缓存读取占比"?diff>0:diff<0;
+    const format=v=>v==null?"—":unit==="%"?pct(v):unit==="s"?v.toFixed(1)+"s":qty(v);
+    return {label,old:format(old),value:format(value),before,after,changed,
+      delta:enough?(diff>0?"+":"")+(diff*100).toFixed(1)+(unit==="%"?" 个百分点":"%"):"—",
+      status:!enough?"样本不足":!changed?"平稳":better?"改善":"需关注",tone:!changed?"":better?"good":"warn"};
+  });
+  return `<div class="card baseline"><div class="side"><h3>项目与模型</h3>
+    ${groups.map(k=>`<button data-action="group" data-value="${k}" aria-pressed="${k===key}">
+      <span class="between"><b>${icon("folder")} ${projects[Math.floor(k/3)]}</b><small>${agents[k%3]}</small></span>
+      <small>${models[k%3]}</small></button>`).join("")}
+    </div>
+    <div class="pad">
+      <div class="head"><h2>指标对比</h2><button class="btn" data-action="changes" aria-pressed="${state.changes}">${state.changes?"全部指标":"仅看变化"}</button></div>
+      <div class="scroll"><table><thead><tr><th>指标</th><th>此前 28 天</th><th>所选时段</th><th>变化</th></tr></thead><tbody>
+        ${rows.filter(r=>!state.changes||r.changed).map(r=>`<tr><td>${r.label}</td><td>${r.old}<small>${r.before} 个样本</small></td>
+          <td><b>${r.value}</b><small>${r.after} 个样本</small></td><td>${r.delta} <span class="tag ${r.tone}">${r.status}</span></td></tr>`).join("")}
+      </tbody></table></div>
+      ${state.changes&&!rows.some(r=>r.changed)?'<p class="empty">当前没有达到变化阈值的指标</p>':""}
+      <p class="sub" style="margin:16px 0">演示阈值为 30% 或 10 个百分点。历史至少 20 个样本，当前至少 5 个，比例和 P95 至少 20 个。变化不直接计入异常。</p>
+      <div class="note">${icon("info")}<span>${projects[p]} · ${agents[a]}</span>${action("分析资源用量","compare",key,"btn primary")}</div>
+    </div></div>`;
+}
+function modelReports(list) {
+  return `<div class="note">${icon("info")}以下是模拟检测报告，原型不连接模型服务，也不会发起付费请求。</div>
+    <div class="card pad"><div class="head"><h2>模型检测记录</h2><small>按当前使用范围展示</small></div>
+    ${[...new Set(list.map(s=>s.a))].map(a=>`<div class="item"><span class="mini" style="--accent:var(--blue)">${icon("robot")}</span>
+      <div class="grow"><b>${models[a]}</b><small>${agents[a]} · 示例渠道 ${a+1}</small></div>
+      <span class="tag ${a===2?"":"good"}">${a===2?"未检测":"已检测"}</span>${action("查看报告","model",a)}</div>`).join("")}</div>`;
+}
+const views={overview,diagnosis,resources,baseline,models:modelReports};
+function render() {
+  const list=scope();
+  const left=$("nav").scrollLeft;
+  $("nav").innerHTML=Object.entries(tabs).map(([key,name])=>`<button data-action="go" data-value="${key}" aria-pressed="${key===state.tab}">${name}</button>`).join("");
+  $("nav").scrollLeft=left;
+  $("main").innerHTML=`<div class="between toolbar">
+    <div><h1>${tabs[state.tab]}</h1><p class="sub">${dayLabel(state.days-1)} – ${dayLabel(0)} · ${list.length} 个会话 · 示例数据</p></div>
+    <div class="filters">
+      ${filter("days","时间范围",{"1":"今天","7":"最近 7 天","30":"最近 30 天"},"calendar")}
+      ${picker("agent"," Agent",agents,"robot")}${picker("project","项目",projects,"folder")}
+    </div></div><div class="stack">${views[state.tab](list)}</div>`;
+}
+
+const dialog=$("dialog");
+let drawer=null;
+function show(title,body,back=false) {
+  dialog.innerHTML=`<div class="between"><div class="row">
+    ${back?`<button class="square" aria-label="返回会话列表" data-action="back">${icon("back",19)}</button>`:""}
+    <b>${title}</b></div>
+    <button class="square" aria-label="关闭" data-action="close">${icon("close",20)}</button></div>
+    <div class="pad">${body}</div>`;
+  if(!dialog.open) dialog.showModal();
+  dialog.scrollTop=0;
+  dialog.querySelector("button").focus();
+}
+function resource(i,scroll=0) {
+  const entry=ranking(scope()).find(r=>r.i===i);
+  drawer={i,scroll};
+  show("关联会话",`<div><h2>${entry.name}</h2>
+    <small>${entry.matches.length} 个会话 · ${entry.calls} 次调用 · 估算输出 ${qty(entry.amount)} tok</small></div>
+    <div class="list">${entry.matches.map(m=>`<button class="item" data-action="session" data-value="${m.s.id}">
+      <span class="grow"><b>${m.s.title}</b><small>${projects[m.s.p]} · ${agents[m.s.a]} · ${m.s.time}</small></span>
+      <span>${qty(m.output)} tok<small>${m.count} 次调用</small></span>${icon("right")}</button>`).join("")}</div>`);
+  dialog.scrollTop=scroll;
+}
+function evidence(s,i,context=false,fromList=false) {
+  const f=s.files.find(x=>x.i===i);
+  drawer={s,i,fromList,scroll:drawer?.scroll||0};
+  const issue=s.issue && i===Number(s.issue==="errors");
+  const parts=[["系统与项目指令",0.16,color.cmd],["对话历史",0.29,"#e9ac5c"],["工具输出",0.43,color.file],["工具定义",0.12,color.mcp]];
+  show("会话详情",`<div><h2>${s.title}</h2><small>${projects[s.p]} · ${agents[s.a]} · ${s.time}</small></div>
+    <div class="seg">
+      <button data-action="view" data-value="trace" aria-pressed="${!context}">执行轨迹</button>
+      <button data-action="view" data-value="context" aria-pressed="${context}">上下文</button>
+    </div>
+    ${context?`<div>
+      <h3>上下文组成 · 示例估算</h3>
+      <div class="scale">${parts.map(([,share,c])=>`<span style="--accent:${c};width:${share*100}%"></span>`).join("")}</div>
+      ${parts.map(([label,share,c])=>`<div class="legendline"><i class="dot" style="--accent:${c}"></i>${label}<b>${pct(share)}</b></div>`).join("")}
+    </div>
+    <div class="card pad"><h3>上下文压缩</h3>
+      ${s.compression?`<div>${qty(s.compression.before)} → ${qty(s.compression.after)} tok
+        <small>压缩后又执行 ${s.turns-1} 轮，未再次达到 80%</small></div>`:"本次未观察到压缩"}
+      <h3>缓存读取 · ${pct(s.hit)}</h3>
+      <small>${s.reason===null?"未发现明显重建":("可能的重建原因 · "+reasons[s.reason])}</small>
+    </div>`:`<div class="trace">
+      <article><small>第 1 轮 · 用户目标</small><b>${s.title}</b></article>
+      <article class="focus"><small>第 2 轮 · 定位到关联调用</small><b>${anchors[i]}</b>
+        <p>${f.count} 次调用 · 估算输出 ${qty(f.output)} tok</p>
+        ${Array.from({length:f.count},(_,k)=>`<p><code>#${k+1}</code> · ${issue&&s.issue==="errors"?"测试失败，返回非零退出码":i===0&&k>0?(issue?"文件未修改，读取同一范围":s.compression?"压缩后重新读取":"修改后重新读取"):"完成"} · ${qty(f.output/f.count)} tok</p>`).join("")}
+      </article>
+      <article><small>第 ${s.turns} 轮 · 后续操作</small>${s.issue==="errors"?"检查失败用例和依赖版本":"汇总结果并核对变更"}</article>
+    </div>`}
+    ${issue?`<div class="note"><span>${issueName(s.issue)}</span>${action("查看诊断","explain",s.id)}</div>`:""}
+  `,fromList);
+}
+
+function navigate(tab) {
+  state.tab=tab;
+  render();
+  window.scrollTo(0,0);
+  const active=$("nav [aria-pressed=true]");
+  active.scrollIntoView({block:"nearest",inline:"nearest"});
+  active.focus({preventScroll:true});
+}
+function theme() {
+  const dark=document.documentElement.classList.contains("dark");
+  $('[data-action="theme"]').innerHTML=icon(dark?"sun":"moon",19);
+}
+const handlers={
+  go:navigate,
+  theme(){document.documentElement.classList.toggle("dark");theme()},
+  set(value,button){state[button.dataset.key]=value;state.more=false;state.expanded=false;render()},
+  group(value){state.group=value;render()},
+  changes(){state.changes=!state.changes;render()},
+  expand(){state.expanded=!state.expanded;render()},
+  more(){state.more=!state.more;render()},
+  ignored(){state.hidden=!state.hidden;render()},
+  ignore(id){const key=Number(id);if(ignored.has(key)) ignored.delete(key);else ignored.add(key);render()},
+  agent(value){state.agent=value;navigate("resources")},
+  inspect(value){
+    state.section=value;state.expanded=false;
+    if(state.tab!=="resources") navigate("resources");
+    else render();
+    $("#inspect").scrollIntoView({block:"nearest"});
+  },
+  rank(value){
+    state.kind=value;
+    state.more=false;
+    if(state.tab!=="resources") navigate("resources");
+    else render();
+  },
+  compare(value){
+    state.project=projects[Math.floor(value/3)];
+    state.agent=agents[value%3];
+    state.kind="all";state.more=false;
+    navigate("resources");
+  },
+  resource:i=>resource(Number(i)),
+  session(id){drawer.scroll=dialog.scrollTop;evidence(sessions[id],drawer.i,false,true)},
+  trace:id=>evidence(sessions[id],0),
+  context:id=>evidence(sessions[id],0,true),
+  issue(id){const s=sessions[id];evidence(s,Number(s.issue==="errors"))},
+  view(value){evidence(drawer.s,drawer.i,value==="context",drawer.fromList)},
+  back(){resource(drawer.i,drawer.scroll)},
+  close(){dialog.close()},
+  explain(id){
+    const s=sessions[id];
+    const failed=s.issue==="errors";
+    show("智能诊断",`<h2>${issueName(s.issue)}</h2><small>${s.title} · ${s.time}</small>
+      <div class="note">${failed?"同一测试命令连续三次失败。":"对同一文件范围连续发起了至少四次读取，未观察到编辑或结果变化。"}</div>
+      <h3>建议</h3><p>${failed?"先核对第一次失败的错误信息，再单独执行失败用例。":"确认是否在主动复查。如果内容未变，可沿用前一次的结果。"}</p>
+      ${action("回到执行轨迹","view","trace","btn")}`,drawer.fromList);
+  },
+  model(a){
+    show("示例报告",`<h2>${models[a]}</h2><p>${agents[a]} · 示例渠道 ${Number(a)+1}</p>
+      ${a==="2"?"<p>未检测。原型仅展示页面入口，不会提交请求。</p>":
+        '<div class="card pad"><h3>身份特征 · 符合预期</h3><p>能力得分 · 86 / 100</p><p>长文本召回 · 3 / 3</p></div>'}
+      <div class="note">以上均为模拟结果，不代表真实模型表现。</div>`);
+  },
+  help(){
+    show("关于原型",`<h2>从用量变化找到执行证据</h2>
+    <p>用同一组模拟会话体验五个观测页签。左侧应用导航只用于标示页面位置。</p>
+    <ol><li>打开历史基线，选中 atlas-web。</li><li>点击「分析资源用量」，查看消耗排行。</li><li>点击 AGENTS.md，选择会话，切换执行轨迹与上下文。</li></ol>
+    <small>所有数据均为虚构。页面不读取本机记录，不发起网络请求，刷新后恢复初始状态。</small>
+    ${action("开始体验","start","","btn primary")}`);
+  },
+  start(){dialog.close();state.agent="all";state.project="all";state.days="7";state.group="0";state.changes=false;navigate("baseline")}
+};
+document.addEventListener("click",event=>{
+  const button=event.target.closest("button[data-action]");
+  if(!button) return;
+  const {action,value}=button.dataset;
+  handlers[action](value,button);
+});
+document.addEventListener("change",event=>{
+  const select=event.target;
+  if(!select.matches("select[data-key]")) return;
+  state[select.dataset.key]=select.value;state.more=false;state.expanded=false;state.group="";
+  render();
+  $(`select[data-key="${select.dataset.key}"]`).focus({preventScroll:true});
+});
+dialog.addEventListener("click",event=>{
+  if(event.target===dialog&&event.clientX<dialog.getBoundingClientRect().left) dialog.close();
+});
+$(".rail").innerHTML=`<span class="mark" title="AgentRecall">${icon("logo",25)}</span>`+
+  [["grid","工作台"],["chat","会话"],["pulse","观测"],["robot","服务商"],["layers","资源库"],["team","团队空间"]].map(([symbol,name])=>
+    `<span title="${name}" aria-label="${name}" class="${name==="观测"?"here":""}">${icon(symbol,20)}</span>`).join("");
+theme();
+render();
+</script>
+</body>
+</html>

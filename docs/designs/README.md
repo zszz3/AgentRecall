@@ -13,3 +13,4 @@
 - [桌面端模块化架构重构设计](2026-11-25-modular-desktop-architecture-design.md)：拆解 `platform.ts` / `main/index.ts` / `App.tsx`、自动化架构边界守卫及后续垂直域演进路线（Phase 1 已实施，见 [ADR 0030](../adr/0030-modular-desktop-architecture-and-guardrails.md)；Phase 2–5 规划中）。
 - [团队空间精简与 Skills 控制中心重塑设计](2026-11-25-team-space-and-skills-redesign.md)：团队空间收敛至 5 核心标签 + 顶栏工作目录弹窗，Skills 页重构为带无感纳管、去重与多文件预览的控制中心（已实施，见 [ADR 0028](../adr/0028-streamlined-team-space-and-skills.md)）。
 - [本机会话的轻量语义搜索](2026-12-13-lightweight-session-semantic-search.md)：容量预算、原型对照与按需混合检索的取舍。
+- [观测页交互原型](observability-prototype.html)（[资源洞察预览](observability-resources.png) · [历史基线预览](observability-baseline.png)）：[议题 #754](https://github.com/zszz3/AgentRecall/issues/754) 的设计评审稿。下载 HTML 后用浏览器打开，点击右上角「交互原型」查看演示步骤。仅使用模拟数据，不调用模型或读取本机会话，刷新后重置。
