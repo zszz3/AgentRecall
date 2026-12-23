@@ -108,6 +108,7 @@ const fullFirstTurn: SessionTurnDetail = {
 };
 
 async function render(options: {
+  diagnosticSpanIds?: string[];
   loadTrajectory?: (sessionKey: string) => Promise<SessionTurnDetail[]>;
   onLoadTurn?: (turnId: string) => Promise<SessionTurnDetail | null>;
   loadContext?: (sessionKey: string) => Promise<SessionContextSample[]>;
@@ -121,6 +122,7 @@ async function render(options: {
   await act(async () => {
     root!.render(
       <TrajectoryView
+        diagnosticSpanIds={options.diagnosticSpanIds}
         sessionKey="deepseek:s1"
         version="1"
         language="en"
@@ -148,6 +150,15 @@ function button(element: HTMLElement, label: string): HTMLButtonElement {
 }
 
 describe("TrajectoryView", () => {
+  it("opens the requested tool call and navigates between diagnostic spans", async () => {
+    const { host: element } = await render({ diagnosticSpanIds: ["test", "ls"], onLoadTurn: async (id) => preview.find((t) => t.id === id)! });
+    const selected = () => element.querySelector('.trajectory-slot[data-evidence] [aria-current="true"]')?.textContent;
+    expect(selected()).toContain("npm test");
+    await act(async () => button(element, "Next evidence").click());
+    expect(selected()).toContain("ls -la");
+    expect(element.querySelector(".trajectory-inspector")?.textContent).toContain("a.md");
+  });
+
   it("lists one line per message and call under each Turn, newest Turn last", async () => {
     const { host: element, loadTrajectory } = await render();
 
@@ -346,7 +357,7 @@ describe("TrajectoryView", () => {
     expect(sampled.length).toBeLessThanOrEqual(410);
   });
 
-  it("switches to the execution waterfall flamegraph, flags doom loops, and opens bottleneck spans in the inspector", async () => {
+  it("switches to the execution waterfall flamegraph, flags distinct consecutive failures, and opens bottleneck spans in the inspector", async () => {
     const thrashTurn: SessionTurnDetail = turn(
       "t-thrash",
       0,
@@ -389,7 +400,7 @@ describe("TrajectoryView", () => {
 
     const diag = element.querySelector<HTMLElement>(".trajectory-diagnostics")!;
     expect(diag).not.toBeNull();
-    expect(diag.textContent).toContain("Doom loop");
+    expect(diag.textContent).toContain("Error storm");
     expect(diag.textContent).toContain("Bottleneck");
 
     // Switch to Flamegraph view and click the bottleneck span bar.
@@ -401,7 +412,7 @@ describe("TrajectoryView", () => {
 
     expect(onLoadTurn).toHaveBeenCalledWith("t-thrash");
     const inspector = element.querySelector<HTMLElement>(".trajectory-inspector")!;
-    expect(inspector.textContent).toContain("Doom loop");
+    expect(inspector.textContent).toContain("Error storm");
     expect(inspector.textContent).toContain("FAIL 3");
   });
 });

@@ -1729,3 +1729,7 @@
   color: var(--warning);
   font-weight: 500;
 }
+
+.trajectory-slot[data-evidence] .trajectory-row {
+  box-shadow: inset 3px 0 var(--brand-line);
+}

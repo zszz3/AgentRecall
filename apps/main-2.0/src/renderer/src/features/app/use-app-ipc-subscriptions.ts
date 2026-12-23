@@ -37,7 +37,10 @@ export function useAppIpcSubscriptions(options: AppIpcSubscriptionsOptions) {
     let active = true;
     const snapshotEventVersion = indexStatusEventVersionRef.current;
     const applyIndexStatus = (nextStatus: IndexStatus): void => {
-      setIndexStatus((current) => coalesceIndexStatusForRender(current, nextStatus));
+      const showProgress = handlersRef.current.activePage === "observability";
+      setIndexStatus((current) => showProgress && current?.total !== nextStatus.total
+        ? nextStatus
+        : coalesceIndexStatusForRender(current, nextStatus));
       handlersRef.current.setRefreshFeedback((current) =>
         reduceIndexFeedback(current, { type: "index-status", status: nextStatus }),
       );

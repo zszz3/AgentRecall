@@ -1,4 +1,5 @@
 import path from "node:path";
+import { diagnoseTurns } from "../session-observability";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type {
@@ -254,6 +255,36 @@ describe("SQLite core session/search/stats/family contract", () => {
   afterEach(async () => {
     await h.assertFtsIntegrity();
     await h.close();
+  });
+
+  it("diagnoses repeated calls using the same evidence as the trajectory without copying payloads", async () => {
+    const traces = Array.from({ length: 3 }, (_, n) => baseTraces.map((trace, offset) => ({
+      ...trace, index: 2 * n + offset, callId: "repeat-" + n,
+      timestamp: new Date(Date.parse(trace.timestamp) + n * 3000).toISOString(),
+    }))).flat();
+    await h.sessions.upsertIndexedSession(makeSession(), baseMessages, baseTokens, traces);
+    const stats = await h.stats.getStats({ period: "allTime", includeObservability: true }, Date.parse("2026-07-30T09:00:00Z"));
+    const row = stats.observability!.sessions[0]!;
+    const turns = await h.turns.listSessionTrajectory(row.sessionKey);
+    expect(row.repeatedToolCallCount).toBe(2);
+    expect(row.diagnostics).toEqual(diagnoseTurns(turns).diagnostics);
+    expect(row.diagnostics?.[0]?.evidence.map((item) => item.spanId)).toEqual(turns[0]!.spans.map((span) => span.id));
+    const nextDay = await h.stats.getStats({ period: "today", includeObservability: true }, Date.parse("2026-07-31T09:00:00Z"));
+    expect(nextDay.observability!.sessions).toHaveLength(0);
+    expect(JSON.stringify(row.diagnostics)).not.toMatch(/login test failed|npm test/);
+  });
+
+  it("keeps large outputs as resource insights even when trajectory previews are short", async () => {
+    await h.sessions.upsertIndexedSession(makeSession(), baseMessages, baseTokens, [
+      baseTraces[0]!, { ...baseTraces[1]!, status: "completed", detail: "x".repeat(50_000) },
+    ]);
+    const { observability } = await h.stats.getStats({ period: "allTime", includeObservability: true });
+    const session = observability!.sessions[0]!;
+    const turns = await h.turns.listSessionTrajectory(session.sessionKey);
+    expect(turns[0]!.spans[0]!.output?.text).toHaveLength(SESSION_TRAJECTORY_PREVIEW_LENGTH);
+    expect(session.diagnostics).toEqual([]);
+    expect(session.largeOutputs).toMatchObject([{ spanId: turns[0]!.spans[0]!.id }]);
+    expect(session.largeOutputs).toEqual(diagnoseTurns(turns).largeOutputs);
   });
 
   it("matches workbench model calls by event time, canonical name and winning usage before pagination", async () => {

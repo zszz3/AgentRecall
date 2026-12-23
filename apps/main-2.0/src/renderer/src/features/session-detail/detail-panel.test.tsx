@@ -112,6 +112,12 @@ describe("DetailPanel", () => {
     ));
   }
 
+  it("opens the trajectory for a diagnostic and reports unavailable evidence after a reindex", async () => {
+    await renderPanel({ turns: [turn], diagnosticSpanIds: ["removed"] });
+    expect(viewTab("Trajectory").getAttribute("aria-selected")).toBe("true");
+    expect(container.textContent).toContain("Evidence unavailable");
+  });
+
   it("resets the conversation scroll when opening or switching sessions", async () => {
     const flushFrame = () => act(async () => {
       await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));

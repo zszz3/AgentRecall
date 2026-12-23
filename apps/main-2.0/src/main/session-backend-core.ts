@@ -86,7 +86,7 @@ export async function createSessionBackend(options: { userDataPath: string; home
       await prune(settings);
       const loadOptions: SessionIndexWorkerOptions = { homeDir: options.homeDir };
       for (const item of OPTIONAL_SESSION_SOURCE_DESCRIPTORS) loadOptions[item.optionalSetting] = settings[item.optionalSetting];
-      current = { ...current, running: true, failedSessions: 0, error: null };
+      current = { running: true, indexed: 0, skipped: 0, total: 0, lastIndexedAt: current.lastIndexedAt, error: null };
       try {
         current = await ownedIndexer.run(loadOptions, retryFailures, {
           onProgress: (status) => { current = { ...status, lastIndexedAt: current.lastIndexedAt }; },

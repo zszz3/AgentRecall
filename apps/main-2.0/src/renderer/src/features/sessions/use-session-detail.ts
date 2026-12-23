@@ -17,6 +17,7 @@ export function useSessionDetail(onLoadError: (error: unknown) => void) {
   const [detail, setDetail] = useState<SessionSearchResult | null>(null);
   const [remoteDetail, setRemoteDetail] = useState<RemoteDetail | null>(null);
   const [turns, setTurns] = useState<SessionTurnSummary[]>([]);
+  const [diagnosticSpanIds, setDiagnosticSpanIds] = useState<readonly string[]>();
   const [matchedTurnId, setMatchedTurnId] = useState<string | null>(null);
   const [matchedMessageIndex, setMatchedMessageIndex] = useState<number | null>(null);
   const [turnsLoading, setTurnsLoading] = useState(false);
@@ -30,6 +31,7 @@ export function useSessionDetail(onLoadError: (error: unknown) => void) {
     loadSequence.current++;
     setDetail(null);
     setTurns([]);
+    setDiagnosticSpanIds(undefined);
     setMatchedTurnId(null);
     setMatchedMessageIndex(null);
     setTurnsLoading(false);
@@ -51,9 +53,11 @@ export function useSessionDetail(onLoadError: (error: unknown) => void) {
   const openLocal = useCallback(async (
     session: SessionSearchResult,
     matchHit?: SessionMatchHit,
+    spanIds?: readonly string[],
   ): Promise<void> => {
     const requestId = ++loadSequence.current;
     setRemoteDetail(null);
+    setDiagnosticSpanIds(spanIds);
     const previous = cache.details.peek(session.sessionKey);
     const cached = previous?.session.fileMtimeMs === session.fileMtimeMs && previous?.session.fileSize === session.fileSize ? previous : undefined;
     setDetail(cached?.session ?? session);
@@ -94,6 +98,7 @@ export function useSessionDetail(onLoadError: (error: unknown) => void) {
     loadSequence.current++;
     setDetail(null);
     setTurns([]);
+    setDiagnosticSpanIds(undefined);
     setMatchedTurnId(null);
     setMatchedMessageIndex(null);
     setTurnsLoading(false);
@@ -138,6 +143,7 @@ export function useSessionDetail(onLoadError: (error: unknown) => void) {
     remoteDetail,
     turns,
     turnsLoading,
+    diagnosticSpanIds,
     matchedTurnId,
     matchedMessageIndex,
     openLocal,

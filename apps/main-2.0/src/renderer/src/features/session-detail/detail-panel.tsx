@@ -58,6 +58,7 @@ export function DetailPanel({
   session,
   turns,
   turnsLoading,
+  diagnosticSpanIds,
   matchedTurnId,
   onLoadTurn,
   onLoadTrajectory,
@@ -110,6 +111,7 @@ export function DetailPanel({
   session: SessionSearchResult;
   turns: SessionTurnSummary[] | null;
   turnsLoading: boolean;
+  diagnosticSpanIds?: readonly string[];
   matchedTurnId: string | null;
   onLoadTurn: (turnId: string) => Promise<SessionTurnDetail | null>;
   /** Loads every Turn with short previews; defaults to the preload bridge. */
@@ -187,7 +189,7 @@ export function DetailPanel({
     });
   };
 
-  const [view, setView] = useState<DetailView>("turns");
+  const [view, setView] = useState<DetailView>(diagnosticSpanIds ? "trajectory" : "turns");
   const [trajectoryFindRequest, setTrajectoryFindRequest] = useState(0);
   /** The Turn a click on the context chart asked the trajectory to open at. */
   const [trajectoryTurnId, setTrajectoryTurnId] = useState<string | null>(null);
@@ -291,7 +293,7 @@ export function DetailPanel({
 
   useEffect(() => {
     pendingInitialScrollRef.current = session.sessionKey;
-    setView("turns");
+    setView(diagnosticSpanIds ? "trajectory" : "turns");
     setTrajectoryTurnId(null);
     setRoleFilter("all");
     setTurnSearchMatchCount(0);
@@ -299,7 +301,7 @@ export function DetailPanel({
     setPanelSearchQuery("");
     setDebouncedPanelSearchQuery("");
     setCurrentMatchIndex(0);
-  }, [session.sessionKey]);
+  }, [session.sessionKey, diagnosticSpanIds]);
 
   useEffect(() => {
     if (pendingInitialScrollRef.current !== session.sessionKey) return;
@@ -665,6 +667,7 @@ export function DetailPanel({
               sessionKey={session.sessionKey}
               version={JSON.stringify([session.fileMtimeMs, session.fileSize])}
               language={language}
+              diagnosticSpanIds={trajectoryTurnId ? undefined : diagnosticSpanIds}
               matchedTurnId={trajectoryTurnId ?? matchedTurnId}
               findRequest={trajectoryFindRequest}
               onLoadTurn={onLoadTurn}

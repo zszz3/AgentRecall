@@ -80,6 +80,7 @@ export function TrajectoryView({
   sessionKey,
   version,
   language,
+  diagnosticSpanIds,
   matchedTurnId,
   findRequest,
   onLoadTurn,
@@ -91,6 +92,7 @@ export function TrajectoryView({
   /** Changes when the Session's records change; the ledger reloads in place. */
   version: string;
   language: LanguageMode;
+  diagnosticSpanIds?: readonly string[];
   matchedTurnId: string | null;
   /** Changes each time the reader asks to search the panel. */
   findRequest: number;
@@ -144,9 +146,10 @@ export function TrajectoryView({
   const loadError = loadErrorState?.sessionKey === sessionKey ? loadErrorState.message : null;
   const selection = selectionState?.sessionKey === sessionKey ? selectionState.selection : null;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    positionedSessionRef.current = null;
     setSelectionState(null);
-  }, [sessionKey]);
+  }, [sessionKey, diagnosticSpanIds]);
 
   useEffect(() => {
     if (trajectory !== null || loadError !== null) {
@@ -231,13 +234,33 @@ export function TrajectoryView({
     overscan: 20,
   });
 
+  const linked = useMemo(() => {
+    const positions = new Map<string, number>();
+    if (diagnosticSpanIds) rows.forEach((row, index) => {
+      if (row.kind === "span") positions.set(row.span.id, index);
+    });
+    return diagnosticSpanIds?.flatMap((id) => positions.get(id) ?? []) ?? [];
+  }, [diagnosticSpanIds, rows]);
+  const linkedIndex = linked.findIndex((index) => rows[index]?.key === selection?.key);
+  const selectEvidence = useCallback((index: number) => {
+    const row = rows[index];
+    if (!row) return;
+    const next = selectionOf(row);
+    if (next) setSelectionState({ sessionKey, selection: next });
+    virtualizer.scrollToIndex(index, { align: "center" });
+  }, [rows, sessionKey, virtualizer]);
+
   // Open at the Turn the reader came for, otherwise at the newest records, like a log.
   useLayoutEffect(() => {
     if (mode !== "ledger" || positionedSessionRef.current === sessionKey || rows.length === 0) return;
     positionedSessionRef.current = sessionKey;
+    if (linked.length) {
+      selectEvidence(linked[0]!);
+      return;
+    }
     const target = matchedTurnId === null ? -1 : rows.findIndex((row) => row.kind === "turn" && row.turn.id === matchedTurnId);
     virtualizer.scrollToIndex(target >= 0 ? target : rows.length - 1, { align: target >= 0 ? "start" : "end" });
-  }, [matchedTurnId, mode, rows, sessionKey, virtualizer]);
+  }, [linked, matchedTurnId, mode, rows, selectEvidence, sessionKey, virtualizer]);
 
   const jumpToTurn = useCallback((turnId: string) => {
     if (mode === "waterfall") {
@@ -300,6 +323,17 @@ export function TrajectoryView({
   return (
     <section className="trajectory" aria-label={l("Run trajectory", "运行轨迹")} data-duration={showDuration ? "shown" : "hidden"}>
       <div className="trajectory-toolbar">
+        {diagnosticSpanIds && trajectory && mode === "ledger" && (
+          <div className="obs-head-controls">
+            {linked.length ? <>
+              <button type="button" className="obs-button" aria-label={l("Previous evidence", "上一条证据")}
+                onClick={() => selectEvidence(linked[(linkedIndex <= 0 ? linked.length : linkedIndex) - 1]!)}>↑</button>
+              <span>{l("Evidence", "关联调用")} {linkedIndex + 1}/{linked.length}</span>
+              <button type="button" className="obs-button" aria-label={l("Next evidence", "下一条证据")}
+                onClick={() => selectEvidence(linked[(linkedIndex + 1) % linked.length]!)}>↓</button>
+            </> : <span role="status">{l("Evidence unavailable. Check filters or refresh diagnostics.", "证据不可见，请检查筛选或刷新诊断。")}</span>}
+          </div>
+        )}
         <div className="trajectory-mode-switch" role="tablist" aria-label={l("Trajectory display mode", "轨迹展示模式")}>
           <button
             type="button"
@@ -429,9 +463,7 @@ export function TrajectoryView({
                   <AlertTriangle size={11} aria-hidden="true" />
                   <strong>{anomalyKindShortLabel(anomaly.kind, language)}</strong>
                   <span>
-                    {anomaly.kind === "context_pollution"
-                      ? `${anomaly.targetLabel} (~${formatTokenCount(anomaly.estimatedTokens)})`
-                      : `${anomaly.targetLabel} (×${anomaly.count})`}
+                    {anomaly.targetLabel} (×{anomaly.count})
                   </span>
                 </button>
               ))}
@@ -503,7 +535,7 @@ export function TrajectoryView({
                     ? anomalyReport?.bySpanId.get(row.span.id)
                     : undefined;
                 return (
-                  <div key={item.key} className="trajectory-slot" style={{ height: item.size, transform: `translateY(${item.start}px)` }}>
+                  <div key={item.key} className="trajectory-slot" data-evidence={linked.includes(item.index) || undefined} style={{ height: item.size, transform: `translateY(${item.start}px)` }}>
                     <LedgerRow
                       row={row}
                       language={language}

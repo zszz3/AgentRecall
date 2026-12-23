@@ -21,8 +21,7 @@ const TRACK_PAD_PX = 8;
 
 export function anomalyKindShortLabel(kind: SessionAnomalyKind, language: LanguageMode): string {
   if (kind === "doom_loop") return localize(language, "Doom loop", "死循环试错");
-  if (kind === "error_storm") return localize(language, "Error storm", "连续报错");
-  return localize(language, "Context bloat", "上下文污染");
+  return localize(language, "Error storm", "连续报错");
 }
 
 function matchesTrackQuery(track: WaterfallTurnTrack, query: string): boolean {
