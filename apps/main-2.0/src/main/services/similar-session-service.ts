@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import type { SqliteDatabase } from "../../core/sqlite/database";
 import type {
-  SemanticIndexStatus, SimilarMatch, SimilarProgress, SimilarRequest, SimilarResult, SimilarWorkerRequest,
+  SemanticIndexStatus, SimilarIndexBatch, SimilarMatch, SimilarRequest, SimilarResult, SimilarWorkerRequest,
 } from "../../shared/ipc/similar-sessions";
 import { hasBge, installBge, type ModelFetch } from "./bge-model";
 
@@ -22,6 +22,8 @@ export class SimilarSessionService {
   private idle: NodeJS.Timeout | undefined;
   private queue: Promise<unknown> = Promise.resolve();
   private indexRun: { controller: AbortController; finished: Promise<void> } | undefined;
+  private pending = false;
+  private removal: Promise<void> | undefined;
   private stopped = false;
   private status: SemanticIndexStatus;
 
@@ -39,52 +41,70 @@ export class SimilarSessionService {
   }
 
   async getStatus(): Promise<SemanticIndexStatus> {
-    if (this.status.phase === "off") this.status = { ...this.status, installed: await hasBge(this.directory) };
+    const status = this.status;
+    if (status.phase === "off") {
+      const installed = await hasBge(this.directory);
+      if (this.status === status) this.status = { ...status, installed };
+    }
     return this.status;
   }
 
   /** Starts or stops the background index to follow the `semanticIndexEnabled` setting. */
   settingsChanged(): void {
+    if (this.stopped || this.removal) return;
     if (this.deps.isEnabled()) {
       this.indexPending();
       return;
     }
-    this.indexRun?.controller.abort();
-    void this.releaseWorker();
+    void this.cancelIndex();
     this.publish({ phase: "off", done: 0, total: 0, installed: this.status.installed });
   }
 
   /** Embeds questions added since the last run; a run already in progress picks them up. */
   indexPending(): void {
-    if (this.stopped || this.indexRun || !this.deps.isEnabled()) return;
+    if (this.stopped || this.removal || !this.deps.isEnabled()) return;
+    if (this.indexRun) {
+      this.pending = true;
+      return;
+    }
     const controller = new AbortController();
     const finished = this.runIndex(controller.signal).finally(() => {
-      if (this.indexRun?.controller === controller) this.indexRun = undefined;
+      this.indexRun = undefined;
+      if (this.pending) {
+        this.pending = false;
+        this.indexPending();
+      }
     });
     this.indexRun = { controller, finished };
   }
 
-  async search(request: SimilarRequest): Promise<SimilarResult> {
-    const semantic = this.deps.isEnabled() && this.status.installed && this.status.done > 0;
-    const matches = await this.call<SimilarMatch[]>({ type: "search", request, semantic });
-    return { matches, semantic };
+  search(request: SimilarRequest): Promise<SimilarResult> {
+    return this.enqueue(async () => {
+      const semantic = !this.removal && this.deps.isEnabled() && this.status.installed && this.status.done > 0;
+      const matches = await this.send<SimilarMatch[]>({ type: "search", request, semantic });
+      return { matches, semantic };
+    });
   }
 
   /** Deletes the model and every vector. The caller disables the setting first. */
-  async remove(): Promise<void> {
-    this.indexRun?.controller.abort();
-    await this.indexRun?.finished;
-    await this.releaseWorker();
-    await this.deps.appDatabase.transaction(async (tx) => { tx.run("DELETE FROM question_embeddings"); });
-    await rm(this.directory, { recursive: true, force: true });
-    this.publish({ phase: "off", done: 0, total: 0, installed: false });
+  remove(): Promise<void> {
+    this.removal ??= this.cancelIndex().then(async () => {
+      await this.deps.appDatabase.transaction(async (tx) => { tx.run("DELETE FROM question_embeddings"); });
+      await rm(this.directory, { recursive: true, force: true });
+      if (!this.stopped) this.publish({ phase: "off", done: 0, total: 0, installed: false });
+    }).finally(() => { this.removal = undefined; });
+    return this.removal;
   }
 
   async stop(): Promise<void> {
     this.stopped = true;
+    await Promise.all([this.cancelIndex(), this.removal]);
+  }
+
+  private async cancelIndex(): Promise<void> {
+    this.pending = false;
     this.indexRun?.controller.abort();
-    await this.indexRun?.finished;
-    await this.releaseWorker();
+    await Promise.all([this.releaseWorker(), this.indexRun?.finished]);
   }
 
   private publish(status: SemanticIndexStatus): void {
@@ -95,30 +115,45 @@ export class SimilarSessionService {
   private async runIndex(signal: AbortSignal): Promise<void> {
     let failure: "download" | "index" = "download";
     try {
-      if (!(await hasBge(this.directory))) {
+      const installed = await hasBge(this.directory);
+      signal.throwIfAborted();
+      if (!installed) {
         this.publish({ ...this.status, phase: "downloading", failure: undefined });
         await installBge(this.directory, signal, this.deps.fetchModel);
+        signal.throwIfAborted();
       }
       failure = "index";
       this.publish({ ...this.status, phase: "indexing", failure: undefined, installed: true });
+      let previous: SimilarIndexBatch | undefined;
       for (;;) {
         signal.throwIfAborted();
-        const progress = await this.call<SimilarProgress>({ type: "index", limit: INDEX_BATCH });
+        // A refresh after this dispatch may have landed past the worker's final snapshot.
+        this.pending = false;
+        previous = await this.enqueue(() => {
+          signal.throwIfAborted();
+          return this.send<SimilarIndexBatch>({ type: "index", limit: INDEX_BATCH, previous });
+        });
         signal.throwIfAborted();
-        const ready = progress.done >= progress.total;
-        this.publish({ ...progress, phase: ready ? "ready" : "indexing", installed: true });
+        const { done, total } = previous;
+        if (done === total && this.pending) {
+          previous = undefined;
+          continue;
+        }
+        const ready = done === total;
+        this.publish({ done, total, phase: ready ? "ready" : "indexing", installed: true });
         if (ready) return;
       }
     } catch (error) {
       // Disabling, removal and shutdown abort the run; they publish their own state.
       if (signal.aborted) return;
+      this.pending = false;
       console.error(`Semantic index ${failure} failed: ${error instanceof Error ? error.message : String(error)}`);
       this.publish({ ...this.status, phase: "failed", failure });
     }
   }
 
-  private call<Result>(message: SimilarWorkerRequest): Promise<Result> {
-    const result = this.queue.then(() => this.send<Result>(message));
+  private enqueue<Result>(run: () => Promise<Result>): Promise<Result> {
+    const result = this.queue.then(run);
     this.queue = result.catch(() => undefined);
     return result;
   }
@@ -163,6 +198,7 @@ export class SimilarSessionService {
     clearTimeout(this.idle);
     const worker = this.worker;
     this.worker = undefined;
-    await worker?.terminate();
+    if (worker) this.queue = Promise.all([this.queue, worker.terminate()]);
+    await this.queue;
   }
 }
