@@ -750,6 +750,7 @@ app.whenReady().then(async () => {
   });
   startupTasks.whenSettled(initialIndexSettled, () => appUpdateService.scheduleInitialCheck());
 }).catch(async (error) => {
+  if (error?.code === "UNSUPPORTED_SQLITE_SEARCH") dialog.showErrorBox("AgentRecall 启动失败", error.message);
   console.error(`Failed to start AgentRecall: ${error instanceof Error ? error.message : String(error)}`);
   await sessionStats?.stop();
   await appDatabase?.close().catch(() => undefined);

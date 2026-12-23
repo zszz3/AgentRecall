@@ -202,6 +202,18 @@ test("redirects are rejected and never followed", async (context) => {
   await assert.rejects(requestSessionBackend("search", {}, f.options), /HTTP 302/);
 });
 
+test("desktop attach and CLI report missing search support from the backend runtime", async (context) => {
+  const f = await fixture(context);
+  await writeFile(path.join(f.packagePath, "out", "main", "session-backend-entry.js"), `process.send({ code: "UNSUPPORTED_SQLITE_SEARCH", message: "FTS5 trigram: switch Node.js" }); process.exitCode = 1;`);
+  await assert.rejects(requestSessionBackend("attach", {}, f.options), { code: "UNSUPPORTED_SQLITE_SEARCH" });
+  let output = "";
+  const result = await runSessionBackendCommand(["backend", "start", "--json"], {
+    clientOptions: f.options, write: text => { output += text; }, errorWrite: text => { output += text; },
+  });
+  assert.equal(result, 1);
+  assert.match(JSON.parse(output).error.message, /FTS5.*trigram.*Node.js/);
+});
+
 test("early child exit reports the log path immediately", async (context) => {
   const f = await fixture(context);
   await writeFile(path.join(f.packagePath, "out", "main", "session-backend-entry.js"), "process.exit(17);\n");

@@ -19,7 +19,7 @@ npm install -g https://github.com/zszz3/AgentRecall/releases/latest/download/age
 agent-recall
 ```
 
-本地搜索后台会自动创建 SQLite 数据库。
+本地搜索后台会自动创建 SQLite 数据库。npm 桌面端和本机会话检索要求运行后台的 Node.js 内置 SQLite 支持 FTS5 和 trigram 分词器。若启动时提示缺少支持，请切换 Node.js 构建，运行 `node -v` 确认版本，再运行 `agent-recall backend start` 验证。无需删除索引。Windows 上经 fnm 安装的 22.22.3 和 24.24.0 已通过验证，23.11.1 缺少 FTS5。其他构建以实际检测结果为准。
 
 `--registry` 只影响依赖下载，不会加速 GitHub Release 安装包。GitHub 连接超时时，可先通过浏览器或代理下载 `agent-recall.tgz`，再使用上面的 npm 官方源从本地文件安装。
 
