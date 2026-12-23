@@ -198,7 +198,7 @@ export class SqliteSessionSearchRepository {
   constructor(private readonly database: SqliteDatabase) {}
 
   async searchSessions(options: SearchOptions = {}): Promise<SessionSearchResult[]> {
-    return (await this.searchSessionPage(options)).sessions;
+    return this.searchRows(options, "list").sessions;
   }
 
   /**
@@ -501,10 +501,11 @@ export class SqliteSessionSearchRepository {
     return { sql: filteredSessionsSql, params: pageFilterParams };
   }
 
-  async searchSessionPage(options: SearchOptions = {}): Promise<SessionSearchPage> {
-    const { filteredSessionsSql, pageFilterParams, countsFilteredSessionsSql, baseFilterParams, bestTurnsCte,
+  private searchRows(options: SearchOptions, mode: "list" | "page") {
+    const plan = this.searchPlan(options);
+    const { filteredSessionsSql, pageFilterParams, bestTurnsCte,
       bestTurnColumns, rankingColumns, liveOrder, favoriteOrder, primarySort, rankingParams, liveOrderParams,
-      limit, offset, terms, clauses, query } = this.searchPlan(options);
+      limit, offset, terms, clauses, query } = plan;
 
     const rows = this.database.all<SqliteSessionRow>(
       `
@@ -512,8 +513,8 @@ export class SqliteSessionSearchRepository {
         select
           ${bestTurnColumns}
           ${rankingColumns}
-          ${SQLITE_SESSION_SELECT_SQL},
-          count(*) over () as total_count
+          ${SQLITE_SESSION_SELECT_SQL}
+          ${mode === "page" ? ", count(*) over () as total_count" : ""}
         ${filteredSessionsSql}
         order by ${liveOrder} ${favoriteOrder} ${primarySort}, sessions.session_key
         limit ?
@@ -527,6 +528,14 @@ export class SqliteSessionSearchRepository {
       offset,
     );
 
+    const sessions = rows.map((row) => hydrateSqliteSession(row, terms));
+    if (clauses.length > 0) this.attachMessageHits(sessions, clauses, terms, query);
+    return { sessions, plan, rows };
+  }
+
+  async searchSessionPage(options: SearchOptions = {}): Promise<SessionSearchPage> {
+    const { sessions, plan, rows } = this.searchRows(options, "page");
+    const { filteredSessionsSql, pageFilterParams, countsFilteredSessionsSql, baseFilterParams, bestTurnsCte, offset } = plan;
     const surfaceSelectParams: SQLInputValue[] = [...AGENT_RECALL_INVOCATION_SURFACES];
     const countsRow = this.database.get<Record<string, number | string>>(
       `
@@ -543,9 +552,6 @@ export class SqliteSessionSearchRepository {
       ...surfaceSelectParams,
       ...baseFilterParams,
     );
-
-    const sessions = rows.map((row) => hydrateSqliteSession(row, terms));
-    if (clauses.length > 0) this.attachMessageHits(sessions, clauses, terms, query);
 
     const hasSurfaceFilter = Boolean(options.invocationSurface && options.invocationSurface !== "all");
     const totalCount = rows.length > 0
