@@ -551,7 +551,7 @@ export class SqliteSessionSearchRepository {
     const sessions = pageRows.map((row) => hydrateSqliteSession(row, terms));
     if (withTurns) {
       const turnIds = pageRows.flatMap((row) => row.turn_ids ? JSON.parse(row.turn_ids) as string[] : []);
-      this.attachMessageHits(sessions, turnIds, clauses, terms, query);
+      this.attachMessageHits(sessions, turnIds, clauses, terms, query, options.agentSearch);
     }
     return { sessions, offset, countsRow: rows[0] };
   }
@@ -587,6 +587,7 @@ export class SqliteSessionSearchRepository {
     clauses: readonly string[],
     terms: readonly string[],
     query: string,
+    agentSearch = false,
   ): void {
     const sshSessions = sessions.filter((session) => session.environmentKind === "ssh" && !session.bestTurn);
     if (turnIds.length === 0 && sshSessions.length === 0) return;
@@ -597,15 +598,7 @@ export class SqliteSessionSearchRepository {
       return "messages.content like ? escape '\\'";
     });
 
-    const rows = this.database.all<{
-      session_key: string;
-      turn_id: string | null;
-      turn_index: number | string | null;
-      source_message_index: number | string;
-      role: SessionMessage["role"];
-      content: string;
-      occurred_at: number | string | null;
-    }>(
+    const rows = this.database.all<MessageRow>(
       `
         select
           turns.session_key,
@@ -639,16 +632,11 @@ export class SqliteSessionSearchRepository {
       .replace(/\s+/gu, " ")
       .trim()
       .toLocaleLowerCase();
-    const rowsBySession = new Map<
-      string,
-      Array<(typeof rows)[number] & {
-        matchedTerms: string[];
-        rank: number;
-      }>
-    >();
+    const evidenceTerms = agentSearch ? [...new Set(terms)] : terms;
+    const rowsBySession = new Map<string, RankedMessage[]>();
     for (const row of rows) {
       const normalized = row.content.replace(/\s+/gu, " ").trim().toLocaleLowerCase();
-      const matchedTerms = terms.filter((term) => normalized.includes(term));
+      const matchedTerms = evidenceTerms.filter((term) => normalized.includes(term));
       if (matchedTerms.length === 0) continue;
       const phraseMatched = phrase.length > 0 && normalized.includes(phrase);
       const ranked = {
@@ -656,7 +644,7 @@ export class SqliteSessionSearchRepository {
         matchedTerms: phraseMatched
           ? [phrase, ...matchedTerms.filter((term) => term !== phrase)]
           : matchedTerms,
-        rank: phraseMatched ? 3 : matchedTerms.length === terms.length ? 2 : 1,
+        rank: phraseMatched ? 3 : matchedTerms.length === evidenceTerms.length ? 2 : 1,
       };
       const group = rowsBySession.get(row.session_key);
       if (group) group.push(ranked);
@@ -667,26 +655,22 @@ export class SqliteSessionSearchRepository {
       const session = sessionsByKey.get(sessionKey);
       if (!session) continue;
       session.messageMatchCount = sessionRows.length;
+      const pairedTurn = agentSearch && session.bestTurn && session.bestTurn.matchedTerms.length > 1
+        ? session.bestTurn.turnId : undefined;
       sessionRows.sort((left, right) =>
         right.rank - left.rank
         || right.matchedTerms.length - left.matchedTerms.length
+        || Number(right.turn_id === pairedTurn) - Number(left.turn_id === pairedTurn)
         || numberValue(left.source_message_index) - numberValue(right.source_message_index));
-      const seenTurnIds = new Set<string>();
-      const bestPerTurn: typeof sessionRows = [];
-      for (const row of sessionRows) {
-        if (row.turn_id && seenTurnIds.has(row.turn_id)) continue;
-        if (row.turn_id) seenTurnIds.add(row.turn_id);
-        bestPerTurn.push(row);
-        if (bestPerTurn.length >= MAX_TURN_HITS) break;
-      }
-      const shown = bestPerTurn
-        .sort((left, right) => numberValue(left.source_message_index) - numberValue(right.source_message_index));
+      const shown = agentSearch && evidenceTerms.length > 1
+        ? agentEvidence(sessionRows, evidenceTerms, phrase)
+        : turnEvidence(sessionRows, phrase, agentSearch);
       for (const row of shown) {
         const hit: SessionMatchHit = {
           messageIndex: numberValue(row.source_message_index),
           role: row.role,
           timestamp: isoValue(row.occurred_at),
-          snippet: searchSnippet(row.content, [phrase, ...row.matchedTerms].filter(Boolean)),
+          snippet: row.snippet,
           matchedTerms: row.matchedTerms,
           ...(row.turn_id ? { turnId: row.turn_id, turnIndex: numberValue(row.turn_index) } : {}),
         };
@@ -695,4 +679,58 @@ export class SqliteSessionSearchRepository {
       session.matchSnippet ??= session.matchHits?.[0]?.snippet ?? null;
     }
   }
+}
+
+type MessageRow = {
+  session_key: string;
+  turn_id: string | null;
+  turn_index: number | string | null;
+  source_message_index: number | string;
+  role: SessionMessage["role"];
+  content: string;
+  occurred_at: number | string | null;
+};
+type RankedMessage = MessageRow & { matchedTerms: string[]; rank: number };
+type Evidence = RankedMessage & { snippet: string };
+
+function turnEvidence(rows: RankedMessage[], phrase: string, deduplicate: boolean) {
+  const seenTurnIds = new Set<string>();
+  const bestPerTurn: Evidence[] = [];
+  for (const row of rows) {
+    if (row.turn_id && seenTurnIds.has(row.turn_id)) continue;
+    const snippet = searchSnippet(row.content, [phrase, ...row.matchedTerms].filter(Boolean));
+    if (deduplicate && bestPerTurn.some(hit => hit.snippet === snippet)) continue;
+    if (row.turn_id) seenTurnIds.add(row.turn_id);
+    bestPerTurn.push({ ...row, snippet });
+    if (bestPerTurn.length >= MAX_TURN_HITS) break;
+  }
+  return bestPerTurn.sort((left, right) => numberValue(left.source_message_index) - numberValue(right.source_message_index));
+}
+
+// Agent callers get at most three excerpts. Count terms actually visible in each
+// excerpt, so a distant match in the same message can still earn a second excerpt.
+function agentEvidence(rows: RankedMessage[], terms: readonly string[], phrase: string) {
+  const missing = new Set(terms);
+  const shown: Evidence[] = [];
+  while (shown.length < MAX_TURN_HITS && missing.size > 0) {
+    let best: Evidence | undefined;
+    let score = -1;
+    for (const row of rows) {
+      const targets = row.matchedTerms.filter(term => missing.has(term));
+      if (!targets.length || targets.length <= score) continue;
+      const snippet = searchSnippet(row.content, row.rank === 3 && !shown.length ? [phrase] : targets);
+      if (shown.some(hit => hit.snippet === snippet)) continue;
+      const lower = snippet.toLocaleLowerCase();
+      const matchedTerms = row.matchedTerms.filter(term => lower.includes(term));
+      const gain = matchedTerms.filter(term => missing.has(term)).length;
+      if (gain <= score) continue;
+      best = { ...row, snippet, matchedTerms };
+      score = gain;
+      if (score === missing.size) break;
+    }
+    if (!best || (score === 0 && shown.length > 0)) break;
+    shown.push(best);
+    for (const term of best.matchedTerms) missing.delete(term);
+  }
+  return shown;
 }
