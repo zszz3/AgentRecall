@@ -5,6 +5,7 @@ import { request as httpRequest } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startSessionBackendHost, type SessionBackend } from "./session-backend-host";
 import { AUTO_INDEX_REFRESH_INTERVAL_MS } from "../core/refresh-policy";
+import { SqliteDatabase } from "../core/sqlite/database";
 import { SessionStore } from "../core/session-store";
 import { createSessionBackend } from "./session-backend-core";
 import { LocalSessionIndexService } from "./services/local-session-index-service";
@@ -75,6 +76,14 @@ async function start(options: Parameters<typeof startSessionBackendHost>[0]) {
 }
 
 describe("session backend host", () => {
+  it.each(["no such module: fts5", "no such tokenizer: trigram", "disk I/O error"])("handles SQLite startup failure: %s", async message => {
+    const { options: { userDataPath } } = await fixture();
+    const probe = vi.spyOn(SqliteDatabase.prototype, "exec").mockImplementationOnce(() => { throw new Error(message); });
+    const startup = createSessionBackend({ userDataPath, homeDir: userDataPath, workerPath: "unused" });
+    await expect(startup).rejects.toThrow(message === "disk I/O error" ? message : /Node.js.*FTS5.*trigram/);
+    expect(probe).toHaveBeenCalledWith(expect.stringMatching(/temp\..*fts5.*trigram/i));
+  });
+
   it("serves healthy sessions with a safe warning after partial indexing and fails closed on fatal errors", async () => {
     const { options } = await fixture();
     const { userDataPath } = options;

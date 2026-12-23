@@ -37,7 +37,7 @@ AgentRecall 用来集中管理分散在不同 AI Coding Agent 中的会话，并
 
 ## 安装与启动
 
-准备 **Node.js 22.13+**，安装最新的 Release：
+准备 **Node.js 22.13+**（[SQLite 需支持 FTS5 和 trigram](Install.md)），安装最新的 Release：
 
 ```bash
 npm install -g https://github.com/zszz3/AgentRecall/releases/latest/download/agent-recall.tgz --registry=https://registry.npmjs.org/

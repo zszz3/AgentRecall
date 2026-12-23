@@ -177,7 +177,8 @@ export interface SessionRepository {
   getSession(sessionKey: string): Promise<SessionSearchResult | null>;
   findByRawId(rawId: string): Promise<SessionSearchResult | null>;
   findSessionsByRawId(rawId: string, environmentId?: string): Promise<SessionSearchResult[]>;
-  listDescendantSessions(sessionKey: string): Promise<SessionSearchResult[]>;
+  /** sessionListLimit applies list copy ranking and sort order to a bounded traversal. A full result may be incomplete. */
+  listDescendantSessions(sessionKey: string, options?: { sessionListLimit: number }): Promise<SessionSearchResult[]>;
   resolveRuntimeInvocationSession(
     lookup: RuntimeInvocationLookup,
   ): Promise<RuntimeInvocationSessionResolution>;

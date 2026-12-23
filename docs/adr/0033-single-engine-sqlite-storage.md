@@ -22,6 +22,7 @@ SSH 正文搜索也由本机 SQLite 持有。同步以可见消息的内容摘�
    - 默认数据文件为 `<userData>/agent-recall.sqlite`（发现指针 `~/.agent-recall-v2/database-url` 记录 `sqlite:<path>`），开启 `journal_mode=WAL`、`synchronous=NORMAL`、`foreign_keys=ON`、`busy_timeout=10000`、`temp_store=MEMORY`；
    - 写事务通过 `BEGIN IMMEDIATE` + 单线程异步串行队列（含可重入 `SAVEPOINT`）与跨进程 WAL 并发保障读写不互阻；
    - 全文检索（含中日韩子串与长会话正文）使用内置 FTS5 `trigram` 虚拟表（`sessions_fts`、`session_turns_fts`、`memory_cards_fts`），短于 3 个 Unicode 码点的查询自动退回参数化 `LIKE` 匹配（`ESCAPE '\'`），同时保留与既有搜索契约一致的排序与片段高亮。
+   - 启动器与搜索后台可能使用不同的 Node.js 构建，因此由后台在迁移前验证自身连接的全文检索能力。仅在启动期间通过子进程 IPC 传回缺失能力的诊断，避免读取可能含其他信息的历史日志，详见[桌面生命周期](../spec/desktop-lifecycle.md#常驻搜索后台)。
 2. **移除所有内置 PostgreSQL 运行时、代码与依赖**：
    - 从 `apps/main-2.0/package.json` 及锁文件中移除 `embedded-postgres`、`@embedded-postgres/*`、`pg`、`@types/pg` 与 `@electric-sql/pglite`；
    - 移除 `src/core/postgres/`、`src/main/postgres/`、`bin/embedded-postgres-runtime.cjs`、旧 PG 仓储与 Phase 3 一次性 PG→SQLite 迁移桥接代码，以及更新器/打包脚本中的 PostgreSQL 链接修复与进程校验逻辑；

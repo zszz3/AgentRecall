@@ -260,6 +260,23 @@ export function sqliteSessionOriginPredicate(origin: SessionOriginFilter | undef
   return undefined;
 }
 
+export function sqliteRelatedSessionSql(alias: string): string {
+  return `related.environment_id = ${alias}.environment_id
+    and related.raw_id = ${alias}.raw_id
+    and ${normalizedProjectPathSql("related.project_path")} = ${normalizedProjectPathSql(`${alias}.project_path`)}
+    and related.is_subagent = ${alias}.is_subagent
+    and related.parent_session_id is ${alias}.parent_session_id
+    and case
+      when related.source in ('claude-cli', 'claude-app') then 'claude'
+      when related.source in ('codex-cli', 'codex-app') then 'codex'
+      else related.source
+    end = case
+      when ${alias}.source in ('claude-cli', 'claude-app') then 'claude'
+      when ${alias}.source in ('codex-cli', 'codex-app') then 'codex'
+      else ${alias}.source
+    end`;
+}
+
 export function sqliteAvailableSourcesSql(alias: string): string {
   return `
     coalesce(
@@ -267,20 +284,7 @@ export function sqliteAvailableSourcesSql(alias: string): string {
         (
           select json_group_array(distinct related.source order by related.source)
           from local_sessions related
-          where related.environment_id = ${alias}.environment_id
-            and related.raw_id = ${alias}.raw_id
-            and ${normalizedProjectPathSql("related.project_path")} = ${normalizedProjectPathSql(`${alias}.project_path`)}
-            and related.is_subagent = ${alias}.is_subagent
-            and related.parent_session_id is ${alias}.parent_session_id
-            and case
-              when related.source in ('claude-cli', 'claude-app') then 'claude'
-              when related.source in ('codex-cli', 'codex-app') then 'codex'
-              else related.source
-            end = case
-              when ${alias}.source in ('claude-cli', 'claude-app') then 'claude'
-              when ${alias}.source in ('codex-cli', 'codex-app') then 'codex'
-              else ${alias}.source
-            end
+          where ${sqliteRelatedSessionSql(alias)}
         ),
         '[]'
       ),

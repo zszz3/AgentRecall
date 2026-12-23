@@ -4,7 +4,7 @@
 
 ## 环境要求
 
-- Node.js 22.13 或更高版本
+- Node.js 22.13 或更高版本，内置 SQLite 需支持 FTS5 和 trigram 分词器
 - npm
 - macOS 或 Windows
 
