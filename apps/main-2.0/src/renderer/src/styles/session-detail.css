@@ -1654,48 +1654,6 @@
 .turn-selection-toolbar button { border: 1px solid var(--border); border-radius: 7px; padding: 5px 9px; background: var(--panel-bg); color: var(--text); }
 .turn-selection-toolbar .turn-share-button { background: var(--brand); border-color: var(--brand); color: white; }
 .turn-selection-toolbar button:disabled { opacity: .45; cursor: default; }
-.turn-failure-nav {
-  position: sticky;
-  top: 0;
-  z-index: 2;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin: 0 0 6px 2px;
-  padding: 3px 6px 3px 9px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 999px;
-  background: var(--panel-bg);
-  color: var(--text-muted);
-  font-size: var(--type-xs);
-}
-
-.turn-failure-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  margin-right: 2px;
-  color: var(--warning, #b7791f);
-  font-weight: 500;
-}
-
-.turn-failure-nav button {
-  display: inline-grid;
-  width: 20px;
-  height: 20px;
-  place-items: center;
-  border: 0;
-  border-radius: 999px;
-  padding: 0;
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-}
-
-.turn-failure-nav button:hover {
-  background: var(--panel-hover);
-  color: var(--text);
-}
 .turn-card-heading { display: flex; align-items: center; }
 .turn-card-heading > .turn-card-summary { min-width: 0; flex: 1; }
 .turn-selection-checkbox { margin: 0 0 0 12px; width: 15px; height: 15px; accent-color: var(--brand); flex-shrink: 0; }
