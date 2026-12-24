@@ -96,7 +96,7 @@ export async function runSessionBackendSmoke(packagePath) {
     assert.equal((await readDiscovery()).pid, first.pid);
     await assert.rejects(requestSessionBackend("stop", {}, options), /409.*in use/);
     await assert.rejects(acquireSessionBackendMaintenance(options), /409.*in use/);
-    await appendFile(codexFile, JSON.stringify(message("freshappendfixture")) + "\n");
+    await appendFile(codexFile, JSON.stringify(message("freshappendfixture 搜索")) + "\n");
     client = new Client({ name: "headless-smoke", version: "1" });
     await client.connect(new StdioClientTransport({ command: process.execPath, args: [path.join(packagePath, "out", "mcp", "gateway-entry.js")], env, stderr: "pipe" }));
     const tool = async (name, args) => {
