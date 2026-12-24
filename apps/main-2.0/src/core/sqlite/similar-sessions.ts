@@ -30,7 +30,9 @@ const quote = (text: string) => `'${text.replaceAll("'", "''")}'`;
 // Keep the handoff body in a subquery so every envelope check sees the same extracted message.
 const handoffEnd = quote("\n[End of prior conversation context. Respond to the user’s message below.]\n");
 const lead = "ltrim(body, char(32,9,10,13))";
-const questionSql = `(SELECT CASE ${ENVELOPES.map(({ prefix, request }) => {
+const initials = [...new Set(ENVELOPES.map(({ prefix }) => [...prefix][0]))].map(quote).join(",");
+const questionSql = `(SELECT CASE WHEN substr(${lead},1,1) NOT IN (${initials}) THEN body
+${ENVELOPES.map(({ prefix, request }) => {
   const match = `substr(${lead},1,${[...prefix].length}) = ${quote(prefix)}`;
   if (request === undefined) return `WHEN ${match} THEN NULL`;
   const at = `instr(${lead}, ${quote(request)})`;
@@ -62,7 +64,7 @@ type Candidate = { key: string; id: string; score: number; digest: string };
 
 function terms(text: string): Set<string> {
   const result = new Set<string>();
-  for (const token of text.toLowerCase().match(/[\p{Script=Han}]+|[a-z0-9_]+/gu) ?? []) {
+  for (const token of new Set(text.toLowerCase().match(/[\p{Script=Han}]+|[a-z0-9_]+/gu) ?? [])) {
     if (!/^\p{Script=Han}/u.test(token)) result.add(token);
     else for (let pos = 1; pos < token.length; pos++) result.add(token.slice(pos - 1, pos + 1));
   }
@@ -146,43 +148,43 @@ export async function similarSessions(
   const shortestByOverlap = new Map<string, Omit<Candidate, "score"> & { size: number; overlaps: string[] }>();
   const vectors = new Map<string, Candidate>();
   let lengthSum = 0;
-  let cursor = 0;
   let count = 0;
-  for (;;) {
-    const rows = db.all<{
-      cursor: number; key: string; id: string; text: string | null; vector: Uint8Array | null; norm: number;
-    }>(`SELECT cursor, key, id, ${inputSql} AS text, vector, norm FROM (
-        SELECT turns.rowid AS cursor, turns.session_key AS key, turns.id, ${questionSql} AS question,
-          ${embedding ? "cache.vector, cache.norm" : "NULL AS vector, NULL AS norm"}
-        FROM session_turns turns NOT INDEXED JOIN similar_scope ON similar_scope.key = turns.session_key
-        ${embedding ? "LEFT JOIN question_embeddings cache ON cache.turn_id = turns.id AND cache.encoder = ?" : ""}
-        WHERE turns.synthetic = 0 AND turns.rowid > ? ORDER BY turns.rowid LIMIT 256)`,
-    ...(embedding ? [encoder.version, cursor] : [cursor]));
-    if (!rows.length) break;
-    for (const row of rows) {
-      cursor = Math.max(cursor, row.cursor);
-      if (!row.text?.trim()) continue;
-      count++;
-      const words = terms(row.text);
-      lengthSum += words.size;
-      const overlaps = [...words].filter(word => queryTerms.has(word));
-      for (const word of overlaps) frequencies.set(word, (frequencies.get(word) ?? 0) + 1);
-      let digest: string | undefined;
-      if (overlaps.length) {
-        const group = `${row.key}\0${overlaps.sort().join(" ")}`;
-        if (words.size < (shortestByOverlap.get(group)?.size ?? Infinity)) {
-          digest = fingerprint(row.text);
-          shortestByOverlap.set(group, { key: row.key, id: row.id, digest, size: words.size, overlaps });
-        }
+  // Sort only scoped rowids. OFFSET prevents SQLite from flattening the question expression
+  // into every use in inputSql. Rowid order breaks ties in both rankings.
+  const rows = db.iterate<{
+    key: string; id: string; text: string | null; vector: Uint8Array | null; norm: number;
+  }>(`SELECT key, id, ${inputSql} AS text, vector, norm FROM (
+      SELECT turns.session_key AS key, turns.id, ${questionSql} AS question,
+        ${embedding ? "cache.vector, cache.norm" : "NULL AS vector, NULL AS norm"}
+      FROM session_turns turns NOT INDEXED
+      ${embedding ? "LEFT JOIN question_embeddings cache ON cache.turn_id = turns.id AND cache.encoder = ?" : ""}
+      WHERE turns.synthetic = 0 AND turns.rowid IN (
+        SELECT t.rowid FROM similar_scope CROSS JOIN session_turns t ON t.session_key = similar_scope.key WHERE t.rowid > 0
+      ) ORDER BY turns.rowid LIMIT -1 OFFSET 0)`, ...(embedding ? [encoder.version] : []));
+  for (const row of rows) {
+    if (!row.text?.trim()) continue;
+    count++;
+    const words = terms(row.text);
+    lengthSum += words.size;
+    const overlaps: string[] = [];
+    const [smaller, larger] = queryTerms.size < words.size ? [queryTerms, words] : [words, queryTerms];
+    for (const term of smaller) if (larger.has(term)) overlaps.push(term);
+    for (const word of overlaps) frequencies.set(word, (frequencies.get(word) ?? 0) + 1);
+    let digest: string | undefined;
+    if (overlaps.length) {
+      const group = `${row.key}\0${overlaps.sort().join(" ")}`;
+      if (words.size < (shortestByOverlap.get(group)?.size ?? Infinity)) {
+        digest = fingerprint(row.text);
+        shortestByOverlap.set(group, { key: row.key, id: row.id, digest, size: words.size, overlaps });
       }
-      if (embedding && row.vector) {
-        const vector = new Int8Array(row.vector.buffer, row.vector.byteOffset, row.vector.length);
-        let dot = 0;
-        for (let dim = 0; dim < vector.length; dim++) dot += vector[dim] * embedding.vector[dim];
-        const score = dot / (row.norm * embedding.norm);
-        if (score >= MIN_COSINE && score > (vectors.get(row.key)?.score ?? -Infinity)) {
-          vectors.set(row.key, { key: row.key, id: row.id, digest: digest ?? fingerprint(row.text), score });
-        }
+    }
+    if (embedding && row.vector) {
+      const vector = new Int8Array(row.vector.buffer, row.vector.byteOffset, row.vector.length);
+      let dot = 0;
+      for (let dim = 0; dim < vector.length; dim++) dot += vector[dim] * embedding.vector[dim];
+      const score = dot / (row.norm * embedding.norm);
+      if (score >= MIN_COSINE && score > (vectors.get(row.key)?.score ?? -Infinity)) {
+        vectors.set(row.key, { key: row.key, id: row.id, digest: digest ?? fingerprint(row.text), score });
       }
     }
   }
@@ -197,30 +199,38 @@ export async function similarSessions(
   }
   const termList = ranked(words);
   const vectorList = ranked(vectors);
-  const order: Candidate[] = [];
-  for (let index = 0; index < Math.max(termList.length, vectorList.length); index++) {
-    for (const candidate of [termList[index], vectorList[index]]) {
-      if (candidate && !order.some(row => row.key === candidate.key)) order.push(candidate);
-    }
-  }
+  if (!termList.length && !vectorList.length) return [];
   const latest = repository.localQuestionScope(filters);
-  const current = new Map(db.all<SqliteSessionRow>(`SELECT ${SQLITE_SESSION_SELECT_SQL} ${latest.sql}
-    AND sessions.session_key IN (SELECT value FROM json_each(?))`, ...latest.params,
-    JSON.stringify(order.map(row => row.key))).map(row => [row.session_key, row]));
   const results: SimilarMatch[] = [];
-  for (const candidate of order) {
-    const row = current.get(candidate.key);
-    if (!row) continue;
-    const session = hydrateSqliteSession(row);
-    const turn = db.get<{ idx: number; msg: number | null; time: number | null; snippet: string; text: string }>(
-      `SELECT idx, msg, time, substr(trim(question),1,180) AS snippet, ${inputSql} AS text FROM (
-        SELECT turns.turn_index AS idx, turns.source_message_index AS msg, turns.started_at AS time,
-          ${questionSql} AS question FROM session_turns turns WHERE turns.id=? AND turns.session_key=? AND turns.synthetic=0)`,
-      candidate.id, candidate.key);
-    if (!turn?.text || fingerprint(turn.text) !== candidate.digest) continue;
-    results.push({ session, hit: { turnId: candidate.id, turnIndex: turn.idx, messageIndex: turn.msg ?? 0,
-      role: "user", timestamp: new Date(turn.time ?? session.timestamp).toISOString(), snippet: turn.snippet, matchedTerms: [] } });
-    if (results.length === RESULT_LIMIT) break;
+  const seen = new Set<string>();
+  const page: Candidate[] = [];
+  const ranks = Math.max(termList.length, vectorList.length);
+  // Scope ranking runs over all local sessions, so recheck a page together and refill after edits.
+  for (let index = 0; index < ranks; index++) {
+    for (const candidate of [termList[index], vectorList[index]]) {
+      if (!candidate || seen.has(candidate.key)) continue;
+      seen.add(candidate.key);
+      page.push(candidate);
+    }
+    if (page.length < RESULT_LIMIT && index + 1 < ranks) continue;
+    const current = new Map(db.all<SqliteSessionRow>(`SELECT ${SQLITE_SESSION_SELECT_SQL} ${latest.sql}
+      AND sessions.session_key IN (SELECT value FROM json_each(?))`, ...latest.params,
+      JSON.stringify(page.map(row => row.key))).map(row => [row.session_key, row]));
+    for (const candidate of page) {
+      const row = current.get(candidate.key);
+      if (!row) continue;
+      const session = hydrateSqliteSession(row);
+      const turn = db.get<{ idx: number; msg: number | null; time: number | null; snippet: string; text: string }>(
+        `SELECT idx, msg, time, substr(trim(question),1,180) AS snippet, ${inputSql} AS text FROM (
+          SELECT turns.turn_index AS idx, turns.source_message_index AS msg, turns.started_at AS time,
+            ${questionSql} AS question FROM session_turns turns WHERE turns.id=? AND turns.session_key=? AND turns.synthetic=0)`,
+        candidate.id, candidate.key);
+      if (!turn?.text || fingerprint(turn.text) !== candidate.digest) continue;
+      results.push({ session, hit: { turnId: candidate.id, turnIndex: turn.idx, messageIndex: turn.msg ?? 0,
+        role: "user", timestamp: new Date(turn.time ?? session.timestamp).toISOString(), snippet: turn.snippet, matchedTerms: [] } });
+      if (results.length === RESULT_LIMIT) return results;
+    }
+    page.length = 0;
   }
   return results;
 }
