@@ -25,6 +25,7 @@ export function DetailHeader({
   liveState,
   language,
   readOnly,
+  hideClose = false,
   traceCount,
   onRename,
   onClose,
@@ -34,6 +35,7 @@ export function DetailHeader({
   liveState: LiveSessionState;
   language: LanguageMode;
   readOnly: boolean;
+  hideClose?: boolean;
   traceCount: number;
   onRename: () => void;
   onClose: () => void;
@@ -95,11 +97,13 @@ export function DetailHeader({
           ))}
         </p>
       </div>
-      <div className="detail-header-actions">
-        <button type="button" className="icon-button" onClick={onClose} aria-label={l("Close", "关闭")} title={l("Close", "关闭")}>
-          <X size={15} />
-        </button>
-      </div>
+      {!hideClose ? (
+        <div className="detail-header-actions">
+          <button type="button" className="icon-button" onClick={onClose} aria-label={l("Close", "关闭")} title={l("Close", "关闭")}>
+            <X size={15} />
+          </button>
+        </div>
+      ) : null}
       {children}
     </div>
   );

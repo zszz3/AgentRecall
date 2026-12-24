@@ -51,6 +51,7 @@ export function TurnAccordion({
   language,
   live = false,
   isSubagent = false,
+  sessionModelCount,
   onLoadTurn,
   onMigrateTurn,
   onShareTurns,
@@ -71,6 +72,7 @@ export function TurnAccordion({
   language: LanguageMode;
   live?: boolean;
   isSubagent?: boolean;
+  sessionModelCount?: number;
   onLoadTurn: (turnId: string) => Promise<SessionTurnDetail | null>;
   onMigrateTurn?: (turn: SessionTurnSummary) => void;
   onShareTurns?: (turnIds: string[]) => void;
@@ -174,6 +176,17 @@ export function TurnAccordion({
     : findMatches[activeFindMatchIndex] ?? null;
 
   const virtualized = turns.length > 100 && !loading;
+  const distinctTurnModelCount = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of turns) {
+      for (const m of item.models ?? []) {
+        const formatted = formatModelDisplayName(m);
+        if (formatted) set.add(formatted);
+      }
+    }
+    return set.size;
+  }, [turns]);
+  const showPerTurnModel = (sessionModelCount ?? distinctTurnModelCount) > 1;
   const [focusedTurn, setFocusedTurn] = useState<string | null>(null);
   const failedTurnIds = useMemo(() => turns.filter((turn) => turn.status === "failed").map((turn) => turn.id), [turns]);
   const [failedCursor, setFailedCursor] = useState<{ sessionKey: string; turnId: string } | null>(null);
@@ -367,11 +380,14 @@ export function TurnAccordion({
       {selectedIds.length > MAX_SHARED_TURNS && <small role="alert">{localize(language, `Select at most ${MAX_SHARED_TURNS} turns.`, `一次最多分享 ${MAX_SHARED_TURNS} 个轮次。`)}</small>}
     </div>}
     {failedTurnIds.length > 0 && <div className="turn-failure-nav" role="toolbar" aria-label={localize(language, "Failed turns", "失败轮次")}>
-      <span role="status">{failedPosition >= 0
-        ? localize(language, `Failed turn ${failedPosition + 1} of ${failedTurnIds.length}`, `失败轮次 ${failedPosition + 1} / ${failedTurnIds.length}`)
-        : localize(language, `${failedTurnIds.length} failed turns`, `${failedTurnIds.length} 个失败轮次`)}</span>
-      <button type="button" title={localize(language, "Previous failed turn", "上一个失败轮次")} aria-label={localize(language, "Previous failed turn", "上一个失败轮次")} onClick={() => stepFailedTurn(-1)}><ChevronUp size={14} /></button>
-      <button type="button" title={localize(language, "Next failed turn", "下一个失败轮次")} aria-label={localize(language, "Next failed turn", "下一个失败轮次")} onClick={() => stepFailedTurn(1)}><ChevronDown size={14} /></button>
+      <span className="turn-failure-pill">
+        <AlertCircle size={12} aria-hidden="true" />
+        <span role="status">{failedPosition >= 0
+          ? localize(language, `Failed turn ${failedPosition + 1} of ${failedTurnIds.length}`, `含报错轮次 ${failedPosition + 1} / ${failedTurnIds.length}`)
+          : localize(language, `${failedTurnIds.length} failed turns`, `${failedTurnIds.length} 轮含工具或执行报错`)}</span>
+      </span>
+      <button type="button" title={localize(language, "Previous failed turn", "定位上一个含报错轮次")} aria-label={localize(language, "Previous failed turn", "上一个失败轮次")} onClick={() => stepFailedTurn(-1)}><ChevronUp size={13} /></button>
+      <button type="button" title={localize(language, "Next failed turn", "定位下一个含报错轮次")} aria-label={localize(language, "Next failed turn", "下一个失败轮次")} onClick={() => stepFailedTurn(1)}><ChevronDown size={13} /></button>
     </div>}
     <div className="turn-list" ref={rootRef} data-virtualized={virtualized}
       onFocusCapture={(event) => {
@@ -415,9 +431,11 @@ export function TurnAccordion({
         const error = stateMatchesSession ? state.errorsById[turn.id] : undefined;
         const elapsed = durationLabel(turn.durationMs ?? durationMs(turn.startedAt, turn.endedAt));
         const firstToken = durationLabel(turn.timeToFirstTokenMs ?? null);
-        const turnCost = formatApproxCost(turn.estimatedCostUsd, language);
+        const turnCost = language === "zh"
+          ? formatApproxCost(turn.estimatedCostUsd, language, { compact: true })
+          : formatApproxCost(turn.estimatedCostUsd, language);
         const turnModels = [...new Set((turn.models ?? []).map((item) => formatModelDisplayName(item)).filter(Boolean))];
-        const turnModelLabel = turnModels.length > 0
+        const turnModelLabel = showPerTurnModel && turnModels.length > 0
           ? `${turnModels[0]}${turnModels.length > 1 ? ` +${turnModels.length - 1}` : ""}`
           : null;
         const turnCostTooltip = formatCostBreakdownTooltip({
@@ -530,7 +548,13 @@ export function TurnAccordion({
                 {secondaryPreview ? <small>{secondaryPreview}</small> : null}
               </span>
               <span className="turn-card-meta">
-                <span className={`turn-status ${displayStatus}`}>{turnStatusLabel(displayStatus, language)}</span>
+                {displayStatus !== "completed" ? (
+                  <span className={`turn-status ${displayStatus}`}>
+                    {displayStatus === "failed" && language === "zh" && turn.errorCount > 0
+                      ? "含报错"
+                      : turnStatusLabel(displayStatus, language)}
+                  </span>
+                ) : null}
                 {turn.spanCount > 0 ? (
                   <span title={localize(language, `${turn.spanCount} tool calls`, `${turn.spanCount} 次工具调用`)}>
                     <Wrench size={11} />
@@ -538,7 +562,7 @@ export function TurnAccordion({
                   </span>
                 ) : null}
                 {turn.errorCount > 0 ? (
-                  <span title={localize(language, `${turn.errorCount} errors`, `${turn.errorCount} 个错误`)}>
+                  <span className="turn-meta-error" title={localize(language, `${turn.errorCount} tool/step errors`, `${turn.errorCount} 次工具或步骤报错`)}>
                     <AlertCircle size={11} />
                     {turn.errorCount}
                   </span>
@@ -551,8 +575,8 @@ export function TurnAccordion({
                 ) : null}
                 {firstToken ? <span>TTFT {firstToken}</span> : null}
                 {turnModelLabel ? <span className="turn-card-model" title={turnModels.join(", ")}>{turnModelLabel}</span> : null}
-                {turn.totalTokens > 0 ? <span>{formatTokenCount(turn.totalTokens)} token</span> : null}
-                {turnCost ? <strong className="turn-card-cost" title={turnCostTooltip}>{turnCost}</strong> : null}
+                {turn.totalTokens > 0 ? <span title={localize(language, `${formatTokenCount(turn.totalTokens)} tokens`, `本轮用量 ${formatTokenCount(turn.totalTokens)} Token`)}>{formatTokenCount(turn.totalTokens)}</span> : null}
+                {turnCost ? <span className="turn-card-cost" title={turnCostTooltip}>{turnCost}</span> : null}
               </span>
             </button>
             </div>

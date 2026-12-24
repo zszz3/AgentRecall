@@ -1539,8 +1539,7 @@
 }
 
 .session-project-name,
-.session-source-name,
-.session-tokens {
+.session-source-name {
   min-width: 0;
   overflow: hidden;
   color: var(--text-faint);
@@ -1573,7 +1572,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-.session-cost {
+.session-tokens {
   margin-left: auto;
   flex: 0 0 auto;
   color: var(--text-muted);
@@ -1581,10 +1580,6 @@
   font-size: var(--type-xs);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
-}
-
-.session-cost:empty {
-  display: none;
 }
 
 /* Shared Source, Environment & Live Badges (used in SessionRow and DetailHeader) */

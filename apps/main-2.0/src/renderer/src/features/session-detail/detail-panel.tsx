@@ -480,6 +480,7 @@ export function DetailPanel({
           liveState={liveState}
           language={language}
           readOnly={readOnly}
+          hideClose={inline}
           traceCount={traceCount}
           onRename={onRename}
           onClose={onClose}
@@ -565,11 +566,12 @@ export function DetailPanel({
                       ? `${Math.round(((entry.estimatedCostUsd ?? 0) / totalModelCost) * 100)}%`
                       : null;
                     const tone = classifyModelSpendTone(entry.model);
+                    const multiModel = mergedModels.length > 1;
                     const labelParts = [
                       formatModelDisplayName(entry.model),
                       l(entry.calls === 1 ? "1 prompt" : `${entry.calls} prompts`, `${entry.calls} 次提问`),
-                      ...(entry.totalTokens > 0 ? [formatTokenCount(entry.totalTokens)] : []),
-                      ...(entryCost ? [entryCost] : []),
+                      ...(multiModel && entry.totalTokens > 0 ? [formatTokenCount(entry.totalTokens)] : []),
+                      ...(multiModel && entryCost ? [entryCost] : []),
                       ...(sharePct ? [sharePct] : []),
                     ];
                     return turns !== null ? (
@@ -699,6 +701,7 @@ export function DetailPanel({
               language={language}
               live={liveState === "open"}
               isSubagent={session.isSubagent === true}
+              sessionModelCount={mergedModels.length}
               onLoadTurn={onLoadTurn}
               onMigrateTurn={onMigrateTurn}
               onShareTurns={onShareTurns}

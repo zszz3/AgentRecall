@@ -375,7 +375,7 @@ describe("DetailPanel", () => {
       turns: [pricedTurn],
     });
     expect([...container.querySelectorAll(".detail-model-chip")].map((node) => node.textContent)).toEqual([
-      "claude-sonnet-4-6 · 1 prompt · 1.2M · $1.09",
+      "claude-sonnet-4-6 · 1 prompt",
     ]);
     expect(container.querySelector(".detail-telemetry-saved")?.textContent).toBe("Saved $2.70");
     expect(container.querySelector(".detail-meta-cost")?.getAttribute("title")).toContain("Est. cache savings: $2.70");

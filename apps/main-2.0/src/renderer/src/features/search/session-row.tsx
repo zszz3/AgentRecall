@@ -17,7 +17,6 @@ import type {
   SessionSortBy,
 } from "../../../../core/types";
 import {
-  formatApproxCost,
   formatCostBreakdownTooltip,
   formatModelDisplayName,
   formatModelUsageTooltip,
@@ -83,7 +82,9 @@ export const SessionRow = memo(function SessionRow({
         : session.metadataMatch === "summary"
           ? l("Matched session summary", "命中会话摘要")
           : null;
-  const compactCost = formatApproxCost(session.tokenUsage.estimatedCostUsd, language, { compact: true });
+  const tokenLabel = hasTokenUsage(session.tokenUsage)
+    ? formatTokenCount(session.tokenUsage.totalTokens)
+    : "";
   const sessionModels = mergeSessionModelUsages(session.models);
   const primaryModel = sessionModels[0] ?? null;
   const costTooltip = formatCostBreakdownTooltip({
@@ -92,6 +93,12 @@ export const SessionRow = memo(function SessionRow({
     models: sessionModels,
     language,
   });
+  const usageTooltip = tokenLabel
+    ? [
+        `${l("Tokens", "Token 用量")}: ${tokenLabel}`,
+        costTooltip,
+      ].filter(Boolean).join("\n")
+    : undefined;
   const availableSources = sessionAvailableSources(session);
   const primarySource = availableSources[0] ?? session.source;
   const extraSources = availableSources.slice(1);
@@ -188,15 +195,11 @@ export const SessionRow = memo(function SessionRow({
           ) : !projectDisplay || hideProjectName ? (
             <span className="session-source-name">{SOURCE_LABEL[primarySource]}</span>
           ) : null}
-          {!compactCost && hasTokenUsage(session.tokenUsage) ? (
-            <span className="session-tokens">{formatTokenCount(session.tokenUsage.totalTokens)}</span>
+          {tokenLabel ? (
+            <span className="session-tokens" title={usageTooltip}>
+              {tokenLabel}
+            </span>
           ) : null}
-          <span
-            className="session-cost"
-            title={costTooltip}
-          >
-            {compactCost ?? ""}
-          </span>
         </div>
         {manualTags.length > 0 ? (
           <div className="row-tags">

@@ -571,17 +571,17 @@ describe("SessionsPage Codex 2-pane workspace & popover", () => {
         {
           ...session("priced", false),
           tokenUsage: {
-            inputTokens: 100_000,
-            outputTokens: 20_000,
+            inputTokens: 2_000_000,
+            outputTokens: 400_000,
             cachedInputTokens: 0,
             reasoningOutputTokens: 0,
-            totalTokens: 120_000,
+            totalTokens: 2_400_000,
             estimatedCostUsd: 1.86,
           },
           models: [
-            { model: "anthropic/claude-opus-5.5", calls: 7, totalTokens: 60_000, estimatedCostUsd: 1.0 },
-            { model: "claude-opus-5-5", calls: 5, totalTokens: 40_000, estimatedCostUsd: 0.8 },
-            { model: "deepseek-flash", calls: 3, totalTokens: 20_000, estimatedCostUsd: 0.06 },
+            { model: "anthropic/claude-opus-5.5", calls: 7, totalTokens: 1_200_000, estimatedCostUsd: 1.0 },
+            { model: "claude-opus-5-5", calls: 5, totalTokens: 800_000, estimatedCostUsd: 0.8 },
+            { model: "deepseek-flash", calls: 3, totalTokens: 400_000, estimatedCostUsd: 0.06 },
           ],
         },
         {
@@ -601,18 +601,17 @@ describe("SessionsPage Codex 2-pane workspace & popover", () => {
 
     await act(async () => root.render(<SessionsPage model={model} actions={actions} />));
 
-    // Pricing and merged model summary
-    const costs = [...container.querySelectorAll<HTMLElement>(".session-cost")].map((node) => ({
+    // Compact token count (M / K) on the row with full breakdown tooltip, plus merged model summary
+    const tokens = [...container.querySelectorAll<HTMLElement>(".session-tokens")].map((node) => ({
       text: node.textContent,
       title: node.getAttribute("title"),
     }));
-    expect(costs).toEqual([
+    expect(tokens).toEqual([
       {
-        text: "$1.86",
-        title: "Estimated API cost: $1.86 (standard list pricing)\nclaude-opus-5-5 $1.80 · deepseek-flash $0.06",
+        text: "2.4M",
+        title: "Tokens: 2.4M\nEstimated API cost: $1.86 (standard list pricing)\nclaude-opus-5-5 $1.80 · deepseek-flash $0.06",
       },
-      { text: "<$0.01", title: "Estimated API cost: $0.0024 (standard list pricing)" },
-      { text: "", title: null },
+      { text: "300", title: "Tokens: 300\nEstimated API cost: $0.0024 (standard list pricing)" },
     ]);
     expect(container.querySelector(".session-model")?.textContent).toBe("claude-opus-5-5+1");
 
