@@ -119,7 +119,7 @@ export function* loadTraeSessionsIterator(traeDir = path.join(os.homedir(), ".tr
   for (const filePath of walkJsonlFiles(memoryDir)) {
     if (!path.basename(filePath).startsWith("session_memory_")) continue;
     const stat = safeStat(filePath);
-    if (shouldSkipFile(options, filePath, stat)) continue;
+    if (shouldSkipFile(options, filePath, stat, 0, "trae")) continue;
     const loaded = loadTraeMemoryFile(filePath, stat);
     if (loaded) yield loaded;
   }

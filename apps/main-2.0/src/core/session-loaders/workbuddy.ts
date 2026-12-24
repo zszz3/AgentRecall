@@ -264,7 +264,7 @@ export function* loadWorkBuddySessionsIterator(
   if (!fs.existsSync(projectsDir)) return;
   for (const filePath of walkJsonlFiles(projectsDir)) {
     const stat = safeStat(filePath);
-    if (shouldSkipFile(options, filePath, stat)) continue;
+    if (shouldSkipFile(options, filePath, stat, 0, "workbuddy-cli")) continue;
     const loaded = loadWorkBuddySessionFile(filePath, projectsDir, stat);
     if (loaded) yield loaded;
   }

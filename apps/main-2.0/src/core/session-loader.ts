@@ -1987,6 +1987,7 @@ export function* loadClaudeCliSessionsIterator(
   claudeDir = path.join(os.homedir(), ".claude"),
   source: SessionSource = "claude-cli",
   options: SessionLoadOptions = {},
+  appSessionIds: ReadonlySet<string> = new Set(),
 ): Generator<LoadedSession> {
   const sessionsDir = path.join(claudeDir, "sessions");
   const projectsDir = path.join(claudeDir, "projects");
@@ -2016,6 +2017,7 @@ export function* loadClaudeCliSessionsIterator(
     for (const file of fs.readdirSync(projectPath)) {
       if (!file.endsWith(".jsonl")) continue;
       const rawId = file.replace(/\.jsonl$/, "");
+      if (appSessionIds.has(rawId)) continue;
       const filePath = path.join(projectPath, file);
       const stat = safeStat(filePath);
       if (shouldSkipFile(options, filePath, stat, indexMtimeBySessionId.get(rawId) ?? 0, source)) continue;
@@ -2062,6 +2064,7 @@ export async function* loadClaudeCliSessionsAsyncIterator(
   claudeDir = path.join(os.homedir(), ".claude"),
   source: SessionSource = "claude-cli",
   options: SessionLoadOptions = {},
+  appSessionIds: ReadonlySet<string> = new Set(),
 ): AsyncGenerator<LoadedSession> {
   const sessionsDir = path.join(claudeDir, "sessions");
   const projectsDir = path.join(claudeDir, "projects");
@@ -2110,6 +2113,7 @@ export async function* loadClaudeCliSessionsAsyncIterator(
     for (const entry of entries) {
       if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
       const rawId = entry.name.replace(/\.jsonl$/, "");
+      if (appSessionIds.has(rawId)) continue;
       const filePath = path.join(projectPath, entry.name);
       const stat = await safeStatAsync(filePath);
       if (shouldSkipFile(options, filePath, stat, indexMtimeBySessionId.get(rawId) ?? 0, source)) continue;
@@ -2197,18 +2201,30 @@ export function loadClaudeAppSessions(
   claudeDir = path.join(os.homedir(), ".claude"),
   options: SessionLoadOptions = {},
 ): LoadedSession[] {
-  return [...loadClaudeAppSessionsIterator(appSessionsDir, claudeDir, options)];
+  return [...loadClaudeAppConversations(findClaudeAppConversations(appSessionsDir, claudeDir, options), options)];
 }
 
-export function* loadClaudeAppSessionsIterator(
-  appSessionsDir?: string | readonly string[],
-  claudeDir = path.join(os.homedir(), ".claude"),
-  options: SessionLoadOptions = {},
-): Generator<LoadedSession> {
+interface ClaudeAppConversation {
+  appMeta: ClaudeAppSessionFile;
+  metaMtimeMs: number;
+  rawId: string;
+  cwd: string;
+  convoPath: string;
+}
+
+/**
+ * The app and the CLI share one transcript and one session key. The default loaders give these
+ * conversations to the app alone: if both sources yielded them, skipping whichever is already
+ * indexed would let the other relabel the session on every scan.
+ */
+function findClaudeAppConversations(
+  appSessionsDir: string | readonly string[] | undefined,
+  claudeDir: string,
+  options: SessionLoadOptions,
+): ClaudeAppConversation[] {
   const dirs = appSessionsDir === undefined
     ? resolveClaudeAppSessionsDirs(options.homeDir ?? os.homedir(), options)
     : deduplicateDirectories(typeof appSessionsDir === "string" ? [appSessionsDir] : appSessionsDir);
-  if (dirs.length === 0) return;
   const projectsDir = path.join(claudeDir, "projects");
   const metaFiles: string[] = [];
 
@@ -2227,8 +2243,9 @@ export function* loadClaudeAppSessionsIterator(
     }
   }
 
+  const conversations: ClaudeAppConversation[] = [];
   for (const metaPath of metaFiles) {
-    const metaStat = safeStat(metaPath);
+    const metaMtimeMs = safeStat(metaPath).mtimeMs;
     let appMeta: ClaudeAppSessionFile;
     try {
       appMeta = JSON.parse(fs.readFileSync(metaPath, "utf-8")) as ClaudeAppSessionFile;
@@ -2239,8 +2256,18 @@ export function* loadClaudeAppSessionsIterator(
     const cwd = appMeta.cwd || appMeta.originCwd || "";
     const convoPath =
       rawId && cwd ? path.join(projectsDir, encodeClaudeProjectDir(cwd), `${rawId}.jsonl`) : metaPath;
+    conversations.push({ appMeta, metaMtimeMs, rawId, cwd, convoPath });
+  }
+  return conversations;
+}
+
+function* loadClaudeAppConversations(
+  conversations: readonly ClaudeAppConversation[],
+  options: SessionLoadOptions,
+): Generator<LoadedSession> {
+  for (const { appMeta, metaMtimeMs, rawId, cwd, convoPath } of conversations) {
     const stat = safeStat(convoPath);
-    if (shouldSkipFile(options, convoPath, stat, metaStat.mtimeMs)) continue;
+    if (shouldSkipFile(options, convoPath, stat, metaMtimeMs, "claude-app")) continue;
     const rows = fs.existsSync(convoPath) ? readJsonl(convoPath) : [];
     const visibleRows = claudeVisibleConversationRows(rows);
     const messages = extractMessages(visibleRows, "claude");
@@ -2328,7 +2355,7 @@ export function* loadCodeBuddyCliSessionsIterator(
 
   for (const filePath of walkJsonlFiles(projectsDir)) {
     const stat = safeStat(filePath);
-    if (shouldSkipFile(options, filePath, stat)) continue;
+    if (shouldSkipFile(options, filePath, stat, 0, "codebuddy-cli")) continue;
     const loaded = loadCodeBuddyCliSessionFile(filePath, stat);
     if (loaded) yield loaded;
   }
@@ -2341,8 +2368,9 @@ export function loadDefaultSessions(options: SessionLoadOptions = {}): LoadedSes
 export function* loadDefaultSessionsIterator(options: SessionLoadOptions = {}): Generator<LoadedSession> {
   const homeDir = options.homeDir ?? os.homedir();
   const claudeDir = path.join(homeDir, ".claude");
-  yield* loadClaudeCliSessionsIterator(claudeDir, "claude-cli", options);
-  yield* loadClaudeAppSessionsIterator(resolveClaudeAppSessionsDirs(homeDir, options), claudeDir, options);
+  const appConversations = findClaudeAppConversations(resolveClaudeAppSessionsDirs(homeDir, options), claudeDir, options);
+  yield* loadClaudeCliSessionsIterator(claudeDir, "claude-cli", options, new Set(appConversations.map(({ rawId }) => rawId)));
+  yield* loadClaudeAppConversations(appConversations, options);
   yield* loadCodexSessionsIterator(path.join(homeDir, ".codex"), undefined, options);
   if (options.includeOpenClaw) {
     yield* loadOpenClawSessionsIterator(path.join(homeDir, ".openclaw"), options);
@@ -2402,8 +2430,9 @@ export function* loadDefaultSessionsIterator(options: SessionLoadOptions = {}): 
 export async function* loadDefaultSessionsAsyncIterator(options: SessionLoadOptions = {}): AsyncGenerator<LoadedSession> {
   const homeDir = options.homeDir ?? os.homedir();
   const claudeDir = path.join(homeDir, ".claude");
-  yield* loadClaudeCliSessionsAsyncIterator(claudeDir, "claude-cli", options);
-  yield* loadClaudeAppSessionsIterator(resolveClaudeAppSessionsDirs(homeDir, options), claudeDir, options);
+  const appConversations = findClaudeAppConversations(resolveClaudeAppSessionsDirs(homeDir, options), claudeDir, options);
+  yield* loadClaudeCliSessionsAsyncIterator(claudeDir, "claude-cli", options, new Set(appConversations.map(({ rawId }) => rawId)));
+  yield* loadClaudeAppConversations(appConversations, options);
   yield* loadCodexSessionsAsyncIterator(path.join(homeDir, ".codex"), undefined, options);
   if (options.includeOpenClaw) {
     yield* loadOpenClawSessionsIterator(path.join(homeDir, ".openclaw"), options);

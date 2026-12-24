@@ -383,7 +383,7 @@ export async function syncDefaultSessionsInBatches(
         },
       };
     },
-    shouldSkipFile: (filePath, stat, dependencyMtimeMs = 0, source) => {
+    shouldSkipFile: (filePath, stat, dependencyMtimeMs, source) => {
       scannedFilePaths.add(filePath);
       dependencyMtimeByFile.set(filePath, dependencyMtimeMs);
       const customDecision = shouldSkipFile?.(filePath, stat, dependencyMtimeMs, source);
@@ -440,8 +440,8 @@ interface SessionFileSnapshot {
   indexedAt: number;
 }
 
-function sessionFileSnapshotKey(filePath: string, source?: LoadedSession["session"]["source"]): string {
-  return `${source ?? ""}\0${filePath}`;
+function sessionFileSnapshotKey(filePath: string, source: LoadedSession["session"]["source"]): string {
+  return `${source}\0${filePath}`;
 }
 
 function sessionFileSnapshots(files: readonly IndexedSessionFileState[]): Map<string, SessionFileSnapshot[]> {
@@ -465,7 +465,7 @@ function findSessionFileSnapshot(
   snapshots: Map<string, SessionFileSnapshot[]>,
   filePath: string,
   stat: { mtimeMs: number; size: number },
-  source?: LoadedSession["session"]["source"],
+  source: LoadedSession["session"]["source"],
 ): SessionFileSnapshot | undefined {
   return snapshots.get(sessionFileSnapshotKey(filePath, source))
     ?.find((snapshot) => snapshot.fileSize === stat.size && Math.abs(snapshot.fileMtimeMs - stat.mtimeMs) < 1);

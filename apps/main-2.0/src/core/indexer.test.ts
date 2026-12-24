@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { createRequire } from "node:module";
+import { zstdCompressSync } from "node:zlib";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import { indexMigratedSessionFile, syncDefaultSessionsInBatches, syncLoadedSessionsInBatches, type IndexStatus } from "./indexer";
@@ -11,6 +12,7 @@ import { createInMemoryStore } from "./sqlite/test-session-store";
 import { writeMigratedSession } from "./session-migration-writers";
 import { SessionStore } from "./session-store";
 import { SessionIndexFailures } from "./session-index-failures";
+import type { SessionLoadOptions } from "./session-loader";
 import type { IndexedSession, LoadedSession, MigrationTarget, PortableSession, SessionSource } from "./types";
 
 // The V2 MCP binary is intentionally standalone and has no TypeScript declarations.
@@ -42,6 +44,51 @@ function session(index: number): LoadedSession {
     messages: [{ role: "user", content: `Question ${index}`, timestamp: "2026-06-01T10:00:00Z", index: 0 }],
   };
 }
+
+const QODER_USER_ROW = {
+  type: "user", uuid: "u1", parentUuid: null, cwd: "/repo", timestamp: "2026-06-01T10:00:00.000Z",
+  message: { role: "user", content: [{ type: "text", text: "fixture question" }] },
+};
+const PI_ROWS = [
+  { type: "session", version: 3, id: "s1", timestamp: "2026-06-01T10:00:00.000Z", cwd: "/repo" },
+  { type: "message", id: "m1", parentId: null, timestamp: "2026-06-01T10:00:01.000Z",
+    message: { role: "user", content: [{ type: "text", text: "fixture question" }] } },
+];
+const CODEBUDDY_ROW = {
+  id: "u1", type: "message", role: "user", content: [{ type: "input_text", text: "fixture question" }],
+  sessionId: "s1", cwd: "/repo", timestamp: 1_780_000_000_000,
+};
+
+/** One minimal session per file-backed optional source, laid out where its loader discovers it. */
+const UNCHANGED_SOURCE_FIXTURES: Array<{ name: string; file: string[]; rows: unknown[]; include: SessionLoadOptions }> = [
+  { name: "Qoder", file: [".qoder", "projects", "-repo", "s1.jsonl"], rows: [QODER_USER_ROW], include: { includeQoder: true } },
+  { name: "Qoder IDE", file: [".qoder", "cache", "projects", "repo-1a2b3c4d", "conversation-history", "s1", "s1.jsonl"],
+    rows: [{ role: "user", message: { content: [{ type: "text", text: "fixture question" }] } }], include: { includeQoder: true } },
+  { name: "DeepSeek Harness", file: [".dsh", "sessions", "--repo--", "s1", "session.v4.jsonl.zstd"], include: { includeDeepSeekCli: true },
+    rows: [
+      { type: "session", version: 4, id: "s1", createdAt: 1_780_000_000_000, cwd: "/repo", delegationDepth: 0 },
+      { type: "user/message", seq: 0, time: 1_780_000_000_001, surfaceOp: "append",
+        data: { id: "m1", role: "user", content: [{ type: "text", text: "fixture question" }], source: { kind: "user" } } },
+    ] },
+  { name: "Pi", file: [".pi", "agent", "sessions", "--repo--", "s1.jsonl"], rows: PI_ROWS, include: { includePi: true } },
+  { name: "Oh My Pi", file: [".omp", "agent", "sessions", "--repo--", "s1.jsonl"], rows: PI_ROWS, include: { includeOmp: true } },
+  { name: "Trae", file: [".trae", "memory", "projects", "-repo", "session_memory_s1.jsonl"],
+    rows: [{ intent: "fixture question", cwd: "/repo" }], include: { includeTrae: true } },
+  { name: "OpenClaw", file: [".openclaw", "agents", "main", "sessions", "s1.jsonl"],
+    rows: [{ type: "session", id: "s1", cwd: "/repo" }, { type: "message", message: { role: "user", content: "fixture question" } }],
+    include: { includeOpenClaw: true } },
+  { name: "WorkBuddy", file: [".workbuddy", "projects", "project-a", "s1.jsonl"], rows: [CODEBUDDY_ROW], include: { includeWorkBuddy: true } },
+  { name: "CodeBuddy", file: [".codebuddy", "projects", "project-a", "s1.jsonl"], rows: [CODEBUDDY_ROW], include: { includeCodeBuddyCli: true } },
+  { name: "Cursor", file: [".cursor", "projects", "repo", "agent-transcripts", "s1", "s1.jsonl"],
+    rows: [{ role: "user", message: { content: [{ type: "text", text: "fixture question" }] } }], include: { includeCursorAgent: true } },
+  { name: "legacy Kimi", file: [".kimi", "sessions", "work", "s1", "context.jsonl"],
+    rows: [{ role: "user", content: "fixture question" }], include: { includeKimiCli: true } },
+  { name: "Kimi Code", file: [".kimi-code", "sessions", "wd_repo_123456789abc", "s1", "agents", "main", "wire.jsonl"],
+    rows: [
+      { type: "metadata", protocol_version: "1.5", created_at: 1_780_000_000_000 },
+      { type: "context.append_message", message: { role: "user", content: [{ type: "text", text: "fixture question" }] }, time: 1_780_000_001_000 },
+    ], include: { includeKimiCli: true } },
+];
 
 describe("indexer", () => {
   it("keeps failures visible during backoff, isolates other sessions and supports manual recovery", async () => {
@@ -533,6 +580,89 @@ describe("indexer", () => {
       expect(getAllMessages).not.toHaveBeenCalled();
       expect(await store.searchSessions({ query: "original question", limit: 10 })).toHaveLength(1);
     } finally {
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(UNCHANGED_SOURCE_FIXTURES)("skips unchanged $name files before reading them", async ({ file, rows, include }) => {
+    const store = createInMemoryStore();
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-recall-source-skip-"));
+    const options = { loadOptions: { homeDir, ...include } };
+    // APFS, ext4 and NTFS report sub-millisecond mtimes, unlike the integer times the store keeps.
+    const mtimeSeconds = 1_780_000_000.1234;
+    try {
+      const filePath = path.join(homeDir, ...file);
+      fs.mkdirSync(path.dirname(filePath), { recursive: true });
+      const text = `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`;
+      fs.writeFileSync(filePath, filePath.endsWith(".zstd") ? zstdCompressSync(Buffer.from(text)) : text);
+      fs.utimesSync(filePath, mtimeSeconds, mtimeSeconds);
+      expect(await syncDefaultSessionsInBatches(store, options)).toMatchObject({ indexed: 1, skipped: 0, total: 1, error: null });
+
+      // An unreadable body with the same size and mtime proves the second scan never parses it.
+      fs.writeFileSync(filePath, "x".repeat(fs.statSync(filePath).size));
+      fs.utimesSync(filePath, mtimeSeconds, mtimeSeconds);
+      expect(await syncDefaultSessionsInBatches(store, options)).toMatchObject({ indexed: 0, skipped: 1, total: 1, error: null });
+      expect(await store.searchSessions({ query: "fixture question", limit: 10 })).toHaveLength(1);
+    } finally {
+      await store.close();
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  it("treats a session whose start time has sub-millisecond precision as fresh", async () => {
+    const store = createInMemoryStore();
+    const item = session(1);
+    item.session.timestamp = 1_780_000_000_123.4;
+    try {
+      expect(await syncLoadedSessionsInBatches(store, [item])).toMatchObject({ indexed: 1, skipped: 0 });
+      expect(await syncLoadedSessionsInBatches(store, [item])).toMatchObject({ indexed: 0, skipped: 1 });
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("keeps a Claude app session under its app source while its files are unchanged", async () => {
+    const store = createInMemoryStore();
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-recall-claude-app-skip-"));
+    const options = { loadOptions: { homeDir } };
+    try {
+      writeClaudeSession(homeDir, "shared", "app question");
+      const metaDir = path.join(homeDir, "Library", "Application Support", "Claude", "claude-code-sessions", "user", "org");
+      fs.mkdirSync(metaDir, { recursive: true });
+      fs.writeFileSync(path.join(metaDir, "local_shared.json"), JSON.stringify({
+        sessionId: "shared", cliSessionId: "shared", cwd: "/repo", title: "App title", createdAt: 1_780_000_000_000,
+      }));
+      const expectApp = async () => expect(await store.searchSessions({ query: "", limit: 10 }))
+        .toEqual([expect.objectContaining({ sessionKey: "claude:shared", source: "claude-app", originalTitle: "App title" })]);
+
+      expect(await syncDefaultSessionsInBatches(store, options)).toMatchObject({ indexed: 1, total: 1 });
+      await expectApp();
+      for (let scan = 0; scan < 2; scan++) {
+        expect(await syncDefaultSessionsInBatches(store, options)).toMatchObject({ indexed: 0, skipped: 1, total: 1 });
+        await expectApp();
+      }
+    } finally {
+      await store.close();
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not index a Qoder execution copy after its canonical session is skipped", async () => {
+    const store = createInMemoryStore();
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-recall-qoder-copy-"));
+    const options = { loadOptions: { homeDir, includeQoder: true } };
+    try {
+      const slugDir = path.join(homeDir, ".qoder", "projects", "-repo");
+      fs.mkdirSync(path.join(slugDir, "transcript"), { recursive: true });
+      const row = JSON.stringify(QODER_USER_ROW);
+      fs.writeFileSync(path.join(slugDir, "canonical.jsonl"), row);
+      fs.writeFileSync(path.join(slugDir, "transcript", "copy.session.execution.jsonl"), row);
+      for (let scan = 0; scan < 3; scan++) {
+        await syncDefaultSessionsInBatches(store, options);
+        expect((await store.listIndexedSessionFiles()).map((file) => file.sessionKey)).toEqual(["qoder:canonical"]);
+      }
+    } finally {
+      await store.close();
       fs.rmSync(homeDir, { recursive: true, force: true });
     }
   });

@@ -507,7 +507,7 @@ export function* loadCursorAgentSessionsIterator(cursorDir = path.join(os.homedi
       if (!filePath.includes(`${path.sep}agent-transcripts${path.sep}`)) continue;
       const transcriptPath = parseCursorTranscriptPath(filePath);
       const stat = safeStat(filePath);
-      if (shouldSkipFile(options, filePath, stat, stateDbStat.mtimeMs)) {
+      if (shouldSkipFile(options, filePath, stat, stateDbStat.mtimeMs, "cursor-agent")) {
         transcriptSessionIds.add(transcriptPath.sessionId);
         continue;
       }
