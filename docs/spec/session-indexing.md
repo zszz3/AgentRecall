@@ -68,6 +68,7 @@ Session 页提交非空查询后可展开「相似会话 · 仅本机」。此�
 - SQLite 来源回归见 [Codex 历史库测试](../../apps/main-2.0/src/core/session-loader-codex-history.test.ts)，覆盖数据库独有会话、JSONL 并存及投影滞后、WAL 更新与入库、未变化版本跳过、归档清理、用户收藏保留、原始轮次状态、上下文/请求源映射，以及单线程导出与共享库删除保护；分享体积边界见[分享测试](../../apps/main-2.0/src/main/services/team-session-sharing.test.ts)。
 
 - DeepSeek Harness 发现 `session.v1.jsonl.zstd` 至 `session.v4.jsonl.zstd`，并兼容旧的 `session.jsonl.zstd`。同一会话目录只读取最高支持版本，避免旧副本覆盖当前内容；新版 `role: tool` 结果和旧版嵌套工具结果均保留调用关联、正文与失败状态。
+- OpenCode 同时兼容 `session_v2` / `session_message`（含可选 `session_part`）与旧的 `session` / `message` / `part` 表，数据库新鲜度纳入 `-wal` 侧车大小与修改时间；`assistant` 内容中的 `reasoning` / `thinking` 块与工具块分别归入推理和工具轨迹，不混入助手可见正文；`session_v2` 中无消息、无工具轨迹且零用量的空模型切换草稿会话跳过不入库。本机实时进程会话匹配、Skill 调用统计和 SSH/WSL 采集器遵循同一表兼容规则。
 - Linux 本机 Claude Code / Codex 的 Resume 先在项目目录中解析并检查配置的 CLI，再用所选图形终端运行。CLI、终端或项目目录不可用时返回错误，不更新恢复时间。恢复时间表示已发起终端启动，不表示 CLI 已载入会话。SSH 和 WSL 的 CLI 和项目路径在远端环境解析。
 - V2 的本地 DeepSeek Harness Resume 优先前置已运行的桌面窗口；此分支不启动桌面应用、不打开指定会话，也不更新该会话的最近恢复时间。前置失败时沿用 DSH Web 路径。SSH 和 WSL 路由不变。见 [Resume 路由测试](../../apps/main-2.0/src/main/services/session-command-service.test.ts)及[使用说明](../v2/session-lifecycle.md#继续迁移与共享恢复如何选择)。
 - Oh My Pi（omp）沿用 Pi 的 JSONL 树形格式，复用 Pi 解析：去掉文件开头固定宽度的 `title` 槽位后再读取会话头，标题依次取标题槽位、最后一条 `title_change`、会话头 `title`；用量同时统计助手消息和 `model_usage` 附带调用。`<会话>/<AgentId>.jsonl` 形式的子代理转录以同名父文件的会话头 id 作为父会话，只读取父文件开头而不解析全文。删除会话时同时移除其 `<会话>/` 产物目录（溢出文件与子代理转录），文件名不以 `_<rawId>` 结尾时不认领目录；删除子代理只移除它自己的文件和嵌套目录。迁移到 omp 与云端恢复总是以独占方式新建会话文件，写入后经 omp 加载器回读校验，不覆盖已有会话。SSH/WSL 消息分页与本地一样只取当前分支。SSH 同步该分支的可搜索正文，流程见下文。

@@ -1925,16 +1925,16 @@ function readActiveSessionRawIdFromDb(
       return typeof row?.id === "string" ? row.id : null;
     }
 
-    if (
-      (dbPath.endsWith("opencode.db") || dbPath.endsWith("db.sqlite")) &&
-      sqliteTableExists(db, "session")
-    ) {
-      if (cwd && sqliteColumnExists(db, "session", "directory")) {
+    const openCodeSessionTable = (dbPath.endsWith("opencode.db") || dbPath.endsWith("db.sqlite"))
+      ? (sqliteTableExists(db, "session_v2") ? "session_v2" : sqliteTableExists(db, "session") ? "session" : null)
+      : null;
+    if (openCodeSessionTable) {
+      if (cwd && sqliteColumnExists(db, openCodeSessionTable, "directory")) {
         const orderBy = dbPath.endsWith("db.sqlite")
           ? "ORDER BY time_updated DESC, time_created DESC, id DESC"
           : "ORDER BY time_updated DESC, time_created DESC";
         const rows = db
-          .prepare(`SELECT id, directory FROM session ${orderBy} LIMIT 50`)
+          .prepare(`SELECT id, directory FROM ${openCodeSessionTable} ${orderBy} LIMIT 50`)
           .all() as Array<{ id?: unknown; directory?: unknown }>;
         const matched = rows.find(
           (row) =>
@@ -1948,14 +1948,14 @@ function readActiveSessionRawIdFromDb(
 
       if (dbPath.endsWith("opencode.db")) {
         const row = db
-          .prepare("SELECT id FROM session ORDER BY time_updated DESC, time_created DESC LIMIT 1")
+          .prepare(`SELECT id FROM ${openCodeSessionTable} ORDER BY time_updated DESC, time_created DESC LIMIT 1`)
           .get() as { id?: unknown } | undefined;
         return typeof row?.id === "string" ? row.id : null;
       }
 
       if (dbPath.endsWith("db.sqlite")) {
         const row = db
-          .prepare("SELECT id FROM session ORDER BY time_updated DESC, time_created DESC, id DESC LIMIT 1")
+          .prepare(`SELECT id FROM ${openCodeSessionTable} ORDER BY time_updated DESC, time_created DESC, id DESC LIMIT 1`)
           .get() as { id?: unknown } | undefined;
         return typeof row?.id === "string" ? row.id : null;
       }
@@ -1967,7 +1967,11 @@ function readActiveSessionRawIdFromDb(
   return null;
 }
 
-function sqliteColumnExists(db: import("node:sqlite").DatabaseSync, tableName: "session", columnName: string): boolean {
+function sqliteColumnExists(
+  db: import("node:sqlite").DatabaseSync,
+  tableName: "session" | "session_v2",
+  columnName: string,
+): boolean {
   try {
     const rows = db.prepare(`PRAGMA table_info(${tableName})`).all() as Array<{ name?: unknown }>;
     return rows.some((row) => row.name === columnName);

@@ -491,6 +491,48 @@ db.close()
       });
       expect(rootSessions).toHaveLength(1);
       expect(rootSessions[0]?.rawId).toBe("opencode-parent");
+
+      fs.rmSync(opencodeDbPath, { force: true });
+      executePythonScript(String.raw`
+import json, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.executescript('''
+CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT, title TEXT NOT NULL DEFAULT '', tokens_input INTEGER DEFAULT 0, tokens_output INTEGER DEFAULT 0, time_created INTEGER NOT NULL, time_updated INTEGER, parent_id TEXT);
+CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL, seq INTEGER NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL);
+''')
+db.execute("INSERT INTO session_v2 (id, directory, title, time_created, time_updated) VALUES (?, ?, ?, ?, ?)", ("oc-v2-empty", "/repo/opencode", "", 1780560000000, 1780560100000))
+db.execute("INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)", ("m-empty", "oc-v2-empty", "model-switched", 1, 1780560100000, 1780560100000, json.dumps({"model": {"id": "deepseek-chat"}})))
+db.execute("INSERT INTO session_v2 (id, directory, title, tokens_input, tokens_output, time_created, time_updated) VALUES (?, ?, ?, ?, ?, ?, ?)", ("oc-v2-main", "/repo/opencode", "", 500, 40, 1780560200000, 1780560700000))
+db.execute("INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)", ("m-u1", "oc-v2-main", "user", 1, 1780560210000, 1780560210000, json.dumps({"time": {"created": 1780560210000}, "text": "opencode v2 remote question"})))
+db.execute("INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)", ("m-a1", "oc-v2-main", "assistant", 2, 1780560250000, 1780560260000, json.dumps({"time": {"created": 1780560250000}, "model": {"id": "claude-sonnet-4-5"}, "cost": 0.02, "tokens": {"input": 500, "output": 40}, "content": [{"type": "reasoning", "text": "hidden thought"}, {"type": "text", "text": "opencode v2 remote reply"}]})))
+db.commit()
+db.close()
+`, { args: [opencodeDbPath] });
+
+      await syncRemoteEnvironment(store, environment, {
+        runSsh: async (_environment, command) => executePythonScript(
+          decodeCollectorScript(command),
+          { env: { ...process.env, HOME: tempHome, USERPROFILE: tempHome } },
+        ),
+      });
+
+      await expect(store.getSession(`ssh:${environment.id}:opencode-cli:oc-v2-empty`)).resolves.toBeNull();
+      const v2Main = await store.getSession(`ssh:${environment.id}:opencode-cli:oc-v2-main`);
+      expect(v2Main).toMatchObject({
+        rawId: "oc-v2-main",
+        firstQuestion: "opencode v2 remote question",
+        messageCount: 2,
+      });
+      const page = await fetchRemoteSessionMessagePage(environment, v2Main!, 0, 10, {
+        runSsh: async (_environment, command) => executePythonScript(
+          decodeCollectorScript(command),
+          { env: { ...process.env, HOME: tempHome, USERPROFILE: tempHome } },
+        ),
+      });
+      expect(page.map((m) => [m.role, m.content])).toEqual([
+        ["user", "opencode v2 remote question"],
+        ["assistant", "opencode v2 remote reply"],
+      ]);
     } finally {
       await store.close();
       fs.rmSync(tempHome, { recursive: true, force: true });
