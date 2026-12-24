@@ -81,14 +81,14 @@ export function mcpToolDefinitions(): McpToolDefinition[] {
       name: "search_sessions",
       description: "排查报错或动手修改前，先查过去如何解决同类问题。本机结果先给 cards：从过往会话提炼的经验与决策（问题、做法、试过无效的做法、来源会话、轮次和日期），再给 sessions：多个词可分布在同一会话的不同轮次，带命中轮次的 turnIndex 和片段。团队结果带命中轮次。用 get_session 读取原文。",
       inputSchema: objectSchema({
-        query: { type: "string", maxLength: 1000 },
+        query: { type: "string", maxLength: 1000, description: "优先用报错原文、函数名或几个关键词。用英文双引号匹配连续短语。" },
         scope: { type: "string", enum: ["local", "team"], default: "local" },
         teamId: { type: "string", description: "团队范围必填；本机范围不填。" },
         page: { type: "integer", minimum: 1, maximum: 4000, description: "仅团队支持分页，每页 50 项。" },
         includeTools: { type: "boolean", description: "仅团队：搜索工具输出，默认关闭。" },
         source: { type: "string" },
-        project: { type: "string" },
-        limit: { type: "integer", minimum: 1, maximum: 50, description: "本机结果数；团队固定每页 50 项。" },
+        project: { type: "string", description: "本机项目完整路径，可复用上次结果的 project。" },
+        limit: { type: "integer", minimum: 1, maximum: 50, description: "本机默认 20，建议先取 5 条，再按命中轮次读取原文。团队固定每页 50 项。" },
       }),
       annotations: { readOnlyHint: true },
     },
@@ -99,6 +99,7 @@ export function mcpToolDefinitions(): McpToolDefinition[] {
         record: { type: "integer", minimum: 0, maximum: 127, description: "团队分享中的会话序号，默认 0；可用命中的 record。" },
         turnId: { type: "string", description: "团队轮次 ID，从搜索命中或轮次列表获得。" },
         turnIndex: { type: "integer", minimum: 0, description: "仅本机：从该轮次开始读取，offset 从该轮第一条消息算起。" },
+        indexVersion: { type: "string", minLength: 1, maxLength: 128, description: "仅本机：传回最近一次 search_sessions 的 indexVersion，可在 30 秒内按该次索引快速读取命中会话。失效会重新刷新。需要最新内容时省略。" },
         sessionKey: { type: "string", minLength: 1 },
         maxMessages: { type: "integer", minimum: 1, maximum: 200 },
         offset: { type: "integer", minimum: 0 },
@@ -180,6 +181,10 @@ export async function callMcpTool(name: string, args: unknown): Promise<unknown>
   return payload;
 }
 
+export function serializeGatewayResult(name: string, result: unknown): string {
+  return JSON.stringify(result, null, name === "search_sessions" || name === "get_session" ? 0 : 2);
+}
+
 interface StdioServerLifecycle {
   beginRequest(): void;
   endRequest(): void;
@@ -239,7 +244,7 @@ async function handleJsonRpc(request: JsonRpcRequest): Promise<void> {
         jsonrpc: "2.0",
         id: request.id,
         result: {
-          content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+          content: [{ type: "text", text: serializeGatewayResult(name, result) }],
           isError,
         },
       });

@@ -11,6 +11,44 @@ describe("local session search response", () => {
     await store.close();
   });
 
+  async function addSession(id: string, daysAgo: number, contents: string[]) {
+    const timestamp = Date.now() - daysAgo * 86_400_000;
+    await store.upsertIndexedSession({
+      sessionKey: `codex-cli:${id}`, rawId: id, source: "codex-cli", projectPath: "/repo", filePath: `/fixture/${id}.jsonl`,
+      originalTitle: "Debugging", firstQuestion: contents[0], timestamp,
+      fileMtimeMs: timestamp, fileSize: 1, prUrl: null, prNumber: null,
+    }, contents.map((content, index) => ({
+      role: index % 2 === 0 ? "user" : "assistant", content, timestamp: new Date(timestamp + index).toISOString(), index,
+    })));
+  }
+
+  it("ranks phrases, same-message and same-turn coverage before recency and truncation for agents only", async () => {
+    store = createInMemoryStore();
+    for (let i = 0; i < 51; i++) {
+      await addSession(`split-${i}`, i, ["debug", "Redirect329", "loginCallback"]);
+    }
+    await addSession("turn", 100, ["Redirect329", "check loginCallback"]);
+    await addSession("message", 150, ["debug", "loginCallback returned Redirect329"]);
+    await addSession("phrase", 200, ["debug", "Fix Redirect329 loginCallback by updating the redirect URI"]);
+    await addSession("hidden", 0, ["Redirect329 loginCallback"]);
+    await store.setHidden("codex-cli:hidden", true);
+
+    const query = "Redirect329 loginCallback";
+    expect((await store.searchSessions({ query, limit: 1 }))[0].rawId).toBe("split-0");
+    const result = await searchLocalKnowledge(store, { query, limit: 5 });
+    expect(result.sessions.map(s => s.sessionKey)).toEqual([
+      "codex-cli:phrase", "codex-cli:message", "codex-cli:turn", "codex-cli:split-0", "codex-cli:split-1",
+    ]);
+  });
+
+  it("prefers a complete identifier to a newer substring without losing partial matches", async () => {
+    store = createInMemoryStore();
+    await addSession("prefix", 0, ["debug", "ERR_TIMEOUT_EXTRA"]);
+    await addSession("exact", 200, ["debug", "Failed with [ERR_TIMEOUT]."]);
+    const result = await searchLocalKnowledge(store, { query: "ERR_TIMEOUT", limit: 2 });
+    expect(result.sessions.map(s => s.sessionKey)).toEqual(["codex-cli:exact", "codex-cli:prefix"]);
+  });
+
   it("puts active experience cards with their dated sources before matching sessions", async () => {
     store = createInMemoryStore();
     await store.upsertIndexedSession({

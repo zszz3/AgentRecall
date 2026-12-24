@@ -109,6 +109,7 @@ describe("session backend host", () => {
     const search = () => host.call("search", { query: "checklist" });
     const result = await search();
     expect(result).toMatchObject({ status: 200, body: { sessions: [{ sessionKey }], warning: expect.stringContaining("1") } });
+    expect(result.body).not.toHaveProperty("indexVersion");
     expect(JSON.stringify(result.body)).not.toContain("/private/");
     expect((await host.call("status")).body.indexStatus).toMatchObject(partial);
     expect(await host.call("get", { sessionKey })).toMatchObject({ status: 200, body: { sessionKey, warning: result.body.warning } });
@@ -124,6 +125,84 @@ describe("session backend host", () => {
     expect((await search()).status).toBe(500);
     run.mockRejectedValueOnce(new Error("Worker unavailable"));
     expect((await search()).status).toBe(500);
+    run.mockClear();
+    await host.call("get", { sessionKey, indexVersion: healthy.body.indexVersion });
+    expect(run).toHaveBeenCalledOnce();
+  });
+
+  it("reuses only a current local search hit and rechecks permissions, the file and the index", async () => {
+    const { options } = await fixture();
+    const { userDataPath } = options;
+    const filePath = path.join(userDataPath, "fixture.jsonl");
+    const sessionKey = "codex-cli:fixture";
+    await fs.writeFile(filePath, "test");
+    const file = await fs.stat(filePath);
+    const database = await openInitializedSqliteDatabase(resolveSqliteDatabasePath(userDataPath));
+    const store = new SessionStore(database);
+    try {
+      await store.upsertIndexedSession({
+        sessionKey, rawId: "fixture", source: "codex-cli", projectPath: userDataPath, filePath,
+        originalTitle: "fixture", firstQuestion: "fixture", timestamp: 1000,
+        fileMtimeMs: file.mtimeMs, fileSize: file.size, prUrl: null, prNumber: null,
+      }, [{ role: "user", content: "fixture", timestamp: "2026-01-01T00:00:00Z", index: 0 }]);
+      const run = vi.spyOn(LocalSessionIndexService.prototype, "run").mockResolvedValue({
+        running: false, indexed: 0, skipped: 1, total: 1, lastIndexedAt: 1000, error: null,
+      });
+      const host = await start({ ...options, createBackend: () => createSessionBackend({
+        userDataPath, homeDir: userDataPath, workerPath: path.join(userDataPath, "unused.js"),
+      }) });
+      const search = async () => {
+        const { body } = await host.call("search", { query: "fixture" });
+        expect(body.indexVersion).toEqual(expect.any(String));
+        run.mockClear();
+        return { sessionKey, indexVersion: body.indexVersion };
+      };
+      const hit = await search();
+      expect(await host.call("get", { ...hit, turnIndex: 0 })).toMatchObject({ status: 200, body: { messages: [{ content: "fixture" }] } });
+      const runtime = path.join(userDataPath, "mcp-runtime.json");
+      await fs.writeFile(runtime, JSON.stringify({ disabledTools: ["get_session"] }));
+      expect((await host.call("get", hit)).status).toBe(403);
+      await fs.writeFile(runtime, "{}");
+      expect(run).not.toHaveBeenCalled();
+      await host.call("get", { sessionKey });
+      expect(run).toHaveBeenCalledOnce();
+
+      const old = await search();
+      await search();
+      await host.call("get", old);
+      expect(run).toHaveBeenCalledOnce();
+      const expired = await search();
+      const clock = vi.spyOn(performance, "now").mockReturnValue(performance.now() + 31_000);
+      await host.call("get", expired);
+      clock.mockRestore();
+      expect(run).toHaveBeenCalledOnce();
+      const other = await search();
+      expect((await host.call("get", { ...other, sessionKey: "other" })).status).toBe(404);
+      expect(run).toHaveBeenCalledOnce();
+      const edited = await search();
+      database.run("update sessions set custom_title = 'renamed' where session_key = ?", sessionKey);
+      expect((await host.call("get", edited)).body.title).toBe("renamed");
+      expect(run).toHaveBeenCalledOnce();
+      const concurrent = await search();
+      vi.spyOn(SessionStore.prototype, "getMessages").mockImplementationOnce(async () => {
+        await host.call("refresh");
+        return [];
+      });
+      expect((await host.call("get", concurrent)).body.messages).toMatchObject([{ content: "fixture" }]);
+      expect(run).toHaveBeenCalledTimes(2);
+      const config = path.join(userDataPath, "config.json");
+      await fs.writeFile(config, JSON.stringify({ includeDeepSeekCli: true }));
+      const toggled = await search();
+      await fs.writeFile(config, JSON.stringify({ includeDeepSeekCli: false }));
+      await host.call("get", toggled);
+      expect(run).toHaveBeenCalledOnce();
+      const changed = await search();
+      await fs.appendFile(filePath, "updated");
+      await host.call("get", changed);
+      expect(run).toHaveBeenCalledOnce();
+    } finally {
+      await store.close();
+    }
   });
 
   it("holds one creator lock throughout startup and serving, then releases ownership", async () => {
