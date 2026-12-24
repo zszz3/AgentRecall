@@ -25,6 +25,7 @@ function row(overrides: Partial<ObservabilitySessionRow>): ObservabilitySessionR
     steadyCacheHitPercent: 90,
     promptTokens: 100,
     cachedPromptTokens: 90,
+    cacheBreaks: [],
     estimatedCostUsd: 1,
     costByModel: [{ model: "claude-opus-5-5", costUsd: 1 }],
     turnCount: 5,

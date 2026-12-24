@@ -25,6 +25,7 @@ export function canDeleteSessionLocally(session: SessionEnvironmentIdentity): bo
   return !isCodexSqliteSession(session)
     && session.source !== "workbuddy-cli"
     && session.source !== "kimi-cli"
+    && session.source !== "pi-desktop"
     && session.source !== "qwen-code"
     && session.source !== "gemini-cli"
     && session.source !== "antigravity"

@@ -1,12 +1,12 @@
-export type SidebarSectionId = "views" | "remaining" | "environments" | "sources";
+export type SidebarSectionId = "projects" | "remaining" | "environments" | "sources";
 
 export type SidebarSectionsState = Record<SidebarSectionId, boolean>;
 
 export const DEFAULT_SIDEBAR_SECTIONS: SidebarSectionsState = {
+  projects: true,
   environments: true,
   remaining: true,
   sources: true,
-  views: false,
 };
 
 export function readSidebarSections(value: string | null): SidebarSectionsState {
@@ -14,11 +14,12 @@ export function readSidebarSections(value: string | null): SidebarSectionsState 
   try {
     const parsed = JSON.parse(value) as Partial<Record<SidebarSectionId, unknown>>;
     return {
+      projects:
+        typeof parsed.projects === "boolean" ? parsed.projects : DEFAULT_SIDEBAR_SECTIONS.projects,
       environments:
         typeof parsed.environments === "boolean" ? parsed.environments : DEFAULT_SIDEBAR_SECTIONS.environments,
       remaining: typeof parsed.remaining === "boolean" ? parsed.remaining : DEFAULT_SIDEBAR_SECTIONS.remaining,
       sources: typeof parsed.sources === "boolean" ? parsed.sources : DEFAULT_SIDEBAR_SECTIONS.sources,
-      views: typeof parsed.views === "boolean" ? parsed.views : DEFAULT_SIDEBAR_SECTIONS.views,
     };
   } catch {
     return { ...DEFAULT_SIDEBAR_SECTIONS };

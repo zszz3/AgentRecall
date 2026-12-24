@@ -1,9 +1,16 @@
-import { lazy, useState } from "react";
-import type { Dispatch, MouseEvent as ReactMouseEvent, ReactElement, SetStateAction } from "react";
+import { lazy, useCallback, useState } from "react";
+import type { Dispatch, MouseEvent as ReactMouseEvent, ReactElement, ReactNode, SetStateAction } from "react";
 
 import type { IndexStatus } from "../../../../core/indexer";
 import type { AppSettings } from "../../../../core/platform";
-import type { SessionMatchHit, SessionSearchResult, SessionTurnSummary } from "../../../../core/types";
+import type {
+  SessionDailyTokenUsage,
+  SessionEnvironment,
+  SessionMatchHit,
+  SessionModelFilter,
+  SessionSearchResult,
+  SessionTurnSummary,
+} from "../../../../core/types";
 import type { TeamPushDraft } from "../../../../shared/team-push";
 import type { AppPage } from "../../components/app-navigation";
 import { localize, type LanguageMode } from "../../language";
@@ -56,6 +63,7 @@ export interface AppPageHostProps {
   remoteSessionsOpen: boolean;
   setRemoteSessionsOpen: Dispatch<SetStateAction<boolean>>;
   indexStatus: IndexStatus | null;
+  environments: SessionEnvironment[];
   tags: string[];
   sidebarTree: SessionSidebarGroup[];
   activeScopeFilters: SessionScopeFilter[];
@@ -67,6 +75,7 @@ export interface AppPageHostProps {
   feeds: ReturnType<typeof useWorkbenchFeeds>;
   skills: ReturnType<typeof useSkillsController>;
   sessionDetail: ReturnType<typeof useSessionDetail>;
+  onOpenOverlaySession?: (session: SessionSearchResult, focus?: SessionMatchHit, spanIds?: readonly string[]) => void;
   sessionActions: ReturnType<typeof useSessionActions>;
   bulkDelete: ReturnType<typeof useBulkSessionDelete>;
   teamPushDrafts: TeamPushDraft[];
@@ -74,11 +83,11 @@ export interface AppPageHostProps {
   openTeamSpace: () => void;
   openAgentModel: () => void;
   reportSessionDetailError: (error: unknown) => void;
+  inlineSessionDetail: ReactNode;
   onRowSelect: (sessionKey: string) => void;
   onRowOpen: (session: SessionSearchResult) => void;
   onRowOpenMatch: (session: SessionSearchResult, hit: SessionMatchHit) => void;
   onRowRename: (session: SessionSearchResult) => void;
-  onRowFavorite: (session: SessionSearchResult) => void;
   onRowContextMenu: (event: ReactMouseEvent, session: SessionSearchResult) => void;
 }
 
@@ -102,6 +111,7 @@ export function AppPageHost({
   remoteSessionsOpen,
   setRemoteSessionsOpen,
   indexStatus,
+  environments,
   tags,
   sidebarTree,
   activeScopeFilters,
@@ -113,6 +123,7 @@ export function AppPageHost({
   feeds,
   skills,
   sessionDetail,
+  onOpenOverlaySession,
   sessionActions,
   bulkDelete,
   teamPushDrafts,
@@ -120,24 +131,68 @@ export function AppPageHost({
   openTeamSpace,
   openAgentModel,
   reportSessionDetailError,
+  inlineSessionDetail,
   onRowSelect,
   onRowOpen,
   onRowOpenMatch,
   onRowRename,
-  onRowFavorite,
   onRowContextMenu,
 }: AppPageHostProps): ReactElement {
   const pageLoadingFallback = <div className="app-page-loading" role="status">{t("Loading feature...", "正在加载功能...")}</div>;
   const [observabilityFocus, setObservabilityFocus] = useState<{ harnessId: string; requestId: number }>();
-  const openIndexedSessionByKey = async (sessionKey: string, spanIds?: readonly string[]): Promise<void> => {
-    try {
-      const session = await window.sessionSearch.getSession(sessionKey);
-      if (!session) throw new Error(localize(language, "This Session is no longer indexed. Refresh and try again.", "该会话已不在索引中，请刷新后重试。"));
-      await sessionDetail.openLocal(session, undefined, spanIds);
-    } catch (error) {
-      reportSessionDetailError(error);
-    }
-  };
+  const handleWorkbenchRefreshStats = useCallback(() => {
+    void workbench.refreshStats();
+  }, [workbench.refreshStats]);
+  const handleWorkbenchRefreshQuotas = useCallback(() => {
+    void workbench.loadQuotas("manual");
+    void feeds.refreshPoolQuotas();
+  }, [feeds.refreshPoolQuotas, workbench.loadQuotas]);
+  const handleShowModelSessions = useCallback((filter: SessionModelFilter) => {
+    catalog.showModelSessions(filter);
+    navigateToPage("sessions");
+  }, [catalog.showModelSessions, navigateToPage]);
+  const handleSelectTrendDay = useCallback((day: SessionDailyTokenUsage) => {
+    catalog.setQuery("");
+    catalog.setSource("all");
+    catalog.selectEnvironment("all");
+    catalog.clearProjectFilter();
+    catalog.setTag(undefined);
+    catalog.setVisibility("default");
+    catalog.setLiveStatus("all");
+    catalog.setDateRange("all");
+    catalog.setCustomDateRange({ dayStart: day.dayStart, dayEndExclusive: day.dayEndExclusive });
+    navigateToPage("sessions");
+  }, [
+    catalog.clearProjectFilter,
+    catalog.selectEnvironment,
+    catalog.setCustomDateRange,
+    catalog.setDateRange,
+    catalog.setLiveStatus,
+    catalog.setQuery,
+    catalog.setSource,
+    catalog.setTag,
+    catalog.setVisibility,
+    navigateToPage,
+  ]);
+  const handleShowGateway = useCallback(() => {
+    navigateToPage("providers");
+  }, [navigateToPage]);
+  const handleOpenObservability = useCallback((harnessId?: string) => {
+    setObservabilityFocus((current) => ({
+      harnessId: harnessId ?? "all",
+      requestId: (current?.requestId ?? 0) + 1,
+    }));
+    navigateToPage("observability");
+  }, [navigateToPage]);
+  const handleFocusIslandTask = useCallback((taskId: string) => {
+    void window.sessionSearch.focusIslandTask?.(taskId).catch(() => undefined);
+  }, []);
+  const handleOpenIslandTrajectory = useCallback((taskId: string) => {
+    void window.sessionSearch.openIslandTrajectory?.(taskId).catch(() => undefined);
+  }, []);
+  const handleShareIslandTaskToTeam = useCallback((taskId: string) => {
+    void window.sessionSearch.shareIslandTaskToTeam?.(taskId).catch(() => undefined);
+  }, []);
   const turnHit = (turn: SessionTurnSummary): SessionMatchHit => ({
     messageIndex: turn.sourceMessageIndex ?? 0,
     role: "user",
@@ -147,12 +202,28 @@ export function AppPageHost({
     turnId: turn.id,
     turnIndex: turn.turnIndex,
   });
+  const openTargetSession = (session: SessionSearchResult, hit?: SessionMatchHit, spanIds?: readonly string[]): void => {
+    if (onOpenOverlaySession) {
+      onOpenOverlaySession(session, hit, spanIds);
+      return;
+    }
+    void sessionDetail.openLocal(session, hit, spanIds);
+  };
+  const openIndexedSessionByKey = (sessionKey: string, focus?: readonly string[] | SessionTurnSummary): void => {
+    void (async () => {
+      const session = await window.sessionSearch.getSession(sessionKey);
+      if (!session) throw new Error(localize(language, "This Session is no longer indexed. Refresh and try again.", "该会话已不在索引中，请刷新后重试。"));
+      const isSpanFocus = Array.isArray(focus);
+      const hit = focus && !isSpanFocus ? turnHit(focus as SessionTurnSummary) : undefined;
+      openTargetSession(session, hit, isSpanFocus ? focus : undefined);
+    })().catch(reportSessionDetailError);
+  };
   const openFirstFailedTurn = (sessionKey: string): void => {
     void (async () => {
       const session = await window.sessionSearch.getSession(sessionKey);
       if (!session) throw new Error(localize(language, "This Session is no longer indexed. Refresh and try again.", "该会话已不在索引中，请刷新后重试。"));
       const turn = (await window.sessionSearch.listSessionTurns(sessionKey)).find((item) => item.status === "failed");
-      await sessionDetail.openLocal(session, turn ? turnHit(turn) : undefined);
+      openTargetSession(session, turn ? turnHit(turn) : undefined);
     })().catch(reportSessionDetailError);
   };
 
@@ -173,35 +244,21 @@ export function AppPageHost({
             sessions={workbench.sessions}
             language={language}
             onStatsPeriodChange={workbench.setStatsPeriod}
-            onRefreshStats={() => void workbench.refreshStats()}
-            onRefreshQuotas={() => { void workbench.loadQuotas("manual"); void feeds.refreshPoolQuotas(); }}
-            onShowSessions={(filter) => {
-              catalog.showModelSessions(filter);
-              navigateToPage("sessions");
-            }}
-            onSelectTrendDay={(day) => {
-              catalog.setQuery(""); catalog.setSource("all"); catalog.selectEnvironment("all"); catalog.clearProjectFilter();
-              catalog.setTag(undefined); catalog.setVisibility("default"); catalog.setLiveStatus("all"); catalog.setDateRange("all");
-              catalog.setCustomDateRange({ dayStart: day.dayStart, dayEndExclusive: day.dayEndExclusive });
-              navigateToPage("sessions");
-            }}
+            onRefreshStats={handleWorkbenchRefreshStats}
+            onRefreshQuotas={handleWorkbenchRefreshQuotas}
+            onShowSessions={handleShowModelSessions}
+            onSelectTrendDay={handleSelectTrendDay}
             savedProviders={feeds.savedProviders}
             modelImports={feeds.modelImports}
             poolQuotas={feeds.poolQuotas}
             poolQuotaLoading={feeds.poolQuotaLoading}
             islandSnapshot={feeds.islandSnapshot}
             gatewaySnapshot={feeds.gatewaySnapshot}
-            onShowGateway={() => navigateToPage("providers")}
-            onOpenObservability={(harnessId) => {
-              setObservabilityFocus((current) => ({
-                harnessId: harnessId ?? "all",
-                requestId: (current?.requestId ?? 0) + 1,
-              }));
-              navigateToPage("observability");
-            }}
-            onFocusIslandTask={(taskId) => { void window.sessionSearch.focusIslandTask?.(taskId).catch(() => undefined); }}
-            onOpenIslandTrajectory={(taskId) => { void window.sessionSearch.openIslandTrajectory?.(taskId).catch(() => undefined); }}
-            onShareIslandTaskToTeam={(taskId) => { void window.sessionSearch.shareIslandTaskToTeam?.(taskId).catch(() => undefined); }}
+            onShowGateway={handleShowGateway}
+            onOpenObservability={handleOpenObservability}
+            onFocusIslandTask={handleFocusIslandTask}
+            onOpenIslandTrajectory={handleOpenIslandTrajectory}
+            onShareIslandTaskToTeam={handleShareIslandTaskToTeam}
           />
         </KeepAlivePane>
       ) : null}
@@ -209,12 +266,14 @@ export function AppPageHost({
       {visitedPages.has("sessions") || activePage === "sessions" ? (
         <KeepAlivePane active={activePage === "sessions"}>
           <SessionsPage
+            detailPane={inlineSessionDetail}
             model={{
               active: activePage === "sessions",
               language,
               indexStatus,
               sessionTotalCount: catalog.sessionTotalCount,
               sidebarSections: sessionTree.sections,
+              environments,
               environmentId: catalog.environmentId,
               projectPath: catalog.projectPath,
               projectEnvironmentId: catalog.projectEnvironmentId,
@@ -229,7 +288,6 @@ export function AppPageHost({
               invocationSurface: catalog.invocationSurface,
               invocationSurfaceCounts: catalog.invocationSurfaceCounts,
               sourceFilters: visibleSourceFilters,
-              visibility: catalog.visibility,
               searchRef: catalog.searchRef,
               searchPlaceholder,
               query: catalog.query,
@@ -240,8 +298,10 @@ export function AppPageHost({
               sortBy: catalog.sortBy,
               aiAssistantOpen,
               remoteSessionsOpen,
-              selected: catalog.selected,
+              selected: sessionDetail.detail ?? catalog.selected,
               sessions: catalog.displayedResults,
+              hasMore: catalog.hasMore,
+              loadingMore: catalog.loadingMore,
               currentPage: catalog.currentPage,
               totalPages: catalog.totalPages,
               liveSessionKeys: catalog.liveSessionKeys,
@@ -270,7 +330,6 @@ export function AppPageHost({
               setOrigin: catalog.setOrigin,
               setInvocationSurface: catalog.setInvocationSurface,
               setTag: catalog.setTag,
-              setVisibility: catalog.setVisibility,
               search: catalog.setQuery,
               setLiveStatus: catalog.setLiveStatus,
               clearCustomDateRange: () => catalog.setCustomDateRange(null),
@@ -296,9 +355,10 @@ export function AppPageHost({
               openSession: onRowOpen,
               openMatch: onRowOpenMatch,
               renameSession: onRowRename,
-              toggleFavorite: onRowFavorite,
               openContextMenu: onRowContextMenu,
               goToPage: catalog.goToPage,
+              loadMore: () => void catalog.loadMore(),
+              startBulkSelection: bulkDelete.start,
               toggleBulkSession: bulkDelete.toggle,
               toggleLoadedSelection: bulkDelete.toggleShown,
               exitBulkSelection: bulkDelete.exit,

@@ -45,15 +45,15 @@ agent-recall --update
 1. 如果只想搜索历史会话，打开 **Session**，点击 **更新索引**。Claude Code、Codex 和全部可选来源默认启用。
 2. 如果不想索引某些编码 Agent 的会话，在 **设置 → 可选来源** 中关闭对应来源。
 3. 如果要从 Codex 或 Claude Code 使用 AgentRecall 工具，打开 **MCP** 连接客户端。
-4. 如果要使用 AI 摘要、AI 找会话、Memory 经验卡或 AI 探索 Skill，在 **网关 → 模型网关** 中导入或添加一个模型服务（无需开启本地网关端口即可直接供 AgentRecall 内置功能使用）。
+4. 如果要使用 AI 找会话、Memory 经验卡或 AI 探索 Skill，在 **网关 → 模型网关** 中导入或添加一个模型服务（无需开启本地网关端口即可直接供 AgentRecall 内置功能使用）。
 
 应用启动后会常驻菜单栏或系统托盘。默认终端、全局快捷键、主题和语言都可以在设置中调整。
 
 ## 2. 工作台与灵动岛
 
-工作台顶部可以切换今天、7 天、30 天和全部时间。用量图表显示所选时段的估算花费、缓存节省和 Token 总量。点击模型名称可查看所选时段内实际调用过该模型的会话。如果只有子代理调用了该模型，列表会显示其所属的主会话。多个子代理属于同一主会话时，主会话只显示一次。列表保留项目、来源和标签等筛选条件。点击模型筛选标签可以清除它，提交关键词会切回普通搜索。号池展示订阅额度和账号余额。
+工作台顶部可以切换今天、7 天、30 天和全部时间。用量图表显示所选时段的估算花费、缓存节省和 Token 总量。点击模型名称可查看所选时段内实际调用过该模型的会话。如果只有子代理调用了该模型，列表会显示其所属的主会话。多个子代理属于同一主会话时，主会话只显示一次。列表保留项目、来源和标签等筛选条件。点击模型筛选标签可以清除它，提交关键词会切回普通搜索。号池展示 Claude Code、Codex、Antigravity 的订阅额度与账号余额；订阅类账号在一行里上下两条显示 5 小时与每周窗口的剩余比例，Antigravity 仅展示运行中桌面应用的 Gemini 组额度（未打开时显示「未运行」）。
 
-**最近使用的 Agent** 展示最近使用的三个 Agent，每个 Agent 最多分析最近十个至少有三轮对话的主会话。切换用量周期不会改变这组样本。点击某个 Agent 可查看观测报告。观测报告的会话明细中，点击会话标题打开会话；点击 **失败轮次** 的数字会打开会话并定位到第一个失败轮次。会话详情的轮次列表顶部会显示失败轮次数量，可用上下箭头在各失败轮次之间切换。
+**最近使用的 Agent** 展示最近使用的三个 Agent，每个 Agent 最多分析最近十个至少有三轮对话的主会话。切换用量周期不会改变这组样本。点击某个 Agent 可查看观测报告。观测报告的会话明细中，点击会话标题打开会话；点击 **失败轮次** 的数字会打开会话并定位到第一个失败轮次。
 
 在 **Agent 观测** 页，先选择时间范围和 Agent，再用顶部导航跳到运行健康、花费归因或会话明细等分区。跳转时保留当前筛选条件。
 
@@ -93,12 +93,12 @@ Session 页面用于索引、搜索、查看和整理不同编码 Agent 的历�
 
 ### 会话来源
 
-会话列表在来源名称前显示对应图标。Oh My Pi 使用自己的图标；TClaude 和 TCodex 分别沿用 Claude Code 和 Codex 图标。没有可用图标的来源显示名称首字母。
+会话列表在来源名称前显示对应图标。Oh My Pi 使用自己的图标，PI-Desktop 沿用 Pi 图标；TClaude 和 TCodex 分别沿用 Claude Code 和 Codex 图标。没有可用图标的来源显示名称首字母。
 
 | 类型 | 包含的来源 |
 | --- | --- |
 | 默认来源 | Claude Code CLI、Claude Desktop、Codex CLI、Codex Desktop |
-| 可选来源（默认开启） | Gemini CLI、DeepSeek Harness、Pi、ZCode、CodeBuddy、WorkBuddy、CodeWiz、TClaude、TCodex、OpenClaw、Hermes、OpenCode、Cursor Agent、Trae、Qoder、Qoder IDE、Kimi Code、Qwen Code、Antigravity、Antigravity CLI、Oh My Pi |
+| 可选来源（默认开启） | Gemini CLI、DeepSeek Harness、Pi、PI-Desktop、ZCode、CodeBuddy、WorkBuddy、CodeWiz、TClaude、TCodex、OpenClaw、Hermes、OpenCode、Cursor Agent、Trae、Qoder、Qoder IDE、Kimi Code、Qwen Code、Antigravity、Antigravity CLI、Oh My Pi |
 | 扩展环境 | SSH 远程环境、Windows WSL |
 
 Claude Code 和 Codex 始终启用。可选来源在新安装时全部默认开启，可以在 **设置 → 可选来源** 中逐个关闭；从旧版本升级时保留原来的开关状态。不同来源支持的 Resume、迁移、删除、同步和用量统计能力不同，页面只会显示当前可执行的操作。
@@ -106,6 +106,8 @@ Claude Code 和 Codex 始终启用。可选来源在新安装时全部默认开�
 WorkBuddy 首版是只读本地来源，可搜索、查看和导出会话中的消息、工具轨迹、标题及用量信息；暂不支持实时跟踪、Resume、迁移、同步或从 AgentRecall 打开 WorkBuddy。
 
 Oh My Pi（omp）是可选来源，从 `~/.omp/agent/sessions` 索引当前分支的消息、工具轨迹、标题及用量（含标题生成、压缩等附带模型调用），子代理转录挂到发起它的会话下。支持实时运行状态与灵动岛提醒、终端 Resume（`omp --resume <id>`，跳过权限时追加 `--auto-approve`）、与其他 Agent 双向迁移、云端同步与恢复、本地删除（连同会话产物目录），以及 SSH/WSL 环境采集。omp 没有桌面应用，因此不提供"在应用中打开"。限制：不读取 gzip 压缩的子代理转录；不跟随 `PI_CODING_AGENT_DIR`、`--profile`、`--session-dir` 等自定义会话目录；远程环境中的 omp 不显示实时状态；恢复到 SSH/WSL 时子代理会话不写入；已有云端数据库需重新执行 Supabase 初始化 SQL 才接受 omp 上传。
+
+PI-Desktop 是只读可选来源，读取 PI-Desktop 正式版的数据目录：优先使用 `PI_DESKTOP_DATA_DIR`（须为绝对路径），其次是 PI-Desktop 在应用数据目录 `storage-location.json` 中记录的迁移位置，否则为 `~/.pi-desktop`；不读取开发版的 `~/.pi-desktop-dev`。会话目录来自 `pi.sqlite`，正文、思考过程和工具轨迹来自 `sessions/<id>.jsonl`；转录文件缺失时只显示数据库中保存的消息文本和每轮用量。PI-Desktop 从 Claude Code、Codex、OpenCode、Pi 导入的会话不重复索引（请索引原始来源）；已删除和空会话不显示；协作创建的会话挂到发起会话下。会话内嵌的 Task 子代理消息不进入对话正文，但其用量计入该会话。限制：不支持 Resume、迁移、同步、删除、实时状态或"在应用中打开"；不显示附件；不采集 SSH/WSL 环境。
 
 ### AgentRecall 发起的历史会话
 
@@ -158,7 +160,6 @@ AgentRecall 不提供 Workflow。升级时已有 Workflow、运行记录和产�
 - 显示或隐藏工具调用。
 - 查看命中关键词附近的上下文。
 - 查看关联的主会话和子 Agent 会话。
-- 为会话生成或更新 AI 摘要。
 
 在详情页按 `Cmd+F` 或 `Ctrl+F` 会打开会话内查找。Enter 跳到下一个匹配，Shift+Enter 返回上一个，Esc 关闭查找。
 
@@ -304,7 +305,7 @@ Skills 页的 **表现** 视图根据已索引的会话统计每个 Skill 的触
 
 - **步骤 1 · 模型服务（上游 API）**：支持一键从本机已配置的 Agent / CC Switch 导入模型与密钥，或手动添加 DeepSeek、Anthropic、OpenAI、Moonshot、OpenRouter、Ollama 等 OpenAI Chat / OpenAI Responses / Anthropic Messages 服务，并配置默认主模型、429/5xx 故障自动切换与一键连通性测试。
 - **步骤 2 · 分配模型与接入**：
-  - **AgentRecall 内置功能**：Memory 经验卡、AI 会话摘要、AI 找会话、长会话压缩与 AI Skill 探索自动复用步骤 1 的模型服务（可单独指定模型，且无需开启本地网关端口）。
+  - **AgentRecall 内置功能**：Memory 经验卡、AI 找会话、长会话压缩与 AI Skill 探索自动复用步骤 1 的模型服务（可单独指定模型，且无需开启本地网关端口）。
   - **外部编码 Agent 一键接入与还原**：开启本地网关后监听 `127.0.0.1:4325`（端口可配）并支持 3×3 协议互转；支持检测并为 Claude Code、Codex、DeepSeek Harness、Pi、OpenCode 一键写入网关配置，写入前自动备份原配置，点击 **还原** 即可无损恢复。
 - **请求日志与灵动岛联动**：实时记录经过网关的请求状态、TTFT、总耗时与 Token 用量，并即时驱动灵动岛状态更新。
 
@@ -324,7 +325,7 @@ Skills 页的 **表现** 视图根据已索引的会话统计每个 Skill 的触
 - **全局快捷键**：修改系统级打开窗口快捷键，并查看应用内快捷键。
 - **连接**：添加和诊断 SSH、WSL 环境。
 - **可选来源**：开启或关闭 Claude Code、Codex 之外的会话来源。
-- **AI**：设置自动摘要、迁移压缩和会话检索 MCP，并删除早期版本留下的旧记忆数据。
+- **AI**：设置本机语义索引、迁移压缩和会话检索 MCP，并删除早期版本留下的旧记忆数据。
 - **Skills**：查看 AI 探索使用的模型，并配置 Skills、Rules 和 Memories 同步。
 - **外观**：切换主题、语言、macOS Dock 显示方式，以及配置灵动岛开关、提示音、前台防打扰、自动收起时间和测试提醒。
 

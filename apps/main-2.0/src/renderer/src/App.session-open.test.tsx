@@ -32,6 +32,7 @@ const harness = vi.hoisted(() => ({
   openLocal: vi.fn(),
   setSelectedKey: vi.fn(),
   workbenchPage: vi.fn((_props: unknown) => null),
+  appNavigation: vi.fn((_props: unknown) => null),
   sessionsPage: vi.fn((_props: unknown) => null),
   sessionDetails: vi.fn((_props: unknown) => null),
   skillsPage: vi.fn((_props: unknown) => null),
@@ -43,7 +44,7 @@ const harness = vi.hoisted(() => ({
   skillsSnapshot: { skills: [] },
 }));
 
-vi.mock("./components/app-navigation", () => ({ AppNavigation: () => null }));
+vi.mock("./components/app-navigation", () => ({ AppNavigation: harness.appNavigation }));
 vi.mock("./features/workbench/workbench-page", () => ({ WorkbenchPage: harness.workbenchPage }));
 vi.mock("./features/sessions/sessions-page", () => ({ SessionsPage: harness.sessionsPage }));
 vi.mock("./features/sessions/session-details", () => ({ SessionDetails: harness.sessionDetails }));
@@ -66,7 +67,6 @@ vi.mock("./features/sessions/use-session-detail", () => ({
     openRemote: vi.fn(),
     closeRemote: vi.fn(),
     refreshLocal: harness.refreshLocal,
-    applyUpdatedLocal: vi.fn(),
   }),
 }));
 
@@ -277,6 +277,21 @@ describe("external session opening", () => {
     expect(harness.setSelectedKey).toHaveBeenCalledWith(session.sessionKey);
     expect(harness.getSession).toHaveBeenCalledWith(session.sessionKey);
     expect(harness.openLocal).toHaveBeenCalledWith(session);
+
+    // Selecting a session inline on Sessions and then switching tabs must never pop up a modal SessionDetails overlay.
+    harness.detail = session;
+    await act(async () => root.render(createElement((await import("./App")).App)));
+    const navProps = harness.appNavigation.mock.calls.at(-1)?.[0] as {
+      onNavigate: (page: "workbench" | "sessions") => void;
+    };
+    harness.sessionDetails.mockClear();
+    await act(async () => navProps.onNavigate("workbench"));
+    const nonInlineCalls = harness.sessionDetails.mock.calls
+      .map(([props]) => props as { inline?: boolean; mode?: string })
+      .filter((props) => !props.inline);
+    expect(nonInlineCalls.length).toBeGreaterThan(0);
+    expect(nonInlineCalls.every((props) => props.mode === "remote-only")).toBe(true);
+    await act(async () => navProps.onNavigate("sessions"));
   });
 
   it("lists only detected optional sources and detects them again when indexing completes", async () => {

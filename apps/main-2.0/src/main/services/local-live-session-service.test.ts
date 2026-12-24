@@ -172,4 +172,27 @@ describe("LocalLiveSessionService", () => {
     await expect(pending).rejects.toThrow("worker stopped");
     await expect(service.load()).rejects.toThrow("has stopped");
   });
+
+  it("hibernates the worker after idle timeout and respawns transparently on demand", async () => {
+    const workerPath = workerScript(`
+      import { parentPort, threadId } from "node:worker_threads";
+      parentPort.on("message", (request) => {
+        parentPort.postMessage({
+          type: "result",
+          requestId: request.requestId,
+          result: { generatedAt: String(threadId), sessions: [] },
+        });
+      });
+    `);
+    const service = new LocalLiveSessionService(workerPath, 30);
+    services.push(service);
+
+    const first = await service.load();
+    const second = await service.load();
+    expect(second.generatedAt).toBe(first.generatedAt);
+
+    await new Promise((resolve) => setTimeout(resolve, 90));
+    const third = await service.load();
+    expect(third.generatedAt).not.toBe(first.generatedAt);
+  });
 });

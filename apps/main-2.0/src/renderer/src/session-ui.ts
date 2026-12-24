@@ -46,7 +46,8 @@ function usageStatsDisplayGroup(source: SessionSource): { key: string; label: st
   if (descriptor.statsGroup) {
     return { key: descriptor.statsGroup, label: descriptor.statsGroup === "claude" ? "Claude Code" : "Codex" };
   }
-  return { key: source, label: descriptor.label };
+  // Sources sharing a product label, such as both Qoder layouts, are one row.
+  return { key: descriptor.label, label: descriptor.label };
 }
 
 export function usageStatsDisplayRows(rows: SessionSourceStats[]): UsageStatsDisplayRow[] {

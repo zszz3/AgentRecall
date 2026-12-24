@@ -20,6 +20,9 @@ describe("model pricing", () => {
     expect(canonicalModelName("claude-opus-5.5")).toBe("claude-opus-5-5");
     expect(canonicalModelName("anthropic/claude-opus-5.5")).toBe("claude-opus-5-5");
     expect(canonicalModelName("openrouter/google/gemini-2.5-flash:free")).toBe("gemini-2.5-flash:free");
+    expect(canonicalModelName("qmodel_latest")).toBe("qwen4-max");
+    expect(canonicalModelName("qmodel")).toBe("qwen3.7-plus");
+    expect(canonicalModelName("mmodel_latest")).toBe("mmodel_latest");
 
     expect(mergeSessionModelUsages([
       { model: "claude-opus-5.5", calls: 1822, totalTokens: 306_000_000, estimatedCostUsd: 328.73 },

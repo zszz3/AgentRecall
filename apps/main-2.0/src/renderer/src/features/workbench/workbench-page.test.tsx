@@ -497,6 +497,69 @@ describe("workbench economics and multi-account quota pool", () => {
     expect(dsRows[0]?.sevenDayLabel).toMatch(/^≈ ¥\d+\.\d{2}$/);
   });
 
+  it("stacks the 5h and 7d windows of subscription rows and keeps only the Antigravity Gemini group", () => {
+    const quota = (group: string, key: string, remainingPercent: number, resetsAt?: string) => ({
+      key,
+      label: `${group} ${key}`,
+      group,
+      usedPercent: 100 - remainingPercent,
+      remainingPercent,
+      usedDisplay: `${100 - remainingPercent}%`,
+      remainingDisplay: `${remainingPercent}%`,
+      resetsAt,
+    });
+    const rows = buildQuotaPoolRows({
+      quotas: {
+        generatedAt: new Date().toISOString(),
+        providers: [{
+          provider: "claude-code",
+          displayName: "Claude Code",
+          status: "supported",
+          plan: "Max",
+          quotas: [quota("", "five_hour", 60), quota("", "seven_day", 20)],
+        }, {
+          provider: "antigravity",
+          displayName: "Antigravity",
+          status: "supported",
+          plan: "Google AI Ultra",
+          quotas: [
+            quota("Gemini", "seven_day", 0, new Date(Date.now() + 30 * 60_000).toISOString()),
+            quota("Claude/GPT", "seven_day", 75),
+            quota("Claude/GPT", "five_hour", 40),
+          ],
+        }],
+      },
+      language: "zh",
+    });
+    expect(rows).toHaveLength(2);
+    expect(rows.find((row) => row.name === "Claude Code (Max)")).toMatchObject({
+      quotaStyle: "windows",
+      tone: "low",
+      windows: [
+        { label: "5h 60%", percent: 60, tone: "active" },
+        { label: "7天 20%", percent: 20, tone: "low" },
+      ],
+    });
+    expect(rows.find((row) => row.name.startsWith("Antigravity"))).toMatchObject({
+      name: "Antigravity · Gemini",
+      quotaStyle: "windows",
+      tone: "cooling",
+      windows: [
+        { label: "5h —", percent: null, tone: "standby" },
+        { label: "7天 0%", percent: 0, tone: "cooling" },
+      ],
+    });
+
+    const closed = buildQuotaPoolRows({
+      quotas: {
+        generatedAt: new Date().toISOString(),
+        providers: [{ provider: "antigravity", displayName: "Antigravity", status: "error", errorKind: "transient", quotas: [] }],
+      },
+      language: "zh",
+    });
+    expect(closed).toMatchObject([{ name: "Antigravity", statusLabel: "未运行", tone: "standby" }]);
+  });
+
   it("leaves out subscription cards without a usable login unless Claude Code is in use", () => {
     const quotas: UsageQuotaSnapshot = {
       generatedAt: new Date().toISOString(),

@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ObservabilitySessionRow, SessionStats, SessionStatsPeriod } from "../../../../core/types";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ObservabilityCacheBreak, ObservabilitySessionRow, SessionStats, SessionStatsPeriod, SessionTurnSummary } from "../../../../core/types";
 import type { DiagnosticProgress, DiagnosticReport, DiagnosticTarget } from "../../../../shared/ipc/model-diagnostics";
 import { AgentObservabilityPage } from "./agent-observability-page";
 
@@ -10,6 +10,20 @@ import { AgentObservabilityPage } from "./agent-observability-page";
 
 let root: Root | null = null;
 let host: HTMLDivElement | null = null;
+
+beforeEach(() => {
+  // Node 26 exposes an undefined `localStorage` global that shadows happy-dom's storage.
+  const stored = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => stored.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      stored.set(key, value);
+    },
+    removeItem: (key: string) => {
+      stored.delete(key);
+    },
+  });
+});
 
 afterEach(() => {
   act(() => root?.unmount());
@@ -43,6 +57,7 @@ function sessionRow(overrides: Partial<ObservabilitySessionRow>): ObservabilityS
     steadyCacheHitPercent: 90,
     promptTokens: 100_000,
     cachedPromptTokens: 90_000,
+    cacheBreaks: [],
     estimatedCostUsd: 1,
     costByModel: [{ model: "claude-opus-5-5", costUsd: 1 }],
     turnCount: 5,
@@ -98,12 +113,25 @@ const sampleSessions = [
   }),
 ];
 
-async function renderPage(loadStats: (period: SessionStatsPeriod) => Promise<SessionStats>, onOpenSessionByKey = vi.fn(), onOpenFailedTurn = vi.fn()) {
+async function renderPage(
+  loadStats: (period: SessionStatsPeriod) => Promise<SessionStats>,
+  onOpenSessionByKey = vi.fn(),
+  onOpenFailedTurn = vi.fn(),
+  loadSessionTurns: (sessionKey: string) => Promise<SessionTurnSummary[]> = async () => [],
+) {
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
   await act(async () => {
-    root!.render(<AgentObservabilityPage language="zh" onOpenSessionByKey={onOpenSessionByKey} onOpenFailedTurn={onOpenFailedTurn} loadStats={loadStats} />);
+    root!.render(
+      <AgentObservabilityPage
+        language="zh"
+        onOpenSessionByKey={onOpenSessionByKey}
+        onOpenFailedTurn={onOpenFailedTurn}
+        loadStats={loadStats}
+        loadSessionTurns={loadSessionTurns}
+      />,
+    );
   });
   return host;
 }
@@ -233,7 +261,7 @@ describe("AgentObservabilityPage", () => {
     expect(page.textContent).toContain("$10.00");
     expect(sessionTitles(page)).toEqual(["Hot claude session", "Calm claude session", "Codex session"]);
 
-    const select = page.querySelector<HTMLSelectElement>(".obs-select")!;
+    const select = page.querySelector<HTMLSelectElement>('select[aria-label="Agent"]')!;
     await act(async () => {
       select.value = "codex";
       select.dispatchEvent(new Event("change", { bubbles: true }));
@@ -258,6 +286,69 @@ describe("AgentObservabilityPage", () => {
 
     await act(async () => page.querySelector<HTMLButtonElement>(".obs-session-title")!.click());
     expect(onOpenSessionByKey).toHaveBeenCalledWith("claude:hot");
+  });
+
+  it("places lost caches in the turns where they happened and opens the session at that turn", async () => {
+    const at = (minute: number) => Date.parse("2026-12-11T09:00:00Z") + minute * 60_000;
+    const lostCache = (minute: number, extraCostUsd: number): ObservabilityCacheBreak => ({
+      callIndex: minute,
+      occurredAtMs: at(minute),
+      gapMs: 10 * 60_000,
+      cause: "idle-expired",
+      model: "claude-opus-5-5",
+      previousModel: "claude-opus-5-5",
+      promptTokens: 80_000,
+      cachedTokens: 0,
+      expectedCachedTokens: 80_000,
+      costUsd: extraCostUsd + 0.1,
+      typicalCostUsd: 0.1,
+      extraCostUsd,
+    });
+    const turn = (turnIndex: number, minute: number, userPreview: string): SessionTurnSummary => ({
+      id: `turn-${turnIndex}`,
+      turnIndex,
+      sourceMessageIndex: turnIndex * 2,
+      synthetic: false,
+      status: "completed",
+      startedAt: new Date(at(minute)).toISOString(),
+      endedAt: null,
+      userPreview,
+      assistantPreview: "",
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedInputTokens: 0,
+      reasoningOutputTokens: 0,
+      totalTokens: 0,
+      errorCount: 0,
+      toolNames: [],
+      messageCount: 2,
+      spanCount: 0,
+    });
+    const turns = [turn(0, 0, "先看看目录"), turn(1, 20, "继续优化演示链路"), turn(2, 40, "跑一下测试")];
+    const loadSessionTurns = vi.fn(async () => turns);
+    const onOpenSessionByKey = vi.fn();
+    const page = await renderPage(
+      async () => statsWith([sessionRow({ title: "Costly session", cacheBreaks: [lostCache(25, 2), lostCache(30, 1), lostCache(45, 0.5)] })]),
+      onOpenSessionByKey,
+      vi.fn(),
+      loadSessionTurns,
+    );
+    const card = page.querySelector<HTMLElement>(".obs-cache-breaks")!;
+
+    await act(async () => buttonWithText(card, "3 次").click());
+    expect(loadSessionTurns).toHaveBeenCalledWith("claude:s1");
+    const turnRows = [...card.querySelectorAll(".obs-cache-turns li")].map((row) => row.querySelector(".obs-cache-turn-copy > strong")?.textContent);
+    expect(turnRows).toEqual(["第 2 轮", "第 3 轮"]);
+    expect(card.textContent).toContain("继续优化演示链路");
+    expect(card.textContent).toContain("最贵一次：");
+    expect(card.textContent).toContain("第 2 轮 · ");
+
+    await act(async () => buttonWithText(card.querySelectorAll<HTMLElement>(".obs-cache-turns li")[1]!, "定位").click());
+    expect(onOpenSessionByKey).toHaveBeenLastCalledWith("claude:s1", turns[2]);
+
+    await act(async () => buttonWithText(card, "打开会话").click());
+    expect(onOpenSessionByKey).toHaveBeenLastCalledWith("claude:s1", turns[1]);
+    expect(loadSessionTurns).toHaveBeenCalledTimes(1);
   });
 
   it("opens a session at its failed turns from the failure count", async () => {

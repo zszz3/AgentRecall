@@ -46,6 +46,7 @@ import {
   loadOpenCodeSessions,
   loadOmpSessionsIterator,
   loadPiSessionsIterator,
+  loadPiDesktopSessionsIterator,
   loadKimiSessionsIterator,
   loadGeminiCliSessionsIterator,
   loadQwenCodeSessionsIterator,
@@ -54,6 +55,7 @@ import {
   loadTraeSessionsIterator,
   loadZcodeSessions,
   normalizeProjectPath,
+  resolvePiDesktopDataDir,
 } from "./session-loaders/alternative-sources";
 export * from "./session-loaders/alternative-sources";
 import { loadWorkBuddySessionsIterator } from "./session-loaders/workbuddy";
@@ -90,7 +92,9 @@ import {
   parseTimestampMs,
   putTokenEvent,
   readJsonl,
+  readJsonlAsync,
   safeStat,
+  safeStatAsync,
   shouldSkipFile,
   statusFromExit,
   stringifyDetail,
@@ -2054,6 +2058,106 @@ export function* loadClaudeCliSessionsIterator(
   }
 }
 
+export async function* loadClaudeCliSessionsAsyncIterator(
+  claudeDir = path.join(os.homedir(), ".claude"),
+  source: SessionSource = "claude-cli",
+  options: SessionLoadOptions = {},
+): AsyncGenerator<LoadedSession> {
+  const sessionsDir = path.join(claudeDir, "sessions");
+  const projectsDir = path.join(claudeDir, "projects");
+  let projectEntries: fs.Dirent[];
+  try {
+    projectEntries = await fs.promises.readdir(projectsDir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+
+  const index = new Map<string, ClaudeSessionIndexFile>();
+  const indexMtimeBySessionId = new Map<string, number>();
+  try {
+    const sessionFiles = await fs.promises.readdir(sessionsDir);
+    for (const file of sessionFiles) {
+      if (!file.endsWith(".json")) continue;
+      try {
+        const indexFilePath = path.join(sessionsDir, file);
+        const [raw, stat] = await Promise.all([
+          fs.promises.readFile(indexFilePath, "utf-8"),
+          safeStatAsync(indexFilePath),
+        ]);
+        const parsed = JSON.parse(raw) as ClaudeSessionIndexFile;
+        if (parsed.sessionId) {
+          index.set(parsed.sessionId, parsed);
+          indexMtimeBySessionId.set(parsed.sessionId, stat.mtimeMs);
+        }
+      } catch {
+        // Ignore malformed or vanished index files.
+      }
+    }
+  } catch {
+    // Optional index directory may not exist.
+  }
+
+  for (const projectEntry of projectEntries) {
+    if (!projectEntry.isDirectory()) continue;
+    const projectPath = path.join(projectsDir, projectEntry.name);
+    let entries: fs.Dirent[];
+    try {
+      entries = await fs.promises.readdir(projectPath, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
+      const rawId = entry.name.replace(/\.jsonl$/, "");
+      const filePath = path.join(projectPath, entry.name);
+      const stat = await safeStatAsync(filePath);
+      if (shouldSkipFile(options, filePath, stat, indexMtimeBySessionId.get(rawId) ?? 0, source)) continue;
+      const rows = await readJsonlAsync(filePath);
+      const loaded = loadClaudeCliSessionRows(filePath, rows, {
+        rawId,
+        cwd: index.get(rawId)?.cwd,
+        startedAt: index.get(rawId)?.startedAt,
+        source,
+        stat,
+      });
+      if (loaded) yield loaded;
+    }
+
+    for (const parentEntry of entries) {
+      if (!parentEntry.isDirectory()) continue;
+      const subagentsDir = path.join(projectPath, parentEntry.name, "subagents");
+      let subagentFiles: string[];
+      try {
+        subagentFiles = await fs.promises.readdir(subagentsDir);
+      } catch {
+        continue;
+      }
+      for (const file of subagentFiles) {
+        if (!file.endsWith(".jsonl")) continue;
+        const filePath = path.join(subagentsDir, file);
+        const stat = await safeStatAsync(filePath);
+        if (shouldSkipFile(options, filePath, stat, 0, source)) continue;
+        const rows = await readJsonlAsync(filePath);
+        const relationRow = rows.find(
+          (row): row is ClaudeConversationLine => Boolean(row && typeof row === "object" && ("sessionId" in row || "agentId" in row)),
+        );
+        const rawId = relationRow?.agentId || file.replace(/\.jsonl$/, "").replace(/^agent-?/, "");
+        const parentSessionId = relationRow?.sessionId || parentEntry.name;
+        const loaded = loadClaudeCliSessionRows(filePath, rows, {
+          rawId,
+          cwd: index.get(parentSessionId)?.cwd,
+          source,
+          stat,
+          isSubagent: true,
+          parentSessionId,
+        });
+        if (loaded) yield loaded;
+      }
+    }
+  }
+}
+
 function deduplicateDirectories(candidates: readonly string[]): string[] {
   const seen = new Set<string>();
   const dirs: string[] = [];
@@ -2253,7 +2357,7 @@ export function* loadDefaultSessionsIterator(options: SessionLoadOptions = {}): 
     for (const dirName of TRAE_DIR_NAMES) yield* loadTraeSessionsIterator(path.join(homeDir, dirName), options);
   }
   if (options.includeQoder) yield* loadQoderSessionsIterator(path.join(homeDir, QODER_DIR), options);
-  if (options.includeQoderIde) yield* loadQoderIdeSessionsIterator(path.join(homeDir, QODER_DIR), options);
+  if (options.includeQoder) yield* loadQoderIdeSessionsIterator(path.join(homeDir, QODER_DIR), options);
   if (options.includeDeepSeekCli) {
     const deepSeekDir = options.homeDir === undefined
       ? process.env.DSH_HOME?.trim() || path.join(homeDir, DEEPSEEK_HARNESS_DIR)
@@ -2261,6 +2365,12 @@ export function* loadDefaultSessionsIterator(options: SessionLoadOptions = {}): 
     yield* loadDeepSeekCliSessionsIterator(deepSeekDir, options);
   }
   if (options.includePi) yield* loadPiSessionsIterator(path.join(homeDir, PI_SESSIONS_DIR), options);
+  if (options.includePiDesktop) {
+    yield* loadPiDesktopSessionsIterator(
+      resolvePiDesktopDataDir(homeDir, options.homeDir === undefined ? process.env : {}),
+      options,
+    );
+  }
   if (options.includeOmp) yield* loadOmpSessionsIterator(path.join(homeDir, OMP_SESSIONS_DIR), options);
   if (options.includeKimiCli) yield* loadKimiSessionsIterator(
     path.join(homeDir, KIMI_LEGACY_DIR),
@@ -2292,7 +2402,7 @@ export function* loadDefaultSessionsIterator(options: SessionLoadOptions = {}): 
 export async function* loadDefaultSessionsAsyncIterator(options: SessionLoadOptions = {}): AsyncGenerator<LoadedSession> {
   const homeDir = options.homeDir ?? os.homedir();
   const claudeDir = path.join(homeDir, ".claude");
-  yield* loadClaudeCliSessionsIterator(claudeDir, "claude-cli", options);
+  yield* loadClaudeCliSessionsAsyncIterator(claudeDir, "claude-cli", options);
   yield* loadClaudeAppSessionsIterator(resolveClaudeAppSessionsDirs(homeDir, options), claudeDir, options);
   yield* loadCodexSessionsAsyncIterator(path.join(homeDir, ".codex"), undefined, options);
   if (options.includeOpenClaw) {
@@ -2308,7 +2418,7 @@ export async function* loadDefaultSessionsAsyncIterator(options: SessionLoadOpti
     for (const dirName of TRAE_DIR_NAMES) yield* loadTraeSessionsIterator(path.join(homeDir, dirName), options);
   }
   if (options.includeQoder) yield* loadQoderSessionsIterator(path.join(homeDir, QODER_DIR), options);
-  if (options.includeQoderIde) yield* loadQoderIdeSessionsIterator(path.join(homeDir, QODER_DIR), options);
+  if (options.includeQoder) yield* loadQoderIdeSessionsIterator(path.join(homeDir, QODER_DIR), options);
   if (options.includeDeepSeekCli) {
     const deepSeekDir = options.homeDir === undefined
       ? process.env.DSH_HOME?.trim() || path.join(homeDir, DEEPSEEK_HARNESS_DIR)
@@ -2316,6 +2426,12 @@ export async function* loadDefaultSessionsAsyncIterator(options: SessionLoadOpti
     yield* loadDeepSeekCliSessionsIterator(deepSeekDir, options);
   }
   if (options.includePi) yield* loadPiSessionsIterator(path.join(homeDir, PI_SESSIONS_DIR), options);
+  if (options.includePiDesktop) {
+    yield* loadPiDesktopSessionsIterator(
+      resolvePiDesktopDataDir(homeDir, options.homeDir === undefined ? process.env : {}),
+      options,
+    );
+  }
   if (options.includeOmp) yield* loadOmpSessionsIterator(path.join(homeDir, OMP_SESSIONS_DIR), options);
   if (options.includeKimiCli) yield* loadKimiSessionsIterator(
     path.join(homeDir, KIMI_LEGACY_DIR),
@@ -2334,7 +2450,7 @@ export async function* loadDefaultSessionsAsyncIterator(options: SessionLoadOpti
   if (options.includeAntigravityCli) {
     yield* loadAntigravitySessionsIterator(path.join(homeDir, GEMINI_DIR, ANTIGRAVITY_CLI_DIR), options);
   }
-  if (options.includeTclaude) yield* loadClaudeCliSessionsIterator(path.join(homeDir, TCLAUDE_DIR), "tclaude-cli", options);
+  if (options.includeTclaude) yield* loadClaudeCliSessionsAsyncIterator(path.join(homeDir, TCLAUDE_DIR), "tclaude-cli", options);
   if (options.includeTcodex) yield* loadCodexSessionsAsyncIterator(path.join(homeDir, TCODEX_DIR), "tcodex-cli", options);
   if (options.includeCodeBuddyCli) yield* loadCodeBuddyCliSessionsIterator(path.join(homeDir, CODEBUDDY_DIR), options);
   if (options.includeWorkBuddy) {

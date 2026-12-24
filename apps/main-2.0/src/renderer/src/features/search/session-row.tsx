@@ -6,11 +6,9 @@ import type {
 import {
   Container,
   Edit3,
-  EyeOff,
   GitFork,
   Laptop,
   Server,
-  Star,
 } from "lucide-react";
 import { formatRelativeTime } from "../../../../core/format-session";
 import type {
@@ -19,7 +17,6 @@ import type {
   SessionSortBy,
 } from "../../../../core/types";
 import {
-  formatApproxCost,
   formatCostBreakdownTooltip,
   formatModelDisplayName,
   formatModelUsageTooltip,
@@ -50,11 +47,11 @@ export const SessionRow = memo(function SessionRow({
   selected,
   liveState,
   language,
+  hideProjectName = false,
   onSelect,
   onOpen,
   onOpenMatch,
   onRename,
-  onFavorite,
   onContextMenu,
   bulkSelectionActive = false,
   bulkSelected = false,
@@ -65,11 +62,11 @@ export const SessionRow = memo(function SessionRow({
   selected: boolean;
   liveState: LiveSessionState;
   language: LanguageMode;
+  hideProjectName?: boolean;
   onSelect: (sessionKey: string) => void;
   onOpen: (session: SessionSearchResult) => void;
   onOpenMatch: (session: SessionSearchResult, hit: SessionMatchHit) => void;
   onRename: (session: SessionSearchResult) => void;
-  onFavorite: (session: SessionSearchResult) => void;
   onContextMenu: (event: ReactMouseEvent, session: SessionSearchResult) => void;
   bulkSelectionActive?: boolean;
   bulkSelected?: boolean;
@@ -85,7 +82,9 @@ export const SessionRow = memo(function SessionRow({
         : session.metadataMatch === "summary"
           ? l("Matched session summary", "命中会话摘要")
           : null;
-  const compactCost = formatApproxCost(session.tokenUsage.estimatedCostUsd, language, { compact: true });
+  const tokenLabel = hasTokenUsage(session.tokenUsage)
+    ? formatTokenCount(session.tokenUsage.totalTokens)
+    : "";
   const sessionModels = mergeSessionModelUsages(session.models);
   const primaryModel = sessionModels[0] ?? null;
   const costTooltip = formatCostBreakdownTooltip({
@@ -94,12 +93,23 @@ export const SessionRow = memo(function SessionRow({
     models: sessionModels,
     language,
   });
+  const usageTooltip = tokenLabel
+    ? [
+        `${l("Tokens", "Token 用量")}: ${tokenLabel}`,
+        costTooltip,
+      ].filter(Boolean).join("\n")
+    : undefined;
+  const availableSources = sessionAvailableSources(session);
+  const primarySource = availableSources[0] ?? session.source;
+  const extraSources = availableSources.slice(1);
   const projectDisplay = session.projectPath
     ? (session.projectPath.replace(/\\/g, "/").split("/").filter(Boolean).pop() ?? session.projectPath)
-    : l("No project path", "无项目路径");
+    : null;
+  const manualTags = session.tags.filter((tagName) => !isBranchTag(tagName));
   return (
     <article
       className={`session-row ${selected ? "selected" : ""} ${bulkSelectionActive ? "bulk-selecting" : ""}`}
+      data-session-key={session.sessionKey}
       onClick={() => {
         onSelect(session.sessionKey);
         onOpen(session);
@@ -118,21 +128,13 @@ export const SessionRow = memo(function SessionRow({
       ) : null}
       <div className="session-main">
         <div className="session-title">
-          <button
-            className={`favorite-button ${session.favorited ? "active" : ""}`}
-            onClick={(event) => {
-              event.stopPropagation();
-              onFavorite(session);
-            }}
-            aria-label={session.favorited ? l("Remove from favorites", "取消收藏") : l("Add to favorites", "加入收藏")}
-            title={session.favorited ? l("Remove from favorites", "取消收藏") : l("Add to favorites", "加入收藏")}
-          >
-            <Star size={14} fill={session.favorited ? "currentColor" : "none"} />
-          </button>
-          {session.hidden ? <EyeOff size={14} role="img" aria-label={l("Hidden", "已隐藏")} /> : null}
+          <span className={`session-agent-lead ${sourceUiFamily(primarySource)}`} title={SOURCE_LABEL[primarySource]}>
+            <AgentIcon source={primarySource} size={15} decorative />
+          </span>
           <span className="session-name" title={session.displayTitle}>{session.displayTitle}</span>
-          {session.forkedFromId ? <GitFork size={13} role="img" aria-label={l("Forked session", "分叉会话")} /> : null}
+          {session.forkedFromId ? <GitFork size={12} role="img" aria-label={l("Forked session", "分叉会话")} /> : null}
           <button
+            type="button"
             className="title-edit-button"
             onClick={(event) => {
               event.stopPropagation();
@@ -141,25 +143,28 @@ export const SessionRow = memo(function SessionRow({
             aria-label={l("Rename session", "重命名会话")}
             title={l("Rename session", "重命名会话")}
           >
-            <Edit3 size={13} />
+            <Edit3 size={12} />
           </button>
-          <span
-            className="session-cost"
-            title={costTooltip}
-          >
-            {compactCost ?? ""}
+          <span className="session-row-trailing">
+            {liveState === "open" ? (
+              <span
+                className="live-status open"
+                title={localizedLiveStateLabel(liveState, language)}
+                aria-label={localizedLiveStateLabel(liveState, language)}
+              >
+                <span className="live-status-dot" />
+              </span>
+            ) : null}
+            <span className="session-row-time">{formatRelativeTime(sessionSortTimestamp(session, sortBy), language)}</span>
           </span>
         </div>
         <div className="session-meta">
-          {liveState === "open" ? (
-            <span className={`live-status ${liveState}`}>
-              <span className="live-status-dot" />
-              {localizedLiveStateLabel(liveState, language)}
-            </span>
+          {!hideProjectName && projectDisplay ? (
+            <span className="session-project-name" title={session.projectPath || undefined}>{projectDisplay}</span>
           ) : null}
-          {sessionAvailableSources(session).map((source) => (
+          {extraSources.map((source) => (
             <span className={`source-badge ${sourceUiFamily(source)}`} key={source}>
-              <AgentIcon source={source} size={13} decorative />
+              <AgentIcon source={source} size={12} decorative />
               {SOURCE_LABEL[source]}
             </span>
           ))}
@@ -173,7 +178,7 @@ export const SessionRow = memo(function SessionRow({
           ) : null}
           {isRemoteSession(session) || session.environmentKind === "wsl" ? (
             <span className={`environment-badge ${session.environmentKind}`} title={environmentBadgeTitle(session, language)}>
-              {session.environmentKind === "wsl" ? <Container size={13} /> : isRemoteSession(session) ? <Server size={13} /> : <Laptop size={13} />}
+              {session.environmentKind === "wsl" ? <Container size={12} /> : isRemoteSession(session) ? <Server size={12} /> : <Laptop size={12} />}
               {environmentBadgeLabel(session, language)}
             </span>
           ) : null}
@@ -187,11 +192,24 @@ export const SessionRow = memo(function SessionRow({
                 <span className="session-model-extra">+{sessionModels.length - 1}</span>
               ) : null}
             </span>
+          ) : !projectDisplay || hideProjectName ? (
+            <span className="session-source-name">{SOURCE_LABEL[primarySource]}</span>
           ) : null}
-          <span title={session.projectPath || undefined}>{projectDisplay}</span>
-          {hasTokenUsage(session.tokenUsage) ? <span>{formatTokenCount(session.tokenUsage.totalTokens)}</span> : null}
-          <span className="session-row-time">{formatRelativeTime(sessionSortTimestamp(session, sortBy), language)}</span>
+          {tokenLabel ? (
+            <span className="session-tokens" title={usageTooltip}>
+              {tokenLabel}
+            </span>
+          ) : null}
         </div>
+        {manualTags.length > 0 ? (
+          <div className="row-tags">
+            {manualTags.slice(0, 2).map((tagName) => (
+              <span key={tagName} title={displayTagName(tagName)}>
+                #{displayTagName(tagName)}
+              </span>
+            ))}
+          </div>
+        ) : null}
         {matchHits.length > 0 ? (
           <div className="search-match-list">
             <div className="search-match-count">
@@ -228,15 +246,6 @@ export const SessionRow = memo(function SessionRow({
           </div>
         ) : session.matchSnippet ? <div className="snippet">{session.matchSnippet}</div> : null}
       </div>
-      {session.tags.length > 0 ? (
-        <div className="row-tags">
-          {session.tags.slice(0, 3).map((tagName) => (
-           <span key={tagName} title={displayTagName(tagName)} className={isBranchTag(tagName) ? "branch-tag" : undefined}>
-              {isBranchTag(tagName) ? "" : "#"}{displayTagName(tagName)}
-           </span>
-          ))}
-        </div>
-      ) : null}
     </article>
   );
 });

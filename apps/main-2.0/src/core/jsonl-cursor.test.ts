@@ -32,4 +32,25 @@ for (const scan of [scanCompleteJsonl, scanCompleteJsonlAsync]) {
     expect(appended).toEqual([{ text: "你好" }]);
     expect(next.committedOffset).toBe(fs.statSync(file).size);
   });
+  test(`${scan.name} scans multi-megabyte lines in O(N) and detects boundary-straddling skip markers`, async () => {
+    const headMarker = Buffer.from('"type":"function_call_output"');
+    const midMarker = Buffer.from('"image_url":"data:image/png;base64,');
+    // Place the mid-stream marker right across a 4096-byte chunk boundary after 160 KiB of filler.
+    const fillerBefore = "x".repeat(163_840 - 45);
+    const fillerAfter = "A".repeat(512 * 1024);
+    const skippedLine = `{"type":"function_call_output","pad":"${fillerBefore}","image_url":"data:image/png;base64,${fillerAfter}"}\n`;
+    const keptLine = `{"type":"message","text":"${"y".repeat(200_000)}"}\n`;
+    const file = fixture(skippedLine + keptLine);
+
+    const records: Array<{ type: string; text?: string }> = [];
+    const result = await scan(file, {
+      chunkSize: 4096,
+      shouldSkipLinePrefix: (probe) => probe.indexOf(headMarker) >= 0 && probe.indexOf(midMarker) >= 0,
+      onRecord: (record) => { records.push(record as { type: string; text?: string }); },
+    });
+    expect(records).toHaveLength(1);
+    expect(records[0]?.type).toBe("message");
+    expect(records[0]?.text?.length).toBe(200_000);
+    expect(result.committedOffset).toBe(fs.statSync(file).size);
+  });
 }

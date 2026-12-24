@@ -205,7 +205,7 @@ function SessionSummaryButton({
     <button
       type="button"
       className="subagent-session-card"
-      title={session.aiSummary ? `${session.title}\n\n${session.aiSummary}` : session.title}
+      title={session.title}
       onClick={() => onOpen(session.sessionKey)}
     >
       {label}

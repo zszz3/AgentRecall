@@ -57,6 +57,7 @@ import type {
   SessionStats,
   SessionStatsOptions,
   SessionStatsTrend,
+  RecentAgentObservability,
   SessionTraceEvent,
   SessionTurnDetail,
   SessionTurnSummary,
@@ -183,11 +184,6 @@ export interface SessionRepository {
     lookup: RuntimeInvocationLookup,
   ): Promise<RuntimeInvocationSessionResolution>;
   setAiSummary(sessionKey: string, summary: string, model: string, contentDigest?: string | null): Promise<boolean>;
-  listSessionsNeedingSummary(
-    now: number,
-    maxAgeMs: number,
-    limit: number,
-  ): Promise<SessionSearchResult[]>;
   clearSearchIndex(): Promise<void>;
   deleteSessionsBySource(sources: readonly SessionSource[]): Promise<void>;
 }
@@ -221,6 +217,10 @@ export interface SessionSearchRepository {
 export interface SessionStatsRepository {
   getStats(options?: SessionStatsOptions, now?: number): Promise<SessionStats>;
   getStatsTrend(options?: SessionStatsOptions, now?: number): Promise<SessionStatsTrend>;
+  getRecentAgentObservability(
+    options: { sessionsPerAgent: number; minTurns: number; maxAgents: number },
+    now?: number,
+  ): Promise<RecentAgentObservability>;
 }
 
 export type SessionFamilyFinder = (sessionKey: string) => Promise<SessionFamily>;

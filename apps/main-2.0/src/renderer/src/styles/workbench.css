@@ -501,6 +501,21 @@
   gap: 7px;
 }
 
+/* Stacked 5h and 7d windows span the remaining and weekly columns. */
+.workbench-pool-row > .workbench-pool-windows {
+  display: grid;
+  grid-column: 3 / span 2;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 3px 7px;
+  padding: 5px 0;
+}
+
+/* Both windows share one label column so their bars end at the same edge. */
+.workbench-pool-windows > .workbench-pool-meter {
+  display: contents;
+}
+
 .workbench-pool-track {
   flex: 1;
   height: 5.5px;

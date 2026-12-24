@@ -11,8 +11,8 @@ export type SessionIndexWorkerOptions = Pick<SessionLoadOptions,
   | "homeDir" | "includeTclaude" | "includeTcodex"
   | "includeCodeBuddyCli" | "includeWorkBuddy" | "includeCodeWizCli"
   | "includeOpenClaw" | "includeHermes" | "includeOpenCode" | "includeZcode"
-  | "includePi" | "includeOmp" | "includeKimiCli" | "includeQwenCode" | "includeGeminiCli" | "includeAntigravity" | "includeAntigravityCli"
-  | "includeCursorAgent" | "includeTrae" | "includeQoder" | "includeQoderIde" | "includeDeepSeekCli"
+  | "includePi" | "includePiDesktop" | "includeOmp" | "includeKimiCli" | "includeQwenCode" | "includeGeminiCli" | "includeAntigravity" | "includeAntigravityCli"
+  | "includeCursorAgent" | "includeTrae" | "includeQoder" | "includeDeepSeekCli"
 >;
 
 export interface SessionIndexWorkerRequest {

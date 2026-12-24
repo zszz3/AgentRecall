@@ -354,7 +354,6 @@ describe("SQLite core session/search/stats/family contract", () => {
 
     await h.sessions.upsertIndexedSession(makeSession({ fileMtimeMs: 400, fileSize: 120 }), baseMessages);
     expect((await h.sessions.getSession(key))?.aiSummaryStale).toBe(false);
-    expect(await h.sessions.listSessionsNeedingSummary(500, 500, 25)).toEqual([]);
 
     const edited = baseMessages.map((message, index) => index === 0
       ? { ...message, content: "Edited question" }
@@ -362,10 +361,6 @@ describe("SQLite core session/search/stats/family contract", () => {
     await h.sessions.upsertIndexedSession(makeSession({ fileMtimeMs: 300, fileSize: 120 }), edited);
     await h.sessions.setAiSummary(key, "Finished for the old transcript", "test-model", original?.summaryContentDigest);
     expect((await h.sessions.getSession(key))?.aiSummaryStale).toBe(true);
-    expect((await h.sessions.listSessionsNeedingSummary(500, 500, 25)).map((s) => s.sessionKey)).toEqual([key]);
-
-    await h.sessions.setAiSummary(key, "Updated summary", "test-model");
-    expect(await h.sessions.listSessionsNeedingSummary(500, 500, 25)).toEqual([]);
   });
 
   it("upserts sessions, preserves user state, refreshes fingerprints, and sanitizes NUL/surrogates", async () => {
@@ -1201,13 +1196,6 @@ describe("SQLite core session/search/stats/family contract", () => {
     await h.sessions.upsertIndexedSession(makeSession({
       sessionKey: "codewiz:skip", rawId: "skip", source: "codewiz-cli", fileMtimeMs: 950,
     }), baseMessages);
-    await h.sessions.upsertIndexedSession(makeSession({
-      sessionKey: "codex:hidden-summary", rawId: "hidden-summary", filePath: "/repo/hidden.jsonl", fileMtimeMs: 960,
-    }), baseMessages);
-    await h.sessions.setHidden("codex:hidden-summary", true);
-    const needingSummary = await h.sessions.listSessionsNeedingSummary(1_000, 1_000, 25);
-    expect(needingSummary.some((s) => s.source === "codewiz-cli")).toBe(false);
-    expect(needingSummary.some((s) => s.sessionKey === "codex:hidden-summary")).toBe(false);
 
     // 22 runtime invocations capped at 20 on list, full 22 on detail + channel collision refusal
     for (let i = 0; i < 22; i += 1) {

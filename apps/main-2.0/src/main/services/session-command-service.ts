@@ -1,4 +1,6 @@
+import * as fs from "node:fs";
 import { homedir } from "node:os";
+import * as path from "node:path";
 import {
   reconstructCodexResponsesRequest,
   resolveCodexResponsesRequest,
@@ -30,6 +32,7 @@ import {
 } from "../../core/session-context-components";
 import { focusLiveSessionTerminal } from "../../core/session-focus";
 import { isLocalSessionEnvironment } from "../../core/session-environment";
+import { resolveCodexSqliteRolloutPath } from "../../core/session-loaders/codex-sqlite-history";
 import type { SessionStore } from "../../core/session-store";
 import type {
   LiveSessionSnapshot,
@@ -196,7 +199,7 @@ export class SessionCommandService {
   async reveal(sessionKey: string): Promise<boolean> {
     const session = await this.dependencies.store.getSession(sessionKey);
     if (!session || !isLocalSessionEnvironment(session)) return false;
-    await revealInFileManager(session.projectPath || session.filePath);
+    await revealInFileManager(resolveSessionRevealPath(session));
     return true;
   }
 
@@ -306,6 +309,22 @@ export class SessionCommandService {
     const reconstructed = await reconstructCodexResponsesRequest(session.filePath, session.rawId);
     return reconstructed ? { body: reconstructed, fidelity: "reconstructed" } : null;
   }
+}
+
+function resolveSessionRevealPath(
+  session: Pick<SessionSearchResult, "filePath" | "projectPath" | "rawId">,
+): string {
+  const filePath = session.filePath.trim();
+  if (filePath) {
+    if (path.basename(filePath) === "thread_history_1.sqlite") {
+      const rollout = resolveCodexSqliteRolloutPath(filePath, session.rawId);
+      if (rollout && fs.existsSync(rollout)) return rollout;
+    }
+    if (fs.existsSync(filePath)) return filePath;
+    if (session.projectPath && fs.existsSync(session.projectPath)) return session.projectPath;
+    return filePath;
+  }
+  return session.projectPath;
 }
 
 function exportFileName(

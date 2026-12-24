@@ -221,6 +221,40 @@ describe("useSessionCatalog pagination", () => {
     await act(async () => projectTagButton.click());
     expect(container.querySelector("output")?.textContent).toBe(taggedSession.sessionKey);
   });
+
+  it("appends subsequent pages via loadMore for infinite scrolling", async () => {
+    const page1 = Array.from({ length: 30 }, (_, i) => session(`codex:p1-${i}`));
+    const page2 = [session("codex:p2-0"), session("codex:p2-1")];
+    const searchSessionPage = vi.fn(async (options: SearchOptions) => {
+      if ((options.offset ?? 0) === 30) {
+        return { sessions: page2, totalCount: 32, hasMore: false };
+      }
+      return { sessions: page1, totalCount: 32, hasMore: true };
+    });
+    Object.defineProperty(window, "sessionSearch", { configurable: true, value: { searchSessionPage } });
+
+    let catalog!: ReturnType<typeof useSessionCatalog>;
+    function Harness() {
+      catalog = useSessionCatalog({
+        active: true,
+        liveSessions: emptyLiveSessions,
+        projects: [],
+        environments: [],
+        tags: [],
+      });
+      return null;
+    }
+
+    await act(async () => root.render(createElement(Harness)));
+    await vi.waitFor(() => expect(catalog.displayedResults).toHaveLength(30));
+    expect(catalog.hasMore).toBe(true);
+
+    await act(async () => { await catalog.loadMore(); });
+    expect(searchSessionPage).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 30, limit: 30 }));
+    expect(catalog.displayedResults).toHaveLength(32);
+    expect(catalog.displayedResults.at(-1)?.sessionKey).toBe("codex:p2-1");
+    expect(catalog.hasMore).toBe(false);
+  });
 });
 
 function session(sessionKey: string): SessionSearchResult {

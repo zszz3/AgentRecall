@@ -64,7 +64,7 @@ export async function createSessionBackend(options: { userDataPath: string; home
   let indexer: LocalSessionIndexService | null = null;
   try {
     const sqlitePath = resolveSqliteDatabasePath(options.userDataPath);
-    database = await openInitializedSqliteDatabase(sqlitePath);
+    database = await openInitializedSqliteDatabase(sqlitePath, { cacheSizeKiB: 8_000 });
     const connectionUrl = toSqliteConnectionUrl(sqlitePath);
     const store = new SessionStore(database, Promise.resolve(), path.join(options.userDataPath, "session-attachments"));
     indexer = new LocalSessionIndexService(options.workerPath, { connectionUrl, userDataPath: options.userDataPath });
@@ -127,7 +127,8 @@ export async function createSessionBackend(options: { userDataPath: string; home
         const notice = await refreshForRead();
         const session = await store.getSession(args.sessionKey);
         if (!session) throw new SessionBackendRequestError(404, "会话不存在，请重新搜索。");
-        if (OPTIONAL_SESSION_SOURCE_DESCRIPTORS.some((item) => item.id === session.source && !settings[item.optionalSetting])) {
+        if (OPTIONAL_SESSION_SOURCE_DESCRIPTORS.some((item) =>
+          !settings[item.optionalSetting] && sessionSourcesForOptionalSetting(item.optionalSetting).includes(session.source))) {
           throw new SessionBackendRequestError(403, "该会话来源已在设置中关闭。");
         }
         const messages = await store.getMessages(args.sessionKey, args.offset, args.maxMessages, args.turnIndex);

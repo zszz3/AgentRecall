@@ -1,6 +1,6 @@
 import { Fragment } from "react";
 import type { ReactElement, ReactNode, RefObject } from "react";
-import { ChevronDown, ChevronUp, Container, Edit3, Laptop, Search, Server, Star, X } from "lucide-react";
+import { ChevronDown, ChevronUp, Container, Edit3, Laptop, Search, Server, X } from "lucide-react";
 import type { SessionSearchResult } from "../../../../core/types";
 import { localize, type LanguageMode } from "../../language";
 import type { LiveSessionState } from "../../live-filter";
@@ -13,10 +13,11 @@ import {
   sessionAvailableSources,
   sourceUiFamily,
 } from "../../session-ui";
+import { AgentIcon } from "../sessions/agent-icon";
 
 /**
  * Sticky detail header: compact single-row source/live badges, title with inline rename,
- * path & timestamp metadata, favorite and close. `children` renders as the header's last
+ * path & timestamp metadata, and close. `children` renders as the header's last
  * child so in-conversation find stays inside the sticky header.
  */
 export function DetailHeader({
@@ -24,9 +25,9 @@ export function DetailHeader({
   liveState,
   language,
   readOnly,
+  hideClose = false,
   traceCount,
   onRename,
-  onFavorite,
   onClose,
   children,
 }: {
@@ -34,9 +35,9 @@ export function DetailHeader({
   liveState: LiveSessionState;
   language: LanguageMode;
   readOnly: boolean;
+  hideClose?: boolean;
   traceCount: number;
   onRename: () => void;
-  onFavorite: () => void;
   onClose: () => void;
   children: ReactNode;
 }): ReactElement {
@@ -57,6 +58,7 @@ export function DetailHeader({
           <div className="detail-badges">
             {sessionAvailableSources(session).map((source) => (
               <div className={`source-badge ${sourceUiFamily(source)}`} key={source}>
+                <AgentIcon source={source} size={13} decorative />
                 {SOURCE_LABEL[source]}
               </div>
             ))}
@@ -81,7 +83,7 @@ export function DetailHeader({
           </div>
           <h2 title={session.displayTitle}>{session.displayTitle}</h2>
           {!readOnly ? (
-            <button className="title-edit-button detail-title-edit" onClick={onRename} aria-label={l("Rename session", "重命名会话")} title={l("Rename session", "重命名会话")}>
+            <button type="button" className="title-edit-button detail-title-edit" onClick={onRename} aria-label={l("Rename session", "重命名会话")} title={l("Rename session", "重命名会话")}>
               <Edit3 size={13} />
             </button>
           ) : null}
@@ -95,21 +97,13 @@ export function DetailHeader({
           ))}
         </p>
       </div>
-      <div className="detail-header-actions">
-        {!readOnly ? (
-          <button
-            className={`icon-button favorite-button ${session.favorited ? "active" : ""}`}
-            onClick={onFavorite}
-            aria-label={session.favorited ? l("Remove from favorites", "取消收藏") : l("Add to favorites", "加入收藏")}
-            title={session.favorited ? l("Remove from favorites", "取消收藏") : l("Add to favorites", "加入收藏")}
-          >
-            <Star size={15} fill={session.favorited ? "currentColor" : "none"} />
+      {!hideClose ? (
+        <div className="detail-header-actions">
+          <button type="button" className="icon-button" onClick={onClose} aria-label={l("Close", "关闭")} title={l("Close", "关闭")}>
+            <X size={15} />
           </button>
-        ) : null}
-        <button className="icon-button" onClick={onClose} aria-label={l("Close", "关闭")}>
-          <X size={15} />
-        </button>
-      </div>
+        </div>
+      ) : null}
       {children}
     </div>
   );

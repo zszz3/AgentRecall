@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -623,6 +624,7 @@ describe("probePoolAccountQuotas", () => {
       expect(snapshot.providers.map((item) => [item.provider, item.status])).toEqual([
         ["codex", "not_configured"],
         ["claude-code", "supported"],
+        ["antigravity", "not_configured"],
       ]);
       const claudeCard = snapshot.providers.find((item) => item.provider === "claude-code");
       expect(claudeCard).toMatchObject({
@@ -631,6 +633,75 @@ describe("probePoolAccountQuotas", () => {
       });
       expect(claudeCard?.quotas.find((q) => q.key === "five_hour")?.remainingPercent).toBe(80);
       expect(claudeCard?.quotas.find((q) => q.key === "seven_day")?.remainingPercent).toBe(65);
+    } finally {
+      rmSync(tempHome, { recursive: true, force: true });
+    }
+  });
+
+  it("reads per-group Antigravity limits from the running language server and reports a closed app", async () => {
+    const tempHome = mkdtempSync(path.join(tmpdir(), "ar-antigravity-quota-test-"));
+    try {
+      const daemonDir = path.join(tempHome, ".gemini", "antigravity", "daemon");
+      mkdirSync(daemonDir, { recursive: true });
+      const hubFile = path.join(daemonDir, "hub_50372.json");
+      writeFileSync(hubFile, JSON.stringify({ pid: process.pid, httpPort: 50372, csrfToken: "csrf-fixture" }), "utf8");
+
+      const calls: string[] = [];
+      const snapshot = await loadUsageQuotaSnapshot({
+        homeDir: tempHome,
+        env: {},
+        now: new Date("2026-12-13T06:00:00Z"),
+        antigravityFetcher: async (hub, method) => {
+          expect(hub).toEqual({ pid: process.pid, httpPort: 50372, csrfToken: "csrf-fixture" });
+          calls.push(method);
+          if (method === "GetUserStatus") return { userStatus: { userTier: { name: "Google AI Ultra" }, email: "private" } };
+          return {
+            response: {
+              groups: [
+                {
+                  displayName: "Gemini Models",
+                  buckets: [
+                    // Protobuf JSON omits a zero remainingFraction.
+                    { bucketId: "gemini-weekly", window: "weekly", resetTime: "2026-12-13T06:16:22Z" },
+                    { bucketId: "gemini-5h", window: "5h", remainingFraction: 1, disabled: true },
+                  ],
+                },
+                {
+                  displayName: "Claude and GPT models",
+                  buckets: [
+                    { bucketId: "3p-weekly", window: "weekly", remainingFraction: 0.75 },
+                    { bucketId: "3p-5h", window: "5h", remainingFraction: 0.4, resetTime: "2026-12-13T09:00:00Z" },
+                  ],
+                },
+              ],
+            },
+          };
+        },
+      });
+
+      expect(calls.sort()).toEqual(["GetUserStatus", "RetrieveUserQuotaSummary"]);
+      const card = snapshot.providers.find((item) => item.provider === "antigravity");
+      expect(card).toMatchObject({ status: "supported", plan: "Google AI Ultra" });
+      expect(card?.quotas.map((q) => [q.group, q.key, q.remainingPercent, q.resetsAt])).toEqual([
+        ["Gemini", "seven_day", 0, "2026-12-13T06:16:22Z"],
+        ["Claude/GPT", "seven_day", 75, undefined],
+        ["Claude/GPT", "five_hour", 40, "2026-12-13T09:00:00Z"],
+      ]);
+
+      const exitedPid = spawnSync(process.execPath, ["-e", ""]).pid;
+      writeFileSync(hubFile, JSON.stringify({ pid: exitedPid, httpPort: 50372, csrfToken: "csrf-fixture" }), "utf8");
+      const closed = await loadUsageQuotaSnapshot({
+        homeDir: tempHome,
+        env: {},
+        antigravityFetcher: async () => {
+          throw new Error("must not call a language server that is not running");
+        },
+      });
+      expect(closed.providers.find((item) => item.provider === "antigravity")).toMatchObject({
+        status: "error",
+        errorKind: "transient",
+        quotas: [],
+      });
     } finally {
       rmSync(tempHome, { recursive: true, force: true });
     }

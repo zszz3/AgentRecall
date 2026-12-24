@@ -168,11 +168,6 @@ export function AiAssistantDialog({
                             </span>
                           ) : null}
                         </div>
-                        {session.aiSummary ? (
-                          <div className="ai-session-card-summary">
-                            <Markdown text={session.aiSummary} language={language} />
-                          </div>
-                        ) : null}
                       </div>
                     ))}
                   </div>

@@ -422,21 +422,24 @@ describe("app settings", () => {
   });
 
   it("drops the retired quota visibility toggles on the next save", () => {
-    const legacy = { ...defaultSettings, hideCodexQuota: true, hideClaudeQuota: true };
+    const legacy = { ...defaultSettings, hideCodexQuota: true, hideClaudeQuota: true, hideAntigravityQuota: true };
 
     const merged = mergeAppSettings(legacy, {});
 
     expect(merged).not.toHaveProperty("hideCodexQuota");
     expect(merged).not.toHaveProperty("hideClaudeQuota");
+    expect(merged).not.toHaveProperty("hideAntigravityQuota");
   });
 
-  it("drops the settings of the removed StepCode source on the next save", () => {
-    const legacy = { ...defaultSettings, includeStepcode: true, stepcodeBinary: "/opt/stepcode" };
+  it("drops the StepCode and separate Qoder IDE settings that older settings files still carry", () => {
+    const legacy = { ...defaultSettings, includeStepcode: true, stepcodeBinary: "/opt/stepcode", includeQoderIde: true };
 
-    const merged = mergeAppSettings(legacy, {});
+    const merged = mergeAppSettings(legacy, { includeQoder: true });
 
+    expect(merged.includeQoder).toBe(true);
     expect(merged).not.toHaveProperty("includeStepcode");
     expect(merged).not.toHaveProperty("stepcodeBinary");
+    expect(merged).not.toHaveProperty("includeQoderIde");
   });
 
   it("normalizes the AgentRecall model and drops the Runtime channels it replaced", () => {

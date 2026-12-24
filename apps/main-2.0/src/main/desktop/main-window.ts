@@ -36,7 +36,7 @@ export function createMainWindowController(options: MainWindowControllerOptions)
       ...(process.platform === "darwin"
         ? {
             titleBarStyle: "hiddenInset" as const,
-            trafficLightPosition: { x: 14, y: 14 },
+            trafficLightPosition: { x: 14, y: 11 },
             vibrancy: "sidebar" as const,
             visualEffectState: "followWindow" as const,
             backgroundColor: "#00000000",

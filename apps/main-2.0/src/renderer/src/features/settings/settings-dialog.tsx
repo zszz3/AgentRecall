@@ -23,7 +23,7 @@ import { localize, type LanguageMode } from "../../language";
 import type { MessageFontSizeScale } from "../../message-font-size";
 import type { ThemeMode } from "../../theme";
 import { AboutSettings } from "./about-settings";
-import { AiSummarySettings, useSummaryBatch } from "./ai-summary-settings";
+import { MigrationSettings } from "./migration-settings";
 import { AppearanceSettings } from "./appearance-settings";
 import { ConnectionsSettings } from "./connections-settings";
 import { LegacyMemoryDataSettings } from "./legacy-memory-data-settings";
@@ -137,7 +137,6 @@ export function SettingsDialog({
   const onSettingsChange = (next: AppSettingsUpdate): void => {
     void saveSettings(next);
   };
-  const summaryBatch = useSummaryBatch(language);
   const l = (en: string, zh: string) => localize(language, en, zh);
   const shouldSignalAppUpdate = Boolean(appUpdateStatus?.updateAvailable && !appUpdateStatus.updateSkipped && !appUpdateStatus.promptSnoozed);
   const [activeSection, setActiveSection] = useState<SettingsSection>(initialSection);
@@ -244,10 +243,9 @@ export function SettingsDialog({
               <SourcesSettings language={language} settings={settings} onSettingsChange={onSettingsChange} />
             ) : null}
             {activeSection === "ai" ? (
-              <AiSummarySettings
+              <MigrationSettings
                 language={language}
                 settings={settings}
-                summaryBatch={summaryBatch}
                 onSettingsChange={onSettingsChange}
                 onOpenApiConfig={onOpenApiConfig}
               />

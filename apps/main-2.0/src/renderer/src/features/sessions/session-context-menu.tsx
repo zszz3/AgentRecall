@@ -1,16 +1,13 @@
 import type { ReactElement } from "react";
 import {
   AppWindow,
-  Archive,
   ArrowRightLeft,
   Clipboard,
   Copy,
   Download,
-  Eye,
   FolderOpen,
   ListChecks,
   Play,
-  Star,
   Share2,
   Tag,
   Terminal,
@@ -40,8 +37,6 @@ export function SessionContextMenu({
   onRename,
   onAddTag,
   onSelectMultiple,
-  onFavorite,
-  onHide,
   onResume,
   onResumeIterm,
   onOpenApp,
@@ -64,8 +59,6 @@ export function SessionContextMenu({
   onRename(): void;
   onAddTag(): void;
   onSelectMultiple(): void;
-  onFavorite(): void;
-  onHide(): void;
   onResume(): void;
   onResumeIterm(): void;
   onOpenApp(): void;
@@ -83,7 +76,9 @@ export function SessionContextMenu({
   const canDelete = canDeleteSessionLocally(state.session);
   const revealTitle = localOnlyDisabled
     ? remoteRevealTitle(language)
-    : l(`Show in ${revealLabel}`, `在${revealLabel}中显示`);
+    : state.session.filePath
+      ? `${l(`Show session file in ${revealLabel}`, `在 ${revealLabel} 中定位会话文件`)}\n${state.session.filePath}`
+      : l(`Show in ${revealLabel}`, `在 ${revealLabel} 中显示`);
   const openAppTitle = localOnlyDisabled
     ? remoteOpenAppTitle(language)
     : l("Open native app", "打开原生应用");
@@ -107,14 +102,6 @@ export function SessionContextMenu({
       </button>
       <button onClick={onSelectMultiple}>
         <ListChecks size={14} /> {l("Multi-select", "多选")}
-      </button>
-      <button onClick={onFavorite}>
-        <Star size={14} fill={state.session.favorited ? "currentColor" : "none"} />{" "}
-        {state.session.favorited ? l("Unfavorite", "取消收藏") : l("Favorite", "收藏")}
-      </button>
-      <button onClick={onHide}>
-        {state.session.hidden ? <Eye size={14} /> : <Archive size={14} />}{" "}
-        {state.session.hidden ? l("Unhide", "取消隐藏") : l("Hide", "隐藏")}
       </button>
       <hr />
       {canResume ? (
@@ -159,7 +146,7 @@ export function SessionContextMenu({
         <Download size={14} /> {l("Export JSON", "导出 JSON")}
       </button>
       <button onClick={onReveal} disabled={localOnlyDisabled} title={revealTitle}>
-        <FolderOpen size={14} /> Show in {revealLabel}
+        <FolderOpen size={14} /> {l(`Show in ${revealLabel}`, `在 ${revealLabel} 中定位文件`)}
       </button>
       {canDelete ? <>
         <hr />

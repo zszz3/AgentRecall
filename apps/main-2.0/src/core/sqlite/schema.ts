@@ -1230,4 +1230,330 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
         WHERE team_snapshot_key IS NULL AND source IN ('stepcode-claude', 'stepcode-codex')`,
     ],
   },
+  {
+    version: 19,
+    name: "Precompute session activity timestamps, turn summary flags, and catalog indexes",
+    statements: [
+      "ALTER TABLE sessions ADD COLUMN last_activity_at INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE session_turns ADD COLUMN message_count INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE session_turns ADD COLUMN span_count INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE session_turns ADD COLUMN agent_triggered INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE session_turns ADD COLUMN subagent_execution_start INTEGER NOT NULL DEFAULT 0",
+      "DROP VIEW IF EXISTS local_sessions",
+      `CREATE VIEW local_sessions AS
+        SELECT * FROM sessions WHERE team_snapshot_key IS NULL`,
+      // Earlier Qoder indexing folded tiers such as `qmodel_latest` into `qmodel`.
+      `UPDATE sessions SET content_indexed_mtime_ms = 0
+        WHERE storage_environment_id = 'local' AND team_snapshot_key IS NULL
+          AND source IN ('qoder', 'qoder-ide') AND model_usage_json IS NOT NULL`,
+      `UPDATE sessions
+        SET last_activity_at = coalesce(
+          (
+            SELECT max(coalesce(turns.ended_at, turns.started_at))
+            FROM session_turns turns
+            WHERE turns.session_key = sessions.session_key
+          ),
+          CASE
+            WHEN sessions.file_mtime_ms > 0 THEN CAST(sessions.file_mtime_ms AS INTEGER)
+            ELSE sessions.started_at
+          END,
+          sessions.started_at
+        )`,
+      `UPDATE session_turns
+        SET
+          message_count = (
+            SELECT count(*)
+            FROM turn_messages messages
+            WHERE messages.turn_id = session_turns.id
+          ),
+          span_count = (
+            SELECT count(*)
+            FROM trace_spans spans
+            WHERE spans.turn_id = session_turns.id AND spans.kind = 'tool'
+          ),
+          agent_triggered = CASE WHEN EXISTS (
+            SELECT 1
+            FROM trace_spans trigger_spans
+            WHERE trigger_spans.turn_id = session_turns.id
+              AND trigger_spans.kind = 'event'
+              AND instr(trigger_spans.attributes, 'codex.collaboration.message') > 0
+              AND json_extract(trigger_spans.attributes, '$.collaboration') IS NOT NULL
+              AND json_extract(trigger_spans.attributes, '$.eventType') = 'codex.collaboration.message'
+              AND json_extract(trigger_spans.attributes, '$.collaboration.triggerTurn') IN (1, 'true')
+          ) THEN 1 ELSE 0 END,
+          subagent_execution_start = CASE WHEN EXISTS (
+            SELECT 1
+            FROM trace_spans new_task_spans
+            WHERE new_task_spans.turn_id = session_turns.id
+              AND new_task_spans.kind = 'event'
+              AND instr(new_task_spans.attributes, 'codex.collaboration.message') > 0
+              AND json_extract(new_task_spans.attributes, '$.collaboration') IS NOT NULL
+              AND json_extract(new_task_spans.attributes, '$.eventType') = 'codex.collaboration.message'
+              AND json_extract(new_task_spans.attributes, '$.collaboration.direction') = 'incoming'
+              AND json_extract(new_task_spans.attributes, '$.collaboration.triggerTurn') IN (1, 'true')
+              AND json_extract(new_task_spans.attributes, '$.collaboration.messageType') = 'new_task'
+          ) THEN 1 ELSE 0 END`,
+      `CREATE TRIGGER sessions_activity_ai
+        AFTER INSERT ON sessions
+        WHEN NEW.last_activity_at = 0
+        BEGIN
+          UPDATE sessions
+          SET last_activity_at = coalesce(
+            (
+              SELECT max(coalesce(turns.ended_at, turns.started_at))
+              FROM session_turns turns
+              WHERE turns.session_key = NEW.session_key
+            ),
+            CASE
+              WHEN NEW.file_mtime_ms > 0 THEN CAST(NEW.file_mtime_ms AS INTEGER)
+              ELSE NEW.started_at
+            END,
+            NEW.started_at
+          )
+          WHERE session_key = NEW.session_key;
+        END`,
+      `CREATE TRIGGER sessions_activity_au
+        AFTER UPDATE OF file_mtime_ms, started_at ON sessions
+        BEGIN
+          UPDATE sessions
+          SET last_activity_at = coalesce(
+            (
+              SELECT max(coalesce(turns.ended_at, turns.started_at))
+              FROM session_turns turns
+              WHERE turns.session_key = NEW.session_key
+            ),
+            CASE
+              WHEN NEW.file_mtime_ms > 0 THEN CAST(NEW.file_mtime_ms AS INTEGER)
+              ELSE NEW.started_at
+            END,
+            NEW.started_at
+          )
+          WHERE session_key = NEW.session_key;
+        END`,
+      `CREATE TRIGGER session_turns_activity_ai
+        AFTER INSERT ON session_turns
+        BEGIN
+          UPDATE sessions
+          SET last_activity_at = coalesce(
+            (
+              SELECT max(coalesce(turns.ended_at, turns.started_at))
+              FROM session_turns turns
+              WHERE turns.session_key = NEW.session_key
+            ),
+            CASE
+              WHEN sessions.file_mtime_ms > 0 THEN CAST(sessions.file_mtime_ms AS INTEGER)
+              ELSE sessions.started_at
+            END,
+            sessions.started_at
+          )
+          WHERE session_key = NEW.session_key;
+        END`,
+      `CREATE TRIGGER session_turns_activity_au
+        AFTER UPDATE OF started_at, ended_at, session_key ON session_turns
+        BEGIN
+          UPDATE sessions
+          SET last_activity_at = coalesce(
+            (
+              SELECT max(coalesce(turns.ended_at, turns.started_at))
+              FROM session_turns turns
+              WHERE turns.session_key = NEW.session_key
+            ),
+            CASE
+              WHEN sessions.file_mtime_ms > 0 THEN CAST(sessions.file_mtime_ms AS INTEGER)
+              ELSE sessions.started_at
+            END,
+            sessions.started_at
+          )
+          WHERE session_key = NEW.session_key;
+          UPDATE sessions
+          SET last_activity_at = coalesce(
+            (
+              SELECT max(coalesce(turns.ended_at, turns.started_at))
+              FROM session_turns turns
+              WHERE turns.session_key = OLD.session_key
+            ),
+            CASE
+              WHEN sessions.file_mtime_ms > 0 THEN CAST(sessions.file_mtime_ms AS INTEGER)
+              ELSE sessions.started_at
+            END,
+            sessions.started_at
+          )
+          WHERE OLD.session_key <> NEW.session_key
+            AND session_key = OLD.session_key;
+        END`,
+      `CREATE TRIGGER session_turns_activity_ad
+        AFTER DELETE ON session_turns
+        BEGIN
+          UPDATE sessions
+          SET last_activity_at = coalesce(
+            (
+              SELECT max(coalesce(turns.ended_at, turns.started_at))
+              FROM session_turns turns
+              WHERE turns.session_key = OLD.session_key
+            ),
+            CASE
+              WHEN sessions.file_mtime_ms > 0 THEN CAST(sessions.file_mtime_ms AS INTEGER)
+              ELSE sessions.started_at
+            END,
+            sessions.started_at
+          )
+          WHERE session_key = OLD.session_key;
+        END`,
+      `CREATE TRIGGER turn_messages_summary_ai
+        AFTER INSERT ON turn_messages
+        BEGIN
+          UPDATE session_turns
+          SET message_count = message_count + 1
+          WHERE id = NEW.turn_id;
+        END`,
+      `CREATE TRIGGER turn_messages_summary_ad
+        AFTER DELETE ON turn_messages
+        BEGIN
+          UPDATE session_turns
+          SET message_count = max(0, message_count - 1)
+          WHERE id = OLD.turn_id;
+        END`,
+      `CREATE TRIGGER trace_spans_summary_ai
+        AFTER INSERT ON trace_spans
+        WHEN NEW.kind = 'tool'
+          OR (NEW.kind = 'event' AND instr(NEW.attributes, 'codex.collaboration.message') > 0)
+        BEGIN
+          UPDATE session_turns
+          SET
+            span_count = span_count + CASE WHEN NEW.kind = 'tool' THEN 1 ELSE 0 END,
+            agent_triggered = CASE
+              WHEN agent_triggered = 1 THEN 1
+              WHEN NEW.kind = 'event'
+                AND json_extract(NEW.attributes, '$.collaboration') IS NOT NULL
+                AND json_extract(NEW.attributes, '$.eventType') = 'codex.collaboration.message'
+                AND json_extract(NEW.attributes, '$.collaboration.triggerTurn') IN (1, 'true')
+              THEN 1
+              ELSE 0
+            END,
+            subagent_execution_start = CASE
+              WHEN subagent_execution_start = 1 THEN 1
+              WHEN NEW.kind = 'event'
+                AND json_extract(NEW.attributes, '$.collaboration') IS NOT NULL
+                AND json_extract(NEW.attributes, '$.eventType') = 'codex.collaboration.message'
+                AND json_extract(NEW.attributes, '$.collaboration.direction') = 'incoming'
+                AND json_extract(NEW.attributes, '$.collaboration.triggerTurn') IN (1, 'true')
+                AND json_extract(NEW.attributes, '$.collaboration.messageType') = 'new_task'
+              THEN 1
+              ELSE 0
+            END
+          WHERE id = NEW.turn_id;
+        END`,
+      `CREATE TRIGGER trace_spans_summary_ad
+        AFTER DELETE ON trace_spans
+        WHEN OLD.kind = 'tool'
+          OR (OLD.kind = 'event' AND instr(OLD.attributes, 'codex.collaboration.message') > 0)
+        BEGIN
+          UPDATE session_turns
+          SET
+            span_count = (
+              SELECT count(*)
+              FROM trace_spans spans
+              WHERE spans.turn_id = OLD.turn_id AND spans.kind = 'tool'
+            ),
+            agent_triggered = CASE WHEN EXISTS (
+              SELECT 1
+              FROM trace_spans trigger_spans
+              WHERE trigger_spans.turn_id = OLD.turn_id
+                AND trigger_spans.kind = 'event'
+                AND instr(trigger_spans.attributes, 'codex.collaboration.message') > 0
+                AND json_extract(trigger_spans.attributes, '$.collaboration') IS NOT NULL
+                AND json_extract(trigger_spans.attributes, '$.eventType') = 'codex.collaboration.message'
+                AND json_extract(trigger_spans.attributes, '$.collaboration.triggerTurn') IN (1, 'true')
+            ) THEN 1 ELSE 0 END,
+            subagent_execution_start = CASE WHEN EXISTS (
+              SELECT 1
+              FROM trace_spans new_task_spans
+              WHERE new_task_spans.turn_id = OLD.turn_id
+                AND new_task_spans.kind = 'event'
+                AND instr(new_task_spans.attributes, 'codex.collaboration.message') > 0
+                AND json_extract(new_task_spans.attributes, '$.collaboration') IS NOT NULL
+                AND json_extract(new_task_spans.attributes, '$.eventType') = 'codex.collaboration.message'
+                AND json_extract(new_task_spans.attributes, '$.collaboration.direction') = 'incoming'
+                AND json_extract(new_task_spans.attributes, '$.collaboration.triggerTurn') IN (1, 'true')
+                AND json_extract(new_task_spans.attributes, '$.collaboration.messageType') = 'new_task'
+            ) THEN 1 ELSE 0 END
+          WHERE id = OLD.turn_id;
+        END`,
+      `CREATE TRIGGER trace_spans_summary_au
+        AFTER UPDATE OF kind, attributes, turn_id ON trace_spans
+        BEGIN
+          UPDATE session_turns
+          SET
+            span_count = (
+              SELECT count(*)
+              FROM trace_spans spans
+              WHERE spans.turn_id = session_turns.id AND spans.kind = 'tool'
+            ),
+            agent_triggered = CASE WHEN EXISTS (
+              SELECT 1
+              FROM trace_spans trigger_spans
+              WHERE trigger_spans.turn_id = session_turns.id
+                AND trigger_spans.kind = 'event'
+                AND instr(trigger_spans.attributes, 'codex.collaboration.message') > 0
+                AND json_extract(trigger_spans.attributes, '$.collaboration') IS NOT NULL
+                AND json_extract(trigger_spans.attributes, '$.eventType') = 'codex.collaboration.message'
+                AND json_extract(trigger_spans.attributes, '$.collaboration.triggerTurn') IN (1, 'true')
+            ) THEN 1 ELSE 0 END,
+            subagent_execution_start = CASE WHEN EXISTS (
+              SELECT 1
+              FROM trace_spans new_task_spans
+              WHERE new_task_spans.turn_id = session_turns.id
+                AND new_task_spans.kind = 'event'
+                AND instr(new_task_spans.attributes, 'codex.collaboration.message') > 0
+                AND json_extract(new_task_spans.attributes, '$.collaboration') IS NOT NULL
+                AND json_extract(new_task_spans.attributes, '$.eventType') = 'codex.collaboration.message'
+                AND json_extract(new_task_spans.attributes, '$.collaboration.direction') = 'incoming'
+                AND json_extract(new_task_spans.attributes, '$.collaboration.triggerTurn') IN (1, 'true')
+                AND json_extract(new_task_spans.attributes, '$.collaboration.messageType') = 'new_task'
+            ) THEN 1 ELSE 0 END
+          WHERE id IN (OLD.turn_id, NEW.turn_id);
+        END`,
+      `CREATE INDEX IF NOT EXISTS sessions_catalog_activity_idx
+        ON sessions (hidden, favorited DESC, last_activity_at DESC, session_key)
+        WHERE team_snapshot_key IS NULL`,
+      `CREATE INDEX IF NOT EXISTS sessions_env_project_activity_idx
+        ON sessions (environment_id, project_path, last_activity_at DESC)
+        WHERE team_snapshot_key IS NULL`,
+      `CREATE INDEX IF NOT EXISTS runtime_invocations_initiator_idx
+        ON runtime_invocations (initiator, surface)`,
+    ],
+  },
+  {
+    version: 20,
+    name: "Reconcile preview workbench schema and add stats covering indexes",
+    statements: [
+      `CREATE INDEX IF NOT EXISTS codex_turn_window_idx ON session_raw_events (
+        session_key, json_extract(payload, '$.sourceTurnId'), event_index DESC
+      ) WHERE kind = 'trace' AND instr(payload, '"modelContextWindow"') > 0
+        AND json_extract(payload, '$.eventType') = 'codex.turn.started'`,
+      `CREATE TABLE IF NOT EXISTS question_embeddings (
+        turn_id TEXT PRIMARY KEY REFERENCES session_turns(id) ON DELETE CASCADE,
+        encoder TEXT NOT NULL,
+        vector BLOB NOT NULL CHECK (length(vector) = 512),
+        norm REAL NOT NULL CHECK (norm > 0)
+      )`,
+      `CREATE TRIGGER IF NOT EXISTS invalidate_question_embedding AFTER UPDATE OF user_text, synthetic ON session_turns
+        WHEN NEW.user_text <> OLD.user_text OR NEW.synthetic <> OLD.synthetic BEGIN
+          DELETE FROM question_embeddings WHERE turn_id = OLD.id;
+        END`,
+      `UPDATE sessions
+        SET source = CASE source WHEN 'stepcode-claude' THEN 'claude-cli' ELSE 'codex-cli' END,
+          content_indexed_mtime_ms = 0
+        WHERE team_snapshot_key IS NULL AND source IN ('stepcode-claude', 'stepcode-codex')`,
+      `CREATE INDEX IF NOT EXISTS session_turns_model_health_idx
+        ON session_turns (synthetic, started_at, ended_at, session_key, duration_ms, status, error_count, span_count, models)
+        WHERE synthetic = 0 AND models IS NOT NULL`,
+      `CREATE INDEX IF NOT EXISTS sessions_recent_observability_idx
+        ON sessions (is_subagent, hidden, coalesce(file_mtime_ms, started_at) DESC, turn_count, source, session_key, raw_id, started_at)
+        WHERE team_snapshot_key IS NULL AND is_subagent = 0 AND hidden = 0 AND total_tokens > 0`,
+      `CREATE INDEX IF NOT EXISTS sessions_subagent_parent_idx
+        ON sessions (parent_session_id, source, session_key, total_tokens)
+        WHERE team_snapshot_key IS NULL AND is_subagent = 1 AND parent_session_id IS NOT NULL`,
+    ],
+  },
 ];

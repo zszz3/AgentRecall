@@ -4,19 +4,24 @@ import { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SavedSearch } from "../../../../core/storage/types";
+import type { ProjectSummary, SearchOptions, SessionEnvironment } from "../../../../core/types";
 import { customDateRangeFromInputs, naturalDateRange } from "./date-presets";
+import { SessionContextMenu } from "./session-context-menu";
 import { buildSessionScopeFilters } from "./session-scope-filters";
 import { SessionsPage, type SessionsPageActions, type SessionsPageModel } from "./sessions-page";
 
-describe("SessionsPage search tools", () => {
+describe("SessionsPage Codex 2-pane workspace & popover", () => {
   let container: HTMLDivElement;
   let root: Root;
 
   beforeEach(() => {
     Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
     const values = new Map<string, string>();
-    vi.stubGlobal("localStorage", { getItem: (key: string) => values.get(key) ?? null,
-      setItem: (key: string, value: string) => values.set(key, value) });
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+      removeItem: (key: string) => values.delete(key),
+    });
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
@@ -39,7 +44,7 @@ describe("SessionsPage search tools", () => {
       clearModelUsage, clearEnvironment: vi.fn(), clearProject: vi.fn(), clearTag: vi.fn(),
     });
     await act(async () => root.render(<SessionsPage model={model} actions={createActions()} />));
-    const chip = container.querySelector<HTMLButtonElement>(".scope-filter-chip")!;
+    const chip = container.querySelector<HTMLButtonElement>(".sessions-filter-chip")!;
     expect(chip.textContent).toContain("gpt-5 · 7D");
     expect(container.querySelector<HTMLInputElement>(".searchbox input")?.value).toBe("");
     await act(async () => chip.click());
@@ -47,7 +52,7 @@ describe("SessionsPage search tools", () => {
   });
 
   it("resizes the session sidebar and persists its independent width", async () => {
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1200);
     await act(async () => root.render(<SessionsPage model={createModel()} actions={createActions()} />));
     const handle = container.querySelector<HTMLElement>('[role="separator"][aria-label="Resize session sidebar"]')!;
     expect(handle).not.toBeNull();
@@ -57,43 +62,66 @@ describe("SessionsPage search tools", () => {
     expect(localStorage.getItem("agent-recall-sessions-pane")).toBe(String(before + 16));
   });
 
-  it("updates disclosure accessibility immediately and preserves child filters while animating", async () => {
+  it("wires top search, AI session finder, index refresh, section collapse, and empty-stage actions", async () => {
     const actions = createActions();
     const model = createModel();
-    model.sidebarSections.sources = true;
     await act(async () => root.render(<SessionsPage model={model} actions={actions} />));
-    const parent = [...container.querySelectorAll<HTMLButtonElement>(".section-header")]
-      .find((button) => button.textContent === "Sources")!;
-    const disclosure = parent.nextElementSibling!;
-    const child = disclosure.querySelector<HTMLButtonElement>(".nav-group button")!;
-    expect(parent.getAttribute("aria-expanded")).toBe("true");
-    expect(disclosure.hasAttribute("inert")).toBe(false);
-    await act(async () => child.click());
-    expect(actions.setSource).toHaveBeenCalledWith("all");
-    parent.focus();
-    await act(async () => parent.click());
-    expect(actions.toggleSidebarSection).toHaveBeenCalledWith("sources");
-    await act(async () => root.render(<SessionsPage model={{ ...model,
-      sidebarSections: { ...model.sidebarSections, sources: false },
-    }} actions={actions} />));
-    expect(parent.getAttribute("aria-expanded")).toBe("false");
-    expect(disclosure.getAttribute("aria-hidden")).toBe("true");
-    expect(disclosure.hasAttribute("inert")).toBe(true);
-    expect(disclosure.contains(child)).toBe(true);
-    expect(document.activeElement).toBe(parent);
+
+    // Top search box submission
+    const searchInput = container.querySelector<HTMLInputElement>(".searchbox input")!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(searchInput, "rust sqlite");
+    await act(async () => {
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+      searchInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(actions.search).toHaveBeenCalledWith("rust sqlite");
+
+    // Top tool buttons
+    await act(async () => buttonByLabel(container, "AI session finder").click());
+    expect(actions.openAiAssistant).toHaveBeenCalledTimes(1);
+
+    await act(async () => buttonByLabel(container, "Update index").click());
+    expect(actions.refresh).toHaveBeenCalledTimes(1);
+
+    // Collapsing the Projects section hides the list body
+    const heading = container.querySelector<HTMLButtonElement>(".sessions-section-heading")!;
+    expect(heading.getAttribute("aria-expanded")).toBe("true");
+    await act(async () => heading.click());
+    expect(actions.toggleSidebarSection).toHaveBeenCalledWith("projects");
+
+    await act(async () => root.render(
+      <SessionsPage
+        model={{ ...model, sidebarSections: { ...model.sidebarSections, projects: false } }}
+        actions={actions}
+      />,
+    ));
+    expect(container.querySelector<HTMLElement>(".sessions-sidebar-body")?.hidden).toBe(true);
+
+    // Empty reading stage quick-open and remote buttons
+    const openLatestBtn = [...container.querySelectorAll<HTMLButtonElement>(".sessions-stage-btn")]
+      .find((btn) => btn.textContent?.includes("Open latest session"))!;
+    await act(async () => openLatestBtn.click());
+    expect(actions.selectSession).toHaveBeenCalledWith("ordinary");
+    expect(actions.openSession).toHaveBeenCalledWith(model.sessions[0]);
+
+    const remoteBtn = [...container.querySelectorAll<HTMLButtonElement>(".sessions-stage-btn")]
+      .find((btn) => btn.textContent?.includes("Remote sessions"))!;
+    await act(async () => remoteBtn.click());
+    expect(actions.openRemoteSessions).toHaveBeenCalledTimes(1);
+
+    // Inline detail stage replaces empty state when a session is open
+    await act(async () => root.render(
+      <SessionsPage
+        model={model}
+        actions={actions}
+        detailPane={<div className="inline-turn-stage">Turn 1 · SQLite Migration</div>}
+      />,
+    ));
+    expect(container.querySelector(".sessions-stage-empty")).toBeNull();
+    expect(container.querySelector(".inline-turn-stage")?.textContent).toBe("Turn 1 · SQLite Migration");
   });
 
-  it("exposes the complete long branch label without changing the row structure", async () => {
-    const model = createModel();
-    const tag = "refactor/" + "frontend-storage-foundation".repeat(12);
-    model.sessions[0]!.tags = ["branch:" + tag];
-    await act(async () => root.render(<SessionsPage model={model} actions={createActions()} />));
-    const label = container.querySelector(".row-tags .branch-tag");
-    expect(label?.getAttribute("title")).toBe(tag);
-    expect(label?.textContent).toBe(tag);
-  });
-
-  it("shows bundled logos beside Codex, Oh My Pi and the T variants", async () => {
+  it("shows frameless bundled logos on rows without any favorite or hidden controls", async () => {
     const model = createModel();
     const sources = [
       ["codex-cli", "Codex"], ["omp-cli", "Oh My Pi"],
@@ -103,24 +131,44 @@ describe("SessionsPage search tools", () => {
     model.sessions.push({ ...session("codewiz", false), source: "codewiz-cli" });
     await act(async () => root.render(<SessionsPage model={model} actions={createActions()} />));
 
+    // Views / Favorites / Hidden controls are completely removed
+    expect(container.querySelector(".favorite-button")).toBeNull();
+    expect(container.querySelector('[aria-label="Add to favorites"]')).toBeNull();
+    expect(container.querySelector('[aria-label="Hidden"]')).toBeNull();
+
     for (const [source, name] of sources) {
-      const icon = container.querySelector(`.source-badge .agent-icon[data-agent="${source}"]`);
+      const icon = container.querySelector(`.session-agent-lead .agent-icon[data-agent="${source}"]`);
       expect(icon?.querySelector("svg")).not.toBeNull();
       expect(icon?.getAttribute("aria-hidden")).toBe("true");
-      expect(icon?.parentElement?.textContent?.trim()).toBe(name);
+      expect(icon?.parentElement?.getAttribute("title")).toBe(name);
     }
-    const codeWiz = container.querySelector('.source-badge .agent-icon[data-agent="codewiz-cli"]');
+    const codeWiz = container.querySelector('.session-agent-lead .agent-icon[data-agent="codewiz-cli"]');
     expect(codeWiz?.textContent).toBe("C");
-    expect(codeWiz?.parentElement?.textContent).toBe("CCodeWiz");
   });
 
-  it("opens a search result normally unless its message hit is clicked", async () => {
+  it("hides automatic branch tags on rows while keeping manual tags and routing row, rename, and match-hit clicks independently", async () => {
     const actions = createActions();
     const model = createModel();
-    const hit = { messageIndex: 4, role: "assistant" as const, timestamp: "2026-08-10T10:00:00.000Z", snippet: "migration result", matchedTerms: ["migration"] };
-    const result = { ...model.sessions[0]!, matchHits: [hit] };
+    const manualTag = "priority-fix";
+    const hit = {
+      messageIndex: 4,
+      role: "assistant" as const,
+      timestamp: "2026-08-10T10:00:00.000Z",
+      snippet: "migration result",
+      matchedTerms: ["migration"],
+    };
+    const result = { ...model.sessions[0]!, tags: ["branch:feat/workbench-redesign", manualTag], matchHits: [hit] };
     model.sessions = [result];
     await act(async () => root.render(<SessionsPage model={model} actions={actions} />));
+
+    const labels = [...container.querySelectorAll(".row-tags span")];
+    expect(labels).toHaveLength(1);
+    expect(labels[0]?.getAttribute("title")).toBe(manualTag);
+    expect(labels[0]?.textContent).toBe(`#${manualTag}`);
+
+    await act(async () => container.querySelector<HTMLButtonElement>(".title-edit-button")!.click());
+    expect(actions.renameSession).toHaveBeenCalledExactlyOnceWith(result);
+    expect(actions.openSession).not.toHaveBeenCalled();
 
     await act(async () => container.querySelector<HTMLElement>(".session-row")!.click());
     expect(actions.openSession).toHaveBeenCalledExactlyOnceWith(result);
@@ -168,16 +216,15 @@ describe("SessionsPage search tools", () => {
     expect(container.querySelector(".similar-sessions button")?.getAttribute("aria-expanded")).toBe("false");
   });
 
-  it("wires advanced, saved, grouped, and sorted search controls", async () => {
+  it("drives Group By, Sort By, Active Only switch, Filters, Saved Searches, Multi-select, and Cleanups from the popover", async () => {
     const savedSearch: SavedSearch = {
       id: 7,
-      name: "Codex favorites",
+      name: "Codex recent",
       options: {
         query: "migration",
         source: "codex",
         origin: "agentrecall",
         tag: "important",
-        visibility: "favorites",
         dateFrom: Date.parse("2026-07-01T00:00:00.000Z"),
         dateTo: Date.parse("2026-07-31T23:59:59.999Z"),
       },
@@ -187,14 +234,15 @@ describe("SessionsPage search tools", () => {
     };
     const listSavedSearches = vi.fn(async () => [savedSearch]);
     const createSavedSearch = vi.fn(async () => savedSearch);
+    const deleteSavedSearch = vi.fn(async () => true);
     const touchSavedSearch = vi.fn(async () => undefined);
     Object.defineProperty(window, "sessionSearch", {
       configurable: true,
       value: {
-        platform: "win32",
+        platform: "darwin",
         listSavedSearches,
         createSavedSearch,
-        deleteSavedSearch: vi.fn(async () => true),
+        deleteSavedSearch,
         touchSavedSearch,
       },
     });
@@ -202,124 +250,146 @@ describe("SessionsPage search tools", () => {
     const actions = createActions();
     const model = createModel();
     await act(async () => root.render(<SessionsPage model={model} actions={actions} />));
-    expect(container.querySelector(".toolbar-primary .searchbox")).not.toBeNull();
-    expect(container.querySelector(".toolbar-secondary .toolbar-filters")).not.toBeNull();
-    const originButtons = [...container.querySelectorAll<HTMLButtonElement>(".session-origin-filter > button, .session-origin-agentrecall > button")];
-    expect(originButtons.map((button) => button.textContent)).toEqual([
-      "Regular (3)",
-      "AgentRecall calls (2)",
-      "Automated tasks (1)",
-      "All (6)",
-    ]);
-    await act(async () => originButtons[2].click());
-    expect(actions.setOrigin).toHaveBeenCalledWith("automatic");
-    expect(actions.setInvocationSurface).toHaveBeenCalledWith("all");
-    expect(originButtons[1]?.querySelector("svg")).not.toBeNull();
-    expect(container.querySelector(".session-origin-agentrecall-menu")).toBeNull();
-    await act(async () => originButtons[1]?.click());
-    expect(actions.setOrigin).toHaveBeenCalledWith("agentrecall");
-    expect(actions.setInvocationSurface).toHaveBeenCalledWith("all");
-    await act(async () => root.render(
-      <SessionsPage model={{ ...model, origin: "agentrecall" }} actions={actions} />,
-    ));
-    const invocationMenu = container.querySelector(".session-origin-agentrecall-menu");
-    expect(invocationMenu).not.toBeNull();
-    expect([...invocationMenu?.querySelectorAll("button > span") ?? []].map((label) => label.textContent)).toEqual([
-      "All",
-      "workflow",
-      "eval",
-      "chat",
-      "agent",
-      "skill",
-      "system",
-    ]);
-    expect(container.querySelector(".agentrecall-session-group")).toBeNull();
-    const evaluationSurface = [...container.querySelectorAll<HTMLButtonElement>(".session-origin-agentrecall-menu button")]
-      .find((button) => button.textContent?.includes("eval"));
-    await act(async () => evaluationSurface?.click());
-    expect(actions.setInvocationSurface).toHaveBeenCalledWith("evaluation");
-    expect(container.querySelector(".session-origin-agentrecall-menu")).toBeNull();
-    expect(container.querySelector(".grouped-results")?.textContent).toContain("ordinary");
-    expect(container.querySelector(".grouped-results")?.textContent).toContain("agentrecall");
 
-    const advancedButton = buttonByLabel(container, "Advanced search");
-    await act(async () => advancedButton.click());
-    expect(container.querySelector(".query-builder")).not.toBeNull();
-    expect(container.querySelectorAll<HTMLSelectElement>(".query-builder select")[1]?.textContent)
-      .toContain("important");
+    // 1. Open popover -> Active Only switch
+    const openPopover = async () => {
+      const btn = buttonByLabel(container, "View and filter options");
+      if (btn.getAttribute("aria-expanded") !== "true") {
+        await act(async () => btn.click());
+      }
+    };
+    await openPopover();
+    const activeSwitch = container.querySelector<HTMLButtonElement>('[role="switch"]')!;
+    expect(activeSwitch.getAttribute("aria-checked")).toBe("false");
+    await act(async () => activeSwitch.click());
+    expect(actions.setLiveStatus).toHaveBeenCalledWith("open");
 
-    const sourceSelect = container.querySelector<HTMLSelectElement>(".query-builder select");
-    expect(sourceSelect).not.toBeNull();
+    // 2. Group By -> switch to Date, then Flat
+    await act(async () => popoverRow(container, "Group By").click());
+    const dateGroup = [...container.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
+      .find((b) => b.textContent?.includes("Date"))!;
+    await act(async () => dateGroup.click());
+    expect(localStorage.getItem("agent-recall-sessions-group-mode")).toBe("time");
+    expect(container.querySelector(".sessions-section-heading")?.textContent).toContain("Timeline");
+
+    // 3. Sort By -> switch to Last Updated
+    await openPopover();
+    await act(async () => popoverRow(container, "Sort By").click());
+    const lastUpdated = [...container.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
+      .find((b) => b.textContent?.includes("Last Updated"))!;
+    await act(async () => lastUpdated.click());
+    expect(actions.setSortBy).toHaveBeenCalledWith("activity");
+
+    // 4. Filters -> Source, Live status, Rolling range, Natural preset, Custom dates + Escape persistence
+    const now = new Date(2026, 9, 13, 15, 30, 12).getTime();
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(now);
+    await openPopover();
+    await act(async () => popoverRow(container, "Filters").click());
+
+    const sourceSelect = container.querySelector<HTMLSelectElement>('select[aria-label="Agent source"]')!;
     await act(async () => {
-      if (!sourceSelect) return;
       sourceSelect.value = "codex";
       sourceSelect.dispatchEvent(new Event("change", { bubbles: true }));
     });
-    await act(async () => root.render(
-      <SessionsPage model={{ ...model, sessionTotalCount: 1 }} actions={actions} />,
-    ));
-    expect(container.querySelector<HTMLSelectElement>(".query-builder select")?.value).toBe("codex");
-    const saveButton = [...container.querySelectorAll<HTMLButtonElement>(".query-builder-actions button")]
-      .find((button) => button.textContent?.trim() === "Save");
-    await act(async () => saveButton?.click());
-    const saveName = container.querySelector<HTMLInputElement>('.query-builder-save input');
-    if (!saveName) throw new Error("Expected saved-search name input");
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(saveName, "Runtime calls");
-    await act(async () => saveName.dispatchEvent(new Event("input", { bubbles: true })));
-    const saveSearchButton = [...container.querySelectorAll<HTMLButtonElement>(".query-builder-save button")]
-      .find((button) => button.textContent?.includes("Save search"));
-    await act(async () => saveSearchButton?.click());
-    expect(createSavedSearch).toHaveBeenCalledWith("Runtime calls", expect.objectContaining({
-      origin: "all",
-      source: "codex",
-    }));
-    const applyButton = [...container.querySelectorAll<HTMLButtonElement>(".query-builder button")]
-      .find((button) => button.textContent?.includes("Apply"));
-    await act(async () => applyButton?.click());
     expect(actions.setSource).toHaveBeenCalledWith("codex");
-    expect(actions.setOrigin).toHaveBeenCalledWith("agentrecall");
 
-    const groupButton = buttonByLabel(container, "Group results");
-    await act(async () => groupButton.click());
-    const groupMenu = document.querySelector('[role="menu"][aria-label="Group results"]')!;
-    const groupOption = (label: string) => [...groupMenu.querySelectorAll("button")].find((button) => button.textContent?.includes(label))!;
-    expect(groupOption("By date").getAttribute("aria-checked")).toBe("true");
-    await act(async () => groupOption("No groups").click());
-    expect(groupButton.classList.contains("active")).toBe(false);
+    await act(async () => buttonByLabel(container, "Last 7 days").click());
+    expect(actions.setDateRange).toHaveBeenCalledWith("7d");
 
-    const recentButton = [...container.querySelectorAll<HTMLButtonElement>(".sort-filter button")]
-      .find((button) => button.textContent === "Recent");
-    await act(async () => recentButton?.click());
-    expect(actions.setSortBy).toHaveBeenCalledWith("activity");
+    const todayPreset = [...container.querySelectorAll<HTMLButtonElement>(".sessions-preset-chip")]
+      .find((b) => b.textContent === "Today")!;
+    await act(async () => todayPreset.click());
+    expect(actions.setCustomDateRange).toHaveBeenCalledWith(naturalDateRange("today", now));
+    nowSpy.mockRestore();
 
-    await act(async () => buttonByLabel(container, "Saved searches").click());
-    await vi.waitFor(() => expect(listSavedSearches).toHaveBeenCalledTimes(2));
-    const savedSearchButton = container.querySelector<HTMLButtonElement>(".saved-search-apply");
-    expect(savedSearchButton?.textContent).toContain("Codex favorites");
-    await act(async () => savedSearchButton?.click());
+    const startInput = container.querySelector<HTMLInputElement>('input[aria-label="Start date"]')!;
+    const endInput = container.querySelector<HTMLInputElement>('input[aria-label="End date"]')!;
+    const setDateValue = (input: HTMLInputElement, value: string) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+    await act(async () => setDateValue(startInput, "2026-09-30"));
+    await act(async () => setDateValue(endInput, "2026-10-02"));
+
+    // Escape closes popover without losing draft custom dates
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(container.querySelector(".sessions-view-popover")).toBeNull();
+
+    await openPopover();
+    await act(async () => popoverRow(container, "Filters").click());
+    expect(container.querySelector<HTMLInputElement>('input[aria-label="Start date"]')?.value).toBe("2026-09-30");
+    expect(container.querySelector<HTMLInputElement>('input[aria-label="End date"]')?.value).toBe("2026-10-02");
+    await act(async () => buttonByLabel(container, "Apply date range").click());
+    expect(actions.setCustomDateRange).toHaveBeenLastCalledWith(
+      customDateRangeFromInputs("2026-09-30", "2026-10-02"),
+    );
+
+    // Tag selection & global tag deletion
+    const tagSelect = container.querySelector<HTMLSelectElement>('select[aria-label="Tag"]')!;
+    await act(async () => {
+      tagSelect.value = "important";
+      tagSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(actions.setTag).toHaveBeenCalledWith("important");
+
+    await act(async () => root.render(<SessionsPage model={{ ...model, tag: "important" }} actions={actions} />));
+    await act(async () => container.querySelector<HTMLButtonElement>(".sessions-tag-danger")!.click());
+    expect(actions.deleteTag).toHaveBeenCalledWith("important");
+
+    // 5. Advanced -> Saved searches (save, apply, delete), Multi-select, Cleanups, and Origin
+    await openPopover();
+    await act(async () => popoverRow(container, "Advanced").click());
+
+    await act(async () => popoverSubrow(container, "Saved searches").click());
+    await vi.waitFor(() => expect(listSavedSearches).toHaveBeenCalled());
+    const nameInput = container.querySelector<HTMLInputElement>('input[aria-label="Search name"]')!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(nameInput, "My preset");
+    await act(async () => nameInput.dispatchEvent(new Event("input", { bubbles: true })));
+    await act(async () => container.querySelector<HTMLButtonElement>(".sessions-saved-create button")!.click());
+    expect(createSavedSearch).toHaveBeenCalledWith("My preset", expect.objectContaining({ origin: "all" }));
+
+    await act(async () => container.querySelector<HTMLButtonElement>(".saved-search-delete")!.click());
+    expect(deleteSavedSearch).toHaveBeenCalledWith(7);
+
+    await act(async () => container.querySelector<HTMLButtonElement>(".saved-search-apply")!.click());
     expect(actions.search).toHaveBeenCalledWith("migration");
     expect(actions.setSource).toHaveBeenCalledWith("codex");
     expect(actions.setTag).toHaveBeenCalledWith("important");
-    expect(actions.setVisibility).toHaveBeenCalledWith("favorites");
-    expect(actions.setCustomDateRange).toHaveBeenCalledWith({
-      dayStart: Date.parse("2026-07-01T00:00:00.000Z"),
-      dayEndExclusive: Date.parse("2026-08-01T00:00:00.000Z"),
-    });
     expect(touchSavedSearch).toHaveBeenCalledWith(7);
-  });
 
-  it("keeps the all option localized while showing invocation types with English labels", async () => {
-    const actions = createActions();
-    const model = { ...createModel(), language: "zh" as const, origin: "agentrecall" as const };
-    await act(async () => root.render(<SessionsPage model={model} actions={actions} />));
+    // Multi-select, Date cleanup, Orphan cleanup
+    await openPopover();
+    await act(async () => popoverSubrow(container, "Multi-select").click());
+    expect(actions.startBulkSelection).toHaveBeenCalledTimes(1);
 
-    const trigger = container.querySelector<HTMLButtonElement>(".session-origin-agentrecall-trigger");
-    expect(trigger?.textContent).toContain("AgentRecall 调用 (2)");
-    expect(container.querySelector(".session-origin-agentrecall-menu")).toBeNull();
-    await act(async () => trigger?.click());
+    await openPopover();
+    await act(async () => popoverSubrow(container, "Clean up by date").click());
+    expect(actions.openDateCleanup).toHaveBeenCalledTimes(1);
 
-    expect([...container.querySelectorAll(".session-origin-agentrecall-menu button > span")]
-      .map((label) => label.textContent)).toEqual([
+    await openPopover();
+    await act(async () => popoverSubrow(container, "Leftover subagent chats").click());
+    expect(actions.openOrphanCleanup).toHaveBeenCalledTimes(1);
+
+    // Session origin & localized invocation surfaces
+    await act(async () => root.render(
+      <SessionsPage model={{ ...model, language: "zh", origin: "agentrecall" }} actions={actions} />,
+    ));
+    await act(async () => buttonByLabel(container, "视图与筛选选项").click());
+    await act(async () => popoverSubrow(container, "会话来源").click());
+    const originMenu = container.querySelector('[role="menu"][aria-label="会话来源"]')!;
+    expect([...originMenu.querySelectorAll("button > span")].map((s) => s.textContent)).toEqual([
+      "普通会话 (3)",
+      "AgentRecall 调用 (2)",
+      "自动任务 (1)",
+      "全部 (6)",
+    ]);
+    const autoOriginBtn = [...originMenu.querySelectorAll("button")].find((b) => b.textContent?.includes("自动任务"))!;
+    await act(async () => autoOriginBtn.click());
+    expect(actions.setOrigin).toHaveBeenCalledWith("automatic");
+    const surfaceMenu = container.querySelector('[role="menu"][aria-label="AgentRecall 调用类型"]')!;
+    expect([...surfaceMenu.querySelectorAll("button > span")].map((s) => s.textContent)).toEqual([
       "全部",
       "workflow",
       "eval",
@@ -328,136 +398,304 @@ describe("SessionsPage search tools", () => {
       "skill",
       "system",
     ]);
+    const evalBtn = [...surfaceMenu.querySelectorAll("button")].find((b) => b.textContent?.includes("eval"))!;
+    await act(async () => evalBtn.click());
+    expect(actions.setInvocationSurface).toHaveBeenCalledWith("evaluation");
   });
 
-  it("applies natural date presets from the calendar popover", async () => {
-    const now = new Date(2026, 9, 13, 15, 30, 12).getTime();
-    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(now);
-    const actions = createActions();
-    await act(async () => root.render(<SessionsPage model={createModel()} actions={actions} />));
-    const trigger = buttonByLabel(container, "Custom date range");
-    expect(trigger.getAttribute("aria-expanded")).toBe("false");
-    await act(async () => trigger.click());
-    const menu = container.querySelector('[role="menu"][aria-label="Custom date range"]');
-    if (!menu) throw new Error("Expected the custom date range menu");
-    expect([...menu.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
-      "Today",
-      "Yesterday",
-      "This week",
-      "This month",
-      "Last month",
-    ]);
-    await act(async () => menu.querySelector("button")!.click());
-    expect(actions.setCustomDateRange).toHaveBeenCalledExactlyOnceWith(naturalDateRange("today", now));
-    expect(actions.setDateRange).not.toHaveBeenCalled();
-    expect(container.querySelector('[role="menu"][aria-label="Custom date range"]')).toBeNull();
-    nowSpy.mockRestore();
-  });
-
-  it("preserves unapplied dates when reopening the calendar and applies them on request", async () => {
-    const actions = createActions();
-    await act(async () => root.render(<SessionsPage model={createModel()} actions={actions} />));
-    await act(async () => buttonByLabel(container, "Custom date range").click());
-    const [startInput, endInput] = [...container.querySelectorAll<HTMLInputElement>(".date-filter-menu input[type=date]")];
-    if (!startInput || !endInput) throw new Error("Expected start and end date inputs");
-    // Assign through the prototype setter so React's value tracker still sees a change.
-    const setDateValue = (input: HTMLInputElement, value: string) => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
-      input.dispatchEvent(new Event("change", { bubbles: true }));
+  it("renders the Codex project folder tree, auto-expands top project, loads per-folder sessions, and folds scratch directories", async () => {
+    const localEnv: SessionEnvironment = {
+      id: "local",
+      kind: "local",
+      label: "Local",
+      hostAlias: null,
+      host: null,
+      user: null,
+      port: null,
+      authMode: "none",
+      identityFile: null,
+      enabled: true,
+      syncState: "idle",
+      lastSyncedAt: null,
+      lastError: null,
+      createdAt: 0,
+      updatedAt: 0,
     };
-    await act(async () => setDateValue(startInput, "2026-09-30"));
-    await act(async () => setDateValue(endInput, "2026-10-02"));
-    await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
-    expect(container.querySelector(".date-filter-menu")).toBeNull();
-    expect(actions.setCustomDateRange).not.toHaveBeenCalled();
+    const mainProject: ProjectSummary = {
+      path: "/Users/dev/agentrecall",
+      label: "agentrecall",
+      labelKind: "path",
+      labelSuffix: null,
+      sessionCount: 2,
+      environmentId: "local",
+      environmentLabel: "Local",
+      createdAt: 100,
+      lastActivityAt: 500,
+    };
+    const olderProject: ProjectSummary = {
+      path: "/Users/dev/paper",
+      label: "paper",
+      labelKind: "path",
+      labelSuffix: null,
+      sessionCount: 25,
+      environmentId: "local",
+      environmentLabel: "Local",
+      createdAt: 50,
+      lastActivityAt: 300,
+    };
+    const scratchProject: ProjectSummary = {
+      path: "/tmp/scratch-run",
+      label: "tmp",
+      labelKind: "path",
+      labelSuffix: null,
+      sessionCount: 1,
+      environmentId: "local",
+      environmentLabel: "Local",
+      createdAt: 10,
+      lastActivityAt: 100,
+    };
 
-    await act(async () => buttonByLabel(container, "Custom date range").click());
-    expect([...container.querySelectorAll<HTMLInputElement>(".date-filter-menu input[type=date]")]
-      .map((input) => input.value)).toEqual(["2026-09-30", "2026-10-02"]);
-    await act(async () => buttonByLabel(container, "Apply date range").click());
-    expect(actions.setCustomDateRange).toHaveBeenCalledExactlyOnceWith(
-      customDateRangeFromInputs("2026-09-30", "2026-10-02"),
+    const searchSessionPage = vi.fn(async (options: SearchOptions) => {
+      if (options.projectPath === "/Users/dev/paper") {
+        const offset = options.offset ?? 0;
+        const count = offset === 0 ? 8 : 2;
+        return {
+          sessions: Array.from({ length: count }, (_, idx) => ({
+            ...session(`paper-${offset + idx}`, false),
+            projectPath: "/Users/dev/paper",
+            displayTitle: `Paper Thread ${offset + idx}`,
+          })),
+          totalCount: 25,
+          hasMore: offset === 0,
+        };
+      }
+      return {
+        sessions: [{ ...session("ar-1", false), projectPath: "/Users/dev/agentrecall", displayTitle: "SQLite Speedup" }],
+        totalCount: 1,
+        hasMore: false,
+      };
+    });
+    Object.defineProperty(window, "sessionSearch", {
+      configurable: true,
+      value: { platform: "darwin", searchSessionPage },
+    });
+
+    const expanded = new Set<string>();
+    const actions = createActions();
+    let model: SessionsPageModel = {
+      ...createModel(),
+      origin: "ordinary",
+      originCounts: { ordinary: 28, agentRecall: 0, automatic: 0, all: 28 },
+      sessionTotalCount: 28,
+      expandedTreeProjects: expanded,
+      sidebarTree: [{
+        environment: localEnv,
+        projects: [
+          { ...mainProject, tags: ["branch:feat/workbench-redesign", "release"] },
+          { ...olderProject, tags: [] },
+          { ...scratchProject, tags: [] },
+        ],
+      }],
+    };
+    actions.toggleProject = vi.fn((key: string) => {
+      if (expanded.has(key)) expanded.delete(key);
+      else expanded.add(key);
+    });
+
+    await act(async () => root.render(<SessionsPage model={model} actions={actions} />));
+    // Auto-expands top regular project
+    expect(actions.toggleProject).toHaveBeenCalledWith("local:/Users/dev/agentrecall");
+
+    model = { ...model, expandedTreeProjects: new Set(expanded) };
+    await act(async () => root.render(<SessionsPage model={model} actions={actions} />));
+    await vi.waitFor(() => expect(searchSessionPage).toHaveBeenCalledWith(
+      expect.objectContaining({ projectPath: "/Users/dev/agentrecall" }),
+    ));
+    expect(container.textContent).toContain("SQLite Speedup");
+
+    // Scratch /tmp folder is folded inside "Temporary & scratch folders" until clicked
+    expect(container.querySelector(".project-ephemeral-list")).toBeNull();
+    await act(async () => container.querySelector<HTMLButtonElement>(".project-ephemeral-toggle")!.click());
+    expect(container.querySelector(".project-ephemeral-list")?.textContent).toContain("tmp");
+
+    // Clicking an older project folder caps initial display at 5 sessions, then expands/collapses on demand
+    const paperBtn = [...container.querySelectorAll<HTMLButtonElement>(".project-folder-toggle")]
+      .find((b) => b.textContent?.includes("paper"))!;
+    await act(async () => paperBtn.click());
+    model = { ...model, expandedTreeProjects: new Set(expanded) };
+    await act(async () => root.render(<SessionsPage model={model} actions={actions} />));
+    await vi.waitFor(() => expect(container.textContent).toContain("Paper Thread 4"));
+    expect(container.textContent).not.toContain("Paper Thread 5");
+
+    const folderMoreBtn = container.querySelector<HTMLButtonElement>(".project-folder-more")!;
+    expect(folderMoreBtn.textContent).toContain("Show more (20)");
+    await act(async () => folderMoreBtn.click());
+    await vi.waitFor(() => expect(container.textContent).toContain("Paper Thread 8"));
+
+    const folderLessBtn = container.querySelector<HTMLButtonElement>(".project-folder-less")!;
+    await act(async () => folderLessBtn.click());
+    expect(container.textContent).toContain("Paper Thread 4");
+    expect(container.textContent).not.toContain("Paper Thread 5");
+
+    // Hides automatic branch tags inside project folder headers while keeping manual tags clickable
+    const folderTags = [...container.querySelectorAll(".project-tag-pill")];
+    expect(folderTags).toHaveLength(1);
+    expect(folderTags[0]?.textContent).toContain("release");
+    const releaseBtn = folderTags[0]?.querySelector<HTMLButtonElement>(".project-tag-select")!;
+    await act(async () => releaseBtn.click());
+    expect(actions.toggleProjectTag).toHaveBeenCalledWith(
+      expect.objectContaining({ path: "/Users/dev/agentrecall" }),
+      "release",
     );
-    expect(container.querySelector('[role="menu"][aria-label="Custom date range"]')).toBeNull();
+
+    await act(async () => buttonByLabel(container, "Filter projects").click());
+    const filterInput = container.querySelector<HTMLInputElement>('input[aria-label="Project name filter"]')!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(filterInput, "paper");
+    await act(async () => filterInput.dispatchEvent(new Event("input", { bubbles: true })));
+    expect([...container.querySelectorAll(".project-folder-name")].map((n) => n.textContent)).toEqual(["paper"]);
   });
 
-  it("preserves global tag actions and clears filters without changing the query or sort", async () => {
+  it("renders active filter chips, bulk selection bar, infinite load-more button, and estimated API costs", async () => {
     const actions = createActions();
     const range = customDateRangeFromInputs("2026-09-30", "2026-10-02");
-    const model = { ...createModel(), tag: "important", query: "keep me", customDateRange: range };
+    const model: SessionsPageModel = {
+      ...createModel(),
+      source: "codex",
+      liveStatus: "open",
+      customDateRange: range,
+      sessionTotalCount: 65,
+      hasMore: true,
+      bulkSelectionActive: true,
+      bulkSelectedKeys: new Set(["priced"]),
+      sessions: [
+        {
+          ...session("priced", false),
+          tokenUsage: {
+            inputTokens: 2_000_000,
+            outputTokens: 400_000,
+            cachedInputTokens: 0,
+            reasoningOutputTokens: 0,
+            totalTokens: 2_400_000,
+            estimatedCostUsd: 1.86,
+          },
+          models: [
+            { model: "anthropic/claude-opus-5.5", calls: 7, totalTokens: 1_200_000, estimatedCostUsd: 1.0 },
+            { model: "claude-opus-5-5", calls: 5, totalTokens: 800_000, estimatedCostUsd: 0.8 },
+            { model: "deepseek-flash", calls: 3, totalTokens: 400_000, estimatedCostUsd: 0.06 },
+          ],
+        },
+        {
+          ...session("tiny", false),
+          tokenUsage: {
+            inputTokens: 200,
+            outputTokens: 100,
+            cachedInputTokens: 0,
+            reasoningOutputTokens: 0,
+            totalTokens: 300,
+            estimatedCostUsd: 0.0024,
+          },
+        },
+        session("unpriced", false),
+      ],
+    };
+
     await act(async () => root.render(<SessionsPage model={model} actions={actions} />));
-    await act(async () => buttonByLabel(container, "Tags").click());
-    const tagMenu = document.querySelector('[role="menu"][aria-label="Tags"]')!;
-    const remove = [...tagMenu.querySelectorAll("button")].find((button) => button.textContent?.includes("Delete selected tag"))!;
-    await act(async () => remove.click());
-    expect(actions.deleteTag).toHaveBeenCalledWith("important");
+
+    // Compact token count (M / K) on the row with full breakdown tooltip, plus merged model summary
+    const tokens = [...container.querySelectorAll<HTMLElement>(".session-tokens")].map((node) => ({
+      text: node.textContent,
+      title: node.getAttribute("title"),
+    }));
+    expect(tokens).toEqual([
+      {
+        text: "2.4M",
+        title: "Tokens: 2.4M\nEstimated API cost: $1.86 (standard list pricing)\nclaude-opus-5-5 $1.80 · deepseek-flash $0.06",
+      },
+      { text: "300", title: "Tokens: 300\nEstimated API cost: $0.0024 (standard list pricing)" },
+    ]);
+    expect(container.querySelector(".session-model")?.textContent).toBe("claude-opus-5-5+1");
+
+    // Active filter chips + Clear all
+    await act(async () => buttonByLabel(container, "Clear exact date filter").click());
+    expect(actions.clearCustomDateRange).toHaveBeenCalledTimes(1);
     await act(async () => buttonByLabel(container, "Clear filters").click());
     expect(actions.selectAllSessions).toHaveBeenCalledOnce();
     expect(actions.setSource).toHaveBeenCalledWith("all");
     expect(actions.setLiveStatus).toHaveBeenCalledWith("all");
-    expect(actions.setVisibility).toHaveBeenCalledWith("default");
-    expect(actions.setInvocationSurface).toHaveBeenCalledWith("all");
     expect(actions.setOrigin).toHaveBeenCalledWith("ordinary");
-    expect(actions.setDateRange).toHaveBeenCalledWith("all");
-    expect(actions.clearCustomDateRange).toHaveBeenCalledOnce();
-    expect(actions.search).not.toHaveBeenCalled();
-    expect(actions.setSortBy).not.toHaveBeenCalled();
-    await act(async () => buttonByLabel(container, "Custom date range").click());
-    expect([...container.querySelectorAll<HTMLInputElement>(".date-filter-menu input[type=date]")].map((input) => input.value)).toEqual(["2026-09-30", "2026-10-02"]);
+
+    // Bulk selection bar actions
+    await act(async () => container.querySelector<HTMLInputElement>('input[aria-label="Select loaded sessions"]')!.click());
+    expect(actions.toggleLoadedSelection).toHaveBeenCalledTimes(1);
+    await act(async () => container.querySelector<HTMLButtonElement>(".bulk-delete-button")!.click());
+    expect(actions.deleteSelected).toHaveBeenCalledTimes(1);
+    await act(async () => buttonByLabel(container, "Exit multi-select").click());
+    expect(actions.exitBulkSelection).toHaveBeenCalledTimes(1);
+
+    // Infinite scroll Load More button (replaces 1..99 pagination bar)
+    expect(container.querySelector(".session-pagination")).toBeNull();
+    const loadMoreBtn = container.querySelector<HTMLButtonElement>(".sessions-load-more")!;
+    expect(loadMoreBtn.textContent).toContain("Load more sessions (3 / 65)");
+    await act(async () => loadMoreBtn.click());
+    expect(actions.loadMore).toHaveBeenCalledTimes(1);
   });
 
-  it("clears the active custom range when a rolling preset is chosen", async () => {
-    const actions = createActions();
-    const model = createModel();
-    model.customDateRange = { dayStart: 1, dayEndExclusive: 2 };
-    await act(async () => root.render(<SessionsPage model={model} actions={actions} />));
-    await act(async () => buttonByLabel(container, "Last 7 days").click());
-    expect(actions.setDateRange).toHaveBeenCalledWith("7d");
-    expect(actions.clearCustomDateRange).toHaveBeenCalledExactlyOnceWith();
-  });
+  it("wires right-click SessionContextMenu actions and omits Favorite and Hide entries", async () => {
+    const onRename = vi.fn();
+    const onAddTag = vi.fn();
+    const onSelectMultiple = vi.fn();
+    const onResume = vi.fn();
+    const onMigrate = vi.fn();
+    const onDelete = vi.fn();
+    const target = session("ctx-1", false);
 
-  it("renders estimated API cost and model summary on priced sessions and leaves unpriced rows blank", async () => {
-    const model = createModel();
-    model.sessions = [
-      {
-        ...session("priced", false),
-        tokenUsage: { inputTokens: 100_000, outputTokens: 20_000, cachedInputTokens: 0, reasoningOutputTokens: 0, totalTokens: 120_000, estimatedCostUsd: 1.86 },
-        models: [
-          { model: "anthropic/claude-opus-5.5", calls: 7, totalTokens: 60_000, estimatedCostUsd: 1.0 },
-          { model: "claude-opus-5-5", calls: 5, totalTokens: 40_000, estimatedCostUsd: 0.8 },
-          { model: "deepseek-flash", calls: 3, totalTokens: 20_000, estimatedCostUsd: 0.06 },
-        ],
-      },
-      {
-        ...session("tiny", false),
-        tokenUsage: { inputTokens: 200, outputTokens: 100, cachedInputTokens: 0, reasoningOutputTokens: 0, totalTokens: 300, estimatedCostUsd: 0.0024 },
-      },
-      session("unpriced", false),
-    ];
-    await act(async () => root.render(<SessionsPage model={model} actions={createActions()} />));
+    await act(async () => root.render(
+      <SessionContextMenu
+        state={{ x: 100, y: 100, session: target }}
+        language="en"
+        revealLabel="Finder"
+        showMacActions
+        canResume
+        canOpenApp={false}
+        canMigrate
+        onRename={onRename}
+        onAddTag={onAddTag}
+        onSelectMultiple={onSelectMultiple}
+        onResume={onResume}
+        onResumeIterm={vi.fn()}
+        onOpenApp={vi.fn()}
+        onMigrate={onMigrate}
+        onCopyResume={vi.fn()}
+        onCopyMarkdown={vi.fn()}
+        onExportMarkdown={vi.fn()}
+        onExportJson={vi.fn()}
+        onDelete={onDelete}
+        onReveal={vi.fn()}
+      />,
+    ));
 
-    const costs = [...container.querySelectorAll<HTMLElement>(".session-cost")].map((node) => ({
-      text: node.textContent,
-      title: node.getAttribute("title"),
-    }));
-    expect(costs).toEqual([
-      {
-        text: "$1.86",
-        title: "Estimated API cost: $1.86 (standard list pricing)\nclaude-opus-5-5 $1.80 · deepseek-flash $0.06",
-      },
-      { text: "<$0.01", title: "Estimated API cost: $0.0024 (standard list pricing)" },
-      { text: "", title: null },
-    ]);
-    const modelBadges = [...container.querySelectorAll<HTMLElement>(".session-model")].map((node) => ({
-      text: node.textContent,
-      title: node.getAttribute("title"),
-    }));
-    expect(modelBadges).toEqual([
-      {
-        text: "claude-opus-5-5+1",
-        title: "claude-opus-5-5 · 12 prompts · 100K tokens · ~$1.80\ndeepseek-flash · 3 prompts · 20K tokens · ~$0.06",
-      },
-    ]);
+    const labels = [...container.querySelectorAll<HTMLButtonElement>(".context-menu button")].map((b) => b.textContent?.trim());
+    expect(labels.some((l) => l?.includes("Favorite") || l?.includes("Unfavorite"))).toBe(false);
+    expect(labels.some((l) => l?.includes("Hide") || l?.includes("Unhide"))).toBe(false);
+
+    const clickMenu = async (text: string) => {
+      const btn = [...container.querySelectorAll<HTMLButtonElement>(".context-menu button")]
+        .find((b) => b.textContent?.includes(text))!;
+      await act(async () => btn.click());
+    };
+    await clickMenu("Rename");
+    await clickMenu("Add Tag");
+    await clickMenu("Multi-select");
+    await clickMenu("Resume in Terminal");
+    await clickMenu("Migrate to…");
+    await clickMenu("Delete Session");
+
+    expect(onRename).toHaveBeenCalledTimes(1);
+    expect(onAddTag).toHaveBeenCalledTimes(1);
+    expect(onSelectMultiple).toHaveBeenCalledTimes(1);
+    expect(onResume).toHaveBeenCalledTimes(1);
+    expect(onMigrate).toHaveBeenCalledTimes(1);
+    expect(onDelete).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -466,7 +704,7 @@ function createModel(): SessionsPageModel {
     active: true,
     language: "en",
     indexStatus: null,
-    sessionTotalCount: 0,
+    sessionTotalCount: 2,
     origin: "all",
     originCounts: { ordinary: 3, agentRecall: 2, automatic: 1, all: 6 },
     invocationSurface: "all",
@@ -479,7 +717,7 @@ function createModel(): SessionsPageModel {
       system: 0,
       all: 2,
     },
-    sidebarSections: { environments: false, remaining: false, sources: false, views: false },
+    sidebarSections: { projects: true, environments: false, remaining: false, sources: false },
     environmentId: "all",
     tags: ["important"],
     sidebarTree: [],
@@ -490,7 +728,6 @@ function createModel(): SessionsPageModel {
       { label: "All", value: "all" },
       { label: "Codex", value: "codex" },
     ],
-    visibility: "default",
     searchRef: createRef<HTMLInputElement>(),
     searchPlaceholder: "Search sessions",
     query: "",
@@ -503,6 +740,8 @@ function createModel(): SessionsPageModel {
     remoteSessionsOpen: false,
     selected: null,
     sessions: [session("ordinary", false), session("agentrecall", true)],
+    hasMore: false,
+    loadingMore: false,
     currentPage: 1,
     totalPages: 1,
     liveSessionKeys: new Set(),
@@ -567,7 +806,6 @@ function createActions(): SessionsPageActions {
     setOrigin: vi.fn(),
     setInvocationSurface: vi.fn(),
     setTag: vi.fn(),
-    setVisibility: vi.fn(),
     search: vi.fn(),
     setLiveStatus: vi.fn(),
     clearCustomDateRange: vi.fn(),
@@ -580,9 +818,10 @@ function createActions(): SessionsPageActions {
     openSession: vi.fn(),
     openMatch: vi.fn(),
     renameSession: vi.fn(),
-    toggleFavorite: vi.fn(),
     openContextMenu: vi.fn(),
     goToPage: vi.fn(),
+    loadMore: vi.fn(),
+    startBulkSelection: vi.fn(),
     toggleBulkSession: vi.fn(),
     toggleLoadedSelection: vi.fn(),
     exitBulkSelection: vi.fn(),
@@ -596,5 +835,19 @@ function createActions(): SessionsPageActions {
 function buttonByLabel(container: HTMLElement, label: string): HTMLButtonElement {
   const button = container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
   if (!button) throw new Error(`Missing button: ${label}`);
+  return button;
+}
+
+function popoverRow(container: HTMLElement, label: string): HTMLButtonElement {
+  const button = [...container.querySelectorAll<HTMLButtonElement>(".sessions-popover-row")]
+    .find((item) => item.textContent?.includes(label));
+  if (!button) throw new Error(`Missing popover row: ${label}`);
+  return button;
+}
+
+function popoverSubrow(container: HTMLElement, label: string): HTMLButtonElement {
+  const button = [...container.querySelectorAll<HTMLButtonElement>(".sessions-popover-subrow")]
+    .find((item) => item.textContent?.includes(label));
+  if (!button) throw new Error(`Missing popover subrow: ${label}`);
   return button;
 }

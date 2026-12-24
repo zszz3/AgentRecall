@@ -202,8 +202,16 @@ export class SqliteSessionSearchRepository {
         and ${filters.join(" and ")}
     `);
     // Rows of a source this build no longer recognizes cannot be chosen as a filter value.
-    return rows.flatMap(({ source_filter: value }): SessionSourceFilter[] =>
-      value === "claude" || value === "codex" || isSessionSource(value) ? [value] : []);
+    return [
+      ...new Set(
+        rows.flatMap(({ source_filter: value }): SessionSourceFilter[] =>
+          value === "qoder-ide"
+            ? ["qoder"]
+            : value === "claude" || value === "codex" || isSessionSource(value)
+              ? [value]
+              : []),
+      ),
+    ];
   }
 
   private modelSessionKeys({ model, range }: SessionModelFilter): string[] {
@@ -269,6 +277,9 @@ export class SqliteSessionSearchRepository {
         baseFilters.push("exists (select 1 from json_each(ranked.base_available_sources) where value in ('claude-cli', 'claude-app'))");
       } else if (options.source === "codex") {
         baseFilters.push("exists (select 1 from json_each(ranked.base_available_sources) where value in ('codex-cli', 'codex-app'))");
+      } else if (options.source === "qoder") {
+        // The Qoder filter also covers sessions from the legacy Qoder IDE layout.
+        baseFilters.push("exists (select 1 from json_each(ranked.base_available_sources) where value in ('qoder', 'qoder-ide'))");
       } else {
         baseFilters.push("exists (select 1 from json_each(ranked.base_available_sources) where value = ?)");
         baseFilterParams.push(options.source);

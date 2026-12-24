@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { McpServerDefinition } from "../../../../automation/contracts";
 import type { AgentModelImport } from "../../../../core/agent-model-config";
 import type { IslandSnapshot } from "../../../../shared/ipc/island";
@@ -19,6 +19,8 @@ export interface WorkbenchFeeds {
   refreshPoolQuotas: () => Promise<void>;
 }
 
+const STATIC_FEEDS_FRESH_TTL_MS = 30_000;
+
 export function useWorkbenchFeeds(options: {
   activePage: AppPage;
   listMcpServers: () => Promise<McpServerDefinition[]>;
@@ -31,6 +33,8 @@ export function useWorkbenchFeeds(options: {
   const [modelImports, setModelImports] = useState<AgentModelImport[] | null>(null);
   const [poolQuotas, setPoolQuotas] = useState<PoolAccountQuotaSnapshot | null>(null);
   const [poolQuotaLoading, setPoolQuotaLoading] = useState(false);
+  const staticFeedsLoadedAtRef = useRef(0);
+  const hasPoolQuotasRef = useRef(false);
 
   const refreshPoolQuotas = useCallback(async () => {
     if (!window.sessionSearch.getPoolQuotas) return;
@@ -41,6 +45,8 @@ export function useWorkbenchFeeds(options: {
         window.sessionSearch.listSavedProviders?.().catch(() => null),
         window.sessionSearch.listAgentModelImports?.().catch(() => null),
       ]);
+      hasPoolQuotasRef.current = true;
+      staticFeedsLoadedAtRef.current = Date.now();
       setPoolQuotas(nextPool);
       if (nextSaved) setSavedProviders(nextSaved);
       if (nextImports) setModelImports(nextImports.imports);
@@ -88,6 +94,7 @@ export function useWorkbenchFeeds(options: {
     }) ?? (() => undefined);
     const offPoolQuota = window.sessionSearch.onPoolQuotaUpdated?.((next) => {
       if (active) {
+        hasPoolQuotasRef.current = true;
         setPoolQuotas(next);
         setPoolQuotaLoading(false);
       }
@@ -95,10 +102,25 @@ export function useWorkbenchFeeds(options: {
     void window.sessionSearch.getIslandSnapshot?.().then((snapshot) => {
       if (active) setIslandSnapshot(snapshot);
     }).catch(() => undefined);
+
+    const feedsFresh =
+      staticFeedsLoadedAtRef.current > 0
+      && Date.now() - staticFeedsLoadedAtRef.current < STATIC_FEEDS_FRESH_TTL_MS;
+    if (feedsFresh) {
+      return () => {
+        active = false;
+        offIsland();
+        offPoolQuota();
+      };
+    }
+
     if (window.sessionSearch.getPoolQuotas) {
-      if (!poolQuotas) setPoolQuotaLoading(true);
+      if (!hasPoolQuotasRef.current) setPoolQuotaLoading(true);
       void window.sessionSearch.getPoolQuotas(false).then((snapshot) => {
-        if (active) setPoolQuotas(snapshot);
+        if (active) {
+          hasPoolQuotasRef.current = true;
+          setPoolQuotas(snapshot);
+        }
       }).catch(() => undefined).finally(() => {
         if (active) setPoolQuotaLoading(false);
       });
@@ -129,7 +151,9 @@ export function useWorkbenchFeeds(options: {
         }
       },
     ];
-    const frameId = window.requestAnimationFrame(() => {
+    let frameId: number | null = window.requestAnimationFrame(() => {
+      frameId = null;
+      staticFeedsLoadedAtRef.current = Date.now();
       tasks.forEach((task, index) => {
         timers.push(window.setTimeout(() => {
           if (active) void task();
@@ -140,7 +164,7 @@ export function useWorkbenchFeeds(options: {
       active = false;
       offIsland();
       offPoolQuota();
-      window.cancelAnimationFrame(frameId);
+      if (frameId !== null) window.cancelAnimationFrame(frameId);
       for (const timer of timers) window.clearTimeout(timer);
     };
   }, [activePage, listMcpServers]);

@@ -55,8 +55,8 @@ export interface SqliteDatabaseOptions {
 }
 
 const DEFAULT_BUSY_TIMEOUT_MS = 10_000;
-const DEFAULT_CACHE_SIZE_KIB = 32_000;
-const DEFAULT_MMAP_SIZE_BYTES = 256 * 1024 * 1024;
+const DEFAULT_CACHE_SIZE_KIB = 16_000;
+const DEFAULT_MMAP_SIZE_BYTES = 64 * 1024 * 1024;
 const DEFAULT_WAL_JOURNAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024;
 
 export const SQLITE_URL_PREFIX = "sqlite:";

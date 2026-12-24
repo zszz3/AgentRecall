@@ -40,8 +40,8 @@ export interface AppSettings {
   includeCursorAgent: boolean;
   includeTrae: boolean;
   includeQoder: boolean;
-  includeQoderIde: boolean;
   includePi: boolean;
+  includePiDesktop: boolean;
   includeKimiCli: boolean;
   includeQwenCode: boolean;
   includeGeminiCli: boolean;
@@ -55,8 +55,6 @@ export interface AppSettings {
   islandSoundEnabled: boolean;
   islandSuppressWhenFocused: boolean;
   islandAutoCollapseSeconds: number;
-  summaryAutoBackfill: boolean;
-  summaryMaxAgeDays: number;
   compressionConcurrency: number;
   migrationCompleteTokenLimit: number;
   summarySource: "codex" | "claude" | "custom";
@@ -138,8 +136,8 @@ export const defaultSettings: AppSettings = {
   includeCursorAgent: true,
   includeTrae: true,
   includeQoder: true,
-  includeQoderIde: true,
   includePi: true,
+  includePiDesktop: true,
   includeKimiCli: true,
   includeQwenCode: true,
   includeGeminiCli: true,
@@ -153,8 +151,6 @@ export const defaultSettings: AppSettings = {
   islandSoundEnabled: true,
   islandSuppressWhenFocused: true,
   islandAutoCollapseSeconds: 6,
-  summaryAutoBackfill: false,
-  summaryMaxAgeDays: 30,
   compressionConcurrency: 8,
   migrationCompleteTokenLimit: 100_000,
   summarySource: "codex",
@@ -208,12 +204,14 @@ export function mergeAppSettings(previous: AppSettings, updates: AppSettingsUpda
     evalEnabled: _legacyEvalEnabled,
     evalMcpEnabled: _legacyEvalMcpEnabled,
     evalScriptCommandsEnabled: _legacyEvalScriptCommandsEnabled,
-    // Quota-card visibility toggles, kept by settings files written before both cards were always loaded.
+    // Quota-card visibility toggles, kept by settings files written before cards were always loaded.
     hideCodexQuota: _legacyHideCodexQuota,
     hideClaudeQuota: _legacyHideClaudeQuota,
-    // StepCode source settings, kept by settings files written before StepCode support was removed.
+    hideAntigravityQuota: _legacyHideAntigravityQuota,
+    // Source settings kept by files written before StepCode was removed and Qoder IDE joined Qoder.
     includeStepcode: _legacyIncludeStepcode,
     stepcodeBinary: _legacyStepcodeBinary,
+    includeQoderIde: _legacyIncludeQoderIde,
     ...combined
   } = { ...previous, ...updates } as AppSettings & {
     hideSubagentSessions?: unknown;
@@ -225,8 +223,10 @@ export function mergeAppSettings(previous: AppSettings, updates: AppSettingsUpda
     evalScriptCommandsEnabled?: unknown;
     hideCodexQuota?: unknown;
     hideClaudeQuota?: unknown;
+    hideAntigravityQuota?: unknown;
     includeStepcode?: unknown;
     stepcodeBinary?: unknown;
+    includeQoderIde?: unknown;
   };
   // Settings files written while directory Memory existed still carry its `openViking*` keys.
   // They are dropped here so the next save no longer persists them.
@@ -240,7 +240,6 @@ export function mergeAppSettings(previous: AppSettings, updates: AppSettingsUpda
     globalShortcut: normalizeGlobalShortcut(merged.globalShortcut),
     antigravityCliBinary: String(merged.antigravityCliBinary ?? "").trim() || defaultSettings.antigravityCliBinary,
     ompBinary: String(merged.ompBinary ?? "").trim() || defaultSettings.ompBinary,
-    summaryMaxAgeDays: normalizeSummaryMaxAgeDays(merged.summaryMaxAgeDays),
     compressionConcurrency: normalizeCompressionConcurrency(merged.compressionConcurrency),
     migrationCompleteTokenLimit: normalizeMigrationCompleteTokenLimit(merged.migrationCompleteTokenLimit),
     autoCheckUpdates: Boolean(merged.autoCheckUpdates),
@@ -280,11 +279,6 @@ export function mergeAppSettings(previous: AppSettings, updates: AppSettingsUpda
 
 function normalizeSupabaseSettingUrl(value: string | undefined): string {
   return String(value ?? "").trim().replace(/\/+$/, "");
-}
-
-function normalizeSummaryMaxAgeDays(value: number): number {
-  if (!Number.isFinite(value) || value < 1) return defaultSettings.summaryMaxAgeDays;
-  return Math.min(3650, Math.round(value));
 }
 
 function normalizeCompressionConcurrency(value: number): number {

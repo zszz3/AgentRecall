@@ -42,8 +42,6 @@ export interface SessionDetailsActions {
   rename(session: SessionSearchResult): void;
   addTag(session: SessionSearchResult): void;
   removeTag(session: SessionSearchResult, tagName: string): void;
-  toggleFavorite(session: SessionSearchResult): void;
-  summarize(session: SessionSearchResult): void;
   resume(session: SessionSearchResult): void;
   resumeInIterm(session: SessionSearchResult): void;
   shareTurns?(session: SessionSearchResult, turnIds: string[]): void;
@@ -72,8 +70,9 @@ export function SessionDetails({
   language,
   revealLabel,
   showItermAction,
-  summarizing,
   familyRefreshVersion,
+  inline = false,
+  mode = "all",
   actions,
 }: {
   detail: SessionSearchResult | null;
@@ -89,13 +88,16 @@ export function SessionDetails({
   language: LanguageMode;
   revealLabel: string;
   showItermAction: boolean;
-  summarizing: boolean;
   familyRefreshVersion: number;
+  inline?: boolean;
+  mode?: "all" | "local" | "remote-only";
   actions: SessionDetailsActions;
 }): ReactElement | null {
   const l = (en: string, zh: string): string => language === "zh" ? zh : en;
+  const effectiveDetail = mode === "remote-only" ? null : detail;
+  const effectiveRemoteDetail = mode === "local" ? null : remoteDetail;
   const familyCache = window.sessionSearch ? sessionReadCache(window.sessionSearch).families : null;
-  const familyCacheKey = detail ? JSON.stringify([detail.sessionKey, familyRefreshVersion]) : null;
+  const familyCacheKey = effectiveDetail ? JSON.stringify([effectiveDetail.sessionKey, familyRefreshVersion]) : null;
   const cachedFamily = familyCacheKey ? familyCache?.peek(familyCacheKey) : undefined;
   const [familyState, setFamilyState] = useState<SessionFamilyLoadState>({
     sessionKey: null,
@@ -108,11 +110,11 @@ export function SessionDetails({
   useEffect(() => {
     const forceRefresh = familyRetryVersion !== lastRetryVersionRef.current;
     lastRetryVersionRef.current = familyRetryVersion;
-    if (!detail || !familyCacheKey) {
+    if (!effectiveDetail || !familyCacheKey) {
       setFamilyState({ sessionKey: null, family: EMPTY_SESSION_FAMILY, status: "idle" });
       return;
     }
-    const sessionKey = detail.sessionKey;
+    const sessionKey = effectiveDetail.sessionKey;
     if (!forceRefresh && familyCache) {
       const hit = familyCache.peek(familyCacheKey);
       if (hit) {
@@ -141,31 +143,32 @@ export function SessionDetails({
     return () => {
       cancelled = true;
     };
-  }, [detail?.sessionKey, familyCache, familyCacheKey, familyRefreshVersion, familyRetryVersion]);
+  }, [effectiveDetail?.sessionKey, familyCache, familyCacheKey, familyRefreshVersion, familyRetryVersion]);
 
-  if (detail) {
-    const sessionFamily = familyState.sessionKey === detail.sessionKey
+  if (effectiveDetail) {
+    const sessionFamily = familyState.sessionKey === effectiveDetail.sessionKey
       ? familyState.family
       : (cachedFamily ?? EMPTY_SESSION_FAMILY);
-    const familyLoadFailed = familyState.sessionKey === detail.sessionKey
+    const familyLoadFailed = familyState.sessionKey === effectiveDetail.sessionKey
       && familyState.status === "error";
-    const canMigrate = canMigrateSession(detail);
+    const canMigrate = canMigrateSession(effectiveDetail);
     const migrationTitle = canMigrate
         ? l("Migrate session to…", "迁移会话到…")
-        : detail.environmentKind === "ssh"
+        : effectiveDetail.environmentKind === "ssh"
           ? remoteMigrationTitle(language)
           : unsupportedMigrationTitle(language);
     return (
       <DetailPanel
-        session={detail}
+        inline={inline}
+        session={effectiveDetail}
         sessionFamily={sessionFamily}
         turns={turns}
         turnsLoading={turnsLoading}
         diagnosticSpanIds={diagnosticSpanIds}
         matchedTurnId={matchedTurnId}
-        onLoadTurn={(turnId) => actions.loadTurn(detail, turnId)}
-        onMigrateTurn={canMigrate ? (turn) => actions.migrate(detail, turn) : undefined}
-        onShareTurns={detail.environmentKind === "local" && actions.shareTurns ? (turnIds) => actions.shareTurns?.(detail, turnIds) : undefined}
+        onLoadTurn={(turnId) => actions.loadTurn(effectiveDetail, turnId)}
+        onMigrateTurn={canMigrate ? (turn) => actions.migrate(effectiveDetail, turn) : undefined}
+        onShareTurns={effectiveDetail.environmentKind === "local" && actions.shareTurns ? (turnIds) => actions.shareTurns?.(effectiveDetail, turnIds) : undefined}
         onOpenFamilySession={(sessionKey) => {
           void actions.openFamilySession(sessionKey).then((result) => {
             if (result === "missing") setFamilyRetryVersion((current) => current + 1);
@@ -185,51 +188,48 @@ export function SessionDetails({
         messagePageSize={0}
         olderMessageCount={0}
         revealLabel={revealLabel}
-        showItermAction={showItermAction && detail.source !== "codex-app"}
+        showItermAction={showItermAction && effectiveDetail.source !== "codex-app"}
         onClose={actions.closeLocal}
         onShowMore={() => undefined}
-        onRename={() => actions.rename(detail)}
-        onAddTag={() => actions.addTag(detail)}
-        onRemoveTag={(tagName) => actions.removeTag(detail, tagName)}
-        onFavorite={() => actions.toggleFavorite(detail)}
-        onSummarize={() => actions.summarize(detail)}
-        summarizing={summarizing}
-        canResume={supportsResumeSource(detail.source)}
+        onRename={() => actions.rename(effectiveDetail)}
+        onAddTag={() => actions.addTag(effectiveDetail)}
+        onRemoveTag={(tagName) => actions.removeTag(effectiveDetail, tagName)}
+        canResume={supportsResumeSource(effectiveDetail.source)}
         canMigrate={canMigrate}
         migrationTitle={migrationTitle}
-        onResume={() => actions.resume(detail)}
-        onResumeIterm={() => actions.resumeInIterm(detail)}
-        onMigrate={() => actions.migrate(detail)}
-        onUploadRemote={() => actions.uploadRemote(detail)}
-        remoteUploadDisabled={detail.source === "zcode-cli"}
-        onCopyResume={() => actions.copyResume(detail)}
-        onCopyMarkdown={() => actions.copyMarkdown(detail)}
-        onExportMarkdown={(includeToolTrace) => actions.exportMarkdown(detail, includeToolTrace)}
-        onExportJson={() => actions.exportJson(detail)}
-        onCopyPlain={() => actions.copyPlain(detail)}
-        onDelete={() => actions.deleteSession(detail)}
-        onReveal={() => actions.reveal(detail)}
+        onResume={() => actions.resume(effectiveDetail)}
+        onResumeIterm={() => actions.resumeInIterm(effectiveDetail)}
+        onMigrate={() => actions.migrate(effectiveDetail)}
+        onUploadRemote={() => actions.uploadRemote(effectiveDetail)}
+        remoteUploadDisabled={effectiveDetail.source === "zcode-cli"}
+        onCopyResume={() => actions.copyResume(effectiveDetail)}
+        onCopyMarkdown={() => actions.copyMarkdown(effectiveDetail)}
+        onExportMarkdown={(includeToolTrace) => actions.exportMarkdown(effectiveDetail, includeToolTrace)}
+        onExportJson={() => actions.exportJson(effectiveDetail)}
+        onCopyPlain={() => actions.copyPlain(effectiveDetail)}
+        onDelete={() => actions.deleteSession(effectiveDetail)}
+        onReveal={() => actions.reveal(effectiveDetail)}
       />
     );
   }
 
-  if (!remoteDetail) return null;
+  if (!effectiveRemoteDetail) return null;
   return (
     <DetailPanel
-      session={remoteDetail.snapshot.session}
+      session={effectiveRemoteDetail.snapshot.session}
       sessionFamily={EMPTY_SESSION_FAMILY}
       turns={null}
       turnsLoading={false}
       matchedTurnId={null}
-        onLoadTurn={async () => null}
-        onMigrateTurn={undefined}
-      messages={remoteDetail.snapshot.messages}
+      onLoadTurn={async () => null}
+      onMigrateTurn={undefined}
+      messages={effectiveRemoteDetail.snapshot.messages}
       matchedContextMessages={EMPTY_MESSAGES}
       matchedMessageIndex={null}
-      traceEvents={remoteDetail.snapshot.traceEvents}
+      traceEvents={effectiveRemoteDetail.snapshot.traceEvents}
       loading={false}
       actionStatus={null}
-      query={remoteDetail.query}
+      query={effectiveRemoteDetail.query}
       liveState="closed"
       language={language}
       messagePageSize={0}
@@ -242,9 +242,6 @@ export function SessionDetails({
       onRename={() => undefined}
       onAddTag={() => undefined}
       onRemoveTag={() => undefined}
-      onFavorite={() => undefined}
-      onSummarize={() => undefined}
-      summarizing={false}
       canResume={false}
       canMigrate={false}
       migrationTitle={l(

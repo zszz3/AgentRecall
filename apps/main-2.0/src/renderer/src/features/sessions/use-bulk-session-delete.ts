@@ -27,6 +27,7 @@ export interface BulkSessionDeleteController {
   dialog: BulkDeleteDialogState | null;
   busy: boolean;
   toggle(sessionKey: string): void;
+  start(): void;
   begin(sessionKey: string): void;
   exit(): void;
   /** Selects every shown Session, or clears them when all are already selected. */
@@ -90,6 +91,11 @@ export function useBulkSessionDelete({
       return next;
     });
   }, []);
+
+  const start = useCallback(() => {
+    setSelectionActive(true);
+    onSelectionStarted();
+  }, [onSelectionStarted]);
 
   const begin = useCallback((sessionKey: string) => {
     setSelectionActive(true);
@@ -279,6 +285,7 @@ export function useBulkSessionDelete({
     dialog,
     busy,
     toggle,
+    start,
     begin,
     exit,
     toggleShown,

@@ -10,7 +10,6 @@ export interface UseSessionActionsOptions {
   loadSidebarMetadata: () => Promise<void>;
   loadStats: (force?: boolean) => Promise<void>;
   refreshDetail: () => Promise<void>;
-  applyUpdatedDetail: (session: SessionSearchResult) => void;
   refreshLiveSessions: () => Promise<void>;
   tag: string | undefined;
   setTag: (tag: string | undefined) => void;
@@ -27,7 +26,6 @@ export function useSessionActions(options: UseSessionActionsOptions) {
     loadSidebarMetadata,
     loadStats,
     refreshDetail,
-    applyUpdatedDetail,
     refreshLiveSessions,
     tag,
     setTag,
@@ -42,7 +40,6 @@ export function useSessionActions(options: UseSessionActionsOptions) {
   const [dialog, setDialog] = useState<DialogState>(null);
   const [deleteTagName, setDeleteTagName] = useState<string | null>(null);
   const [actionStatus, setActionStatus] = useState<ActionStatus | null>(null);
-  const [summarizing, setSummarizing] = useState(false);
   const [refreshFeedback, setRefreshFeedback] = useState<RefreshFeedback>(null);
 
   const closeContextMenu = useCallback(() => setContextMenu(null), []);
@@ -83,27 +80,6 @@ export function useSessionActions(options: UseSessionActionsOptions) {
     await window.sessionSearch.removeTag(session.sessionKey, tagName);
     await refreshAfterAction({ metadata: true });
   }, [refreshAfterAction]);
-
-  const toggleFavorite = useCallback(async (session: SessionSearchResult): Promise<void> => {
-    await window.sessionSearch.setFavorited(session.sessionKey, !session.favorited);
-    await refreshAfterAction();
-  }, [refreshAfterAction]);
-
-  const summarizeDetail = useCallback(async (session: SessionSearchResult): Promise<void> => {
-    if (summarizing) return;
-    setSummarizing(true);
-    setActionStatus({ kind: "running", message: t("Generating AI summary...", "正在生成 AI 摘要...") });
-    try {
-      const updated = await window.sessionSearch.summarizeSession(session.sessionKey);
-      if (updated) applyUpdatedDetail(updated);
-      await refreshAfterAction();
-      showTransientSuccess(setActionStatus, t("AI summary generated.", "AI 摘要已生成。"), 4000);
-    } catch (error) {
-      setActionStatus({ kind: "error", message: errorText(error) });
-    } finally {
-      setSummarizing(false);
-    }
-  }, [summarizing, applyUpdatedDetail, refreshAfterAction, t]);
 
   const deleteTagGlobally = useCallback(async (tagName: string): Promise<void> => {
     await window.sessionSearch.deleteTag(tagName);
@@ -256,15 +232,12 @@ export function useSessionActions(options: UseSessionActionsOptions) {
     setDeleteTagName,
     actionStatus,
     setActionStatus,
-    summarizing,
     refreshFeedback,
     setRefreshFeedback,
     beginRename,
     beginAddTag,
     submitDialog,
     removeTag,
-    toggleFavorite,
-    summarizeDetail,
     deleteTagGlobally,
     runAction,
     runUtilityAction,

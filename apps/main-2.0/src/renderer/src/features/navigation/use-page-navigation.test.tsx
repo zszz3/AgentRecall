@@ -3,7 +3,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { usePageNavigation, type PageNavigation } from "./use-page-navigation";
+import { recordKeepAlivePage, usePageNavigation, type PageNavigation } from "./use-page-navigation";
 
 describe("usePageNavigation", () => {
   let container: HTMLDivElement;
@@ -44,5 +44,21 @@ describe("usePageNavigation", () => {
     act(() => navigation.consumeRequest());
     expect(navigation.request).toBeNull();
     expect(navigation.activePage).toBe("providers");
+  });
+
+  it("caps mounted keep-alive pages with LRU promotion and eviction", () => {
+    let pages = recordKeepAlivePage(["workbench"], "sessions", 3);
+    expect(pages).toEqual(["workbench", "sessions"]);
+
+    pages = recordKeepAlivePage(pages, "observability", 3);
+    expect(pages).toEqual(["workbench", "sessions", "observability"]);
+
+    // Revisiting workbench promotes it so sessions becomes the oldest entry.
+    pages = recordKeepAlivePage(pages, "workbench", 3);
+    expect(pages).toEqual(["sessions", "observability", "workbench"]);
+
+    // Visiting a 4th distinct page evicts the oldest mounted page (sessions).
+    pages = recordKeepAlivePage(pages, "skills", 3);
+    expect(pages).toEqual(["observability", "workbench", "skills"]);
   });
 });

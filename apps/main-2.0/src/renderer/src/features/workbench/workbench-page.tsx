@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import type { CSSProperties, ReactElement } from "react";
 import {
   ExternalLink,
@@ -94,7 +94,7 @@ export interface WorkbenchPageProps {
   onShareIslandTaskToTeam?: (taskId: string) => void;
 }
 
-export function WorkbenchPage({
+export const WorkbenchPage = memo(function WorkbenchPage({
   stats,
   statsPeriod,
   statsRefreshing,
@@ -148,11 +148,36 @@ export function WorkbenchPage({
     ? null
     : usageDelta(usage.total.totalTokens, previousTotal?.totalTokens ?? null);
 
+  const latestSessionsSignature = useMemo(() => {
+    const bySource = new Map<SessionSearchResult["source"], number>();
+    for (const session of sessions) {
+      const ts = session.lastActivityAt;
+      if (Number.isFinite(ts) && ts > (bySource.get(session.source) ?? 0)) {
+        bySource.set(session.source, ts);
+      }
+    }
+    return [...bySource.entries()]
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([source, ts]) => `${source}:${ts}`)
+      .join("\n");
+  }, [sessions]);
+
+  const latestSessionsBySource = useMemo<Array<Pick<SessionSearchResult, "source" | "lastActivityAt">>>(() => {
+    if (!latestSessionsSignature) return [];
+    return latestSessionsSignature.split("\n").map((entry) => {
+      const sep = entry.lastIndexOf(":");
+      return {
+        source: entry.slice(0, sep) as SessionSearchResult["source"],
+        lastActivityAt: Number(entry.slice(sep + 1)),
+      };
+    });
+  }, [latestSessionsSignature]);
+
   const poolRows = useMemo(
     () => buildQuotaPoolRows({
       quotas,
       stats: usageLoading || usageFailed ? null : usage,
-      sessions,
+      sessions: latestSessionsBySource,
       gatewaySnapshot,
       savedProviders,
       modelImports,
@@ -160,7 +185,7 @@ export function WorkbenchPage({
       poolQuotaLoading,
       language,
     }),
-    [gatewaySnapshot, language, modelImports, poolQuotaLoading, poolQuotas, quotas, savedProviders, sessions, usage, usageFailed, usageLoading],
+    [gatewaySnapshot, language, latestSessionsBySource, modelImports, poolQuotaLoading, poolQuotas, quotas, savedProviders, usage, usageFailed, usageLoading],
   );
 
   const poolCounts = useMemo(() => {
@@ -173,8 +198,8 @@ export function WorkbenchPage({
   const visibleIslandTasks = (islandSnapshot?.tasks ?? []).slice(0, 2);
   const primaryIslandTask: IslandTask | null = visibleIslandTasks[0] ?? null;
 
-  const trendSwitcher = (
-    <div className="workbench-pool-tabs" role="tablist" aria-label={l("Activity view", "活跃视图")}>
+  const trendSwitcher = useMemo(() => (
+    <div className="workbench-pool-tabs" role="tablist" aria-label={localize(language, "Activity view", "活跃视图")}>
       <button
         type="button"
         role="tab"
@@ -182,7 +207,7 @@ export function WorkbenchPage({
         className={trendView === "heatmap" ? "is-active" : ""}
         onClick={() => setTrendView("heatmap")}
       >
-        {l("Heatmap", "热力图")}
+        {localize(language, "Heatmap", "热力图")}
       </button>
       <button
         type="button"
@@ -191,10 +216,10 @@ export function WorkbenchPage({
         className={trendView === "daily" ? "is-active" : ""}
         onClick={() => setTrendView("daily")}
       >
-        {l("Daily", "每日")}
+        {localize(language, "Daily", "每日")}
       </button>
     </div>
-  );
+  ), [language, trendView]);
 
   const periodPrefix = statsPeriod === "today"
     ? l("Today", "今日花费")
@@ -207,23 +232,23 @@ export function WorkbenchPage({
   const statsReady = !usageLoading && !usageFailed;
   const uncachedTokens = Math.max(0, usage.total.totalTokens - usage.total.cachedInputTokens);
 
-  const usageSummary = (
-    <dl className="workbench-usage-summary" aria-label={l("Usage overview", "用量总览")}>
+  const usageSummary = useMemo(() => (
+    <dl className="workbench-usage-summary" aria-label={localize(language, "Usage overview", "用量总览")}>
       {usageFailed ? (
-        <div className="is-error"><dd>{statsFeedback?.message || l("Usage unavailable", "统计暂不可用")}</dd></div>
+        <div className="is-error"><dd>{statsFeedback?.message || localize(language, "Usage unavailable", "统计暂不可用")}</dd></div>
       ) : (
         <>
-          <div title={statsReady ? l(`${formatTokenCount(uncachedTokens)} uncached tokens`, `不含缓存读取 ${formatTokenCount(uncachedTokens)}`) : undefined}>
+          <div title={statsReady ? localize(language, `${formatTokenCount(uncachedTokens)} uncached tokens`, `不含缓存读取 ${formatTokenCount(uncachedTokens)}`) : undefined}>
             <dt>{periodPrefix}</dt>
             <dd>{statsReady ? formatUsd(economics.costUsd) : "—"}</dd>
             {costDelta && costDelta.kind !== "flat" ? <em className={`workbench-kpi-delta is-${costDelta.kind}`}>{formatUsageDelta(costDelta)}</em> : null}
           </div>
-          <div title={statsReady ? l(`Read ${formatTokenCount(usage.total.cachedInputTokens)} · New ${formatTokenCount(usage.total.inputTokens)}`, `命中读取 ${formatTokenCount(usage.total.cachedInputTokens)} · 新增输入 ${formatTokenCount(usage.total.inputTokens)}`) : undefined}>
-            <dt>{l("Cache saved", "缓存节省")}</dt>
+          <div title={statsReady ? localize(language, `Read ${formatTokenCount(usage.total.cachedInputTokens)} · New ${formatTokenCount(usage.total.inputTokens)}`, `命中读取 ${formatTokenCount(usage.total.cachedInputTokens)} · 新增输入 ${formatTokenCount(usage.total.inputTokens)}`) : undefined}>
+            <dt>{localize(language, "Cache saved", "缓存节省")}</dt>
             <dd>{statsReady ? formatUsd(economics.cacheSavedUsd) : "—"}</dd>
-            {cacheRate !== null ? <em>{l(`${cacheRate}% hit`, `命中 ${cacheRate}%`)}</em> : null}
+            {cacheRate !== null ? <em>{localize(language, `${cacheRate}% hit`, `命中 ${cacheRate}%`)}</em> : null}
           </div>
-          <div title={statsReady ? l(`Input ${formatTokenCount(usage.total.inputTokens)} · Output ${formatTokenCount(usage.total.outputTokens)}`, `新增输入 ${formatTokenCount(usage.total.inputTokens)} · 输出 ${formatTokenCount(usage.total.outputTokens)}`) : undefined}>
+          <div title={statsReady ? localize(language, `Input ${formatTokenCount(usage.total.inputTokens)} · Output ${formatTokenCount(usage.total.outputTokens)}`, `新增输入 ${formatTokenCount(usage.total.inputTokens)} · 输出 ${formatTokenCount(usage.total.outputTokens)}`) : undefined}>
             <dt>Token</dt>
             <dd>{statsReady ? formatTokenCount(usage.total.totalTokens) : "—"}</dd>
             {tokenDelta && tokenDelta.kind !== "flat" ? <em className={`workbench-kpi-delta is-${tokenDelta.kind}`}>{formatUsageDelta(tokenDelta)}</em> : null}
@@ -231,7 +256,23 @@ export function WorkbenchPage({
         </>
       )}
     </dl>
-  );
+  ), [
+    cacheRate,
+    costDelta,
+    economics.cacheSavedUsd,
+    economics.costUsd,
+    language,
+    periodPrefix,
+    statsFeedback?.message,
+    statsReady,
+    tokenDelta,
+    uncachedTokens,
+    usage.total.cachedInputTokens,
+    usage.total.inputTokens,
+    usage.total.outputTokens,
+    usage.total.totalTokens,
+    usageFailed,
+  ]);
 
   return (
     <div className="workbench-page">
@@ -311,7 +352,6 @@ export function WorkbenchPage({
             </div>
           </section>
         ) : null}
-
         {/* Activity and period totals beside per-model spend; the account pool follows. */}
         <section className="workbench-usage-grid" aria-label={l("Usage and quotas", "用量与额度")}>
           {trendView === "daily" ? (
@@ -506,7 +546,21 @@ export function WorkbenchPage({
                         </span>
                       </span>
 
-                      {row.quotaStyle === "meter" && row.fiveHourPercent !== null ? (
+                      {row.quotaStyle === "windows" && row.windows ? (
+                        <span className="workbench-pool-windows">
+                          {row.windows.map((window) => (
+                            <span key={window.label} className="workbench-pool-meter">
+                              <span className="workbench-pool-track" aria-hidden="true">
+                                <i
+                                  className={`tone-${window.tone}`}
+                                  style={{ width: `${window.percent ?? 0}%` } as CSSProperties}
+                                />
+                              </span>
+                              <strong className={`tone-${window.tone}`}>{window.label}</strong>
+                            </span>
+                          ))}
+                        </span>
+                      ) : row.quotaStyle === "meter" && row.fiveHourPercent !== null ? (
                         <span className="workbench-pool-meter">
                           <span className="workbench-pool-track" aria-hidden="true">
                             <i
@@ -526,7 +580,9 @@ export function WorkbenchPage({
                         </span>
                       )}
 
-                      <span className="workbench-pool-cell is-end">{row.sevenDayLabel}</span>
+                      {row.quotaStyle === "windows" ? null : (
+                        <span className="workbench-pool-cell is-end">{row.sevenDayLabel}</span>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -555,13 +611,10 @@ export function WorkbenchPage({
             )}
           </section>
         </section>
-
-
-
       </div>
     </div>
   );
-}
+});
 
 function islandTaskStatusLabel(task: IslandTask, language: LanguageMode): string {
   const l = (en: string, zh: string) => localize(language, en, zh);

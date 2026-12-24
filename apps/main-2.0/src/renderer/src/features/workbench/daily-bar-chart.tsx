@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactElement, type ReactNode } from "react";
+import { memo, useMemo, useState, type ReactElement, type ReactNode } from "react";
 import type { SessionDailyTokenUsage } from "../../../../core/types";
 import { formatTokenCount } from "../../format-count";
 import type { LanguageMode } from "../../language";
@@ -18,7 +18,7 @@ interface DailyBarChartProps {
 }
 
 /** Last 30 days of token usage as stacked fresh/cache-read bars; a click filters sessions to that day. */
-export function DailyBarChart({ points, loading, failed, language, headerAction, summary, onSelectDay }: DailyBarChartProps): ReactElement {
+export const DailyBarChart = memo(function DailyBarChart({ points, loading, failed, language, headerAction, summary, onSelectDay }: DailyBarChartProps): ReactElement {
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
   const l = (en: string, zh: string) => localize(language, en, zh);
   const locale = language === "zh" ? "zh-CN" : "en-US";
@@ -132,4 +132,4 @@ export function DailyBarChart({ points, loading, failed, language, headerAction,
       {body}
     </section>
   );
-}
+});
