@@ -1078,16 +1078,57 @@ if kind in {"codewiz", "opencode"}:
     if not content or (role == "user" and not meaningful_user(content)):
       return None
     return {"role": role, "content": content, "timestamp": row[4] if isinstance(row[4], (int, float)) else row[1]}
+  def opencode_v2_rows(db_conn, sid):
+    try:
+      has_sm = db_conn.execute("SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view') AND name = 'session_message'").fetchone()
+      if not has_sm:
+        return None
+      cols = {r[1] for r in db_conn.execute("PRAGMA table_info(session_message)").fetchall()}
+      order_by = "seq ASC, time_created ASC, id ASC" if "seq" in cols else "time_created ASC, id ASC"
+      raw_rows = db_conn.execute(f"SELECT id, type, time_created, data FROM session_message WHERE session_id = ? ORDER BY {order_by}", (sid,)).fetchall()
+    except Exception:
+      return None
+    if not raw_rows:
+      return None
+    normalized = []
+    for row_id, rtype, t_created, raw_data in raw_rows:
+      try:
+        payload = json.loads(raw_data or "{}")
+      except Exception:
+        payload = {}
+      if not isinstance(payload, dict):
+        continue
+      role = rtype if rtype in {"user", "assistant"} else payload.get("role")
+      if role not in {"user", "assistant"}:
+        continue
+      time_obj = payload.get("time") if isinstance(payload.get("time"), dict) else {}
+      created_ts = time_obj.get("created") if isinstance(time_obj.get("created"), (int, float)) else t_created
+      texts = []
+      if isinstance(payload.get("content"), list):
+        for block in payload.get("content"):
+          if isinstance(block, str) and block.strip():
+            texts.append(block)
+          elif isinstance(block, dict) and (not block.get("type") or block.get("type") == "text"):
+            btxt = block.get("text") if isinstance(block.get("text"), str) else block.get("content") if isinstance(block.get("content"), str) else ""
+            if btxt:
+              texts.append(btxt)
+      elif isinstance(payload.get("text"), str) and payload.get("text"):
+        texts.append(payload.get("text"))
+      text_val = "\n".join(texts).strip()
+      normalized.append((row_id, t_created, json.dumps({"role": role}), row_id, created_ts, json.dumps({"text": text_val})))
+    return normalized
   db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
   try:
-    rows = db.execute("""
-      SELECT message.id, message.time_created, message.data AS message_data,
-        part.id AS part_id, part.time_created AS part_time_created, part.data AS part_data
-      FROM message
-      LEFT JOIN part ON part.message_id = message.id
-      WHERE message.session_id = ?
-      ORDER BY message.time_created, part.time_created, part.id
-    """, (codewiz_session_id,)).fetchall()
+    rows = opencode_v2_rows(db, codewiz_session_id)
+    if rows is None:
+      rows = db.execute("""
+        SELECT message.id, message.time_created, message.data AS message_data,
+          part.id AS part_id, part.time_created AS part_time_created, part.data AS part_data
+        FROM message
+        LEFT JOIN part ON part.message_id = message.id
+        WHERE message.session_id = ?
+        ORDER BY message.time_created, part.time_created, part.id
+      """, (codewiz_session_id,)).fetchall()
     for row in rows:
       if limit <= 0:
         break
@@ -1732,6 +1773,57 @@ def text_from_codewiz_part(data):
     return data.get("text")
   return ""
 
+def codewiz_v2_message_rows(db, session_id):
+  try:
+    has_sm = db.execute("SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view') AND name = 'session_message'").fetchone()
+    if not has_sm:
+      return None
+    cols = {r[1] for r in db.execute("PRAGMA table_info(session_message)").fetchall()}
+    order_by = "seq ASC, time_created ASC, id ASC" if "seq" in cols else "time_created ASC, id ASC"
+    raw_rows = db.execute(f"SELECT id, type, time_created, data FROM session_message WHERE session_id = ? ORDER BY {order_by}", (session_id,)).fetchall()
+  except Exception:
+    return None
+  if not raw_rows:
+    return None
+  normalized = []
+  has_tool = False
+  for row in raw_rows:
+    row_id, rtype, t_created, raw_data = row[0], row[1], row[2], row[3]
+    try:
+      payload = json.loads(raw_data or "{}")
+    except Exception:
+      payload = {}
+    if not isinstance(payload, dict):
+      continue
+    time_obj = payload.get("time") if isinstance(payload.get("time"), dict) else {}
+    created_ts = time_obj.get("created") if isinstance(time_obj.get("created"), (int, float)) else t_created
+    role = rtype if rtype in {"user", "assistant"} else payload.get("role")
+    texts = []
+    if isinstance(payload.get("content"), list):
+      for block in payload.get("content"):
+        if isinstance(block, str) and block.strip():
+          texts.append(block)
+        elif isinstance(block, dict):
+          btype = block.get("type")
+          if not btype or btype == "text":
+            btxt = block.get("text") if isinstance(block.get("text"), str) else block.get("content") if isinstance(block.get("content"), str) else ""
+            if btxt:
+              texts.append(btxt)
+          elif btype in {"tool", "tool-call", "tool_call", "tool-result", "tool_result"}:
+            has_tool = True
+    elif isinstance(payload.get("text"), str) and payload.get("text"):
+      texts.append(payload.get("text"))
+    elif rtype in {"tool", "tool-call", "tool_call", "tool-result", "tool_result"}:
+      has_tool = True
+    msg_meta = {"role": role} if role in {"user", "assistant"} else {}
+    for k in ("tokens", "model", "modelID", "modelId", "cost"):
+      if k in payload:
+        msg_meta[k] = payload[k]
+    if not msg_meta and not texts:
+      continue
+    normalized.append((row_id, t_created, json.dumps(msg_meta), row_id, created_ts, json.dumps({"text": "\n".join(texts).strip()})))
+  return normalized, has_tool
+
 def codewiz_message_rows(db, session_id):
   try:
     return db.execute("""
@@ -1831,12 +1923,24 @@ def emit_codewiz_summaries(db_path, stat, kind="codewiz-session", trace_source="
   try:
     db = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
     db.row_factory = sqlite3.Row
-    sessions = (db.execute("SELECT * FROM session WHERE id = ?", (raw_id,)) if raw_id is not None
-      else db.execute("SELECT * FROM session ORDER BY time_updated DESC LIMIT ?", (MAX_SESSION_FILES,))).fetchall()
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type IN ('table', 'view') AND name IN ('session_v2', 'session')").fetchall()}
+    session_entries = []
+    seen_ids = set()
+    for table_name, from_v2 in (("session_v2", True), ("session", False)):
+      if table_name not in tables:
+        continue
+      fetched = (db.execute(f"SELECT * FROM {table_name} WHERE id = ?", (raw_id,)) if raw_id is not None
+        else db.execute(f"SELECT * FROM {table_name} ORDER BY time_updated DESC LIMIT ?", (MAX_SESSION_FILES,))).fetchall()
+      for row in fetched:
+        sid = row["id"]
+        if not sid or sid in seen_ids:
+          continue
+        seen_ids.add(sid)
+        session_entries.append((row, from_v2))
   except Exception:
     return
   try:
-    for session in sessions:
+    for session, from_v2 in session_entries:
       raw_id = session["id"]
       parent_session_id = session["parent_id"] if "parent_id" in session.keys() else None
       if not isinstance(parent_session_id, str) or not parent_session_id:
@@ -1844,7 +1948,12 @@ def emit_codewiz_summaries(db_path, stat, kind="codewiz-session", trace_source="
       first_question = ""
       message_count = 0
       message_events = []
-      rows = codewiz_message_rows(db, raw_id)
+      v2_result = codewiz_v2_message_rows(db, raw_id)
+      has_tool = False
+      if v2_result is not None:
+        rows, has_tool = v2_result
+      else:
+        rows = codewiz_message_rows(db, raw_id)
       token_events = codewiz_token_events(rows, trace_source)
       for row in rows:
         parsed = parse_codewiz_row(row)
@@ -1854,20 +1963,24 @@ def emit_codewiz_summaries(db_path, stat, kind="codewiz-session", trace_source="
         message_count += 1
         if parsed["role"] == "user" and not first_question:
           first_question = parsed["content"]
+      usage = _tok_total(token_events) if token_events else codewiz_token_usage(session)
+      if from_v2 and message_count == 0 and not has_tool and not token_events and usage.get("totalTokens", 0) == 0:
+        continue
+      project_dir = session["directory"] if "directory" in session.keys() and isinstance(session["directory"], str) and session["directory"] else (session["path"] if "path" in session.keys() and isinstance(session["path"], str) else "")
       emit({
         "kind": kind,
         "path": "%s#%s" % (str(db_path), raw_id),
         "mtimeMs": int(stat.st_mtime * 1000),
         "size": stat.st_size,
         "rawId": raw_id,
-        "projectPath": session["directory"] if isinstance(session["directory"], str) else "",
+        "projectPath": project_dir,
         "timestamp": session["time_updated"] or session["time_created"] or int(stat.st_mtime * 1000),
         "originalTitle": session["title"] or title_from(first_question) or raw_id,
         "firstQuestion": first_question,
         "messageCount": message_count,
         "messageEvents": message_events,
         "gitBranch": "",
-        "tokenUsage": _tok_total(token_events) if token_events else codewiz_token_usage(session),
+        "tokenUsage": usage,
         "tokenEvents": token_events,
         "isSubagent": parent_session_id is not None,
         "parentSessionId": parent_session_id,
