@@ -178,7 +178,7 @@ export async function createSessionBackend(options: { userDataPath: string; home
         const readSession = async () => {
           const session = await store.getSession(args.sessionKey);
           if (!session) throw new SessionBackendRequestError(404, "会话不存在，请重新搜索。");
-          if (OPTIONAL_SESSION_SOURCE_DESCRIPTORS.some((item) => 
+          if (OPTIONAL_SESSION_SOURCE_DESCRIPTORS.some((item) =>
             !settings[item.optionalSetting] && sessionSourcesForOptionalSetting(item.optionalSetting).includes(session.source))) {
             throw new SessionBackendRequestError(403, "该会话来源已在设置中关闭。");
           }
