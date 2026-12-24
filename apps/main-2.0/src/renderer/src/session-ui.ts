@@ -240,7 +240,13 @@ export function migrationTargetsForSession(
 
 export function canMigrateSession(
   session: Pick<SessionSearchResult, "source" | "environmentId" | "environmentKind">,
-  settings: MigrationTargetSettings = { includeTclaude: false, includeTcodex: false },
+  settings: MigrationTargetSettings = {
+    includeAntigravityCli: true,
+    includeDeepSeekCli: true,
+    includeTclaude: true,
+    includeTcodex: true,
+    includeOmp: true,
+  },
 ): boolean {
   return migrationTargetsForSession(session, settings).length > 0;
 }

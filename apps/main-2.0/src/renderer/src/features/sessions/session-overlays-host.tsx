@@ -57,10 +57,11 @@ const WslEnvironmentDialog = lazy(() =>
   import("../settings/wsl-environment-dialog").then((module) => ({ default: module.WslEnvironmentDialog })));
 
 const DEFAULT_MIGRATION_TARGET_SETTINGS = {
-  includeAntigravityCli: false,
-  includeTclaude: false,
-  includeTcodex: false,
-  includeOmp: false,
+  includeAntigravityCli: true,
+  includeDeepSeekCli: true,
+  includeTclaude: true,
+  includeTcodex: true,
+  includeOmp: true,
 } satisfies MigrationTargetSettings;
 
 export interface SessionOverlaysHostProps {
