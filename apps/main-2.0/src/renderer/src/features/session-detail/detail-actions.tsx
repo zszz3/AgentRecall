@@ -64,7 +64,11 @@ export function DetailActions({
   const canDelete = canDeleteSessionLocally(session);
   const canSyncSession = isSessionSource(session.source)
     && sessionSourceDescriptor(session.source).capabilities.sessionSync;
-  const revealTitle = localOnlyDisabled ? remoteRevealTitle(language) : l(`Show in ${revealLabel}`, `在${revealLabel}中显示`);
+  const revealTitle = localOnlyDisabled
+    ? remoteRevealTitle(language)
+    : session.filePath
+      ? `${l(`Show session file in ${revealLabel}`, `在 ${revealLabel} 中定位会话文件`)}\n${session.filePath}`
+      : l(`Show in ${revealLabel}`, `在 ${revealLabel} 中显示`);
 
   return (
     <div className="detail-actions">

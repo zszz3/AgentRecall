@@ -76,7 +76,9 @@ export function SessionContextMenu({
   const canDelete = canDeleteSessionLocally(state.session);
   const revealTitle = localOnlyDisabled
     ? remoteRevealTitle(language)
-    : l(`Show in ${revealLabel}`, `在${revealLabel}中显示`);
+    : state.session.filePath
+      ? `${l(`Show session file in ${revealLabel}`, `在 ${revealLabel} 中定位会话文件`)}\n${state.session.filePath}`
+      : l(`Show in ${revealLabel}`, `在 ${revealLabel} 中显示`);
   const openAppTitle = localOnlyDisabled
     ? remoteOpenAppTitle(language)
     : l("Open native app", "打开原生应用");
@@ -144,7 +146,7 @@ export function SessionContextMenu({
         <Download size={14} /> {l("Export JSON", "导出 JSON")}
       </button>
       <button onClick={onReveal} disabled={localOnlyDisabled} title={revealTitle}>
-        <FolderOpen size={14} /> Show in {revealLabel}
+        <FolderOpen size={14} /> {l(`Show in ${revealLabel}`, `在 ${revealLabel} 中定位文件`)}
       </button>
       {canDelete ? <>
         <hr />

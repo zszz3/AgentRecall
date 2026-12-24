@@ -36,6 +36,8 @@ import {
 import { SessionRow } from "../search/session-row";
 import type { SessionSidebarGroup } from "./sessions-page";
 
+const INITIAL_FOLDER_SESSION_LIMIT = 5;
+const FOLDER_SESSION_EXPAND_STEP = 15;
 const FOLDER_SESSION_PAGE_SIZE = 20;
 const INITIAL_VISIBLE_PROJECTS = 40;
 const OPAQUE_UUID_LABEL = /^[a-f\d]{8}(?:-[a-f\d]{4,})+$/iu;
@@ -151,6 +153,7 @@ export function ProjectFolderTree({
   const [visibleRegularCount, setVisibleRegularCount] = useState(INITIAL_VISIBLE_PROJECTS);
   const [ephemeralOpen, setEphemeralOpen] = useState(false);
   const [folderStates, setFolderStates] = useState<Record<string, FolderLoadState>>({});
+  const [folderLimits, setFolderLimits] = useState<Record<string, number>>({});
   const autoExpandedRef = useRef(false);
   const fetchSeqRef = useRef<Record<string, number>>({});
 
@@ -347,6 +350,14 @@ export function ProjectFolderTree({
       liveStatus,
       liveDetectionFailed,
     );
+    const configuredLimit = folderLimits[key] ?? INITIAL_FOLDER_SESSION_LIMIT;
+    const selectedIndex = selectedKey ? visibleSessions.findIndex((item) => item.sessionKey === selectedKey) : -1;
+    const effectiveLimit = selectedIndex >= configuredLimit ? selectedIndex + 1 : configuredLimit;
+    const displayedSessions = visibleSessions.slice(0, effectiveLimit);
+    const totalCount = hasFreshState ? state.totalCount : Math.max(project.sessionCount, visibleSessions.length);
+    const remainingCount = Math.max(0, totalCount - displayedSessions.length);
+    const canShowMore = remainingCount > 0 || Boolean(hasFreshState && state.hasMore);
+    const canShowLess = configuredLimit > INITIAL_FOLDER_SESSION_LIMIT && displayedSessions.length > INITIAL_FOLDER_SESSION_LIMIT;
     const environmentSuffix = project.environment?.kind === "local"
       ? (hasMultipleEnvironments ? l("Local", "本地") : null)
       : (project.environment?.label ?? project.environmentLabel);
@@ -381,7 +392,7 @@ export function ProjectFolderTree({
                 {environmentSuffix}
               </span>
             ) : null}
-            <span className="project-folder-count">{hasFreshState ? state.totalCount : project.sessionCount}</span>
+            <span className="project-folder-count">{totalCount}</span>
           </button>
           <button
             type="button"
@@ -432,9 +443,9 @@ export function ProjectFolderTree({
               </div>
             ) : null}
 
-            {visibleSessions.length > 0 ? (
+            {displayedSessions.length > 0 ? (
               <div className="project-folder-threads">
-                {visibleSessions.map((session) => (
+                {displayedSessions.map((session) => (
                   <SessionRow
                     key={session.sessionKey}
                     session={session}
@@ -460,20 +471,38 @@ export function ProjectFolderTree({
               <div className="project-folder-status">{l("No matching sessions in this project.", "该项目下暂无匹配会话。")}</div>
             )}
 
-            {hasFreshState && state.hasMore ? (
-              <button
-                type="button"
-                className="project-folder-more"
-                disabled={state.loading}
-                onClick={() => void loadFolderPage(project, state.sessions.length)}
-              >
-                {state.loading
-                  ? l("Loading…", "加载中…")
-                  : l(
-                      `Show more (${Math.max(0, state.totalCount - state.sessions.length)})`,
-                      `显示更多 (${Math.max(0, state.totalCount - state.sessions.length)})`,
-                    )}
-              </button>
+            {canShowMore || canShowLess ? (
+              <div className="project-folder-more-row">
+                {canShowMore ? (
+                  <button
+                    type="button"
+                    className="project-folder-more"
+                    disabled={state?.loading}
+                    onClick={() => {
+                      const nextLimit = effectiveLimit + FOLDER_SESSION_EXPAND_STEP;
+                      setFolderLimits((current) => ({ ...current, [key]: nextLimit }));
+                      if (hasFreshState && state.hasMore && state.sessions.length < nextLimit && !state.loading) {
+                        void loadFolderPage(project, state.sessions.length);
+                      }
+                    }}
+                  >
+                    {state?.loading
+                      ? l("Loading…", "加载中…")
+                      : l(`Show more (${remainingCount})`, `显示更多 (${remainingCount})`)}
+                  </button>
+                ) : null}
+                {canShowLess ? (
+                  <button
+                    type="button"
+                    className="project-folder-less"
+                    onClick={() => {
+                      setFolderLimits((current) => ({ ...current, [key]: INITIAL_FOLDER_SESSION_LIMIT }));
+                    }}
+                  >
+                    {l("Show less", "收起")}
+                  </button>
+                ) : null}
+              </div>
             ) : null}
           </div>
         ) : null}

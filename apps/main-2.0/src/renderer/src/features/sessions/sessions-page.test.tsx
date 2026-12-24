@@ -458,8 +458,13 @@ describe("SessionsPage Codex 2-pane workspace & popover", () => {
     const searchSessionPage = vi.fn(async (options: SearchOptions) => {
       if (options.projectPath === "/Users/dev/paper") {
         const offset = options.offset ?? 0;
+        const count = offset === 0 ? 8 : 2;
         return {
-          sessions: [{ ...session(`paper-${offset}`, false), projectPath: "/Users/dev/paper", displayTitle: `Paper Thread ${offset}` }],
+          sessions: Array.from({ length: count }, (_, idx) => ({
+            ...session(`paper-${offset + idx}`, false),
+            projectPath: "/Users/dev/paper",
+            displayTitle: `Paper Thread ${offset + idx}`,
+          })),
           totalCount: 25,
           hasMore: offset === 0,
         };
@@ -513,18 +518,24 @@ describe("SessionsPage Codex 2-pane workspace & popover", () => {
     await act(async () => container.querySelector<HTMLButtonElement>(".project-ephemeral-toggle")!.click());
     expect(container.querySelector(".project-ephemeral-list")?.textContent).toContain("tmp");
 
-    // Clicking an older project folder loads its sessions and supports "Show more"
+    // Clicking an older project folder caps initial display at 5 sessions, then expands/collapses on demand
     const paperBtn = [...container.querySelectorAll<HTMLButtonElement>(".project-folder-toggle")]
       .find((b) => b.textContent?.includes("paper"))!;
     await act(async () => paperBtn.click());
     model = { ...model, expandedTreeProjects: new Set(expanded) };
     await act(async () => root.render(<SessionsPage model={model} actions={actions} />));
-    await vi.waitFor(() => expect(container.textContent).toContain("Paper Thread 0"));
+    await vi.waitFor(() => expect(container.textContent).toContain("Paper Thread 4"));
+    expect(container.textContent).not.toContain("Paper Thread 5");
 
     const folderMoreBtn = container.querySelector<HTMLButtonElement>(".project-folder-more")!;
-    expect(folderMoreBtn.textContent).toContain("Show more");
+    expect(folderMoreBtn.textContent).toContain("Show more (20)");
     await act(async () => folderMoreBtn.click());
-    await vi.waitFor(() => expect(container.textContent).toContain("Paper Thread 1"));
+    await vi.waitFor(() => expect(container.textContent).toContain("Paper Thread 8"));
+
+    const folderLessBtn = container.querySelector<HTMLButtonElement>(".project-folder-less")!;
+    await act(async () => folderLessBtn.click());
+    expect(container.textContent).toContain("Paper Thread 4");
+    expect(container.textContent).not.toContain("Paper Thread 5");
 
     // Hides automatic branch tags inside project folder headers while keeping manual tags clickable
     const folderTags = [...container.querySelectorAll(".project-tag-pill")];
