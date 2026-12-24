@@ -37,8 +37,11 @@ import { TokenTrendChart } from "./token-trend-chart";
 import {
   buildQuotaPoolRows,
   buildWorkbenchModelSpendRows,
+  computeDailyCostMultiplier,
   computeWorkbenchEconomics,
+  estimateCalibratedUsageCostUsd,
   formatUsd,
+  sumDailyTokenUsage,
 } from "./workbench-economics";
 
 // Rendered while usage is being collected, or while it belongs to a previous period.
@@ -61,7 +64,7 @@ const EMPTY_USAGE_STATS: SessionStats = {
 
 const PERIODS: SessionStatsPeriod[] = ["today", "sevenDay", "thirtyDay", "allTime"];
 
-type TrendView = "heatmap" | "daily";
+type TrendView = "daily" | "heatmap";
 
 export interface WorkbenchPageProps {
   stats: SessionStats | null;
@@ -124,29 +127,66 @@ export const WorkbenchPage = memo(function WorkbenchPage({
   onShareIslandTaskToTeam,
 }: WorkbenchPageProps): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
-  const [trendView, setTrendView] = useState<TrendView>("heatmap");
+  const [trendView, setTrendView] = useState<TrendView>("daily");
 
   // Numbers collected for another period must not be labelled with the selected one.
   const usageFailed = statsFeedback?.kind === "error" && (stats === null || stats.range.period !== statsPeriod);
   const usageLoading = !usageFailed && (stats === null || stats.range.period !== statsPeriod);
   const usage = stats ?? EMPTY_USAGE_STATS;
+  const statsReady = !usageLoading && !usageFailed;
+
   const modelSpendRows = useMemo(
     () => (usageLoading || usageFailed ? [] : buildWorkbenchModelSpendRows(usage.byModel, gatewaySnapshot)),
     [gatewaySnapshot, usage.byModel, usageFailed, usageLoading],
   );
   const cacheRate = usageLoading || usageFailed ? null : usageCacheRate(usage.total);
-  const previousTotal = usageLoading || usageFailed ? null : usage.previousTotal;
 
   const economics = useMemo(
     () => (usageLoading || usageFailed ? { costUsd: 0, cacheSavedUsd: 0, previousCostUsd: null } : computeWorkbenchEconomics(usage)),
     [usage, usageFailed, usageLoading],
   );
+  const costMultiplier = useMemo(
+    () => (statsReady ? computeDailyCostMultiplier(usage, economics.costUsd) : 1),
+    [economics.costUsd, statsReady, usage],
+  );
   const costDelta = usageLoading || usageFailed
     ? null
     : usageDelta(Math.round(economics.costUsd * 100), economics.previousCostUsd !== null ? Math.round(economics.previousCostUsd * 100) : null);
-  const tokenDelta = usageLoading || usageFailed
-    ? null
-    : usageDelta(usage.total.totalTokens, previousTotal?.totalTokens ?? null);
+
+  const dailySnapshots = useMemo(() => {
+    const days = usage.dailyTokenUsage;
+    const todayPoint = days.length > 0 ? days[days.length - 1] ?? null : null;
+    const yesterdayPoint = days.length > 1 ? days[days.length - 2] ?? null : null;
+    const lastSevenUsage = sumDailyTokenUsage(days.slice(-7));
+    const todayTokens = statsPeriod === "today" ? usage.total.totalTokens : (todayPoint?.totalTokens ?? 0);
+    const todayCostUsd = statsPeriod === "today"
+      ? economics.costUsd
+      : todayPoint && todayPoint.totalTokens > 0
+        ? estimateCalibratedUsageCostUsd(todayPoint, costMultiplier)
+        : 0;
+    const yesterdayCostUsd = yesterdayPoint && yesterdayPoint.totalTokens > 0
+      ? estimateCalibratedUsageCostUsd(yesterdayPoint, costMultiplier)
+      : null;
+    const todayVsYesterdayDelta = statsPeriod === "today"
+      ? costDelta
+      : yesterdayCostUsd !== null && yesterdayCostUsd > 0
+        ? usageDelta(Math.round(todayCostUsd * 100), Math.round(yesterdayCostUsd * 100))
+        : null;
+    const sevenDayTokens = statsPeriod === "sevenDay" ? usage.total.totalTokens : lastSevenUsage.totalTokens;
+    const sevenDayCostUsd = statsPeriod === "sevenDay"
+      ? economics.costUsd
+      : lastSevenUsage.totalTokens > 0
+        ? estimateCalibratedUsageCostUsd(lastSevenUsage, costMultiplier)
+        : 0;
+    return {
+      todayTokens,
+      todayCostUsd,
+      todayExact: statsPeriod === "today",
+      todayVsYesterdayDelta,
+      sevenDayTokens,
+      sevenDayCostUsd,
+    };
+  }, [costDelta, costMultiplier, economics.costUsd, statsPeriod, usage.dailyTokenUsage, usage.total.totalTokens]);
 
   const latestSessionsSignature = useMemo(() => {
     const bySource = new Map<SessionSearchResult["source"], number>();
@@ -194,21 +234,11 @@ export const WorkbenchPage = memo(function WorkbenchPage({
     return { all: poolRows.length, healthy, attention };
   }, [poolRows]);
 
-
   const visibleIslandTasks = (islandSnapshot?.tasks ?? []).slice(0, 2);
   const primaryIslandTask: IslandTask | null = visibleIslandTasks[0] ?? null;
 
   const trendSwitcher = useMemo(() => (
     <div className="workbench-pool-tabs" role="tablist" aria-label={localize(language, "Activity view", "活跃视图")}>
-      <button
-        type="button"
-        role="tab"
-        aria-selected={trendView === "heatmap"}
-        className={trendView === "heatmap" ? "is-active" : ""}
-        onClick={() => setTrendView("heatmap")}
-      >
-        {localize(language, "Heatmap", "热力图")}
-      </button>
       <button
         type="button"
         role="tab"
@@ -218,103 +248,37 @@ export const WorkbenchPage = memo(function WorkbenchPage({
       >
         {localize(language, "Daily", "每日")}
       </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={trendView === "heatmap"}
+        className={trendView === "heatmap" ? "is-active" : ""}
+        onClick={() => setTrendView("heatmap")}
+      >
+        {localize(language, "Heatmap", "热力图")}
+      </button>
     </div>
   ), [language, trendView]);
 
-  const periodPrefix = statsPeriod === "today"
-    ? l("Today", "今日花费")
+  // When the period selector is already on "today", the second KPI shows recent 7-day usage so Today and Recent stay side by side.
+  const recentKpiLabel = statsPeriod === "today"
+    ? l("Last 7d", "近 7 天消耗")
     : statsPeriod === "sevenDay"
-      ? l("7d", "7 天花费")
+      ? l("7d spend", "7 天花费")
       : statsPeriod === "thirtyDay"
-        ? l("30d", "30 天花费")
-        : l("Total", "累计花费");
-
-  const statsReady = !usageLoading && !usageFailed;
+        ? l("30d spend", "30 天花费")
+        : l("Total spend", "累计花费");
+  const recentKpiCost = statsPeriod === "today"
+    ? (dailySnapshots.sevenDayTokens > 0 ? `≈ ${formatUsd(dailySnapshots.sevenDayCostUsd)}` : "$0.00")
+    : formatUsd(economics.costUsd);
+  const recentKpiTokens = statsPeriod === "today"
+    ? dailySnapshots.sevenDayTokens
+    : usage.total.totalTokens;
+  const recentKpiDelta = statsPeriod === "today" ? null : costDelta;
   const uncachedTokens = Math.max(0, usage.total.totalTokens - usage.total.cachedInputTokens);
-
-  const usageSummary = useMemo(() => (
-    <dl className="workbench-usage-summary" aria-label={localize(language, "Usage overview", "用量总览")}>
-      {usageFailed ? (
-        <div className="is-error"><dd>{statsFeedback?.message || localize(language, "Usage unavailable", "统计暂不可用")}</dd></div>
-      ) : (
-        <>
-          <div title={statsReady ? localize(language, `${formatTokenCount(uncachedTokens)} uncached tokens`, `不含缓存读取 ${formatTokenCount(uncachedTokens)}`) : undefined}>
-            <dt>{periodPrefix}</dt>
-            <dd>{statsReady ? formatUsd(economics.costUsd) : "—"}</dd>
-            {costDelta && costDelta.kind !== "flat" ? <em className={`workbench-kpi-delta is-${costDelta.kind}`}>{formatUsageDelta(costDelta)}</em> : null}
-          </div>
-          <div title={statsReady ? localize(language, `Read ${formatTokenCount(usage.total.cachedInputTokens)} · New ${formatTokenCount(usage.total.inputTokens)}`, `命中读取 ${formatTokenCount(usage.total.cachedInputTokens)} · 新增输入 ${formatTokenCount(usage.total.inputTokens)}`) : undefined}>
-            <dt>{localize(language, "Cache saved", "缓存节省")}</dt>
-            <dd>{statsReady ? formatUsd(economics.cacheSavedUsd) : "—"}</dd>
-            {cacheRate !== null ? <em>{localize(language, `${cacheRate}% hit`, `命中 ${cacheRate}%`)}</em> : null}
-          </div>
-          <div title={statsReady ? localize(language, `Input ${formatTokenCount(usage.total.inputTokens)} · Output ${formatTokenCount(usage.total.outputTokens)}`, `新增输入 ${formatTokenCount(usage.total.inputTokens)} · 输出 ${formatTokenCount(usage.total.outputTokens)}`) : undefined}>
-            <dt>Token</dt>
-            <dd>{statsReady ? formatTokenCount(usage.total.totalTokens) : "—"}</dd>
-            {tokenDelta && tokenDelta.kind !== "flat" ? <em className={`workbench-kpi-delta is-${tokenDelta.kind}`}>{formatUsageDelta(tokenDelta)}</em> : null}
-          </div>
-        </>
-      )}
-    </dl>
-  ), [
-    cacheRate,
-    costDelta,
-    economics.cacheSavedUsd,
-    economics.costUsd,
-    language,
-    periodPrefix,
-    statsFeedback?.message,
-    statsReady,
-    tokenDelta,
-    uncachedTokens,
-    usage.total.cachedInputTokens,
-    usage.total.inputTokens,
-    usage.total.outputTokens,
-    usage.total.totalTokens,
-    usageFailed,
-  ]);
 
   return (
     <div className="workbench-page">
-      <header className="app-page-head workbench-page-head">
-        <div className="workbench-head-title">
-          <h2>{l("Workbench", "工作台")}</h2>
-          <p>{l("Usage cost, agent health, and quota pool.", "用量花费、Agent 健康与配额水位")}</p>
-        </div>
-        <div className="workbench-head-controls">
-          <div
-            className="workbench-period-segmented"
-            role="group"
-            aria-label={l("Usage period", "用量周期")}
-          >
-            {PERIODS.map((period) => {
-              const active = statsPeriod === period;
-              return (
-                <button
-                  key={period}
-                  type="button"
-                  className={`workbench-period-option${active ? " is-active" : ""}`}
-                  aria-pressed={active}
-                  onClick={() => onStatsPeriodChange(period)}
-                >
-                  {statsPeriodLabel(period, language)}
-                </button>
-              );
-            })}
-          </div>
-          <button
-            type="button"
-            className="workbench-icon-button"
-            onClick={onRefreshStats}
-            disabled={statsRefreshing}
-            aria-label={l("Refresh usage", "刷新用量")}
-            title={l("Refresh usage", "刷新用量")}
-          >
-            <RefreshCw size={14} />
-          </button>
-        </div>
-      </header>
-
       <div className="workbench-page-content">
         {/* Live Dynamic Island task, when one is running. */}
         {primaryIslandTask ? (
@@ -352,27 +316,197 @@ export const WorkbenchPage = memo(function WorkbenchPage({
             </div>
           </section>
         ) : null}
-        {/* Activity and period totals beside per-model spend; the account pool follows. */}
-        <section className="workbench-usage-grid" aria-label={l("Usage and quotas", "用量与额度")}>
-          {trendView === "daily" ? (
-            <DailyBarChart
-              points={usage.dailyTokenUsage}
-              loading={usageLoading}
-              failed={usageFailed}
-              language={language}
-              headerAction={trendSwitcher}
-              summary={usageSummary}
-              onSelectDay={onSelectTrendDay}
-            />
+
+        {/* Top KPI strip: Today's usage alongside Recent period spend, Cache savings, and Pool readiness. */}
+        <dl className="workbench-kpi-strip" aria-label={l("Usage overview", "用量总览")}>
+          {usageFailed ? (
+            <div className="workbench-surface-card workbench-kpi-card is-error">
+              <dd>{statsFeedback?.message || l("Usage unavailable", "统计暂不可用")}</dd>
+            </div>
           ) : (
-            <TokenTrendChart
-              points={usage.dailyTokenUsage}
-              language={language}
-              onSelectDay={onSelectTrendDay}
-              headerAction={trendSwitcher}
-              summary={usageSummary}
-            />
+            <>
+              <div className="workbench-surface-card workbench-kpi-card">
+                <dt>{dailySnapshots.todayExact ? l("Today spend", "今日花费") : l("Today usage", "今日消耗")}</dt>
+                <dd>
+                  {statsReady
+                    ? (dailySnapshots.todayExact || dailySnapshots.todayTokens <= 0
+                        ? formatUsd(dailySnapshots.todayCostUsd)
+                        : `≈ ${formatUsd(dailySnapshots.todayCostUsd)}`)
+                    : "—"}
+                </dd>
+                <div className="workbench-kpi-meta">
+                  <span>{statsReady ? `${formatTokenCount(dailySnapshots.todayTokens)} Token` : "—"}</span>
+                  {dailySnapshots.todayVsYesterdayDelta && dailySnapshots.todayVsYesterdayDelta.kind !== "flat" ? (
+                    <em className={`workbench-kpi-delta is-${dailySnapshots.todayVsYesterdayDelta.kind}`}>
+                      {formatUsageDelta(dailySnapshots.todayVsYesterdayDelta)}
+                    </em>
+                  ) : null}
+                </div>
+              </div>
+
+              <div
+                className="workbench-surface-card workbench-kpi-card"
+                title={statsReady ? l(`${formatTokenCount(uncachedTokens)} uncached tokens`, `不含缓存读取 ${formatTokenCount(uncachedTokens)}`) : undefined}
+              >
+                <dt>{recentKpiLabel}</dt>
+                <dd>{statsReady ? recentKpiCost : "—"}</dd>
+                <div className="workbench-kpi-meta">
+                  <span>{statsReady ? `${formatTokenCount(recentKpiTokens)} Token` : "—"}</span>
+                  {recentKpiDelta && recentKpiDelta.kind !== "flat" ? (
+                    <em className={`workbench-kpi-delta is-${recentKpiDelta.kind}`}>
+                      {formatUsageDelta(recentKpiDelta)}
+                    </em>
+                  ) : null}
+                </div>
+              </div>
+
+              <div
+                className="workbench-surface-card workbench-kpi-card"
+                title={statsReady ? l(`Read ${formatTokenCount(usage.total.cachedInputTokens)} · New ${formatTokenCount(usage.total.inputTokens)}`, `命中读取 ${formatTokenCount(usage.total.cachedInputTokens)} · 新增输入 ${formatTokenCount(usage.total.inputTokens)}`) : undefined}
+              >
+                <dt>{l("Cache saved", "缓存节省")}</dt>
+                <dd>{statsReady ? formatUsd(economics.cacheSavedUsd) : "—"}</dd>
+                <div className="workbench-kpi-meta">
+                  <span>{cacheRate !== null ? l(`${cacheRate}% hit rate`, `命中 ${cacheRate}%`) : "—"}</span>
+                </div>
+              </div>
+
+              <div className="workbench-surface-card workbench-kpi-card">
+                <dt>{l("Quota pool", "可用号池")}</dt>
+                <dd>
+                  {poolCounts.all > 0
+                    ? l(`${poolCounts.healthy} / ${poolCounts.all}`, `${poolCounts.healthy} / ${poolCounts.all} 可用`)
+                    : quotaLoading
+                      ? "—"
+                      : "0"}
+                </dd>
+                <div className="workbench-kpi-meta">
+                  {poolCounts.attention > 0 ? (
+                    <span className="workbench-kpi-warn">{l(`${poolCounts.attention} low / depleted`, `${poolCounts.attention} 个低额或欠费`)}</span>
+                  ) : poolCounts.all > 0 ? (
+                    <span className="workbench-kpi-ok">{l("All healthy", "水位正常")}</span>
+                  ) : (
+                    <span>{l("No accounts yet", "暂未接入账号")}</span>
+                  )}
+                </div>
+              </div>
+            </>
           )}
+        </dl>
+
+        {/* Primary decision band: live quota pool right beside per-model spend breakdown. */}
+        <section className="workbench-usage-grid" aria-label={l("Quotas and model spend", "配额与模型花费")}>
+          <section className="workbench-surface-card workbench-quota-card" aria-label={l("Model quotas and pool", "模型配额与号池")}>
+            <header className="workbench-panel-head">
+              <div className="workbench-panel-title-group">
+                <strong>{l("Model quotas & pool", "模型配额与号池")}</strong>
+                {poolCounts.attention > 0 ? (
+                  <span className="workbench-pill is-compact is-amber">
+                    {l(`${poolCounts.attention} low`, `${poolCounts.attention} 低额`)}
+                  </span>
+                ) : poolCounts.all === 1 ? (
+                  <span className="workbench-pill is-compact is-emerald">
+                    {l("1 ready", "1 个可用")}
+                  </span>
+                ) : null}
+              </div>
+
+              <div className="workbench-panel-actions">
+                <button
+                  type="button"
+                  className="workbench-icon-button"
+                  onClick={onRefreshQuotas}
+                  disabled={quotaLoading}
+                  aria-label={l("Refresh model quotas", "刷新模型额度")}
+                  title={l("Refresh model quotas", "刷新模型额度")}
+                >
+                  <RefreshCw size={13} />
+                </button>
+              </div>
+            </header>
+
+            {poolRows.length > 0 ? (
+              <div className="workbench-pool-table">
+                <div className="workbench-pool-scroll" role="list" style={{ minHeight: 24 + Math.min(poolRows.length, 6) * 36 }}>
+                  <div className="workbench-pool-row is-head" aria-hidden="true">
+                    <span>{l("Account / Model", "账号 / 模型")}</span>
+                    <span>{l("Status", "状态")}</span>
+                    <span>{l("Remaining", "剩余")}</span>
+                    <span className="is-end">{l("Used / Weekly", "已用 / 周余")}</span>
+                  </div>
+                  {poolRows.map((row) => {
+                    const primaryTone = row.fiveHourTone ?? row.tone;
+                    const rowTooltip = [row.name, row.sublabel, row.paceHint].filter(Boolean).join(" · ");
+                    return (
+                      <div
+                        key={row.id}
+                        className="workbench-pool-row"
+                        role="listitem"
+                        title={rowTooltip}
+                      >
+                        <span className="workbench-pool-name">
+                          <i className="workbench-pool-dot" data-source={row.dotSource} aria-hidden="true" />
+                          <span className="workbench-pool-name-main">{row.name}</span>
+                          {row.sublabel ? <em className="workbench-pool-sublabel">{row.sublabel}</em> : null}
+                        </span>
+
+                        <span>
+                          <span className={`workbench-pill is-compact tone-${row.tone}`}>
+                            {row.statusLabel}
+                          </span>
+                        </span>
+
+                        {row.quotaStyle === "meter" && row.fiveHourPercent !== null ? (
+                          <span className="workbench-pool-meter">
+                            <span className="workbench-pool-track" aria-hidden="true">
+                              <i
+                                className={`tone-${primaryTone}`}
+                                style={{ width: `${row.fiveHourPercent}%` } as CSSProperties}
+                              />
+                            </span>
+                            <strong className={`tone-${primaryTone}`}>{row.fiveHourLabel}</strong>
+                          </span>
+                        ) : row.quotaStyle === "balance" || row.quotaStyle === "unlimited" ? (
+                          <span className={`workbench-pool-balance tone-${primaryTone}`} title={row.fiveHourLabel}>
+                            {row.fiveHourLabel}
+                          </span>
+                        ) : (
+                          <span className={`workbench-pool-model tone-${primaryTone}`} title={row.fiveHourLabel}>
+                            {row.fiveHourLabel}
+                          </span>
+                        )}
+
+                        <span className={`workbench-pool-cell is-end${row.sevenDayTone ? ` tone-${row.sevenDayTone}` : ""}`}>
+                          {row.sevenDayLabel}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {quotaFeedback ? (
+                  <footer className="workbench-pool-foot">
+                    <span>{quotaFeedback.message}</span>
+                  </footer>
+                ) : null}
+              </div>
+            ) : (
+              <div className="workbench-pool-empty">
+                <span>
+                  {quotaLoading
+                    ? l("Checking local subscriptions and model services…", "正在检测本机订阅额度与模型服务…")
+                    : l("Sign in to Codex / Claude Code or add services in Gateway to view your pool.", "登录 Codex / Claude Code 或在模型网关中添加账号后，这里会汇总全部配额水位。")}
+                </span>
+                {onShowGateway ? (
+                  <div className="workbench-pool-empty-actions">
+                    <button type="button" className="workbench-inline-btn" onClick={onShowGateway}>
+                      {l("Open Gateway", "打开模型网关")}
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            )}
+          </section>
 
           <section
             className="workbench-surface-card workbench-model-spend"
@@ -386,6 +520,39 @@ export const WorkbenchPage = memo(function WorkbenchPage({
                     {l(`${modelSpendRows.length} models`, `${modelSpendRows.length} 个模型`)}
                   </span>
                 ) : null}
+              </div>
+
+              <div className="workbench-panel-actions">
+                <div
+                  className="workbench-period-segmented"
+                  role="group"
+                  aria-label={l("Usage period", "用量周期")}
+                >
+                  {PERIODS.map((period) => {
+                    const active = statsPeriod === period;
+                    return (
+                      <button
+                        key={period}
+                        type="button"
+                        className={`workbench-period-option${active ? " is-active" : ""}`}
+                        aria-pressed={active}
+                        onClick={() => onStatsPeriodChange(period)}
+                      >
+                        {statsPeriodLabel(period, language)}
+                      </button>
+                    );
+                  })}
+                </div>
+                <button
+                  type="button"
+                  className="workbench-icon-button"
+                  onClick={onRefreshStats}
+                  disabled={statsRefreshing}
+                  aria-label={l("Refresh usage", "刷新用量")}
+                  title={l("Refresh usage", "刷新用量")}
+                >
+                  <RefreshCw size={13} />
+                </button>
               </div>
             </header>
 
@@ -471,8 +638,8 @@ export const WorkbenchPage = memo(function WorkbenchPage({
                   {usageLoading
                     ? l("Aggregating per-model spend…", "正在统计各模型花费明细…")
                     : l(
-                        "No per-model usage recorded in this period yet. Switch periods or view the activity heatmap.",
-                        "当前统计周期暂无记录到具体模型名称的调用明细，可切换时间范围或查看活跃热力图。",
+                        "No per-model usage recorded in this period yet. Switch the time range or inspect daily usage below.",
+                        "当前统计周期暂无具体模型调用明细，可切换右上角时间范围或查看下方每日消耗。",
                       )}
                 </span>
               </div>
@@ -480,136 +647,33 @@ export const WorkbenchPage = memo(function WorkbenchPage({
           </section>
         </section>
 
-        {/* Agent health beside the account pool. */}
+        {/* Secondary diagnostic band: last 30 days daily spend & token bars (with optional heatmap toggle) beside agent checkups. */}
         <section className="workbench-health-grid">
+          {trendView === "heatmap" ? (
+            <TokenTrendChart
+              points={usage.dailyTokenUsage}
+              language={language}
+              onSelectDay={onSelectTrendDay}
+              headerAction={trendSwitcher}
+            />
+          ) : (
+            <DailyBarChart
+              points={usage.dailyTokenUsage}
+              loading={usageLoading}
+              failed={usageFailed}
+              language={language}
+              costMultiplier={statsReady ? costMultiplier : undefined}
+              headerAction={trendSwitcher}
+              onSelectDay={onSelectTrendDay}
+            />
+          )}
+
           <WorkbenchObservabilityCard
             recentAgents={recentAgents}
             loadFailed={recentAgentsFailed && !recentAgents}
             language={language}
             onOpenObservability={onOpenObservability}
           />
-
-          <section className="workbench-surface-card workbench-quota-card" aria-label={l("Model quotas and pool", "模型配额与号池")}>
-            <header className="workbench-panel-head">
-              <div className="workbench-panel-title-group">
-                <strong>{l("Model quotas & pool", "模型配额与号池")}</strong>
-                {poolCounts.attention > 0 ? (
-                  <span className="workbench-pill is-compact is-amber">
-                    {l(`${poolCounts.attention} low`, `${poolCounts.attention} 低额`)}
-                  </span>
-                ) : poolCounts.all === 1 ? (
-                  <span className="workbench-pill is-compact is-emerald">
-                    {l("1 ready", "1 个可用")}
-                  </span>
-                ) : null}
-              </div>
-
-              <div className="workbench-panel-actions">
-                <button
-                  type="button"
-                  className="workbench-icon-button"
-                  onClick={onRefreshQuotas}
-                  disabled={quotaLoading}
-                  aria-label={l("Refresh model quotas", "刷新模型额度")}
-                  title={l("Refresh model quotas", "刷新模型额度")}
-                >
-                  <RefreshCw size={13} />
-                </button>
-              </div>
-            </header>
-
-            {poolRows.length > 0 ? (
-              <div className="workbench-pool-table">
-                <div className="workbench-pool-scroll" role="list" style={{ minHeight: 24 + Math.min(poolRows.length, 6) * 36 }}>
-                  <div className="workbench-pool-row is-head" aria-hidden="true">
-                    <span>{l("Account / Model", "账号 / 模型")}</span>
-                    <span>{l("Status", "状态")}</span>
-                    <span>{l("5h / Balance", "剩余 / 5h")}</span>
-                    <span className="is-end">{l("Used / 7d", "已用 / 7天")}</span>
-                  </div>
-                  {poolRows.map((row) => (
-                    <div
-                      key={row.id}
-                      className="workbench-pool-row"
-                      role="listitem"
-                      title={row.sublabel ? `${row.name} · ${row.sublabel}` : row.name}
-                    >
-                      <span className="workbench-pool-name">
-                        <i className="workbench-pool-dot" data-source={row.dotSource} aria-hidden="true" />
-                        <span className="workbench-pool-name-main">{row.name}</span>
-                        {row.sublabel ? <em className="workbench-pool-sublabel">{row.sublabel}</em> : null}
-                      </span>
-
-                      <span>
-                        <span className={`workbench-pill is-compact tone-${row.tone}`}>
-                          {row.statusLabel}
-                        </span>
-                      </span>
-
-                      {row.quotaStyle === "windows" && row.windows ? (
-                        <span className="workbench-pool-windows">
-                          {row.windows.map((window) => (
-                            <span key={window.label} className="workbench-pool-meter">
-                              <span className="workbench-pool-track" aria-hidden="true">
-                                <i
-                                  className={`tone-${window.tone}`}
-                                  style={{ width: `${window.percent ?? 0}%` } as CSSProperties}
-                                />
-                              </span>
-                              <strong className={`tone-${window.tone}`}>{window.label}</strong>
-                            </span>
-                          ))}
-                        </span>
-                      ) : row.quotaStyle === "meter" && row.fiveHourPercent !== null ? (
-                        <span className="workbench-pool-meter">
-                          <span className="workbench-pool-track" aria-hidden="true">
-                            <i
-                              className={`tone-${row.tone}`}
-                              style={{ width: `${row.fiveHourPercent}%` } as CSSProperties}
-                            />
-                          </span>
-                          <strong className={`tone-${row.tone}`}>{row.fiveHourLabel}</strong>
-                        </span>
-                      ) : row.quotaStyle === "balance" || row.quotaStyle === "unlimited" ? (
-                        <span className={`workbench-pool-balance tone-${row.tone}`} title={row.fiveHourLabel}>
-                          {row.fiveHourLabel}
-                        </span>
-                      ) : (
-                        <span className={`workbench-pool-model tone-${row.tone}`} title={row.fiveHourLabel}>
-                          {row.fiveHourLabel}
-                        </span>
-                      )}
-
-                      {row.quotaStyle === "windows" ? null : (
-                        <span className="workbench-pool-cell is-end">{row.sevenDayLabel}</span>
-                      )}
-                    </div>
-                  ))}
-                </div>
-
-                {quotaFeedback ? (
-                  <footer className="workbench-pool-foot">
-                    <span>{quotaFeedback.message}</span>
-                  </footer>
-                ) : null}
-              </div>
-            ) : (
-              <div className="workbench-pool-empty">
-                <span>
-                  {quotaLoading
-                    ? l("Checking local subscriptions and model services…", "正在检测本机订阅额度与模型服务…")
-                    : l("Sign in to Codex / Claude Code or add services in Gateway to view your pool.", "登录 Codex / Claude Code 或在模型网关中添加账号后，这里会汇总全部配额水位。")}
-                </span>
-                {onShowGateway ? (
-                  <div className="workbench-pool-empty-actions">
-                    <button type="button" className="workbench-inline-btn" onClick={onShowGateway}>
-                      {l("Open Gateway", "打开模型网关")}
-                    </button>
-                  </div>
-                ) : null}
-              </div>
-            )}
-          </section>
         </section>
       </div>
     </div>
