@@ -48,7 +48,6 @@ const IMPORT_SOURCE_LABELS: Record<string, string> = {
   claude: "Claude Code",
   "cc-switch": "CC Switch",
   pi: "Pi",
-  stepcode: "StepCode",
   opencode: "OpenCode",
 };
 
@@ -829,8 +828,8 @@ export function GatewayPanel({
                 </div>
                 <span className="gateway-agent-summary">
                   {l(
-                    "Memory cards, AI session summaries, AI search & Skill discovery",
-                    "Memory 经验卡、AI 会话摘要、AI 找会话、Skill 探索",
+                    "Memory cards, AI search, migration compression & Skill discovery",
+                    "Memory 经验卡、AI 找会话、迁移压缩、Skill 探索",
                   )}
                 </span>
               </div>

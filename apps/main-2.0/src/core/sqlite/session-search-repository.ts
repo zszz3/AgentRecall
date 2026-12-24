@@ -14,9 +14,11 @@ import {
   SQLITE_AGENTRECALL_CREATED_SESSION_SQL,
   SQLITE_RUNTIME_SESSION_BINDING_MATCH_SQL,
   SQLITE_SESSION_ACTIVITY_SQL,
+  SQLITE_SESSION_FAST_SELECT_SQL,
   SQLITE_SESSION_SELECT_SQL,
   canUseFts5Trigram,
   fts5TrigramQuery,
+  hasAgentRecallRuntimeInvocations,
   hydrateSqliteSession,
   isoValue,
   normalizedProjectPathSql,
@@ -32,8 +34,8 @@ const MAX_TURN_HITS = 3;
 
 const LIVE_SESSION_KEY_SQL = `
   case
-    when sessions.source in ('claude-cli', 'claude-app', 'claude-internal', 'stepcode-claude') then 'claude:' || sessions.raw_id
-    when sessions.source in ('codex-cli', 'codex-app', 'codex-internal', 'stepcode-codex') then 'codex:' || sessions.raw_id
+    when sessions.source in ('claude-cli', 'claude-app', 'claude-internal') then 'claude:' || sessions.raw_id
+    when sessions.source in ('codex-cli', 'codex-app', 'codex-internal') then 'codex:' || sessions.raw_id
     when sessions.source = 'tclaude-cli' then 'tclaude:' || sessions.raw_id
     when sessions.source = 'tcodex-cli' then 'tcodex:' || sessions.raw_id
     when sessions.source = 'codebuddy-cli' then 'codebuddy:' || sessions.raw_id
@@ -124,10 +126,8 @@ function buildBestTurnsCte(clauses: readonly string[]): { sql: string; params: S
         ranked_turns.turn_index,
         ranked_turns.source_message_index,
         ranked_turns.started_at,
-        ranked_turns.match_count,
-        turns.search_text
+        ranked_turns.match_count
       from ranked_turns
-      join session_turns turns on turns.id = ranked_turns.id
       where ranked_turns.turn_rank = 1
     )
   `;
@@ -149,27 +149,32 @@ export class SqliteSessionSearchRepository {
 
     const baseFilters: string[] = [];
     const baseFilterParams: SQLInputValue[] = [];
+    const innerBaseFilters: string[] = [];
+    const innerBaseFilterParams: SQLInputValue[] = [];
 
     if (options.visibility === "hidden") baseFilters.push("sessions.hidden = 1");
     else if (options.visibility === "favorites") baseFilters.push("sessions.hidden = 0 and sessions.favorited = 1");
     else baseFilters.push("sessions.hidden = 0");
 
-    if (options.excludeSubagents) baseFilters.push("sessions.is_subagent = 0");
+    if (options.excludeSubagents) {
+      innerBaseFilters.push("base_sessions.is_subagent = 0");
+      baseFilters.push("sessions.is_subagent = 0");
+    }
 
     if (options.projectPath) {
       const variants = projectPathMatchVariants(options.projectPath);
       if (variants.length === 1) {
-        baseFilters.push("sessions.project_path = ?");
-        baseFilterParams.push(variants[0]);
+        innerBaseFilters.push("base_sessions.project_path = ?");
+        innerBaseFilterParams.push(variants[0]);
       } else {
-        baseFilters.push("sessions.project_path in (select value from json_each(?))");
-        baseFilterParams.push(JSON.stringify(variants));
+        innerBaseFilters.push("base_sessions.project_path in (select value from json_each(?))");
+        innerBaseFilterParams.push(JSON.stringify(variants));
       }
     }
 
     if (options.environmentId && options.environmentId !== "all") {
-      baseFilters.push("sessions.environment_id = ?");
-      baseFilterParams.push(options.environmentId);
+      innerBaseFilters.push("base_sessions.environment_id = ?");
+      innerBaseFilterParams.push(options.environmentId);
     }
 
     if (options.source && options.source !== "all") {
@@ -177,8 +182,9 @@ export class SqliteSessionSearchRepository {
         baseFilters.push("exists (select 1 from json_each(sessions.base_available_sources) where value in ('claude-cli', 'claude-app'))");
       } else if (options.source === "codex") {
         baseFilters.push("exists (select 1 from json_each(sessions.base_available_sources) where value in ('codex-cli', 'codex-app'))");
-      } else if (options.source === "stepcode") {
-        baseFilters.push("exists (select 1 from json_each(sessions.base_available_sources) where value in ('stepcode-claude', 'stepcode-codex'))");
+      } else if (options.source === "qoder") {
+        // The Qoder filter also covers sessions from the legacy Qoder IDE layout.
+        baseFilters.push("exists (select 1 from json_each(sessions.base_available_sources) where value in ('qoder', 'qoder-ide'))");
       } else {
         baseFilters.push("exists (select 1 from json_each(sessions.base_available_sources) where value = ?)");
         baseFilterParams.push(options.source);
@@ -258,17 +264,27 @@ export class SqliteSessionSearchRepository {
       baseFilters.push(`(best_turn.id is not null or (${metadataPredicates.join(" and ")}))`);
     }
 
+    const hasAgentRecallSessions = hasAgentRecallRuntimeInvocations(this.database);
+    const surfaceFilter = options.invocationSurface && options.invocationSurface !== "all"
+      ? options.invocationSurface
+      : undefined;
+    const hasSurfaceFilter = Boolean(surfaceFilter);
+    if (surfaceFilter && !(AGENT_RECALL_INVOCATION_SURFACES as readonly string[]).includes(surfaceFilter)) {
+      throw new Error(`Unsupported Runtime invocation surface: ${surfaceFilter}`);
+    }
+
     const pageFilters = [...baseFilters];
     const pageFilterParams = [...baseFilterParams];
-    if (options.invocationSurface && options.invocationSurface !== "all") {
-      if (!AGENT_RECALL_INVOCATION_SURFACES.includes(options.invocationSurface)) {
-        throw new Error(`Unsupported Runtime invocation surface: ${options.invocationSurface}`);
+    if (hasAgentRecallSessions) {
+      if (surfaceFilter) {
+        pageFilters.push(agentRecallCreatedSurfaceSql());
+        pageFilterParams.push(surfaceFilter);
       }
-      pageFilters.push(agentRecallCreatedSurfaceSql());
-      pageFilterParams.push(options.invocationSurface);
+      if (options.origin === "ordinary") pageFilters.push(`not (${SQLITE_AGENTRECALL_CREATED_SESSION_SQL})`);
+      else if (options.origin === "agentrecall") pageFilters.push(SQLITE_AGENTRECALL_CREATED_SESSION_SQL);
+    } else if (options.origin === "agentrecall" || Boolean(surfaceFilter)) {
+      pageFilters.push("0");
     }
-    if (options.origin === "ordinary") pageFilters.push(`not (${SQLITE_AGENTRECALL_CREATED_SESSION_SQL})`);
-    else if (options.origin === "agentrecall") pageFilters.push(SQLITE_AGENTRECALL_CREATED_SESSION_SQL);
 
     const sortBy = options.sortBy ?? "smart";
     let rankingColumns = "";
@@ -341,22 +357,6 @@ export class SqliteSessionSearchRepository {
     const limit = Number.isFinite(options.limit) ? Math.max(0, Math.floor(options.limit as number)) : 200;
     const offset = Number.isFinite(options.offset) ? Math.max(0, Math.floor(options.offset as number)) : 0;
 
-    const preferredSourceOrder = options.source === "stepcode"
-      || options.source === "stepcode-claude"
-      || options.source === "stepcode-codex"
-      ? `
-              case
-                when base_sessions.source in ('stepcode-claude', 'stepcode-codex') then 0
-                when base_sessions.source in ('claude-cli', 'claude-app', 'codex-cli', 'codex-app') then 1
-                else 0
-              end,`
-      : `
-              case
-                when base_sessions.source in ('claude-cli', 'claude-app', 'codex-cli', 'codex-app') then 0
-                when base_sessions.source in ('stepcode-claude', 'stepcode-codex') then 1
-                else 0
-              end,`;
-
     const primarySort = sortBy === "created"
       ? "sessions.started_at asc"
       : sortBy === "activity"
@@ -373,7 +373,6 @@ export class SqliteSessionSearchRepository {
         best_turn.turn_index as best_turn_index,
         best_turn.source_message_index as best_source_message_index,
         best_turn.started_at as best_turn_started_at,
-        best_turn.search_text as best_turn_search_text,
         best_turn.match_count as turn_match_count,
       `
       : `
@@ -381,13 +380,13 @@ export class SqliteSessionSearchRepository {
         null as best_turn_index,
         null as best_source_message_index,
         null as best_turn_started_at,
-        null as best_turn_search_text,
         null as turn_match_count,
       `;
 
     const buildFilteredSessionsSql = (
       activeFilters: readonly string[],
       includeAvailableSources: boolean,
+      joinEnvironments = false,
     ): string => `
       from (
         select
@@ -402,21 +401,20 @@ export class SqliteSessionSearchRepository {
               base_sessions.is_subagent,
               base_sessions.parent_session_id,
               case
-                when base_sessions.source in ('claude-cli', 'claude-app', 'stepcode-claude') then 'claude'
-                when base_sessions.source in ('codex-cli', 'codex-app', 'stepcode-codex') then 'codex'
+                when base_sessions.source in ('claude-cli', 'claude-app') then 'claude'
+                when base_sessions.source in ('codex-cli', 'codex-app') then 'codex'
                 else base_sessions.source
               end
-            order by
-              ${preferredSourceOrder}
-              base_sessions.session_key
+            order by base_sessions.session_key
           ) as source_rank
         from sessions base_sessions
         where base_sessions.team_snapshot_key is null
+        ${innerBaseFilters.length > 0 ? `and ${innerBaseFilters.join(" and ")}` : ""}
         ${options.excludeEmptyCodexSessions
-          ? "and (base_sessions.message_count > 0 or base_sessions.source not in ('codex-cli', 'codex-app', 'stepcode-codex', 'tcodex-cli'))"
+          ? "and (base_sessions.message_count > 0 or base_sessions.source not in ('codex-cli', 'codex-app', 'tcodex-cli'))"
           : ""}
       ) sessions
-      join environments on environments.id = sessions.environment_id
+      ${joinEnvironments ? "join environments on environments.id = sessions.environment_id" : ""}
       ${bestTurnJoin}
       where sessions.source_rank = 1
         and ${activeFilters.join(" and ")}
@@ -425,62 +423,105 @@ export class SqliteSessionSearchRepository {
     const needsAvailableSources = Boolean(options.source && options.source !== "all");
     const filteredSessionsSql = buildFilteredSessionsSql(pageFilters, needsAvailableSources);
     const countsFilteredSessionsSql = buildFilteredSessionsSql(baseFilters, needsAvailableSources);
+    const sessionProjectionSql = hasAgentRecallSessions
+      ? SQLITE_SESSION_SELECT_SQL
+      : SQLITE_SESSION_FAST_SELECT_SQL;
+    const requestedEmptyAgentRecallSlice = !hasAgentRecallSessions
+      && (options.origin === "agentrecall" || hasSurfaceFilter);
+    const pagedCtePrefix = bestTurnsCte.sql
+      ? `${bestTurnsCte.sql},\n            `
+      : "with ";
 
-    const rows = this.database.all<SqliteSessionRow>(
-      `
-        ${bestTurnsCte.sql}
-        select
-          ${bestTurnColumns}
-          ${rankingColumns}
-          ${SQLITE_SESSION_SELECT_SQL},
-          count(*) over () as total_count
-        ${filteredSessionsSql}
-        order by ${liveOrder} ${favoriteOrder} ${primarySort}, sessions.session_key
-        limit ?
-        offset ?
-      `,
-      ...bestTurnsCte.params,
-      ...rankingParams,
-      ...pageFilterParams,
-      ...liveOrderParams,
-      limit,
-      offset,
-    );
+    const rows = requestedEmptyAgentRecallSlice
+      ? []
+      : this.database.all<SqliteSessionRow>(
+          `
+            ${pagedCtePrefix}paged_sessions as materialized (
+              select
+                sessions.session_key,
+                ${bestTurnColumns}
+                ${rankingColumns}
+                count(*) over () as total_count
+              ${filteredSessionsSql}
+              order by ${liveOrder} ${favoriteOrder} ${primarySort}, sessions.session_key
+              limit ?
+              offset ?
+            )
+            select
+              paged.best_turn_id,
+              paged.best_turn_index,
+              paged.best_source_message_index,
+              paged.best_turn_started_at,
+              ${clauses.length > 0
+                ? "(select turns.search_text from session_turns turns where turns.id = paged.best_turn_id)"
+                : "null"} as best_turn_search_text,
+              paged.turn_match_count,
+              ${sessionProjectionSql},
+              paged.total_count
+            from paged_sessions paged
+            cross join sessions on sessions.session_key = paged.session_key
+            cross join environments on environments.id = sessions.environment_id
+          `,
+          ...bestTurnsCte.params,
+          ...rankingParams,
+          ...innerBaseFilterParams,
+          ...pageFilterParams,
+          ...liveOrderParams,
+          limit,
+          offset,
+        );
 
-    const surfaceSelectParams: SQLInputValue[] = [...AGENT_RECALL_INVOCATION_SURFACES];
-    const countsRow = this.database.get<Record<string, number | string>>(
-      `
-        ${bestTurnsCte.sql}
-        select
-          count(*) filter (where not (${SQLITE_AGENTRECALL_CREATED_SESSION_SQL})) as ordinary_count,
-          count(*) filter (where ${SQLITE_AGENTRECALL_CREATED_SESSION_SQL}) as agentrecall_count,
-          count(*) as all_count,
-          ${AGENT_RECALL_INVOCATION_SURFACES.map((surface) =>
-            `count(*) filter (where ${agentRecallCreatedSurfaceSql()}) as ${surface}_count`).join(",\n          ")}
-        ${countsFilteredSessionsSql}
-      `,
-      ...bestTurnsCte.params,
-      ...surfaceSelectParams,
-      ...baseFilterParams,
-    );
+    let countsRow: Record<string, number | string> | undefined;
+    if (hasAgentRecallSessions) {
+      const surfaceSelectParams: SQLInputValue[] = [...AGENT_RECALL_INVOCATION_SURFACES];
+      countsRow = this.database.get<Record<string, number | string>>(
+        `
+          ${bestTurnsCte.sql}
+          select
+            count(*) filter (where not (${SQLITE_AGENTRECALL_CREATED_SESSION_SQL})) as ordinary_count,
+            count(*) filter (where ${SQLITE_AGENTRECALL_CREATED_SESSION_SQL}) as agentrecall_count,
+            count(*) as all_count,
+            ${AGENT_RECALL_INVOCATION_SURFACES.map((surface) =>
+              `count(*) filter (where ${agentRecallCreatedSurfaceSql()}) as ${surface}_count`).join(",\n          ")}
+          ${countsFilteredSessionsSql}
+        `,
+        ...bestTurnsCte.params,
+        ...surfaceSelectParams,
+        ...innerBaseFilterParams,
+        ...baseFilterParams,
+      );
+    } else if (rows.length > 0) {
+      const fastTotal = numberValue(rows[0].total_count);
+      countsRow = { ordinary_count: fastTotal, agentrecall_count: 0, all_count: fastTotal };
+    } else {
+      const fastTotal = numberValue(this.database.get<{ total_count: number | string }>(
+        `${bestTurnsCte.sql} select count(*) as total_count ${countsFilteredSessionsSql}`,
+        ...bestTurnsCte.params,
+        ...innerBaseFilterParams,
+        ...baseFilterParams,
+      )?.total_count);
+      countsRow = { ordinary_count: fastTotal, agentrecall_count: 0, all_count: fastTotal };
+    }
 
     const sessions = rows.map((row) => hydrateSqliteSession(row, terms));
     if (clauses.length > 0) this.attachMessageHits(sessions, clauses, terms, query);
 
-    const hasSurfaceFilter = Boolean(options.invocationSurface && options.invocationSurface !== "all");
     const totalCount = rows.length > 0
       ? numberValue(rows[0].total_count)
-      : !hasSurfaceFilter
-        ? options.origin === "ordinary"
-          ? numberValue(countsRow?.ordinary_count)
-          : options.origin === "agentrecall"
-            ? numberValue(countsRow?.agentrecall_count)
-            : numberValue(countsRow?.all_count)
-        : numberValue(this.database.get<{ total_count: number | string }>(
-            `${bestTurnsCte.sql} select count(*) as total_count ${buildFilteredSessionsSql(pageFilters, needsAvailableSources)}`,
-            ...bestTurnsCte.params,
-            ...pageFilterParams,
-          )?.total_count);
+      : requestedEmptyAgentRecallSlice
+        ? 0
+        : !hasSurfaceFilter
+          ? options.origin === "ordinary"
+            ? numberValue(countsRow?.ordinary_count)
+            : options.origin === "agentrecall"
+              ? numberValue(countsRow?.agentrecall_count)
+              : numberValue(countsRow?.all_count)
+          : numberValue(this.database.get<{ total_count: number | string }>(
+              `${bestTurnsCte.sql} select count(*) as total_count ${buildFilteredSessionsSql(pageFilters, needsAvailableSources)}`,
+              ...bestTurnsCte.params,
+              ...innerBaseFilterParams,
+              ...pageFilterParams,
+            )?.total_count);
 
     return {
       sessions,

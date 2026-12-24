@@ -13,7 +13,7 @@ import { SessionDetailHost } from "./features/sessions/session-detail-host";
 import { useSessionActions } from "./features/sessions/use-session-actions";
 import { SessionOverlaysHost } from "./features/sessions/session-overlays-host";
 import { useSessionDelete } from "./features/sessions/use-session-delete";
-import { usePageNavigation } from "./features/navigation/use-page-navigation";
+import { recordKeepAlivePage, usePageNavigation } from "./features/navigation/use-page-navigation";
 import { useBulkSessionDelete } from "./features/sessions/use-bulk-session-delete";
 import { useSessionMigration } from "./features/sessions/use-session-migration";
 import { errorText } from "./features/status/status-messages";
@@ -42,7 +42,7 @@ const FILE_MANAGER_LABEL = IS_MAC ? "Finder" : RUNTIME_PLATFORM === "win32" ? "E
 
 const OPTIONAL_SOURCE_SETTINGS = OPTIONAL_SESSION_SOURCE_DESCRIPTORS.map((descriptor) => ({
   key: descriptor.optionalSetting,
-  filter: descriptor.optionalSetting === "includeStepcode" ? "stepcode" : descriptor.id,
+  filter: descriptor.id,
 }));
 
 export function App(): ReactElement {
@@ -57,15 +57,14 @@ export function App(): ReactElement {
     request: pageRequest,
     consumeRequest: consumePageRequest,
   } = usePageNavigation();
-  const [visitedPages, setVisitedPages] = useState<ReadonlySet<AppPage>>(() => new Set<AppPage>(["workbench"]));
+  const [keepAliveOrder, setKeepAliveOrder] = useState<readonly AppPage[]>(["workbench"]);
   useEffect(() => {
-    setVisitedPages((current) => {
-      if (current.has(activePage)) return current;
-      const next = new Set(current);
-      next.add(activePage);
-      return next;
+    setKeepAliveOrder((current) => {
+      if (current.at(-1) === activePage) return current;
+      return recordKeepAlivePage(current, activePage);
     });
   }, [activePage]);
+  const visitedPages = useMemo<ReadonlySet<AppPage>>(() => new Set(keepAliveOrder), [keepAliveOrder]);
 
   const [teamPushDrafts, setTeamPushDrafts] = useState<TeamPushDraft[]>([]);
   const [teamUploadKeys, setTeamUploadKeys] = useState<string[] | null>(null);
@@ -93,19 +92,23 @@ export function App(): ReactElement {
   const [wslDialogOpen, setWslDialogOpen] = useState(false);
   const [aiAssistantOpen, setAiAssistantOpen] = useState(false);
   const [remoteSessionsOpen, setRemoteSessionsOpen] = useState(false);
+  const [localDetailOverlayOpen, setLocalDetailOverlayOpen] = useState(false);
   const metadataLoadSeqRef = useRef(0);
+  const metadataLoadedOriginRef = useRef<string | null>(null);
   const appUpdate = useAppUpdate(window.sessionSearch);
   const refreshSessionHookRef = useRef<() => void>(() => undefined);
 
   const loadSidebarMetadata = useCallback(async () => {
     const requestId = ++metadataLoadSeqRef.current;
+    const targetOrigin = catalog.origin;
     const [nextTags, nextProjects, nextEnvironments, nextProjectTags] = await Promise.all([
       window.sessionSearch.listTags(),
-      window.sessionSearch.listProjects({ origin: catalog.origin }),
+      window.sessionSearch.listProjects({ origin: targetOrigin }),
       window.sessionSearch.listEnvironments(),
       window.sessionSearch.listTagsByProject(),
     ]);
     if (requestId !== metadataLoadSeqRef.current) return;
+    metadataLoadedOriginRef.current = targetOrigin;
     setTags(nextTags);
     setProjects(nextProjects);
     setEnvironments(nextEnvironments);
@@ -149,13 +152,33 @@ export function App(): ReactElement {
   }, []);
   const sessionDetail = useSessionDetail(reportSessionDetailError);
 
+  useEffect(() => {
+    setLocalDetailOverlayOpen(false);
+  }, [activePage]);
+
+  const openOverlaySession = useCallback((session: SessionSearchResult, focus?: SessionMatchHit): void => {
+    if (activePage !== "sessions") {
+      setLocalDetailOverlayOpen(true);
+    }
+    void sessionDetail.openLocal(session, focus);
+  }, [activePage, sessionDetail.openLocal]);
+
+  const closeOverlaySession = useCallback((): void => {
+    setLocalDetailOverlayOpen(false);
+    sessionDetail.closeLocal();
+  }, [sessionDetail.closeLocal]);
+
+  const overlaySessionDetail = useMemo(
+    () => ({ ...sessionDetail, closeLocal: closeOverlaySession }),
+    [closeOverlaySession, sessionDetail],
+  );
+
   const indexStatusSetterRef = useRef<Parameters<typeof useSessionActions>[0]["setIndexStatus"]>(() => undefined);
   const sessionActions = useSessionActions({
     load: catalog.load,
     loadSidebarMetadata,
     loadStats: workbench.loadStats,
     refreshDetail: sessionDetail.refreshLocal,
-    applyUpdatedDetail: sessionDetail.applyUpdatedLocal,
     refreshLiveSessions: workbench.refreshLiveSessions,
     tag: catalog.tag,
     setTag: catalog.setTag,
@@ -259,8 +282,17 @@ export function App(): ReactElement {
   });
 
   useEffect(() => {
-    void loadSidebarMetadata();
-  }, [loadSidebarMetadata]);
+    if (metadataLoadedOriginRef.current === catalog.origin) return;
+    if (activePage === "sessions") {
+      void loadSidebarMetadata();
+      return;
+    }
+    // Defer Sessions-only sidebar metadata while Workbench paints its first frame.
+    const timer = window.setTimeout(() => {
+      void loadSidebarMetadata();
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [activePage, catalog.origin, loadSidebarMetadata]);
 
   useEffect(() => {
     bulkDelete.exit();
@@ -292,12 +324,6 @@ export function App(): ReactElement {
   }, [remoteSessions.cache.initialized, remoteSessions.ensureLoaded, remoteSessionsOpen]);
 
   useEffect(() => {
-    if (feeds.workbenchSkillsSnapshot) {
-      skills.seedSnapshot?.(feeds.workbenchSkillsSnapshot);
-    }
-  }, [feeds.workbenchSkillsSnapshot, skills.seedSnapshot]);
-
-  useEffect(() => {
     if (activePage === "skills") skills.ensureLoaded();
   }, [activePage, skills.ensureLoaded]);
 
@@ -309,9 +335,14 @@ export function App(): ReactElement {
   }, [catalog.source, appSettings, catalog.setSource]);
 
   const deleteSessionCandidate = sessionDelete.request?.session ?? null;
+  const showLocalDetailOverlay = Boolean(
+    activePage !== "sessions" && localDetailOverlayOpen && sessionDetail.detail,
+  );
+  const detailOverlayOpen = Boolean(
+    sessionDetail.remoteDetail || showLocalDetailOverlay,
+  );
   const anyOverlayOpen = Boolean(
-    sessionDetail.detail
-    || sessionDetail.remoteDetail
+    detailOverlayOpen
     || sessionActions.dialog
     || migration.dialog
     || deleteSessionCandidate
@@ -326,8 +357,7 @@ export function App(): ReactElement {
     || commandPaletteOpen,
   );
   const modalOverlayOpen = Boolean(
-    sessionDetail.detail
-    || sessionDetail.remoteDetail
+    detailOverlayOpen
     || bulkDelete.dialog
     || aiAssistantOpen
     || settingsOpen
@@ -352,10 +382,11 @@ export function App(): ReactElement {
     else if (settingsOpen) setSettingsOpen(false);
     else if (sessionDetail.remoteDetail) sessionDetail.closeRemote();
     else if (remoteSessionsOpen) setRemoteSessionsOpen(false);
-    else if (sessionDetail.detail) sessionDetail.closeLocal();
+    else if (showLocalDetailOverlay) closeOverlaySession();
     else return false;
     return true;
   }, [
+    closeOverlaySession,
     commandPaletteOpen,
     sshDialogOpen,
     wslDialogOpen,
@@ -377,8 +408,7 @@ export function App(): ReactElement {
     sessionDetail.remoteDetail,
     sessionDetail.closeRemote,
     remoteSessionsOpen,
-    sessionDetail.detail,
-    sessionDetail.closeLocal,
+    showLocalDetailOverlay,
   ]);
 
   useAppShortcuts({
@@ -438,21 +468,24 @@ export function App(): ReactElement {
   const rowHandlersRef = useRef({
     openDetail: sessionDetail.openLocal,
     beginRename: sessionActions.beginRename,
-    toggleFavorite: sessionActions.toggleFavorite,
   });
   rowHandlersRef.current = {
     openDetail: sessionDetail.openLocal,
     beginRename: sessionActions.beginRename,
-    toggleFavorite: sessionActions.toggleFavorite,
   };
   const handleRowSelect = useCallback((sessionKey: string) => catalog.setSelectedKey(sessionKey), [catalog.setSelectedKey]);
-  const handleRowOpen = useCallback((session: SessionSearchResult) => void rowHandlersRef.current.openDetail(session), []);
+  const handleRowOpen = useCallback((session: SessionSearchResult) => {
+    setLocalDetailOverlayOpen(false);
+    void rowHandlersRef.current.openDetail(session);
+  }, []);
   const handleRowOpenMatch = useCallback(
-    (session: SessionSearchResult, hit: SessionMatchHit) => void rowHandlersRef.current.openDetail(session, hit),
+    (session: SessionSearchResult, hit: SessionMatchHit) => {
+      setLocalDetailOverlayOpen(false);
+      void rowHandlersRef.current.openDetail(session, hit);
+    },
     [],
   );
   const handleRowRename = useCallback((session: SessionSearchResult) => rowHandlersRef.current.beginRename(session), []);
-  const handleRowFavorite = useCallback((session: SessionSearchResult) => void rowHandlersRef.current.toggleFavorite(session), []);
   const handleRowContextMenu = useCallback((event: ReactMouseEvent, session: SessionSearchResult) => {
     event.preventDefault();
     catalog.setSelectedKey(session.sessionKey);
@@ -500,6 +533,7 @@ export function App(): ReactElement {
           remoteSessionsOpen={remoteSessionsOpen}
           setRemoteSessionsOpen={setRemoteSessionsOpen}
           indexStatus={indexStatus}
+          environments={environments}
           tags={tags}
           sidebarTree={sidebarTree}
           activeScopeFilters={activeScopeFilters}
@@ -511,6 +545,7 @@ export function App(): ReactElement {
           feeds={feeds}
           skills={skills}
           sessionDetail={sessionDetail}
+          onOpenOverlaySession={openOverlaySession}
           sessionActions={sessionActions}
           bulkDelete={bulkDelete}
           teamPushDrafts={teamPushDrafts}
@@ -518,17 +553,41 @@ export function App(): ReactElement {
           openTeamSpace={openTeamSpace}
           openAgentModel={openAgentModel}
           reportSessionDetailError={reportSessionDetailError}
+          inlineSessionDetail={
+            activePage === "sessions" && sessionDetail.detail ? (
+              <SessionDetailHost
+                inline
+                mode="local"
+                sessionDetail={sessionDetail}
+                sessionActions={sessionActions}
+                query={catalog.query}
+                liveSessionKeys={catalog.liveSessionKeys}
+                liveDetectionFailed={catalog.liveDetectionFailed}
+                language={language}
+                revealLabel={FILE_MANAGER_LABEL}
+                showItermAction={IS_MAC}
+                familyRefreshVersion={sessionFamilyRefreshVersion}
+                t={t}
+                reportSessionDetailError={reportSessionDetailError}
+                onMigrate={migration.begin}
+                onDeleteSession={sessionDelete.requestDelete}
+                setTeamPushDrafts={setTeamPushDrafts}
+                setTeamUploadKeys={setTeamUploadKeys}
+                setActionStatus={sessionActions.setActionStatus}
+              />
+            ) : null
+          }
           onRowSelect={handleRowSelect}
           onRowOpen={handleRowOpen}
           onRowOpenMatch={handleRowOpenMatch}
           onRowRename={handleRowRename}
-          onRowFavorite={handleRowFavorite}
           onRowContextMenu={handleRowContextMenu}
         />
       </section>
 
       <SessionDetailHost
-        sessionDetail={sessionDetail} sessionActions={sessionActions} query={catalog.query}
+        mode={showLocalDetailOverlay ? "all" : "remote-only"}
+        sessionDetail={overlaySessionDetail} sessionActions={sessionActions} query={catalog.query}
         liveSessionKeys={catalog.liveSessionKeys} liveDetectionFailed={catalog.liveDetectionFailed}
         language={language} revealLabel={FILE_MANAGER_LABEL} showItermAction={IS_MAC}
         familyRefreshVersion={sessionFamilyRefreshVersion} t={t} reportSessionDetailError={reportSessionDetailError}
@@ -566,7 +625,7 @@ export function App(): ReactElement {
         onClose={() => setCommandPaletteOpen(false)}
         onNavigate={(page) => navigateToPage(page)}
         onOpenSettings={() => { setSettingsInitialSection("terminal"); setSettingsOpen(true); }}
-        onOpenSession={(session) => void sessionDetail.openLocal(session)}
+        onOpenSession={(session) => openOverlaySession(session)}
       />
     </main>
   );

@@ -21,7 +21,6 @@ export const GroupedResults = memo(function GroupedResults({
   onOpen,
   onOpenMatch,
   onRename,
-  onFavorite,
   onContextMenu,
   bulkSelectionActive = false,
   bulkSelectedKeys = EMPTY_BULK_SELECTED_KEYS,
@@ -37,7 +36,6 @@ export const GroupedResults = memo(function GroupedResults({
   onOpen: (session: SessionSearchResult) => void;
   onOpenMatch: (session: SessionSearchResult, hit: SessionMatchHit) => void;
   onRename: (session: SessionSearchResult) => void;
-  onFavorite: (session: SessionSearchResult) => void;
   onContextMenu: (event: ReactMouseEvent, session: SessionSearchResult) => void;
   bulkSelectionActive?: boolean;
   bulkSelectedKeys?: ReadonlySet<string>;
@@ -74,7 +72,6 @@ export const GroupedResults = memo(function GroupedResults({
             onOpen={onOpen}
             onOpenMatch={onOpenMatch}
             onRename={onRename}
-            onFavorite={onFavorite}
             onContextMenu={onContextMenu}
             bulkSelectionActive={bulkSelectionActive}
             bulkSelected={bulkSelectedKeys.has(session.sessionKey)}
@@ -91,7 +88,7 @@ export const GroupedResults = memo(function GroupedResults({
         const isCollapsed = collapsed.has(group.key);
         return (
           <section key={group.key} className="result-group">
-            <button className="result-group-head" onClick={() => toggleGroup(group.key)}>
+            <button type="button" className="result-group-head" onClick={() => toggleGroup(group.key)} aria-expanded={!isCollapsed}>
               {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
               <span className="result-group-label">{groupLabel(group, groupMode, l)}</span>
               <span className="result-group-count">{group.sessions.length}</span>
@@ -106,11 +103,11 @@ export const GroupedResults = memo(function GroupedResults({
                     selected={session.sessionKey === selectedKey}
                     liveState={liveStateFor(session)}
                     language={language}
+                    hideProjectName={groupMode === "project"}
                     onSelect={onSelect}
                     onOpen={onOpen}
                     onOpenMatch={onOpenMatch}
                     onRename={onRename}
-                    onFavorite={onFavorite}
                     onContextMenu={onContextMenu}
                     bulkSelectionActive={bulkSelectionActive}
                     bulkSelected={bulkSelectedKeys.has(session.sessionKey)}

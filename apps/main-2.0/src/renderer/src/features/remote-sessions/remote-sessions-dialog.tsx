@@ -152,7 +152,7 @@ export function RemoteSessionsDialog({
       const sourceAgent = item.remote?.sourceAgent ?? (item.local ? remoteSessionAgentForSource(item.local.source) : null);
       if (sourceFilter !== "all" && sourceAgent !== sourceFilter) return false;
       if (!normalized) return true;
-      return [item.local?.displayTitle, item.remote?.title, item.local?.projectPath, item.remote?.projectPath, item.local?.aiSummary, item.remote?.aiSummary, ...(item.local?.tags ?? []), ...(item.remote?.tags ?? [])]
+      return [item.local?.displayTitle, item.remote?.title, item.local?.projectPath, item.remote?.projectPath, ...(item.local?.tags ?? []), ...(item.remote?.tags ?? [])]
         .join("\n")
         .toLowerCase()
         .includes(normalized);
@@ -454,7 +454,6 @@ export function RemoteSessionsDialog({
                    <SessionCopyCard side="local" summary={localCopy} language={language} />
                    <SessionCopyCard side="remote" summary={remoteCopy} language={language} />
                  </div>
-                {local?.aiSummary || remote?.aiSummary ? <p>{local?.aiSummary ?? remote?.aiSummary}</p> : null}
                 {branchLabel || tags.length > 0 ? (
                   <div className="remote-session-tags">
                     {branchLabel ? <span className="branch-tag">#{branchLabel}</span> : null}

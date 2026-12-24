@@ -11,6 +11,7 @@ import { codexTaskWorkspaceDate } from "../project-identity";
 import type { SqliteQueryable } from "./database";
 import type { SqliteSessionDatabase } from "./session-deletion";
 import {
+  hasAgentRecallRuntimeInvocations,
   normalizedProjectPathSql,
   normalizeProjectPath,
   numberValue,
@@ -328,8 +329,15 @@ export async function listProjects(
   const values: SQLInputValue[] = [];
   const conditions = ["trim(sessions.project_path) <> ''"];
   if (options.excludeSubagents) conditions.push("sessions.is_subagent = 0");
-  const originPredicate = sqliteSessionOriginPredicate(options.origin);
-  if (originPredicate) conditions.push(originPredicate);
+  if (options.origin) {
+    const hasAgentRecallSessions = hasAgentRecallRuntimeInvocations(database);
+    if (!hasAgentRecallSessions) {
+      if (options.origin === "agentrecall") return [];
+    } else {
+      const originPredicate = sqliteSessionOriginPredicate(options.origin);
+      if (originPredicate) conditions.push(originPredicate);
+    }
+  }
   if (options.environmentId && options.environmentId !== "all") {
     values.push(options.environmentId);
     conditions.push("sessions.environment_id = ?");

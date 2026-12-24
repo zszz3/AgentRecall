@@ -9,6 +9,7 @@ import type {
   HarnessCompactionTune,
   HarnessCacheTtlTune,
   SessionSource,
+  ObservabilityCacheBreak,
 } from "./types";
 
 const DEFAULT_CONTEXT_WINDOW = 200_000;
@@ -44,6 +45,8 @@ export function normalizeHarnessFamily(source: SessionSource): HarnessFamilyInfo
       return { id: "opencode", label: "OpenCode", iconSource: "opencode-cli" };
     case "pi-cli":
       return { id: "pi", label: "Pi", iconSource: "pi-cli" };
+    case "pi-desktop":
+      return { id: "pi-desktop", label: "PI-Desktop", iconSource: "pi-desktop" };
     case "omp-cli":
       return { id: "omp", label: "Oh My Pi", iconSource: "omp-cli" };
     case "gemini-cli":
@@ -59,9 +62,6 @@ export function normalizeHarnessFamily(source: SessionSource): HarnessFamilyInfo
     case "qoder":
     case "qoder-ide":
       return { id: "qoder", label: "Qoder", iconSource: "qoder" };
-    case "stepcode-claude":
-    case "stepcode-codex":
-      return { id: "stepcode", label: "StepCode", iconSource: "stepcode-claude" };
     case "codebuddy-cli":
     case "workbuddy-cli":
     case "codewiz-cli":
@@ -150,11 +150,11 @@ interface StreamCall {
  * that emit a tiny prompt inside a large conversation and immediately rebound on the next call,
  * preventing false compaction counts and skewed baseline medians.
  */
-function filterMainConversationCalls(calls: readonly StreamCall[]): StreamCall[] {
+function filterMainConversationCalls<T extends StreamCall>(calls: readonly T[]): T[] {
   if (calls.length < 3) return [...calls];
   const maxPrompt = calls.reduce((m, c) => Math.max(m, c.prompt), 0);
   if (maxPrompt < 15_000) return [...calls];
-  const filtered: StreamCall[] = [];
+  const filtered: T[] = [];
   for (let i = 0; i < calls.length; i += 1) {
     const curr = calls[i]!;
     const prev = filtered.at(-1);
@@ -699,10 +699,61 @@ export interface SessionPromptStreamSummary {
   steadyCacheHitPercent: number | null;
   promptTokens: number;
   cachedPromptTokens: number;
+  cacheBreaks: ObservabilityCacheBreak[];
   estimatedCostUsd: number;
   costByModel: Map<string, number>;
   lastCallAtMs: number;
   points: number[];
+}
+
+/** Smaller predecessors are too cheap for a lost cache to matter. */
+const CACHE_BREAK_MIN_PREVIOUS_PROMPT = 10_000;
+/** A prompt shrinking below this share of its predecessor is a compaction, which rewrites the prefix by design. */
+const CACHE_BREAK_MIN_KEPT_RATIO = 0.7;
+const CACHE_BREAK_MAX_HIT_RATIO = 0.5;
+
+type PricedStreamCall = StreamCall & { costUsd: number };
+
+function findCacheBreaks(stream: readonly PricedStreamCall[]): ObservabilityCacheBreak[] {
+  const breaks: ObservabilityCacheBreak[] = [];
+  const breakIndexes = new Set<number>();
+  for (let i = 1; i < stream.length; i += 1) {
+    const prev = stream[i - 1]!;
+    const curr = stream[i]!;
+    if (prev.prompt < CACHE_BREAK_MIN_PREVIOUS_PROMPT) continue;
+    if (curr.prompt < prev.prompt * CACHE_BREAK_MIN_KEPT_RATIO) continue;
+    const expected = Math.min(prev.prompt, curr.prompt);
+    if (curr.cached >= expected * CACHE_BREAK_MAX_HIT_RATIO) continue;
+    const gapMs = Math.max(0, curr.occurredAtMs - prev.occurredAtMs);
+    const cause = prev.model !== curr.model
+      ? "model-switch"
+      : gapMs >= FIVE_MINUTES_MS ? "idle-expired" : "prefix-changed";
+    const rates = resolveEffectiveRates(curr.model);
+    // Anthropic-style caches re-write the missed prefix at the cache-write premium; others bill plain input.
+    const paidPerM = rates.isAnthropicStyleCache ? rates.cacheWrite5mPerM : rates.inputPerM;
+    const lost = expected - Math.min(curr.cached, expected);
+    breakIndexes.add(i);
+    breaks.push({
+      callIndex: i + 1,
+      occurredAtMs: curr.occurredAtMs,
+      gapMs,
+      cause,
+      model: curr.model,
+      previousModel: prev.model,
+      promptTokens: curr.prompt,
+      cachedTokens: curr.cached,
+      expectedCachedTokens: expected,
+      costUsd: curr.costUsd,
+      typicalCostUsd: null,
+      extraCostUsd: (lost * Math.max(0, paidPerM - rates.cacheReadPerM)) / 1_000_000,
+    });
+  }
+  if (breaks.length === 0) return breaks;
+  const normalCosts = stream.filter((_, index) => index > 0 && !breakIndexes.has(index)).map((call) => call.costUsd);
+  const sorted = normalCosts.sort((a, b) => a - b);
+  const typicalCostUsd = sorted.length > 0 ? sorted[Math.floor(sorted.length / 2)]! : null;
+  for (const entry of breaks) entry.typicalCostUsd = typicalCostUsd;
+  return breaks;
 }
 
 /**
@@ -719,7 +770,7 @@ export function summarizeSessionPromptCalls(
   let costSum = 0;
   let lastCallAtMs = 0;
   let reportsCacheReads = false;
-  const rawStream: StreamCall[] = [];
+  const rawStream: PricedStreamCall[] = [];
 
   for (const call of sorted) {
     if (call.occurredAtMs > lastCallAtMs) lastCallAtMs = call.occurredAtMs;
@@ -751,6 +802,7 @@ export function summarizeSessionPromptCalls(
       wrote: Math.max(0, call.cacheCreationInputTokens),
       output: Math.max(0, call.outputTokens),
       model: modelKey,
+      costUsd: breakdown?.totalUsd ?? 0,
     });
   }
 
@@ -824,6 +876,7 @@ export function summarizeSessionPromptCalls(
     steadyCacheHitPercent,
     promptTokens,
     cachedPromptTokens,
+    cacheBreaks: reportsCacheReads ? findCacheBreaks(stream) : [],
     estimatedCostUsd: costSum,
     costByModel,
     lastCallAtMs,

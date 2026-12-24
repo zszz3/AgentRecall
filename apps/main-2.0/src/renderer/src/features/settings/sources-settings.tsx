@@ -22,24 +22,6 @@ export function SourcesSettings({
       </header>
       <label className="settings-field settings-toggle">
         <div className="settings-field-text">
-          <span className="settings-field-title">StepCode</span>
-          <span className="settings-field-sub">
-            {l(
-              "Adds StepCode variants for Claude Code and Codex sessions, resumed through StepCode.",
-              "为 Claude Code 和 Codex 会话添加 StepCode 来源，并通过 StepCode 恢复。",
-            )}
-          </span>
-        </div>
-        <input
-          type="checkbox"
-          className="switch"
-          checked={Boolean(settings?.includeStepcode)}
-          disabled={!settings}
-          onChange={(event) => onSettingsChange({ includeStepcode: event.currentTarget.checked })}
-        />
-      </label>
-      <label className="settings-field settings-toggle">
-        <div className="settings-field-text">
           <span className="settings-field-title">Kimi Code</span>
           <span className="settings-field-sub">{l("Indexes local Kimi Code sessions read-only.", "以只读方式索引本地 Kimi Code 会话。")}</span>
         </div>
@@ -203,6 +185,24 @@ export function SourcesSettings({
       </label>
       <label className="settings-field settings-toggle">
         <div className="settings-field-text">
+          <span className="settings-field-title">PI-Desktop</span>
+          <span className="settings-field-sub">
+            {l(
+              "Indexes PI-Desktop app sessions from ~/.pi-desktop read-only. Resume is not supported.",
+              "以只读方式索引 ~/.pi-desktop 中的 PI-Desktop 应用会话，不支持 Resume 恢复。",
+            )}
+          </span>
+        </div>
+        <input
+          type="checkbox"
+          className="switch"
+          checked={Boolean(settings?.includePiDesktop)}
+          disabled={!settings}
+          onChange={(event) => onSettingsChange({ includePiDesktop: event.currentTarget.checked })}
+        />
+      </label>
+      <label className="settings-field settings-toggle">
+        <div className="settings-field-text">
           <span className="settings-field-title">Cursor Agent</span>
           <span className="settings-field-sub">{l("Indexes local Cursor agent transcripts.", "索引本地 Cursor agent 记录。")}</span>
         </div>
@@ -230,7 +230,10 @@ export function SourcesSettings({
       <label className="settings-field settings-toggle">
         <div className="settings-field-text">
           <span className="settings-field-title">Qoder</span>
-          <span className="settings-field-sub">{l("Indexes local Qoder conversation history.", "索引本地 Qoder 对话记录。")}</span>
+          <span className="settings-field-sub">{l(
+            "Indexes local Qoder conversation history, including conversations saved by earlier Qoder IDE versions.",
+            "索引本地 Qoder 对话记录，包括旧版 Qoder IDE 保存的对话。",
+          )}</span>
         </div>
         <input
           type="checkbox"
@@ -238,24 +241,6 @@ export function SourcesSettings({
           checked={Boolean(settings?.includeQoder)}
           disabled={!settings}
           onChange={(event) => onSettingsChange({ includeQoder: event.currentTarget.checked })}
-        />
-      </label>
-      <label className="settings-field settings-toggle">
-        <div className="settings-field-text">
-          <span className="settings-field-title">Qoder IDE</span>
-          <span className="settings-field-sub">
-            {l(
-              "Indexes legacy Qoder IDE conversations from ~/.qoder/cache/projects.",
-              "索引 ~/.qoder/cache/projects 中的旧版 Qoder IDE 对话记录。",
-            )}
-          </span>
-        </div>
-        <input
-          type="checkbox"
-          className="switch"
-          checked={Boolean(settings?.includeQoderIde)}
-          disabled={!settings}
-          onChange={(event) => onSettingsChange({ includeQoderIde: event.currentTarget.checked })}
         />
       </label>
       <label className="settings-field settings-toggle">

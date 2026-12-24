@@ -577,32 +577,6 @@ describe("indexer", () => {
     }
   });
 
-  it("indexes a StepCode Claude variant when enabled after the native session was already indexed", async () => {
-    const store = createInMemoryStore();
-    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-recall-stepcode-claude-"));
-    try {
-      writeClaudeSession(homeDir, "stepcode-claude", "shared Claude question");
-      await syncDefaultSessionsInBatches(store, { batchSize: 1, loadOptions: { homeDir } });
-      fs.mkdirSync(path.join(homeDir, ".stepcode", "sessions"), { recursive: true });
-      fs.writeFileSync(
-        path.join(homeDir, ".stepcode", "sessions", "claude-session.jsonl"),
-        JSON.stringify({ type: "hook.trigger", agent: "claude", ccSessionId: "stepcode-claude" }),
-      );
-
-      const enabled = await syncDefaultSessionsInBatches(store, {
-        batchSize: 1,
-        loadOptions: { homeDir, includeStepcode: true },
-      });
-      const results = await store.searchSessions({ query: "shared Claude question", limit: 10 });
-
-      expect(enabled).toMatchObject({ indexed: 1, skipped: 0, total: 1 });
-      expect(results.map((item) => item.source)).toEqual(["stepcode-claude"]);
-    } finally {
-      await store.close();
-      fs.rmSync(homeDir, { recursive: true, force: true });
-    }
-  });
-
   it("keeps the Codex continuation authoritative across refreshes and appends", async () => {
     const store = createInMemoryStore();
     const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-recall-codex-continuation-"));

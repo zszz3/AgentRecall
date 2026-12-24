@@ -46,6 +46,7 @@ import {
   loadOpenCodeSessions,
   loadOmpSessionsIterator,
   loadPiSessionsIterator,
+  loadPiDesktopSessionsIterator,
   loadKimiSessionsIterator,
   loadGeminiCliSessionsIterator,
   loadQwenCodeSessionsIterator,
@@ -54,6 +55,7 @@ import {
   loadTraeSessionsIterator,
   loadZcodeSessions,
   normalizeProjectPath,
+  resolvePiDesktopDataDir,
 } from "./session-loaders/alternative-sources";
 export * from "./session-loaders/alternative-sources";
 import { loadWorkBuddySessionsIterator } from "./session-loaders/workbuddy";
@@ -90,7 +92,9 @@ import {
   parseTimestampMs,
   putTokenEvent,
   readJsonl,
+  readJsonlAsync,
   safeStat,
+  safeStatAsync,
   shouldSkipFile,
   statusFromExit,
   stringifyDetail,
@@ -306,41 +310,11 @@ function readCodexSessionMetaHint(filePath: string): CodexSessionMeta | null {
   }
 }
 
-function readClaudeSubagentParentSessionHint(filePath: string, fallbackParentSessionId: string): string {
-  let fd: number | undefined;
-  try {
-    fd = fs.openSync(filePath, "r");
-    const buffer = Buffer.allocUnsafe(256 * 1024);
-    const bytesRead = fs.readSync(fd, buffer, 0, buffer.length, 0);
-    for (const line of buffer.toString("utf8", 0, bytesRead).split(/\r?\n/)) {
-      if (!line.trim()) continue;
-      try {
-        const parsed: unknown = JSON.parse(line);
-        if (
-          isRecord(parsed)
-          && ("sessionId" in parsed || "agentId" in parsed)
-        ) {
-          return stringField(parsed, "sessionId").trim() || fallbackParentSessionId;
-        }
-      } catch {
-        // Continue looking for the relation row in the bounded prefix.
-      }
-    }
-  } catch {
-    return fallbackParentSessionId;
-  } finally {
-    if (fd !== undefined) fs.closeSync(fd);
-  }
-  return fallbackParentSessionId;
-}
-
 function codexSessionSource(
   meta: CodexSessionMeta | null,
   sourceOverride: SessionSource | undefined,
-  stepcodeSessionAgents: ReadonlyMap<string, "claude" | "codex"> | undefined,
 ): SessionSource {
   if (sourceOverride) return sourceOverride;
-  if (meta && stepcodeSessionAgents?.get(meta.id) === "codex") return "stepcode-codex";
   return meta && CODEX_APP_ORIGINATORS.has(meta.originator || "") ? "codex-app" : "codex-cli";
 }
 
@@ -1288,16 +1262,15 @@ function createLoadedCodexSession(
     title?: string;
     updatedAt?: string;
     sourceOverride?: SessionSource;
-    stepcodeSessionAgents?: ReadonlyMap<string, "claude" | "codex">;
     stat?: VirtualSessionFileStat;
   },
   codexIncrementalState?: LoadedSession["codexIncrementalState"],
 ): LoadedSession {
   const tokenUsage = tokenUsageFromEvents(tokenEvents);
   const question = firstQuestion(messages);
-  const source = codexSessionSource(meta, options.sourceOverride, options.stepcodeSessionAgents);
+  const source = codexSessionSource(meta, options.sourceOverride);
   const session = createIndexedSession({
-    keyPrefix: source === "tcodex-cli" ? "tcodex" : source === "stepcode-codex" ? "stepcode" : "codex",
+    keyPrefix: source === "tcodex-cli" ? "tcodex" : "codex",
     rawId: meta.id,
     source,
     projectPath: meta.projectPath,
@@ -1707,7 +1680,7 @@ export function* loadCodexSessionsIterator(
     }
     const scanned = history.rolloutPath.endsWith(".jsonl") && fs.existsSync(history.rolloutPath)
       ? scanCodexSessionFile(history.rolloutPath) : null;
-    let loaded = mergeCodexSqliteHistory(history, scanned, sourceOverride, options.stepcodeSessionAgents);
+    let loaded = mergeCodexSqliteHistory(history, scanned, sourceOverride);
     if (loaded && scanned && history.projectionOffset !== null && history.projectionOffset < scanned.committedOffset) {
       const current = scanCodexSessionFile(history.rolloutPath, { offset: history.projectionOffset, loaded });
       if (current) loaded = adoptCodexSqliteTail(loaded, current);
@@ -1737,7 +1710,7 @@ export function* loadCodexSessionsIterator(
       filePath,
       stat,
       indexStat.mtimeMs,
-      codexSessionSource(metaHint, sourceOverride, options.stepcodeSessionAgents),
+      codexSessionSource(metaHint, sourceOverride),
     )) {
       if (metaHint) databaseIds.add(metaHint.id);
       continue;
@@ -1756,7 +1729,6 @@ export function* loadCodexSessionsIterator(
       title: indexedTitle?.title,
       updatedAt: indexedTitle?.updatedAt,
       sourceOverride,
-      stepcodeSessionAgents: options.stepcodeSessionAgents,
       stat: { ...stat, size: scanned.committedOffset },
     }, scanned.codexIncrementalState);
     yield loaded;
@@ -1797,7 +1769,7 @@ export async function* loadCodexSessionsAsyncIterator(
     }
     const scanned = history.rolloutPath.endsWith(".jsonl") && fs.existsSync(history.rolloutPath)
       ? await scanCodexSessionFileAsync(history.rolloutPath) : null;
-    let loaded = mergeCodexSqliteHistory(history, scanned, sourceOverride, options.stepcodeSessionAgents);
+    let loaded = mergeCodexSqliteHistory(history, scanned, sourceOverride);
     if (loaded && scanned && history.projectionOffset !== null && history.projectionOffset < scanned.committedOffset) {
       const current = await scanCodexSessionFileAsync(history.rolloutPath, { offset: history.projectionOffset, loaded });
       if (current) loaded = adoptCodexSqliteTail(loaded, current);
@@ -1835,7 +1807,7 @@ export async function* loadCodexSessionsAsyncIterator(
       sliceStartedAt = performance.now();
     }
     if (metaHint && databaseIds.has(metaHint.id)) continue;
-    const source = codexSessionSource(metaHint, sourceOverride, options.stepcodeSessionAgents);
+    const source = codexSessionSource(metaHint, sourceOverride);
     // The title catalog is shared by all conversations. Refresh its metadata
     // independently so renaming one conversation cannot invalidate every rollout.
     const dependencyMtimeMs = options.refreshCodexSessionMetadata && metaHint ? 0 : indexStat.mtimeMs;
@@ -1918,7 +1890,6 @@ export async function* loadCodexSessionsAsyncIterator(
       title: indexedTitle?.title,
       updatedAt: indexedTitle?.updatedAt,
       sourceOverride,
-      stepcodeSessionAgents: options.stepcodeSessionAgents,
       stat: { ...stat, size: scanned.committedOffset },
     }, scanned.codexIncrementalState);
   }
@@ -1954,7 +1925,6 @@ function shouldSkipCodexSqliteHistory(
   const rawStat = history.rolloutPath.endsWith(".jsonl") ? safeStat(history.rolloutPath) : { mtimeMs: 0, size: 0 };
   const session = createLoadedCodexSession(history.filePath, meta, [], [], [], {
     sourceOverride,
-    stepcodeSessionAgents: options.stepcodeSessionAgents,
     stat: { mtimeMs: Math.max(history.stat.mtimeMs, rawStat.mtimeMs), size: history.stat.size + rawStat.size },
   }).session;
   if (!options.shouldSkipCodexSqliteSession(session)) return false;
@@ -1966,7 +1936,6 @@ function mergeCodexSqliteHistory(
   history: CodexSqliteHistory,
   scanned: ScannedCodexSession | null,
   sourceOverride?: SessionSource,
-  stepcodeSessionAgents?: ReadonlyMap<string, "claude" | "codex">,
 ): LoadedSession | null {
   if (scanned && scanned.meta.id !== history.rawId) {
     throw new Error("Codex history metadata points to a rollout belonging to a different thread.");
@@ -2000,7 +1969,6 @@ function mergeCodexSqliteHistory(
       sourceOverride,
       stat: { mtimeMs: Math.max(history.stat.mtimeMs, rawStat.mtimeMs), size: history.stat.size + rawStat.size },
       updatedAt: history.updatedAt,
-      stepcodeSessionAgents,
     },
     merged.codexIncrementalState,
   );
@@ -2016,7 +1984,7 @@ export function loadClaudeCliSessions(claudeDir = path.join(os.homedir(), ".clau
 
 export function* loadClaudeCliSessionsIterator(
   claudeDir = path.join(os.homedir(), ".claude"),
-  source: SessionSource | null = "claude-cli",
+  source: SessionSource = "claude-cli",
   options: SessionLoadOptions = {},
 ): Generator<LoadedSession> {
   const sessionsDir = path.join(claudeDir, "sessions");
@@ -2049,14 +2017,12 @@ export function* loadClaudeCliSessionsIterator(
       const rawId = file.replace(/\.jsonl$/, "");
       const filePath = path.join(projectPath, file);
       const stat = safeStat(filePath);
-      const sessionSource = source
-        ?? (options.stepcodeSessionAgents?.get(rawId) === "claude" ? "stepcode-claude" : "claude-cli");
-      if (shouldSkipFile(options, filePath, stat, indexMtimeBySessionId.get(rawId) ?? 0, sessionSource)) continue;
+      if (shouldSkipFile(options, filePath, stat, indexMtimeBySessionId.get(rawId) ?? 0, source)) continue;
       const loaded = loadClaudeCliSessionRows(filePath, readJsonl(filePath), {
         rawId,
         cwd: index.get(rawId)?.cwd,
         startedAt: index.get(rawId)?.startedAt,
-        source: sessionSource,
+        source,
         stat,
       });
       if (loaded) yield loaded;
@@ -2070,10 +2036,7 @@ export function* loadClaudeCliSessionsIterator(
         if (!file.endsWith(".jsonl")) continue;
         const filePath = path.join(subagentsDir, file);
         const stat = safeStat(filePath);
-        const parentSessionIdHint = readClaudeSubagentParentSessionHint(filePath, parentEntry.name);
-        const sessionSource = source
-          ?? (options.stepcodeSessionAgents?.get(parentSessionIdHint) === "claude" ? "stepcode-claude" : "claude-cli");
-        if (shouldSkipFile(options, filePath, stat, 0, sessionSource)) continue;
+        if (shouldSkipFile(options, filePath, stat, 0, source)) continue;
         const rows = readJsonl(filePath);
         const relationRow = rows.find(
           (row): row is ClaudeConversationLine => Boolean(row && typeof row === "object" && ("sessionId" in row || "agentId" in row)),
@@ -2083,7 +2046,107 @@ export function* loadClaudeCliSessionsIterator(
         const loaded = loadClaudeCliSessionRows(filePath, rows, {
           rawId,
           cwd: index.get(parentSessionId)?.cwd,
-          source: sessionSource,
+          source,
+          stat,
+          isSubagent: true,
+          parentSessionId,
+        });
+        if (loaded) yield loaded;
+      }
+    }
+  }
+}
+
+export async function* loadClaudeCliSessionsAsyncIterator(
+  claudeDir = path.join(os.homedir(), ".claude"),
+  source: SessionSource = "claude-cli",
+  options: SessionLoadOptions = {},
+): AsyncGenerator<LoadedSession> {
+  const sessionsDir = path.join(claudeDir, "sessions");
+  const projectsDir = path.join(claudeDir, "projects");
+  let projectEntries: fs.Dirent[];
+  try {
+    projectEntries = await fs.promises.readdir(projectsDir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+
+  const index = new Map<string, ClaudeSessionIndexFile>();
+  const indexMtimeBySessionId = new Map<string, number>();
+  try {
+    const sessionFiles = await fs.promises.readdir(sessionsDir);
+    for (const file of sessionFiles) {
+      if (!file.endsWith(".json")) continue;
+      try {
+        const indexFilePath = path.join(sessionsDir, file);
+        const [raw, stat] = await Promise.all([
+          fs.promises.readFile(indexFilePath, "utf-8"),
+          safeStatAsync(indexFilePath),
+        ]);
+        const parsed = JSON.parse(raw) as ClaudeSessionIndexFile;
+        if (parsed.sessionId) {
+          index.set(parsed.sessionId, parsed);
+          indexMtimeBySessionId.set(parsed.sessionId, stat.mtimeMs);
+        }
+      } catch {
+        // Ignore malformed or vanished index files.
+      }
+    }
+  } catch {
+    // Optional index directory may not exist.
+  }
+
+  for (const projectEntry of projectEntries) {
+    if (!projectEntry.isDirectory()) continue;
+    const projectPath = path.join(projectsDir, projectEntry.name);
+    let entries: fs.Dirent[];
+    try {
+      entries = await fs.promises.readdir(projectPath, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
+      const rawId = entry.name.replace(/\.jsonl$/, "");
+      const filePath = path.join(projectPath, entry.name);
+      const stat = await safeStatAsync(filePath);
+      if (shouldSkipFile(options, filePath, stat, indexMtimeBySessionId.get(rawId) ?? 0, source)) continue;
+      const rows = await readJsonlAsync(filePath);
+      const loaded = loadClaudeCliSessionRows(filePath, rows, {
+        rawId,
+        cwd: index.get(rawId)?.cwd,
+        startedAt: index.get(rawId)?.startedAt,
+        source,
+        stat,
+      });
+      if (loaded) yield loaded;
+    }
+
+    for (const parentEntry of entries) {
+      if (!parentEntry.isDirectory()) continue;
+      const subagentsDir = path.join(projectPath, parentEntry.name, "subagents");
+      let subagentFiles: string[];
+      try {
+        subagentFiles = await fs.promises.readdir(subagentsDir);
+      } catch {
+        continue;
+      }
+      for (const file of subagentFiles) {
+        if (!file.endsWith(".jsonl")) continue;
+        const filePath = path.join(subagentsDir, file);
+        const stat = await safeStatAsync(filePath);
+        if (shouldSkipFile(options, filePath, stat, 0, source)) continue;
+        const rows = await readJsonlAsync(filePath);
+        const relationRow = rows.find(
+          (row): row is ClaudeConversationLine => Boolean(row && typeof row === "object" && ("sessionId" in row || "agentId" in row)),
+        );
+        const rawId = relationRow?.agentId || file.replace(/\.jsonl$/, "").replace(/^agent-?/, "");
+        const parentSessionId = relationRow?.sessionId || parentEntry.name;
+        const loaded = loadClaudeCliSessionRows(filePath, rows, {
+          rawId,
+          cwd: index.get(parentSessionId)?.cwd,
+          source,
           stat,
           isSubagent: true,
           parentSessionId,
@@ -2274,52 +2337,15 @@ export function loadDefaultSessions(options: SessionLoadOptions = {}): LoadedSes
   return [...loadDefaultSessionsIterator(options)];
 }
 
-export function loadStepcodeSessionAgents(homeDir: string): Map<string, "claude" | "codex"> {
-  const agents = new Map<string, "claude" | "codex">();
-  const sessionsDir = path.join(homeDir, ".stepcode", "sessions");
-  if (!fs.existsSync(sessionsDir)) return agents;
-  for (const file of fs.readdirSync(sessionsDir)) {
-    if (!file.endsWith(".jsonl")) continue;
-    for (const row of readJsonl(path.join(sessionsDir, file))) {
-      if (!isRecord(row)) continue;
-      const nativeSessionId = stringField(row, "ccSessionId").trim();
-      const agent = stringField(row, "agent").trim();
-      if (nativeSessionId && (agent === "claude" || agent === "codex")) {
-        agents.set(nativeSessionId, agent);
-      }
-    }
-  }
-  return agents;
-}
-
-function sessionRootsMatch(firstDir: string, secondDir: string): boolean {
-  try {
-    return fs.realpathSync(path.join(firstDir, "sessions"))
-      === fs.realpathSync(path.join(secondDir, "sessions"));
-  } catch {
-    return false;
-  }
-}
-
 export function* loadDefaultSessionsIterator(options: SessionLoadOptions = {}): Generator<LoadedSession> {
   const homeDir = options.homeDir ?? os.homedir();
-  const stepcodeSessionAgents = options.includeStepcode
-    ? loadStepcodeSessionAgents(homeDir)
-    : undefined;
-  const effectiveOptions = { ...options, stepcodeSessionAgents };
-  const nativeClaudeDir = path.join(homeDir, ".claude");
-  yield* loadClaudeCliSessionsIterator(nativeClaudeDir, null, effectiveOptions);
+  yield* loadClaudeCliSessionsIterator(path.join(homeDir, ".claude"), "claude-cli", options);
   yield* loadClaudeAppSessionsIterator(
-    resolveClaudeAppSessionsDirs(homeDir, effectiveOptions),
+    resolveClaudeAppSessionsDirs(homeDir, options),
     path.join(homeDir, ".claude"),
-    effectiveOptions,
+    options,
   );
-  const nativeCodexDir = path.join(homeDir, ".codex");
-  const stepcodeCodexDir = path.join(homeDir, ".stepcode", "codex");
-  yield* loadCodexSessionsIterator(nativeCodexDir, undefined, effectiveOptions);
-  if (options.includeStepcode && !sessionRootsMatch(nativeCodexDir, stepcodeCodexDir)) {
-    yield* loadCodexSessionsIterator(stepcodeCodexDir, undefined, effectiveOptions);
-  }
+  yield* loadCodexSessionsIterator(path.join(homeDir, ".codex"), undefined, options);
   if (options.includeOpenClaw) {
     yield* loadOpenClawSessionsIterator(path.join(homeDir, ".openclaw"), options);
     yield* loadOpenClawSessionsIterator(path.join(homeDir, ".clawdbot"), options);
@@ -2333,7 +2359,7 @@ export function* loadDefaultSessionsIterator(options: SessionLoadOptions = {}): 
     for (const dirName of TRAE_DIR_NAMES) yield* loadTraeSessionsIterator(path.join(homeDir, dirName), options);
   }
   if (options.includeQoder) yield* loadQoderSessionsIterator(path.join(homeDir, QODER_DIR), options);
-  if (options.includeQoderIde) yield* loadQoderIdeSessionsIterator(path.join(homeDir, QODER_DIR), options);
+  if (options.includeQoder) yield* loadQoderIdeSessionsIterator(path.join(homeDir, QODER_DIR), options);
   if (options.includeDeepSeekCli) {
     const deepSeekDir = options.homeDir === undefined
       ? process.env.DSH_HOME?.trim() || path.join(homeDir, DEEPSEEK_HARNESS_DIR)
@@ -2341,6 +2367,12 @@ export function* loadDefaultSessionsIterator(options: SessionLoadOptions = {}): 
     yield* loadDeepSeekCliSessionsIterator(deepSeekDir, options);
   }
   if (options.includePi) yield* loadPiSessionsIterator(path.join(homeDir, PI_SESSIONS_DIR), options);
+  if (options.includePiDesktop) {
+    yield* loadPiDesktopSessionsIterator(
+      resolvePiDesktopDataDir(homeDir, options.homeDir === undefined ? process.env : {}),
+      options,
+    );
+  }
   if (options.includeOmp) yield* loadOmpSessionsIterator(path.join(homeDir, OMP_SESSIONS_DIR), options);
   if (options.includeKimiCli) yield* loadKimiSessionsIterator(
     path.join(homeDir, KIMI_LEGACY_DIR),
@@ -2371,23 +2403,13 @@ export function* loadDefaultSessionsIterator(options: SessionLoadOptions = {}): 
 
 export async function* loadDefaultSessionsAsyncIterator(options: SessionLoadOptions = {}): AsyncGenerator<LoadedSession> {
   const homeDir = options.homeDir ?? os.homedir();
-  const stepcodeSessionAgents = options.includeStepcode
-    ? loadStepcodeSessionAgents(homeDir)
-    : undefined;
-  const effectiveOptions = { ...options, stepcodeSessionAgents };
-  const nativeClaudeDir = path.join(homeDir, ".claude");
-  yield* loadClaudeCliSessionsIterator(nativeClaudeDir, null, effectiveOptions);
+  yield* loadClaudeCliSessionsAsyncIterator(path.join(homeDir, ".claude"), "claude-cli", options);
   yield* loadClaudeAppSessionsIterator(
-    resolveClaudeAppSessionsDirs(homeDir, effectiveOptions),
+    resolveClaudeAppSessionsDirs(homeDir, options),
     path.join(homeDir, ".claude"),
-    effectiveOptions,
+    options,
   );
-  const nativeCodexDir = path.join(homeDir, ".codex");
-  const stepcodeCodexDir = path.join(homeDir, ".stepcode", "codex");
-  yield* loadCodexSessionsAsyncIterator(nativeCodexDir, undefined, effectiveOptions);
-  if (options.includeStepcode && !sessionRootsMatch(nativeCodexDir, stepcodeCodexDir)) {
-    yield* loadCodexSessionsAsyncIterator(stepcodeCodexDir, undefined, effectiveOptions);
-  }
+  yield* loadCodexSessionsAsyncIterator(path.join(homeDir, ".codex"), undefined, options);
   if (options.includeOpenClaw) {
     yield* loadOpenClawSessionsIterator(path.join(homeDir, ".openclaw"), options);
     yield* loadOpenClawSessionsIterator(path.join(homeDir, ".clawdbot"), options);
@@ -2401,7 +2423,7 @@ export async function* loadDefaultSessionsAsyncIterator(options: SessionLoadOpti
     for (const dirName of TRAE_DIR_NAMES) yield* loadTraeSessionsIterator(path.join(homeDir, dirName), options);
   }
   if (options.includeQoder) yield* loadQoderSessionsIterator(path.join(homeDir, QODER_DIR), options);
-  if (options.includeQoderIde) yield* loadQoderIdeSessionsIterator(path.join(homeDir, QODER_DIR), options);
+  if (options.includeQoder) yield* loadQoderIdeSessionsIterator(path.join(homeDir, QODER_DIR), options);
   if (options.includeDeepSeekCli) {
     const deepSeekDir = options.homeDir === undefined
       ? process.env.DSH_HOME?.trim() || path.join(homeDir, DEEPSEEK_HARNESS_DIR)
@@ -2409,6 +2431,12 @@ export async function* loadDefaultSessionsAsyncIterator(options: SessionLoadOpti
     yield* loadDeepSeekCliSessionsIterator(deepSeekDir, options);
   }
   if (options.includePi) yield* loadPiSessionsIterator(path.join(homeDir, PI_SESSIONS_DIR), options);
+  if (options.includePiDesktop) {
+    yield* loadPiDesktopSessionsIterator(
+      resolvePiDesktopDataDir(homeDir, options.homeDir === undefined ? process.env : {}),
+      options,
+    );
+  }
   if (options.includeOmp) yield* loadOmpSessionsIterator(path.join(homeDir, OMP_SESSIONS_DIR), options);
   if (options.includeKimiCli) yield* loadKimiSessionsIterator(
     path.join(homeDir, KIMI_LEGACY_DIR),
@@ -2427,7 +2455,7 @@ export async function* loadDefaultSessionsAsyncIterator(options: SessionLoadOpti
   if (options.includeAntigravityCli) {
     yield* loadAntigravitySessionsIterator(path.join(homeDir, GEMINI_DIR, ANTIGRAVITY_CLI_DIR), options);
   }
-  if (options.includeTclaude) yield* loadClaudeCliSessionsIterator(path.join(homeDir, TCLAUDE_DIR), "tclaude-cli", options);
+  if (options.includeTclaude) yield* loadClaudeCliSessionsAsyncIterator(path.join(homeDir, TCLAUDE_DIR), "tclaude-cli", options);
   if (options.includeTcodex) yield* loadCodexSessionsAsyncIterator(path.join(homeDir, TCODEX_DIR), "tcodex-cli", options);
   if (options.includeCodeBuddyCli) yield* loadCodeBuddyCliSessionsIterator(path.join(homeDir, CODEBUDDY_DIR), options);
   if (options.includeWorkBuddy) {

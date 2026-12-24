@@ -12,6 +12,7 @@ import {
   isLocalSessionEnvironment,
   isSharedSessionSourceDatabase,
 } from "../../core/session-environment";
+import type { SessionStatsService } from "./session-stats-service";
 import { sessionSourceDescriptor } from "../../core/session-sources";
 import type { SessionStore, TraceEventQueryOptions } from "../../core/session-store";
 import type {
@@ -29,6 +30,7 @@ import type {
   SessionStats,
   SessionStatsOptions,
   SessionStatsTrend,
+  RecentAgentObservability,
   SessionTraceEvent,
   SessionTurnDetail,
   SessionContextSample,
@@ -39,6 +41,7 @@ import { SessionBulkDeleteService } from "./session-bulk-delete-service";
 
 export interface SessionCatalogServiceDependencies {
   store: SessionStore;
+  stats: Pick<SessionStatsService, "getStats" | "getRecentAgentObservability">;
   listProjects?: (options?: ProjectQueryOptions) => Promise<ProjectSummary[]>;
   visibleSearchOptions(options?: SearchOptions): SearchOptions;
   visibleStatsOptions(options?: SessionStatsOptions): SessionStatsOptions;
@@ -164,12 +167,17 @@ export class SessionCatalogService {
     return this.dependencies.loadLiveSessions(fresh);
   }
 
-  getStats(options?: SessionStatsOptions): Promise<SessionStats> {
-    return this.dependencies.store.getStats(this.dependencies.visibleStatsOptions(options));
+  getStats(options?: SessionStatsOptions, fresh = false): Promise<SessionStats> {
+    return this.dependencies.stats.getStats(this.dependencies.visibleStatsOptions(options), fresh);
   }
 
   getStatsTrend(options?: SessionStatsOptions): Promise<SessionStatsTrend> {
     return this.dependencies.store.getStatsTrend(this.dependencies.visibleStatsOptions(options));
+  }
+
+  /** Workbench agent overview: the three most recently used agents, each judged on its own latest sessions. */
+  getRecentAgentObservability(fresh = false): Promise<RecentAgentObservability> {
+    return this.dependencies.stats.getRecentAgentObservability(fresh);
   }
 
   listTags(options?: TagListOptions): Promise<string[]> {

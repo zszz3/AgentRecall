@@ -50,3 +50,4 @@ export {
 export { loadQwenCodeSessionsIterator, QWEN_DIR } from "./qwen";
 export { loadTraeSessions, loadTraeSessionsIterator, TRAE_DIR_NAMES } from "./trae";
 export { loadZcodeSessions } from "./zcode";
+export { loadPiDesktopSessionsIterator, resolvePiDesktopDataDir } from "./pi-desktop";

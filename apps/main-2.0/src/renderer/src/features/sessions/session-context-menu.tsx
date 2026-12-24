@@ -1,16 +1,13 @@
 import type { ReactElement } from "react";
 import {
   AppWindow,
-  Archive,
   ArrowRightLeft,
   Clipboard,
   Copy,
   Download,
-  Eye,
   FolderOpen,
   ListChecks,
   Play,
-  Star,
   Share2,
   Tag,
   Terminal,
@@ -35,16 +32,12 @@ export function SessionContextMenu({
   showMacActions,
   canResume,
   canOpenApp,
-  canStepcodeResume,
   canMigrate,
   onShareTeam,
   onRename,
   onAddTag,
   onSelectMultiple,
-  onFavorite,
-  onHide,
   onResume,
-  onStepcodeResume,
   onResumeIterm,
   onOpenApp,
   onMigrate,
@@ -61,16 +54,12 @@ export function SessionContextMenu({
   showMacActions: boolean;
   canResume: boolean;
   canOpenApp: boolean;
-  canStepcodeResume: boolean;
   canMigrate: boolean;
   onShareTeam?(): void;
   onRename(): void;
   onAddTag(): void;
   onSelectMultiple(): void;
-  onFavorite(): void;
-  onHide(): void;
   onResume(): void;
-  onStepcodeResume(): void;
   onResumeIterm(): void;
   onOpenApp(): void;
   onMigrate(): void;
@@ -112,14 +101,6 @@ export function SessionContextMenu({
       <button onClick={onSelectMultiple}>
         <ListChecks size={14} /> {l("Multi-select", "多选")}
       </button>
-      <button onClick={onFavorite}>
-        <Star size={14} fill={state.session.favorited ? "currentColor" : "none"} />{" "}
-        {state.session.favorited ? l("Unfavorite", "取消收藏") : l("Favorite", "收藏")}
-      </button>
-      <button onClick={onHide}>
-        {state.session.hidden ? <Eye size={14} /> : <Archive size={14} />}{" "}
-        {state.session.hidden ? l("Unhide", "取消隐藏") : l("Hide", "隐藏")}
-      </button>
       <hr />
       {canResume ? (
         <button onClick={onResume}>
@@ -127,11 +108,6 @@ export function SessionContextMenu({
           {state.session.source === "codex-app"
             ? l("Open in Codex", "在 Codex 中打开")
             : l("Resume in Terminal", "在终端恢复")}
-        </button>
-      ) : null}
-      {canStepcodeResume ? (
-        <button onClick={onStepcodeResume}>
-          <Play size={14} /> {l("Resume with StepCode", "使用 StepCode 恢复")}
         </button>
       ) : null}
       {canResume && showMacActions && state.session.source !== "codex-app" ? (

@@ -3,6 +3,7 @@ import {
   analyzeHarnessObservability,
   buildContextTreemapTiles,
   buildSessionContextWaffle,
+  summarizeSessionPromptCalls,
   type RawHarnessCallRecord,
 } from "./harness-observability";
 
@@ -170,5 +171,46 @@ describe("harness-observability", () => {
     expect(tiles.some((t) => t.isFree)).toBe(true);
     expect(tiles.some((t) => t.label.includes("gateway.ts") && t.turnId === "t1")).toBe(true);
     expect(tiles.every((t) => t.wPct > 0 && t.hPct > 0)).toBe(true);
+  });
+
+  it("reports cache breaks with their cause, skipping compactions and sources without cache data", () => {
+    const base = Date.parse("2026-12-08T09:00:00.000Z");
+    const call = (minute: number, prompt: number, cached: number, model = "claude-opus-4-6"): RawHarnessCallRecord => ({
+      source: "claude-cli",
+      sessionKey: "claude:s1",
+      occurredAtMs: base + minute * 60_000,
+      model,
+      inputTokens: prompt - cached,
+      cachedInputTokens: cached,
+      cacheCreationInputTokens: 0,
+      outputTokens: 500,
+      isSubagent: false,
+    });
+    const summary = summarizeSessionPromptCalls([
+      call(0, 40_000, 0),
+      call(1, 42_000, 39_000),
+      call(2, 44_000, 2_000), // rewritten prefix two minutes later
+      call(3, 46_000, 43_000),
+      call(20, 48_000, 0), // idle past the 5-minute lifetime
+      call(21, 50_000, 47_000),
+      call(22, 51_000, 0, "claude-sonnet-4-5"), // different model, separate cache
+      call(23, 52_000, 50_000, "claude-sonnet-4-5"),
+      call(24, 30_000, 0, "claude-sonnet-4-5"), // compaction shrank the prompt
+    ]);
+
+    expect(summary.cacheBreaks.map((entry) => [entry.callIndex, entry.cause])).toEqual([
+      [3, "prefix-changed"],
+      [5, "idle-expired"],
+      [7, "model-switch"],
+    ]);
+    const idle = summary.cacheBreaks[1]!;
+    expect(idle.gapMs).toBe(17 * 60_000);
+    expect(idle.expectedCachedTokens).toBe(46_000);
+    expect(idle.extraCostUsd).toBeGreaterThan(0);
+    expect(idle.typicalCostUsd).not.toBeNull();
+    expect(idle.typicalCostUsd!).toBeLessThan(idle.costUsd);
+
+    const noCacheData = summarizeSessionPromptCalls([call(0, 40_000, 0), call(1, 42_000, 0), call(2, 44_000, 0)]);
+    expect(noCacheData.cacheBreaks).toEqual([]);
   });
 });

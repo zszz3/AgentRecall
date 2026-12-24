@@ -1,5 +1,4 @@
 import { net } from "electron";
-import { AgentModelUnavailableError } from "../../core/agent-model-config";
 import {
   isLocalCliEndpoint,
   runAiAssistantFallback,
@@ -9,9 +8,8 @@ import {
   type ToolExecutionResult,
 } from "../../core/ai-assistant";
 import type { AppSettings } from "../../core/platform";
-import { supportsAiSummarySource } from "../../core/session-sources";
 import type { SessionStore } from "../../core/session-store";
-import { summarizeSession, type SummaryEndpoint, type SummaryFetch } from "../../core/session-summarizer";
+import type { SummaryEndpoint, SummaryFetch } from "../../core/session-summarizer";
 import {
   buildCodexExecEndpoint as buildCodexExecEndpointShared,
   resolveSummaryEndpointFromSettings as resolveSummaryEndpointFromSettingsShared,
@@ -21,33 +19,16 @@ import type { ModelGatewayService } from "./model-gateway-service";
 import type { ProviderService } from "./provider-service";
 import type { RemoteSessionAccess } from "./remote-session-access";
 
-const SUMMARY_PROVIDER_ERROR =
-  "AI summary has no usable provider. Select Codex, Claude Code, or configure a direct summary API provider in Settings.";
-const SUMMARY_HEAD_MESSAGES = 24;
-const SUMMARY_TAIL_MESSAGES = 16;
-// Sessions at or below this many messages are summarized in full.
-const SUMMARY_FULL_THRESHOLD = SUMMARY_HEAD_MESSAGES + SUMMARY_TAIL_MESSAGES;
-
 const electronSummaryFetch: SummaryFetch = (input, init) => net.fetch(input, init);
-
-export interface SummaryBatchProgress {
-  processed: number;
-  failed: number;
-  total: number;
-}
 
 export interface SessionAiService {
   buildCodexExecEndpoint(settings: AppSettings): SummaryEndpoint;
   resolveSummaryEndpoint(): Promise<SummaryEndpoint | null>;
-  summarizeSession(sessionKey: string): Promise<SessionSearchResult | null>;
-  summarizeMissingSessions(onProgress: (progress: SummaryBatchProgress) => void): Promise<SummaryBatchProgress>;
-  maybeAutoBackfillSummaries(): Promise<void>;
   runAssistantChat(messages: AiChatMessage[]): Promise<{ reply: string; sessions: SessionSearchResult[] }>;
 }
 
 export function createSessionAiService(deps: {
   getStore: () => SessionStore;
-  getSettings: () => AppSettings;
   getGatewayService: () => ModelGatewayService | null;
   providerService: ProviderService;
   remoteSessionAccess: RemoteSessionAccess;
@@ -55,8 +36,6 @@ export function createSessionAiService(deps: {
   visibleProjectOptions: () => { excludeSubagents: boolean };
   listVisibleProjects: (options?: ProjectQueryOptions) => Promise<ProjectSummary[]>;
 }): SessionAiService {
-  let summaryBackfillRunning = false;
-
   const deleteTemporarySession = (sessionKey: string): void => {
     void deps.getStore().deleteSession(sessionKey).catch(() => undefined);
   };
@@ -88,111 +67,9 @@ export function createSessionAiService(deps: {
     return resolveSummaryEndpointFromSettingsShared(settings, { onTemporarySession: deleteTemporarySession });
   };
 
-  // Short sessions are summarized in full; long ones use a head + tail excerpt so the
-  // original problem and the final resolution both survive, fetching only a bounded slice.
-  const summarizeOneSession = async (sessionKey: string, endpoint: SummaryEndpoint): Promise<void> => {
-    const store = deps.getStore();
-    const session = await store.getSession(sessionKey);
-    if (session && !supportsAiSummarySource(session.source)) {
-      throw new Error("AI summaries are disabled for CodeWiz sessions.");
-    }
-    const count = await store.getMessageCount(sessionKey);
-    const excerpt = count <= SUMMARY_FULL_THRESHOLD
-      ? {
-          head: await store.getMessages(sessionKey, 0, SUMMARY_FULL_THRESHOLD),
-          tail: [],
-          omittedCount: 0,
-        }
-      : {
-          head: await store.getMessages(sessionKey, 0, SUMMARY_HEAD_MESSAGES),
-          tail: await store.getMessages(sessionKey, count - SUMMARY_TAIL_MESSAGES, SUMMARY_TAIL_MESSAGES),
-          omittedCount: count - SUMMARY_HEAD_MESSAGES - SUMMARY_TAIL_MESSAGES,
-        };
-    const result = await summarizeSession(excerpt, endpoint);
-    await store.setAiSummary(sessionKey, result.summary, endpoint.model, session?.summaryContentDigest);
-  };
-
   return {
     buildCodexExecEndpoint,
     resolveSummaryEndpoint,
-
-    async summarizeSession(sessionKey: string): Promise<SessionSearchResult | null> {
-      const store = deps.getStore();
-      await deps.remoteSessionAccess.ensureDetails(sessionKey);
-      const session = await store.getSession(sessionKey);
-      if (session && !supportsAiSummarySource(session.source)) {
-        throw new Error("AI summaries are disabled for CodeWiz sessions.");
-      }
-      const endpoint = await resolveSummaryEndpoint();
-      if (!endpoint) throw new Error(SUMMARY_PROVIDER_ERROR);
-      await summarizeOneSession(sessionKey, endpoint);
-      return store.getSession(sessionKey);
-    },
-
-    async summarizeMissingSessions(
-      onProgress: (progress: SummaryBatchProgress) => void,
-    ): Promise<SummaryBatchProgress> {
-      const endpoint = await resolveSummaryEndpoint();
-      if (!endpoint) throw new Error(SUMMARY_PROVIDER_ERROR);
-      const settings = deps.getSettings();
-      const maxAgeMs = settings.summaryMaxAgeDays * 86_400_000;
-      // Cover all missing/stale sessions in the age window in one run (bounded for
-      // safety). Failed ones stay missing and are retried on the next run.
-      const candidates = await deps.getStore().listSessionsNeedingSummary(Date.now(), maxAgeMs, 500);
-      const total = candidates.length;
-      let processed = 0;
-      let failed = 0;
-      let next = 0;
-      const emit = (): void => onProgress({ processed, failed, total });
-      emit();
-      // A few in parallel so a large backlog finishes in reasonable wall time; each
-      // request is individually time-bounded, so one slow provider can't stall it.
-      const worker = async (): Promise<void> => {
-        while (next < candidates.length) {
-          const candidate = candidates[next++];
-          try {
-            await summarizeOneSession(candidate.sessionKey, endpoint);
-            processed += 1;
-          } catch {
-            failed += 1;
-          }
-          emit();
-        }
-      };
-      await Promise.all(Array.from({ length: Math.min(3, total) }, worker));
-      return { processed, failed, total };
-    },
-
-    async maybeAutoBackfillSummaries(): Promise<void> {
-      if (summaryBackfillRunning) return;
-      const settings = deps.getSettings();
-      if (!settings.summaryAutoBackfill) return;
-      // Claim the flag before any await, so overlapping index completions cannot
-      // both pass the guard and start duplicate backfill runs.
-      summaryBackfillRunning = true;
-      try {
-        let endpoint: SummaryEndpoint | null;
-        try {
-          endpoint = await resolveSummaryEndpoint();
-        } catch (error) {
-          // Background backfill waits until the Gateway model is set up; asking for a summary shows why.
-          if (error instanceof AgentModelUnavailableError) return;
-          throw error;
-        }
-        if (!endpoint) return;
-        const maxAgeMs = settings.summaryMaxAgeDays * 86_400_000;
-        const candidates = await deps.getStore().listSessionsNeedingSummary(Date.now(), maxAgeMs, 25);
-        for (const candidate of candidates) {
-          try {
-            await summarizeOneSession(candidate.sessionKey, endpoint);
-          } catch {
-            // Skip sessions the provider cannot summarize; keep going.
-          }
-        }
-      } finally {
-        summaryBackfillRunning = false;
-      }
-    },
 
     async runAssistantChat(
       messages: AiChatMessage[],

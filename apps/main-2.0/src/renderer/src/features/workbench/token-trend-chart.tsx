@@ -1,27 +1,26 @@
-import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactElement } from "react";
+import { memo, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from "react";
 import type { SessionDailyTokenUsage } from "../../../../core/types";
 import { formatTokenCount } from "../../format-count";
 import type { LanguageMode } from "../../language";
 import { localize } from "../../language";
-import type { UsageStatsDisplayRow } from "../../session-ui";
 
-const DEFAULT_CELL_SIZE = 13;
-const MIN_CELL_SIZE = 11;
-const MAX_CELL_SIZE = 14;
+/** Recent weeks only; older history belongs to the usage report, not the workbench glance. */
+const MIN_WEEKS = 13;
+const MAX_WEEKS = 26;
+const MIN_CELL_SIZE = 12;
+const MAX_CELL_SIZE = 28;
 const CELL_GAP = 4;
-const GUTTER_WIDTH = 24;
+const GUTTER_WIDTH = 18;
 const GUTTER_GAP = 6;
 const GUTTER_TOTAL = GUTTER_WIDTH + GUTTER_GAP;
-const MIN_WEEKS = 13;
-const MAX_WEEKS = 53;
-const DEFAULT_WEEKS = 22;
 
 interface TokenTrendChartProps {
   points: SessionDailyTokenUsage[];
-  sourceRows?: UsageStatsDisplayRow[];
   language: LanguageMode;
   onSelectDay: (day: SessionDailyTokenUsage) => void;
   headerAction?: ReactElement;
+  /** Period totals shown above the heatmap. */
+  summary?: ReactNode;
 }
 
 interface HeatmapCell {
@@ -30,6 +29,7 @@ interface HeatmapCell {
   weekIndex: number;
   weekday: number;
   level: 0 | 1 | 2 | 3 | 4;
+  ariaLabel: string;
 }
 
 interface MonthLabel {
@@ -87,9 +87,19 @@ function computeCurrentStreak(history: readonly SessionDailyTokenUsage[]): numbe
   return streak;
 }
 
-export function TokenTrendChart({ points: history = [], sourceRows = [], language, onSelectDay, headerAction }: TokenTrendChartProps): ReactElement {
+function estimateInitialLayout(): { cellSize: number; visibleWeeks: number } {
+  if (typeof window === "undefined" || !Number.isFinite(window.innerWidth) || window.innerWidth <= 0) {
+    return { cellSize: MIN_CELL_SIZE, visibleWeeks: MIN_WEEKS };
+  }
+  const approxCardWidth = Math.max(240, Math.floor((window.innerWidth - 110) * 0.5) - 36 - GUTTER_TOTAL + CELL_GAP);
+  const visibleWeeks = Math.max(MIN_WEEKS, Math.min(MAX_WEEKS, Math.floor(approxCardWidth / (MIN_CELL_SIZE + CELL_GAP))));
+  const cellSize = Math.max(MIN_CELL_SIZE, Math.min(MAX_CELL_SIZE, Math.floor(approxCardWidth / visibleWeeks) - CELL_GAP));
+  return { cellSize, visibleWeeks };
+}
+
+export const TokenTrendChart = memo(function TokenTrendChart({ points: history = [], language, onSelectDay, headerAction, summary }: TokenTrendChartProps): ReactElement {
   const bodyRef = useRef<HTMLDivElement | null>(null);
-  const [layout, setLayout] = useState({ cellSize: DEFAULT_CELL_SIZE, visibleWeeks: DEFAULT_WEEKS });
+  const [layout, setLayout] = useState(estimateInitialLayout);
   const [selectedDayStart, setSelectedDayStart] = useState<number | null>(null);
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
   const [hasFocus, setHasFocus] = useState(false);
@@ -98,27 +108,17 @@ export function TokenTrendChart({ points: history = [], sourceRows = [], languag
   const locale = language === "zh" ? "zh-CN" : "en-US";
   const l = (en: string, zh: string) => localize(language, en, zh);
 
-  // Measure available body box and pick crisp 12-14px square tiles + exact full-week count
-  // so the GitHub heatmap fills the card cleanly edge-to-edge without empty side voids.
+  // Show as many recent weeks as fit at a readable size, then grow the cells to fill the width.
   useEffect(() => {
     const element = bodyRef.current;
     if (!element) return;
     const measure = () => {
-      const width = element.clientWidth;
-      const height = element.clientHeight;
+      const width = element.clientWidth - GUTTER_TOTAL + CELL_GAP;
       if (width <= 0) return;
-      const matrixHeight = height > 0 ? Math.max(96, height - 22) : 112;
-      const cellSize = Math.max(
-        MIN_CELL_SIZE,
-        Math.min(MAX_CELL_SIZE, Math.floor((matrixHeight - 6 * CELL_GAP) / 7)),
-      );
-      const step = cellSize + CELL_GAP;
-      const fit = Math.floor((width - GUTTER_TOTAL + CELL_GAP) / step);
-      const visibleWeeks = Math.max(MIN_WEEKS, Math.min(MAX_WEEKS, fit));
+      const visibleWeeks = Math.max(MIN_WEEKS, Math.min(MAX_WEEKS, Math.floor(width / (MIN_CELL_SIZE + CELL_GAP))));
+      const cellSize = Math.max(MIN_CELL_SIZE, Math.min(MAX_CELL_SIZE, Math.floor(width / visibleWeeks) - CELL_GAP));
       setLayout((previous) => (
-        previous.cellSize === cellSize && previous.visibleWeeks === visibleWeeks
-          ? previous
-          : { cellSize, visibleWeeks }
+        previous.cellSize === cellSize && previous.visibleWeeks === visibleWeeks ? previous : { cellSize, visibleWeeks }
       ));
     };
     measure();
@@ -137,6 +137,10 @@ export function TokenTrendChart({ points: history = [], sourceRows = [], languag
   );
   const monthFormatter = useMemo(
     () => new Intl.DateTimeFormat(locale, { month: "short" }),
+    [locale],
+  );
+  const numberFormatter = useMemo(
+    () => new Intl.NumberFormat(locale),
     [locale],
   );
 
@@ -186,12 +190,17 @@ export function TokenTrendChart({ points: history = [], sourceRows = [], languag
       const slotIndex = firstWeekday + index;
       const weekIndex = Math.floor(slotIndex / 7);
       const weekday = slotIndex % 7;
+      const formattedDate = fullDate.format(day.dayStart);
+      const formattedTokens = numberFormatter.format(day.totalTokens);
       const cell: HeatmapCell = {
         day,
         index,
         weekIndex,
         weekday,
         level: levels[index] ?? 0,
+        ariaLabel: language === "zh"
+          ? `${formattedDate}，${formattedTokens} Token。查看当天会话`
+          : `${formattedDate}, ${formattedTokens} Token. View sessions`,
       };
       builtCells.push(cell);
       slots[slotIndex] = cell;
@@ -229,13 +238,12 @@ export function TokenTrendChart({ points: history = [], sourceRows = [], languag
       activeDays: active,
       streak: currentStreak,
     };
-  }, [cellStep, history, monthFormatter, points]);
+  }, [cellStep, fullDate, history, language, monthFormatter, numberFormatter, points]);
 
   const savedIndex = points.findIndex((point) => point.dayStart === selectedDayStart);
   const selectedIndex = savedIndex < 0 ? points.length - 1 : savedIndex;
   const activeIndex = hoveredIndex ?? (hasFocus ? selectedIndex : null);
   const activeCell = activeIndex !== null ? cells[activeIndex] ?? null : null;
-  const today = points[points.length - 1] ?? null;
 
   const matrixWidth = weekCount > 0 ? weekCount * cellSize + (weekCount - 1) * CELL_GAP : 0;
 
@@ -257,31 +265,22 @@ export function TokenTrendChart({ points: history = [], sourceRows = [], languag
 
   const weekdayLabels = language === "zh"
     ? ["", "一", "", "三", "", "五", ""]
-    : ["", "Mon", "", "Wed", "", "Fri", ""];
+    : ["", "M", "", "W", "", "F", ""];
 
-  const rangeDays = points.length > 0 ? points.length : 90;
 
   return (
     <section
       className="workbench-token-trend"
-      aria-label={l(`Token activity over the last ${rangeDays} days`, `近 ${rangeDays} 天 Token 活跃度`)}
+      aria-label={l(`Token activity over the last ${visibleWeeks} weeks`, `近 ${visibleWeeks} 周 Token 活跃度`)}
     >
       <header className="workbench-token-trend-head">
         <div className="workbench-heatmap-title">
-          <strong>{l("Activity trend", "活跃趋势")}</strong>
-          <span className={`workbench-heatmap-period${activeCell ? " is-active" : ""}`}>
-            {activeCell
-              ? fullDate.format(activeCell.day.dayStart)
-              : streak > 1
-                ? l(`${activeDays}d active · ${streak}d streak`, `活跃 ${activeDays} 天 · 连续 ${streak} 天`)
-                : l(`${activeDays}/${rangeDays}d active`, `近 ${rangeDays} 天 · 活跃 ${activeDays} 天`)}
-          </span>
+          <strong>{l("Activity", "活跃趋势")}</strong>
+          <span className="workbench-heatmap-period">{l(`${visibleWeeks} weeks`, `近 ${visibleWeeks} 周`)}</span>
         </div>
-        <div className="workbench-token-trend-actions">
-          <span><b>{formatTokenCount(activeCell ? activeCell.day.totalTokens : total)}</b> Token</span>
-          {headerAction}
-        </div>
+        {headerAction}
       </header>
+      {summary}
 
       <div ref={bodyRef} className="workbench-heatmap-body">
         {points.length > 0 ? (
@@ -327,10 +326,6 @@ export function TokenTrendChart({ points: history = [], sourceRows = [], languag
                   }
                   const isToday = slot.index === points.length - 1;
                   const isActive = slot.index === activeIndex;
-                  const label = l(
-                    `${fullDate.format(slot.day.dayStart)}, ${slot.day.totalTokens.toLocaleString(locale)} Token. View sessions`,
-                    `${fullDate.format(slot.day.dayStart)}，${slot.day.totalTokens.toLocaleString(locale)} Token。查看当天会话`,
-                  );
                   return (
                     <button
                       key={slot.day.dayStart}
@@ -363,7 +358,7 @@ export function TokenTrendChart({ points: history = [], sourceRows = [], languag
                         setSelectedDayStart(slot.day.dayStart);
                         onSelectDay(slot.day);
                       }}
-                      aria-label={label}
+                      aria-label={slot.ariaLabel}
                       aria-describedby={isActive ? `${tooltipBaseId}-tooltip` : undefined}
                     />
                   );
@@ -404,34 +399,12 @@ export function TokenTrendChart({ points: history = [], sourceRows = [], languag
       </div>
 
       <footer className="workbench-token-trend-foot">
-        {sourceRows.length > 0 ? (
-          <div className="workbench-source-usage" aria-label={l("Token usage by Agent", "按 Agent 查看 Token 用量")}>
-            {sourceRows.slice(0, 3).map((row) => (
-              <span key={row.key} className="workbench-source-row" data-source={row.key}>
-                <i aria-hidden="true" />
-                <span>{row.label}</span>
-                <strong>{formatTokenCount(row.totalTokens)}</strong>
-              </span>
-            ))}
-          </div>
-        ) : today ? (
-          <button
-            type="button"
-            className="workbench-token-trend-today"
-            onClick={() => {
-              setSelectedDayStart(today.dayStart);
-              onSelectDay(today);
-            }}
-            aria-label={l(
-              `View today's sessions (${formatTokenCount(today.totalTokens)} Token)`,
-              `查看今天的会话（${formatTokenCount(today.totalTokens)} Token）`,
-            )}
-          >
-            {l("Today", "今天")} <b>{formatTokenCount(today.totalTokens)}</b>
-          </button>
-        ) : (
-          <span>{l("Today", "今天")} <b>{formatTokenCount(0)}</b></span>
-        )}
+        <span>
+          {streak > 1
+            ? l(`${activeDays}d active · ${streak}d streak`, `活跃 ${activeDays} 天 · 连续 ${streak} 天`)
+            : l(`${activeDays}d active`, `活跃 ${activeDays} 天`)}
+          {" · "}<b>{formatTokenCount(total)}</b>
+        </span>
         <span className="workbench-heatmap-legend" aria-label={l("Activity intensity legend", "活跃度图例")}>
           <span>{l("Less", "少")}</span>
           {([0, 1, 2, 3, 4] as const).map((level) => (
@@ -442,4 +415,4 @@ export function TokenTrendChart({ points: history = [], sourceRows = [], languag
       </footer>
     </section>
   );
-}
+});

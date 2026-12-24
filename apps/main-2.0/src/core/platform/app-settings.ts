@@ -20,13 +20,11 @@ export interface AppSettings {
   globalShortcut: GlobalShortcut;
   claudeBinary: string;
   codexBinary: string;
-  stepcodeBinary: string;
   codeBuddyBinary: string;
   codeWizBinary: string;
   cursorBinary: string;
   tclaudeBinary: string;
   tcodexBinary: string;
-  includeStepcode: boolean;
   deepseekBinary: string;
   antigravityCliBinary: string;
   ompBinary: string;
@@ -42,8 +40,8 @@ export interface AppSettings {
   includeCursorAgent: boolean;
   includeTrae: boolean;
   includeQoder: boolean;
-  includeQoderIde: boolean;
   includePi: boolean;
+  includePiDesktop: boolean;
   includeKimiCli: boolean;
   includeQwenCode: boolean;
   includeGeminiCli: boolean;
@@ -53,14 +51,13 @@ export interface AppSettings {
   includeOmp: boolean;
   hideCodexQuota: boolean;
   hideClaudeQuota: boolean;
+  hideAntigravityQuota: boolean;
   autoCheckUpdates: boolean;
   showInDock: boolean;
   islandEnabled: boolean;
   islandSoundEnabled: boolean;
   islandSuppressWhenFocused: boolean;
   islandAutoCollapseSeconds: number;
-  summaryAutoBackfill: boolean;
-  summaryMaxAgeDays: number;
   compressionConcurrency: number;
   migrationCompleteTokenLimit: number;
   summarySource: "codex" | "claude" | "custom";
@@ -120,13 +117,11 @@ export const defaultSettings: AppSettings = {
   globalShortcut: DEFAULT_GLOBAL_SHORTCUT,
   claudeBinary: "claude",
   codexBinary: "codex",
-  stepcodeBinary: "stepcode",
   codeBuddyBinary: "codebuddy",
   codeWizBinary: "codewiz",
   cursorBinary: "cursor-agent",
   tclaudeBinary: "tclaude",
   tcodexBinary: "tcodex",
-  includeStepcode: false,
   deepseekBinary: "dsh",
   antigravityCliBinary: "agy",
   ompBinary: "omp",
@@ -142,8 +137,8 @@ export const defaultSettings: AppSettings = {
   includeCursorAgent: false,
   includeTrae: false,
   includeQoder: false,
-  includeQoderIde: false,
   includePi: true,
+  includePiDesktop: false,
   includeKimiCli: false,
   includeQwenCode: false,
   includeGeminiCli: true,
@@ -153,14 +148,13 @@ export const defaultSettings: AppSettings = {
   includeOmp: false,
   hideCodexQuota: false,
   hideClaudeQuota: false,
+  hideAntigravityQuota: false,
   autoCheckUpdates: true,
   showInDock: true,
   islandEnabled: false,
   islandSoundEnabled: true,
   islandSuppressWhenFocused: true,
   islandAutoCollapseSeconds: 6,
-  summaryAutoBackfill: false,
-  summaryMaxAgeDays: 30,
   compressionConcurrency: 8,
   migrationCompleteTokenLimit: 100_000,
   summarySource: "codex",
@@ -213,6 +207,10 @@ export function mergeAppSettings(previous: AppSettings, updates: AppSettingsUpda
     evalEnabled: _legacyEvalEnabled,
     evalMcpEnabled: _legacyEvalMcpEnabled,
     evalScriptCommandsEnabled: _legacyEvalScriptCommandsEnabled,
+    // Source settings kept by files written before StepCode was removed and Qoder IDE joined Qoder.
+    includeStepcode: _legacyIncludeStepcode,
+    stepcodeBinary: _legacyStepcodeBinary,
+    includeQoderIde: _legacyIncludeQoderIde,
     ...combined
   } = { ...previous, ...updates } as AppSettings & {
     hideSubagentSessions?: unknown;
@@ -222,6 +220,9 @@ export function mergeAppSettings(previous: AppSettings, updates: AppSettingsUpda
     evalEnabled?: unknown;
     evalMcpEnabled?: unknown;
     evalScriptCommandsEnabled?: unknown;
+    includeStepcode?: unknown;
+    stepcodeBinary?: unknown;
+    includeQoderIde?: unknown;
   };
   // Settings files written while directory Memory existed still carry its `openViking*` keys.
   // They are dropped here so the next save no longer persists them.
@@ -235,7 +236,6 @@ export function mergeAppSettings(previous: AppSettings, updates: AppSettingsUpda
     globalShortcut: normalizeGlobalShortcut(merged.globalShortcut),
     antigravityCliBinary: String(merged.antigravityCliBinary ?? "").trim() || defaultSettings.antigravityCliBinary,
     ompBinary: String(merged.ompBinary ?? "").trim() || defaultSettings.ompBinary,
-    summaryMaxAgeDays: normalizeSummaryMaxAgeDays(merged.summaryMaxAgeDays),
     compressionConcurrency: normalizeCompressionConcurrency(merged.compressionConcurrency),
     migrationCompleteTokenLimit: normalizeMigrationCompleteTokenLimit(merged.migrationCompleteTokenLimit),
     autoCheckUpdates: Boolean(merged.autoCheckUpdates),
@@ -274,11 +274,6 @@ export function mergeAppSettings(previous: AppSettings, updates: AppSettingsUpda
 
 function normalizeSupabaseSettingUrl(value: string | undefined): string {
   return String(value ?? "").trim().replace(/\/+$/, "");
-}
-
-function normalizeSummaryMaxAgeDays(value: number): number {
-  if (!Number.isFinite(value) || value < 1) return defaultSettings.summaryMaxAgeDays;
-  return Math.min(3650, Math.round(value));
 }
 
 function normalizeCompressionConcurrency(value: number): number {

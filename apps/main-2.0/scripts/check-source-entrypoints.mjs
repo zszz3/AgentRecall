@@ -11,6 +11,7 @@ const sourceRoot = path.join(appRoot, "src");
 const productionEntries = [
   "src/main/index.ts",
   "src/main/live-session-worker.ts",
+  "src/main/session-stats-worker.ts",
   "src/main/session-index-worker.ts",
   "src/main/session-backend-entry.ts",
   "src/main/team-session-download-worker.ts",

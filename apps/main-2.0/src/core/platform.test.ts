@@ -264,37 +264,6 @@ describe("app settings", () => {
     expect(mergeAppSettings(defaultSettings, { islandEnabled: true }).islandEnabled).toBe(true);
   });
 
-  it("keeps StepCode opt-in and resumes Codex and Claude sessions through the StepCode wrapper", () => {
-    expect(defaultSettings.includeStepcode).toBe(false);
-    const session = {
-      source: "stepcode-codex",
-      rawId: "native-codex-session",
-      projectPath: "/repo",
-      environmentId: "local",
-      environmentKind: "local",
-    } as SessionSearchResult;
-
-    expect(getResumeCommand(session, {
-      ...defaultSettings,
-      includeStepcode: true,
-      stepcodeBinary: "/opt/stepcode",
-    }, { platform: "darwin" })).toBe(
-      "cd /repo && /opt/stepcode codex resume native-codex-session",
-    );
-
-    expect(getResumeCommand({
-      ...session,
-      source: "stepcode-claude",
-      rawId: "native-claude-session",
-    }, {
-      ...defaultSettings,
-      includeStepcode: true,
-      stepcodeBinary: "/opt/stepcode",
-    }, { platform: "darwin" })).toBe(
-      "cd /repo && /opt/stepcode claude --resume native-claude-session",
-    );
-  });
-
   it("starts every summary source on the machine's own config directory", () => {
     expect(defaultSettings.summarySource).toBe("codex");
     expect(defaultSettings.summaryCodexConfigDir).toBe("");
@@ -360,6 +329,17 @@ describe("app settings", () => {
     expect(merged).not.toHaveProperty("evalEnabled");
     expect(merged).not.toHaveProperty("evalMcpEnabled");
     expect(merged).not.toHaveProperty("evalScriptCommandsEnabled");
+  });
+
+  it("drops the StepCode and separate Qoder IDE settings that older settings files still carry", () => {
+    const legacy = { ...defaultSettings, includeStepcode: true, stepcodeBinary: "/opt/stepcode", includeQoderIde: true };
+
+    const merged = mergeAppSettings(legacy, { includeQoder: true });
+
+    expect(merged.includeQoder).toBe(true);
+    expect(merged).not.toHaveProperty("includeStepcode");
+    expect(merged).not.toHaveProperty("stepcodeBinary");
+    expect(merged).not.toHaveProperty("includeQoderIde");
   });
 
   it("normalizes the AgentRecall model and drops the Runtime channels it replaced", () => {

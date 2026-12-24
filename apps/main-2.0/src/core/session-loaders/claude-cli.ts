@@ -173,8 +173,7 @@ export function loadClaudeCliSessionRows(
     cwd?: string;
     startedAt?: number;
     source?: SessionSource;
-    keyPrefix?: "claude" | "tclaude" | "stepcode-claude" | "qoder";
-    stepcodeAgent?: "claude" | "codex";
+    keyPrefix?: "claude" | "tclaude" | "qoder";
     stat?: VirtualSessionFileStat;
     isSubagent?: boolean;
     parentSessionId?: string | null;
@@ -200,16 +199,11 @@ export function loadClaudeCliSessionRows(
   const aiTitle = firstAiTitle(rows);
   const embeddedCwd = (rows.find((row) => row && typeof row === "object" && "cwd" in row) as ClaudeConversationLine | undefined)?.cwd;
   const gitBranch = firstClaudeGitBranch(rows);
-  const source = options.source
-    ?? (options.stepcodeAgent === "claude" ? "stepcode-claude" : "claude-cli");
+  const source = options.source ?? "claude-cli";
   return {
     session: createIndexedSession({
       keyPrefix: options.keyPrefix
-        ?? (source === "tclaude-cli"
-          ? "tclaude"
-          : source === "stepcode-claude"
-            ? "stepcode-claude"
-            : "claude"),
+        ?? (source === "tclaude-cli" ? "tclaude" : "claude"),
       rawId,
       source,
       projectPath: options.cwd || embeddedCwd || "",

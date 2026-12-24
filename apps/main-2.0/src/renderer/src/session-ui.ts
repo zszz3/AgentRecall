@@ -31,10 +31,7 @@ export const SOURCE_LABEL = Object.fromEntries(
 ) as Record<SessionSource, string>;
 
 export function sessionAvailableSources(session: Pick<SessionSearchResult, "source" | "availableSources">): SessionSource[] {
-  const sources = new Set(session.availableSources?.length ? session.availableSources : [session.source]);
-  if (session.source === "stepcode-claude") sources.add("claude-cli");
-  if (session.source === "stepcode-codex") sources.add("codex-cli");
-  return [...sources];
+  return [...new Set(session.availableSources?.length ? session.availableSources : [session.source])];
 }
 
 export interface UsageStatsDisplayRow extends SessionStatsSummary {
@@ -48,7 +45,8 @@ function usageStatsDisplayGroup(source: SessionSource): { key: string; label: st
   if (descriptor.statsGroup) {
     return { key: descriptor.statsGroup, label: descriptor.statsGroup === "claude" ? "Claude Code" : "Codex" };
   }
-  return { key: source, label: descriptor.label };
+  // Sources sharing a product label, such as both Qoder layouts, are one row.
+  return { key: descriptor.label, label: descriptor.label };
 }
 
 export function usageStatsDisplayRows(rows: SessionSourceStats[]): UsageStatsDisplayRow[] {
@@ -140,9 +138,7 @@ export function sourceFilters(settings: AppSettings | null): Array<{ label: stri
     ...BASE_SOURCE_FILTERS,
     ...OPTIONAL_SESSION_SOURCE_DESCRIPTORS.flatMap((descriptor) => {
       if (!settings?.[descriptor.optionalSetting]) return [];
-      const value: SearchOptions["source"] =
-        descriptor.optionalSetting === "includeStepcode" ? "stepcode" : descriptor.id;
-      return [{ label: descriptor.label, value }];
+      return [{ label: descriptor.label, value: descriptor.id }];
     }),
   ];
 }

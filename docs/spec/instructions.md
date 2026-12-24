@@ -11,7 +11,6 @@
 | Gemini CLI | `~/.gemini/GEMINI.md` |
 | OpenCode | `$XDG_CONFIG_HOME` 或 `~/.config` 下的 `opencode/AGENTS.md` |
 | Pi | `$PI_CODING_AGENT_DIR` 或 `~/.pi/agent` 下第一个存在的 `AGENTS.md`、`AGENTS.MD`、`CLAUDE.md`、`CLAUDE.MD`，以及 `AGENTS.override.md` |
-| StepCode | `$STEP_CODING_AGENT_DIR` 或 `~/.stepcode/agent`，规则同 Pi |
 | Qwen Code | `$QWEN_HOME` 或 `~/.qwen` 下，文件名取 `settings.json` 的 `context.fileName`（数组取第一个），默认 `QWEN.md` |
 | DeepSeek Harness | `$DSH_HOME` 或 `~/.dsh` 下的 `AGENTS.md` |
 | ZCode | `~/.zcode/AGENTS.md` |

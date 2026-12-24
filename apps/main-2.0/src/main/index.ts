@@ -65,6 +65,7 @@ import type { NativeAutomationService } from "./services/automation-service";
 import { createConfiguredAutomationService, createMcpClientManager, type McpSetup } from "./services/automation-bootstrap";
 import { createSessionAiService } from "./services/session-ai-service";
 import { createSessionIndexingRuntime, enabledRemoteOptionalSources } from "./services/session-indexing-runtime";
+import { SessionStatsService } from "./services/session-stats-service";
 import { createSessionMigrationCoordinator } from "./services/remote-session-migration";
 import { ProviderService } from "./services/provider-service";
 import { collectAndProbePoolQuotas } from "./services/pool-quota-collector";
@@ -148,6 +149,7 @@ let automationQuitStarted = false;
 let databaseRuntime: SessionDatabaseRuntime | null = null;
 let databaseRuntimeStartup: Promise<SessionDatabaseRuntime> | null = null;
 let appDatabase: SqliteDatabase | null = null;
+let sessionStats: SessionStatsService | null = null;
 let sessionBackend: DesktopSessionBackend | null = null;
 let store: SessionStore;
 let quotaService: QuotaService;
@@ -172,6 +174,7 @@ const quickSearchWindow = createQuickSearchWindowController({
 const interfaceZoomController = createInterfaceZoomController(() => [mainWindow.getWindow(), quickSearchWindow.getWindow()]);
 
 const settingsStore = new Store<AppSettings>({ defaults: defaultSettings });
+migrateLegacySourceSettings();
 const modelGatewayStore = new Store<Record<string, unknown>>({ name: "model-gateway", defaults: {} });
 const sshCredentialStore = new Store<{ passwords: Record<string, string> }>({
   name: "ssh-credentials",
@@ -190,6 +193,19 @@ const runSshWithInput = (environment: SessionEnvironment, remoteCommand: string,
   sshCommandService.run(environment, remoteCommand, { input, maxBuffer: 128 * 1024 * 1024, timeout: 90_000 });
 
 const mcpClients = createMcpClientManager({ loadMcpSetup, homePath: app.getPath("home") });
+
+/**
+ * Settings files written before StepCode was removed and Qoder IDE joined Qoder keep those keys,
+ * and `settingsStore.set(object)` never deletes keys it does not overwrite. An enabled Qoder IDE
+ * toggle carries over to `includeQoder` once; the keys are then dropped so a later Qoder toggle sticks.
+ */
+function migrateLegacySourceSettings(): void {
+  const stored: Record<string, unknown> = Object.fromEntries(Object.entries(settingsStore.store));
+  if (stored.includeQoderIde === true) settingsStore.set("includeQoder", true);
+  for (const key of ["includeStepcode", "stepcodeBinary", "includeQoderIde"]) {
+    if (key in stored) settingsStore.delete(key as keyof AppSettings);
+  }
+}
 
 function getSettings(): AppSettings {
   const settings = mergeAppSettings(defaultSettings, settingsStore.store);
@@ -211,7 +227,6 @@ const indexingRuntime = createSessionIndexingRuntime({
   sendIndexStatus: (status) => mainWindow.send("index-status", status),
   sendEnvironmentsUpdated: (environments) => mainWindow.send("environments-updated", environments),
   onIndexCompleted: () => {
-    void sessionAiService.maybeAutoBackfillSummaries();
     // The service owns this run and aborts it on quit; it never rejects.
     void experienceCardService?.afterIndexRun();
   },
@@ -311,13 +326,35 @@ const providerService = new ProviderService({
   logError: (message) => console.error(message),
 });
 
+const MODEL_IMPORTS_CACHE_TTL_MS = 15_000;
+let cachedModelImports: { scannedAt: number; result: Awaited<ReturnType<typeof scanAgentModelImports>> } | null = null;
+let inflightModelImports: Promise<Awaited<ReturnType<typeof scanAgentModelImports>>> | null = null;
+
+function scanCachedAgentModelImports(force = false): Promise<Awaited<ReturnType<typeof scanAgentModelImports>>> {
+  const now = Date.now();
+  if (!force && cachedModelImports && now - cachedModelImports.scannedAt < MODEL_IMPORTS_CACHE_TTL_MS) {
+    return Promise.resolve(cachedModelImports.result);
+  }
+  if (!force && inflightModelImports) return inflightModelImports;
+  const request = scanAgentModelImports(app.getPath("home"), process.env)
+    .then((result) => {
+      cachedModelImports = { scannedAt: Date.now(), result };
+      return result;
+    })
+    .finally(() => {
+      if (inflightModelImports === request) inflightModelImports = null;
+    });
+  inflightModelImports = request;
+  return request;
+}
+
 const agentModelService = new AgentModelService({
   config: () => getSettings().agentModel,
   keys: {
     get: (providerId) => store.getApiProviderKey("agent", providerId),
     set: (providerId, apiKey) => store.setApiProviderKey("agent", providerId, apiKey),
   },
-  scanImports: () => scanAgentModelImports(app.getPath("home"), process.env),
+  scanImports: () => scanCachedAgentModelImports(),
 });
 
 async function completeForAgentRecall(prompt: string, signal?: AbortSignal): Promise<AgentModelReply> {
@@ -406,7 +443,6 @@ const remoteSessionAccess = new RemoteSessionAccess({
 
 const sessionAiService = createSessionAiService({
   getStore: () => store,
-  getSettings,
   getGatewayService: () => modelGatewayService,
   providerService,
   remoteSessionAccess,
@@ -454,7 +490,11 @@ function createQuotaService(): QuotaService {
     load: (settings) => loadUsageQuotaSnapshot(settings),
     getSettings: () => {
       const settings = getSettings();
-      return { hideCodexQuota: settings.hideCodexQuota, hideClaudeQuota: settings.hideClaudeQuota };
+      return {
+        hideCodexQuota: settings.hideCodexQuota,
+        hideClaudeQuota: settings.hideClaudeQuota,
+        hideAntigravityQuota: settings.hideAntigravityQuota,
+      };
     },
     authPath: () => authFile,
     identity: readCodexAuthIdentity,
@@ -473,7 +513,7 @@ function createQuotaService(): QuotaService {
           getGatewayApiKey: (providerId) => store.getApiProviderKey("gateway", providerId),
           listSavedProviders: () => providerService.listSavedProviders(),
           readSavedProvider: (id) => providerService.readSavedProvider(id),
-          scanModelImports: () => scanAgentModelImports(app.getPath("home"), process.env),
+          scanModelImports: () => scanCachedAgentModelImports(Boolean(options.force)),
           fetchImpl: (input, init) =>
             net.fetch(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url, init),
         },
@@ -495,7 +535,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on("second-instance", () => {
     // second-instance can fire before whenReady resolves; defer to avoid
     // creating a BrowserWindow before Electron is fully initialized.
-    app.whenReady().then(() => mainWindow.show());
+    app.whenReady().then(() => { if (!automationQuitStarted) mainWindow.show(); });
   });
 }
 
@@ -516,6 +556,7 @@ app.whenReady().then(async () => {
   // Schema initialization and database backend lifetime belong to the shared backend.
   // Desktop services retain their own connection for UI and automation queries.
   appDatabase = connectSqliteDatabase(databaseRuntime.connectionUrl);
+  sessionStats = new SessionStatsService(__dirname, databaseRuntime.connectionUrl);
   store = new SessionStore(
     appDatabase,
     Promise.resolve(),
@@ -608,7 +649,7 @@ app.whenReady().then(async () => {
       get: (providerId) => store.getApiProviderKey("gateway", providerId),
       set: (providerId, apiKey) => store.setApiProviderKey("gateway", providerId, apiKey),
     },
-    scanImports: () => scanAgentModelImports(app.getPath("home"), process.env),
+    scanImports: () => scanCachedAgentModelImports(),
     onIslandEvent: (event) => {
       void islandService?.ingestEvent(event);
     },
@@ -656,6 +697,7 @@ app.whenReady().then(async () => {
     listVisibleProjects,
     visibleSearchOptions,
     visibleStatsOptions,
+    sessionStats,
     visibleProjectOptions,
     runSshSessionCommand,
     runSshHealthCommand,
@@ -714,6 +756,7 @@ app.whenReady().then(async () => {
   startupTasks.whenSettled(initialIndexSettled, () => appUpdateService.scheduleInitialCheck());
 }).catch(async (error) => {
   console.error(`Failed to start AgentRecall: ${error instanceof Error ? error.message : String(error)}`);
+  await sessionStats?.stop();
   await appDatabase?.close().catch(() => undefined);
   await databaseRuntime?.stop().catch(() => undefined);
   appDatabase = null;
@@ -726,15 +769,24 @@ app.on("window-all-closed", () => {
 });
 
 app.on("activate", () => {
-  mainWindow.show();
+  if (!automationQuitStarted) mainWindow.show();
 });
 
-app.on("before-quit", (event) => {
+app.on("before-quit", async (event) => {
   if (automationQuitReady) return;
   event.preventDefault();
   if (automationQuitStarted) return;
   automationQuitStarted = true;
   startupTasks.cancelAll();
+  mainWindow.unregisterAllGlobalShortcuts();
+  // The renderer can still send delayed requests between close() and the closed event.
+  const window = mainWindow.getWindow();
+  if (window) {
+    await new Promise<void>((resolve) => {
+      window.once("closed", () => resolve());
+      window.close();
+    });
+  }
   installedRuntimeMonitor?.stop();
   indexingRuntime.stop();
   islandService?.stop();
@@ -744,8 +796,8 @@ app.on("before-quit", (event) => {
   quotaService?.stop();
   disposeRegisteredIpc?.();
   disposeRegisteredIpc = null;
-  mainWindow.unregisterAllGlobalShortcuts();
   void Promise.allSettled([
+    sessionStats?.stop(),
     teamWorkspaceService?.close() ?? Promise.resolve(),
     appUpdateService.clearRunningProcess(),
     // Extraction calls a Runtime, so it stops before the automation service shuts down.

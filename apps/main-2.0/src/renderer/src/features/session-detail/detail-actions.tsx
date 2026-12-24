@@ -1,7 +1,7 @@
 import type { ReactElement, ReactNode } from "react";
-import { ArrowRightLeft, ChevronDown, CloudUpload, Copy, Download, FolderOpen, Play, Sparkles, Tag, Terminal as TerminalIcon, Trash2 } from "lucide-react";
+import { ArrowRightLeft, ChevronDown, CloudUpload, Copy, Download, FolderOpen, Play, Tag, Terminal as TerminalIcon, Trash2 } from "lucide-react";
 import { canDeleteSessionLocally } from "../../../../core/session-environment";
-import { isSessionSource, sessionSourceDescriptor, supportsAiSummarySource } from "../../../../core/session-sources";
+import { isSessionSource, sessionSourceDescriptor } from "../../../../core/session-sources";
 import type { SessionSearchResult } from "../../../../core/types";
 import { localize, type LanguageMode } from "../../language";
 import { isRemoteSession, remoteRevealTitle } from "../../session-ui";
@@ -9,8 +9,8 @@ import { MenuButton } from "../../ui/menu";
 
 /**
  * Session action bar: every action is a visible button grouped by purpose; only the
- * two Markdown export variants share a menu. Capability rules (local-only reveal, AI summary support, remote
- * sync, local deletion) are derived from the session here.
+ * two Markdown export variants share a menu. Capability rules (local-only reveal, remote sync,
+ * local deletion) are derived from the session here.
  */
 export function DetailActions({
   session,
@@ -21,12 +21,10 @@ export function DetailActions({
   canResume,
   canMigrate,
   migrationTitle,
-  summarizing,
   remoteUploadDisabled,
   onResume,
   onResumeIterm,
   onReveal,
-  onSummarize,
   onAddTag,
   onMigrate,
   onUploadRemote,
@@ -46,12 +44,10 @@ export function DetailActions({
   canResume: boolean;
   canMigrate: boolean;
   migrationTitle: string;
-  summarizing: boolean;
   remoteUploadDisabled: boolean;
   onResume: () => void;
   onResumeIterm: () => void;
   onReveal: () => void;
-  onSummarize: () => void;
   onAddTag: () => void;
   onMigrate: () => void;
   onUploadRemote?: () => void;
@@ -88,16 +84,6 @@ export function DetailActions({
         </button>
       </div>
       <div className="detail-action-group">
-        {supportsAiSummarySource(session.source) ? (
-          <button onClick={onSummarize} disabled={actionRunning || summarizing}>
-            <Sparkles size={12} />{" "}
-            {summarizing
-              ? l("Summarizing...", "摘要中...")
-              : session.aiSummary
-                ? l("Re-summarize", "重新摘要")
-                : l("AI Summary", "AI 摘要")}
-          </button>
-        ) : null}
         <button onClick={onMigrate} disabled={actionRunning || !canMigrate} title={migrationTitle}>
           <ArrowRightLeft size={12} /> {l("Migrate to…", "迁移")}
         </button>

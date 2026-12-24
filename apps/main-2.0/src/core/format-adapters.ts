@@ -432,6 +432,7 @@ export const codeWizAdapter = genericAdapter("codewiz");
 export const traeAdapter = genericAdapter("trae");
 export const qoderAdapter = genericAdapter("qoder");
 export const deepseekAdapter = genericAdapter("deepseek");
+export const piDesktopAdapter = genericAdapter("pi-desktop");
 export const piAdapter: FormatAdapter = {
   format: "pi",
   parseLine(raw) {
@@ -588,6 +589,7 @@ export function getAdapter(sourceOrFormat: SessionSource | SessionFormat): Forma
   if (sourceOrFormat === "trae") return traeAdapter;
   if (sourceOrFormat === "qoder") return qoderAdapter;
   if (sourceOrFormat === "pi") return piAdapter;
+  if (sourceOrFormat === "pi-desktop") return piDesktopAdapter;
   if (sourceOrFormat === "deepseek") return deepseekAdapter;
   if (sourceOrFormat === "kimi") return kimiAdapter;
   if (sourceOrFormat === "qwen") return qwenAdapter;
@@ -607,6 +609,7 @@ export function getAdapter(sourceOrFormat: SessionSource | SessionFormat): Forma
   if (format === "trae") return traeAdapter;
   if (format === "qoder") return qoderAdapter;
   if (format === "pi") return piAdapter;
+  if (format === "pi-desktop") return piDesktopAdapter;
   if (format === "deepseek") return deepseekAdapter;
   if (format === "kimi") return kimiAdapter;
   if (format === "qwen") return qwenAdapter;

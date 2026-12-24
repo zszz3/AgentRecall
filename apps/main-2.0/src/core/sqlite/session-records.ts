@@ -1,5 +1,6 @@
 import { cleanTitle } from "../format-adapters";
 import { mergeSessionModelUsages } from "../model-pricing";
+import type { SqliteQueryable } from "./database";
 import type {
   EnvironmentKind,
   RuntimeInvocationSummary,
@@ -159,55 +160,22 @@ export const SQLITE_SESSION_TURN_BASE_COLUMNS_SQL = `
 export const SQLITE_SESSION_TURN_SUMMARY_SQL = `
   select
     ${SQLITE_SESSION_TURN_BASE_COLUMNS_SQL},
-    exists (
-      select 1
-      from trace_spans trigger_spans
-      where trigger_spans.turn_id = turns.id
-        and trigger_spans.kind = 'event'
-        and instr(trigger_spans.attributes, 'codex.collaboration.message') > 0
-        and json_extract(trigger_spans.attributes, '$.collaboration') is not null
-        and json_extract(trigger_spans.attributes, '$.eventType') = 'codex.collaboration.message'
-        and json_extract(trigger_spans.attributes, '$.collaboration.triggerTurn') in (1, 'true')
-    ) as agent_triggered,
-    exists (
-      select 1
-      from trace_spans new_task_spans
-      where new_task_spans.turn_id = turns.id
-        and new_task_spans.kind = 'event'
-        and instr(new_task_spans.attributes, 'codex.collaboration.message') > 0
-        and json_extract(new_task_spans.attributes, '$.collaboration') is not null
-        and json_extract(new_task_spans.attributes, '$.eventType') = 'codex.collaboration.message'
-        and json_extract(new_task_spans.attributes, '$.collaboration.direction') = 'incoming'
-        and json_extract(new_task_spans.attributes, '$.collaboration.triggerTurn') in (1, 'true')
-        and json_extract(new_task_spans.attributes, '$.collaboration.messageType') = 'new_task'
-    ) as subagent_execution_start,
-    (
-      select count(*)
-      from turn_messages messages
-      where messages.turn_id = turns.id
-    ) as message_count,
-    (
-      select count(*)
-      from trace_spans spans
-      where spans.turn_id = turns.id and spans.kind = 'tool'
-    ) as span_count
+    turns.agent_triggered,
+    turns.subagent_execution_start,
+    turns.message_count,
+    turns.span_count
   from session_turns turns
 `;
 
-export const SQLITE_SESSION_ACTIVITY_SQL = `
-  coalesce(
-    (
-      select max(coalesce(turns.ended_at, turns.started_at))
-      from session_turns turns
-      where turns.session_key = sessions.session_key
+export const SQLITE_SESSION_ACTIVITY_SQL = "sessions.last_activity_at";
+
+export function hasAgentRecallRuntimeInvocations(database: Pick<SqliteQueryable, "get">): boolean {
+  return Boolean(
+    database.get<{ present: number }>(
+      "select 1 as present from runtime_invocations where initiator = 'agentrecall' limit 1",
     ),
-    case
-      when sessions.file_mtime_ms > 0 then cast(sessions.file_mtime_ms as integer)
-      else sessions.started_at
-    end,
-    sessions.started_at
-  )
-`;
+  );
+}
 
 /**
  * SQL predicate matching a Runtime binding to its indexed Session family.
@@ -230,10 +198,10 @@ export const SQLITE_RUNTIME_SESSION_BINDING_MATCH_SQL = `
   )
   and (
     (bindings.runtime_id = 'codex' and sessions.source in (
-      'codex-cli', 'codex-app', 'stepcode-codex', 'tcodex-cli'
+      'codex-cli', 'codex-app', 'tcodex-cli'
     ))
     or (bindings.runtime_id = 'claude' and sessions.source in (
-      'claude-cli', 'claude-app', 'stepcode-claude', 'tclaude-cli'
+      'claude-cli', 'claude-app', 'tclaude-cli'
     ))
     or (bindings.runtime_id = 'dsh' and sessions.source = 'deepseek-cli')
     or (bindings.runtime_id = 'hermes' and sessions.source = 'hermes')
@@ -273,12 +241,12 @@ export function sqliteAvailableSourcesSql(alias: string): string {
             and related.is_subagent = ${alias}.is_subagent
             and related.parent_session_id is ${alias}.parent_session_id
             and case
-              when related.source in ('claude-cli', 'claude-app', 'stepcode-claude') then 'claude'
-              when related.source in ('codex-cli', 'codex-app', 'stepcode-codex') then 'codex'
+              when related.source in ('claude-cli', 'claude-app') then 'claude'
+              when related.source in ('codex-cli', 'codex-app') then 'codex'
               else related.source
             end = case
-              when ${alias}.source in ('claude-cli', 'claude-app', 'stepcode-claude') then 'claude'
-              when ${alias}.source in ('codex-cli', 'codex-app', 'stepcode-codex') then 'codex'
+              when ${alias}.source in ('claude-cli', 'claude-app') then 'claude'
+              when ${alias}.source in ('codex-cli', 'codex-app') then 'codex'
               else ${alias}.source
             end
         ),
@@ -289,25 +257,12 @@ export function sqliteAvailableSourcesSql(alias: string): string {
   `;
 }
 
-function sessionSelectSql(runtimeInvocationLimit?: number): string {
+function sessionSelectSql(runtimeInvocationLimit?: number, includeRuntimeInvocations = true): string {
   const runtimeInvocationLimitSql = runtimeInvocationLimit === undefined
     ? ""
     : `limit ${runtimeInvocationLimit}`;
-  return `
-  sessions.*,
-  ${sqliteAvailableSourcesSql("sessions")} as available_sources,
-  environments.kind as environment_kind,
-  environments.label as environment_label,
-  ${SQLITE_SESSION_ACTIVITY_SQL} as last_activity_at,
-  coalesce(
-    (
-      select json_group_array(tags.name order by lower(tags.name))
-      from session_tags
-      join tags on tags.id = session_tags.tag_id
-      where session_tags.session_key = sessions.session_key
-    ),
-    '[]'
-  ) as tag_names,
+  const runtimeColumnsSql = includeRuntimeInvocations
+    ? `
   ${SQLITE_AGENTRECALL_CREATED_SESSION_SQL} as created_by_agent_recall,
   coalesce(
     (
@@ -341,12 +296,31 @@ function sessionSelectSql(runtimeInvocationLimit?: number): string {
       ) history
     ),
     '[]'
-  ) as runtime_invocations
+  ) as runtime_invocations`
+    : `
+  0 as created_by_agent_recall,
+  '[]' as runtime_invocations`;
+  return `
+  sessions.*,
+  ${sqliteAvailableSourcesSql("sessions")} as available_sources,
+  environments.kind as environment_kind,
+  environments.label as environment_label,
+  ${SQLITE_SESSION_ACTIVITY_SQL} as last_activity_at,
+  coalesce(
+    (
+      select json_group_array(tags.name order by lower(tags.name))
+      from session_tags
+      join tags on tags.id = session_tags.tag_id
+      where session_tags.session_key = sessions.session_key
+    ),
+    '[]'
+  ) as tag_names,${runtimeColumnsSql}
 `;
 }
 
 /** List projection keeps navigation payload bounded; detail loading restores full history. */
 export const SQLITE_SESSION_SELECT_SQL = sessionSelectSql(20);
+export const SQLITE_SESSION_FAST_SELECT_SQL = sessionSelectSql(20, false);
 export const SQLITE_SESSION_DETAIL_SELECT_SQL = sessionSelectSql();
 
 export function numberValue(value: unknown): number {

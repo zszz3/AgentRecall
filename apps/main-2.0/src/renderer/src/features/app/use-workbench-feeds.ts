@@ -1,8 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { McpServerDefinition } from "../../../../automation/contracts";
 import type { AgentModelImport } from "../../../../core/agent-model-config";
-import type { InstalledSkill, InstalledSkillsSnapshot } from "../../../../core/skill-manager";
-import type { ExperienceCardStatus } from "../../../../shared/ipc/experience-cards";
 import type { IslandSnapshot } from "../../../../shared/ipc/island";
 import type { GatewaySnapshot } from "../../../../shared/ipc/model-gateway";
 import type { SavedProvider } from "../../../../shared/ipc/providers";
@@ -11,20 +9,17 @@ import type { AppPage } from "../../components/app-navigation";
 
 export interface WorkbenchFeeds {
   gatewaySnapshot: GatewaySnapshot | null;
-  /** Message of the failed initial snapshot read; cleared when any snapshot arrives. */
-  gatewaySnapshotError: string | null;
   gatewayBuiltInModelLabel: string | null;
   islandSnapshot: IslandSnapshot | null;
   workbenchMcpServers: McpServerDefinition[] | null;
-  workbenchSkills: InstalledSkill[] | null;
-  workbenchSkillsSnapshot: InstalledSkillsSnapshot | null;
   savedProviders: SavedProvider[] | null;
   modelImports: AgentModelImport[] | null;
   poolQuotas: PoolAccountQuotaSnapshot | null;
   poolQuotaLoading: boolean;
   refreshPoolQuotas: () => Promise<void>;
-  experienceCardStatus: ExperienceCardStatus | null;
 }
+
+const STATIC_FEEDS_FRESH_TTL_MS = 30_000;
 
 export function useWorkbenchFeeds(options: {
   activePage: AppPage;
@@ -32,15 +27,14 @@ export function useWorkbenchFeeds(options: {
 }): WorkbenchFeeds {
   const { activePage, listMcpServers } = options;
   const [workbenchMcpServers, setWorkbenchMcpServers] = useState<McpServerDefinition[] | null>(null);
-  const [workbenchSkillsSnapshot, setWorkbenchSkillsSnapshot] = useState<InstalledSkillsSnapshot | null>(null);
   const [islandSnapshot, setIslandSnapshot] = useState<IslandSnapshot | null>(null);
   const [gatewaySnapshot, setGatewaySnapshot] = useState<GatewaySnapshot | null>(null);
-  const [gatewaySnapshotError, setGatewaySnapshotError] = useState<string | null>(null);
   const [savedProviders, setSavedProviders] = useState<SavedProvider[] | null>(null);
   const [modelImports, setModelImports] = useState<AgentModelImport[] | null>(null);
   const [poolQuotas, setPoolQuotas] = useState<PoolAccountQuotaSnapshot | null>(null);
   const [poolQuotaLoading, setPoolQuotaLoading] = useState(false);
-  const [experienceCardStatus, setExperienceCardStatus] = useState<ExperienceCardStatus | null>(null);
+  const staticFeedsLoadedAtRef = useRef(0);
+  const hasPoolQuotasRef = useRef(false);
 
   const refreshPoolQuotas = useCallback(async () => {
     if (!window.sessionSearch.getPoolQuotas) return;
@@ -51,6 +45,8 @@ export function useWorkbenchFeeds(options: {
         window.sessionSearch.listSavedProviders?.().catch(() => null),
         window.sessionSearch.listAgentModelImports?.().catch(() => null),
       ]);
+      hasPoolQuotasRef.current = true;
+      staticFeedsLoadedAtRef.current = Date.now();
       setPoolQuotas(nextPool);
       if (nextSaved) setSavedProviders(nextSaved);
       if (nextImports) setModelImports(nextImports.imports);
@@ -60,10 +56,6 @@ export function useWorkbenchFeeds(options: {
       setPoolQuotaLoading(false);
     }
   }, []);
-  const workbenchSkills = useMemo(
-    () => workbenchSkillsSnapshot?.skills ?? null,
-    [workbenchSkillsSnapshot],
-  );
 
   const gatewayBuiltInModelLabel = useMemo(() => {
     if (!gatewaySnapshot) return null;
@@ -82,15 +74,11 @@ export function useWorkbenchFeeds(options: {
     const offGateway = window.sessionSearch.onGatewaySnapshot?.((next) => {
       if (!active) return;
       setGatewaySnapshot(next);
-      setGatewaySnapshotError(null);
     }) ?? (() => undefined);
+    // A failed initial read leaves the snapshot empty until the next pushed snapshot arrives.
     void window.sessionSearch.getGatewaySnapshot?.().then((snapshot) => {
-      if (!active) return;
-      setGatewaySnapshot(snapshot);
-      setGatewaySnapshotError(null);
-    }).catch((error: unknown) => {
-      if (active) setGatewaySnapshotError(error instanceof Error ? error.message : String(error));
-    });
+      if (active) setGatewaySnapshot(snapshot);
+    }).catch(() => undefined);
     return () => {
       active = false;
       offGateway();
@@ -106,6 +94,7 @@ export function useWorkbenchFeeds(options: {
     }) ?? (() => undefined);
     const offPoolQuota = window.sessionSearch.onPoolQuotaUpdated?.((next) => {
       if (active) {
+        hasPoolQuotasRef.current = true;
         setPoolQuotas(next);
         setPoolQuotaLoading(false);
       }
@@ -113,10 +102,25 @@ export function useWorkbenchFeeds(options: {
     void window.sessionSearch.getIslandSnapshot?.().then((snapshot) => {
       if (active) setIslandSnapshot(snapshot);
     }).catch(() => undefined);
+
+    const feedsFresh =
+      staticFeedsLoadedAtRef.current > 0
+      && Date.now() - staticFeedsLoadedAtRef.current < STATIC_FEEDS_FRESH_TTL_MS;
+    if (feedsFresh) {
+      return () => {
+        active = false;
+        offIsland();
+        offPoolQuota();
+      };
+    }
+
     if (window.sessionSearch.getPoolQuotas) {
-      if (!poolQuotas) setPoolQuotaLoading(true);
+      if (!hasPoolQuotasRef.current) setPoolQuotaLoading(true);
       void window.sessionSearch.getPoolQuotas(false).then((snapshot) => {
-        if (active) setPoolQuotas(snapshot);
+        if (active) {
+          hasPoolQuotasRef.current = true;
+          setPoolQuotas(snapshot);
+        }
       }).catch(() => undefined).finally(() => {
         if (active) setPoolQuotaLoading(false);
       });
@@ -128,14 +132,6 @@ export function useWorkbenchFeeds(options: {
           if (active) setWorkbenchMcpServers(servers);
         } catch {
           if (active) setWorkbenchMcpServers([]);
-        }
-      },
-      async () => {
-        try {
-          const snapshot = await window.sessionSearch.listSkills();
-          if (active) setWorkbenchSkillsSnapshot(snapshot);
-        } catch {
-          if (active) setWorkbenchSkillsSnapshot({ skills: [], roots: [], scannedAt: 0 });
         }
       },
       async () => {
@@ -154,16 +150,10 @@ export function useWorkbenchFeeds(options: {
           if (active) setModelImports([]);
         }
       },
-      async () => {
-        try {
-          const cardStatus = await window.sessionSearch.getExperienceCardStatus?.();
-          if (active && cardStatus) setExperienceCardStatus(cardStatus);
-        } catch {
-          if (active) setExperienceCardStatus(null);
-        }
-      },
     ];
-    const frameId = window.requestAnimationFrame(() => {
+    let frameId: number | null = window.requestAnimationFrame(() => {
+      frameId = null;
+      staticFeedsLoadedAtRef.current = Date.now();
       tasks.forEach((task, index) => {
         timers.push(window.setTimeout(() => {
           if (active) void task();
@@ -174,24 +164,20 @@ export function useWorkbenchFeeds(options: {
       active = false;
       offIsland();
       offPoolQuota();
-      window.cancelAnimationFrame(frameId);
+      if (frameId !== null) window.cancelAnimationFrame(frameId);
       for (const timer of timers) window.clearTimeout(timer);
     };
   }, [activePage, listMcpServers]);
 
   return {
     gatewaySnapshot,
-    gatewaySnapshotError,
     gatewayBuiltInModelLabel,
     islandSnapshot,
     workbenchMcpServers,
-    workbenchSkills,
-    workbenchSkillsSnapshot,
     savedProviders,
     modelImports,
     poolQuotas,
     poolQuotaLoading,
     refreshPoolQuotas,
-    experienceCardStatus,
   };
 }

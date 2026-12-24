@@ -76,7 +76,6 @@ const READERS: Record<AgentModelImportSource, (context: ScanContext) => Promise<
   "claude-code": readClaudeCode,
   "cc-switch": readCcSwitch,
   pi: (context) => readPiFormat(context, "pi", context.env.PI_CODING_AGENT_DIR?.trim() || path.join(context.home, ".pi", "agent"), "Pi"),
-  stepcode: (context) => readPiFormat(context, "stepcode", path.join(context.home, ".stepcode"), "StepCode"),
   opencode: readOpenCode,
 };
 
@@ -125,6 +124,12 @@ const ZCODE_APIS: Record<string, AgentModelApi> = {
 
 /** Changes on every start, so an import id is never a lasting fingerprint of its key. */
 const ID_SALT = randomBytes(16);
+
+const zcodeLastUsedCache = new Map<string, { signature: string; lastUsed: Map<string, number> }>();
+const ccSwitchRowsCache = new Map<
+  string,
+  { signature: string; hasIsCurrent: boolean; rows: Array<Record<string, unknown>> }
+>();
 
 export async function scanAgentModelImports(home: string, env: NodeJS.ProcessEnv): Promise<ScannedAgentModelImports> {
   const problems: AgentModelImports["problems"] = [];
@@ -220,9 +225,16 @@ function normalizeEpochMs(raw: unknown): number {
 }
 
 async function readZcodeProviderLastUsed(home: string): Promise<Map<string, number>> {
-  const result = new Map<string, number>();
   const dbPath = path.join(home, ".zcode", "cli", "db", "db.sqlite");
-  if ((await modifiedTime(dbPath)) === null) return result;
+  const signature = await fileSignature(dbPath);
+  if (signature === null) {
+    zcodeLastUsedCache.delete(dbPath);
+    return new Map();
+  }
+  const cached = zcodeLastUsedCache.get(dbPath);
+  if (cached?.signature === signature) return cached.lastUsed;
+
+  const result = new Map<string, number>();
   let db: DatabaseSyncType | undefined;
   try {
     db = new DatabaseSync(dbPath, { readOnly: true });
@@ -271,6 +283,7 @@ async function readZcodeProviderLastUsed(home: string): Promise<Map<string, numb
   } finally {
     db?.close();
   }
+  zcodeLastUsedCache.set(dbPath, { signature, lastUsed: result });
   return result;
 }
 
@@ -440,25 +453,36 @@ function extraRequestPartsProblem(name: string): string {
 
 async function readCcSwitch({ home, problem }: ScanContext): Promise<DeclaredService[]> {
   const file = path.join(home, ".cc-switch", "cc-switch.db");
-  if (await modifiedTime(file) === null) return [];
+  const signature = await fileSignature(file);
+  if (signature === null) {
+    ccSwitchRowsCache.delete(file);
+    return [];
+  }
   let rows: Array<Record<string, unknown>>;
   let hasIsCurrent = false;
-  let db: DatabaseSyncType | undefined;
-  try {
-    db = new DatabaseSync(file, { readOnly: true });
-    const columns = db.prepare("pragma table_info(providers)").all() as Array<Record<string, unknown>>;
-    const colNames = new Set(columns.map((col) => str(col.name)));
-    hasIsCurrent = colNames.has("is_current");
-    const selectCols = ["app_type", "name", "settings_config"];
-    for (const extra of ["meta", "is_current", "updated_at", "created_at"]) {
-      if (colNames.has(extra)) selectCols.push(extra);
+  const cached = ccSwitchRowsCache.get(file);
+  if (cached?.signature === signature) {
+    rows = cached.rows;
+    hasIsCurrent = cached.hasIsCurrent;
+  } else {
+    let db: DatabaseSyncType | undefined;
+    try {
+      db = new DatabaseSync(file, { readOnly: true });
+      const columns = db.prepare("pragma table_info(providers)").all() as Array<Record<string, unknown>>;
+      const colNames = new Set(columns.map((col) => str(col.name)));
+      hasIsCurrent = colNames.has("is_current");
+      const selectCols = ["app_type", "name", "settings_config"];
+      for (const extra of ["meta", "is_current", "updated_at", "created_at"]) {
+        if (colNames.has(extra)) selectCols.push(extra);
+      }
+      const sql = `select ${selectCols.join(", ")} from providers order by app_type, coalesce(sort_index, 0), created_at`;
+      rows = db.prepare(sql).all();
+      ccSwitchRowsCache.set(file, { signature, hasIsCurrent, rows });
+    } catch (error) {
+      throw new Error(`Could not read CC Switch cc-switch.db: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      db?.close();
     }
-    const sql = `select ${selectCols.join(", ")} from providers order by app_type, coalesce(sort_index, 0), created_at`;
-    rows = db.prepare(sql).all();
-  } catch (error) {
-    throw new Error(`Could not read CC Switch cc-switch.db: ${error instanceof Error ? error.message : String(error)}`);
-  } finally {
-    db?.close();
   }
   const services: DeclaredService[] = [];
   for (const row of rows) {
@@ -589,9 +613,9 @@ function ccSwitchService(app: string, rowName: string, settings: Record<string, 
 }
 
 /**
- * Pi keeps providers in `models.json` and keys in `auth.json`; StepCode uses
- * the same files. A key is a literal, the name of an environment variable,
- * or a `!command` Pi runs, which AgentRecall never does.
+ * Pi keeps providers in `models.json` and keys in `auth.json`. A key is a
+ * literal, the name of an environment variable, or a `!command` Pi runs,
+ * which AgentRecall never does.
  */
 async function readPiFormat({ env, problem }: ScanContext, source: AgentModelImportSource, directory: string, label: string): Promise<DeclaredService[]> {
   const modelsText = await readOptionalText(path.join(directory, "models.json"));
@@ -837,6 +861,16 @@ async function listDirectories(directory: string): Promise<string[]> {
 async function modifiedTime(file: string): Promise<number | null> {
   try {
     return (await stat(file)).mtimeMs;
+  } catch (error) {
+    if (missing(error)) return null;
+    throw error;
+  }
+}
+
+async function fileSignature(file: string): Promise<string | null> {
+  try {
+    const info = await stat(file);
+    return `${info.mtimeMs}:${info.size}`;
   } catch (error) {
     if (missing(error)) return null;
     throw error;

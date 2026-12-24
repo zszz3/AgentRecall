@@ -27,6 +27,8 @@ export interface SessionDetailHostProps {
   setTeamPushDrafts: Dispatch<SetStateAction<TeamPushDraft[]>>;
   setTeamUploadKeys: Dispatch<SetStateAction<string[] | null>>;
   setActionStatus: Dispatch<SetStateAction<ActionStatus | null>>;
+  inline?: boolean;
+  mode?: "all" | "local" | "remote-only";
 }
 
 export function SessionDetailHost(props: SessionDetailHostProps): ReactElement {
@@ -47,10 +49,14 @@ export function SessionDetailHost(props: SessionDetailHostProps): ReactElement {
     setTeamPushDrafts,
     setTeamUploadKeys,
     setActionStatus,
+    inline = false,
+    mode = "all",
   } = props;
 
   return (
     <SessionDetails
+      inline={inline}
+      mode={mode}
       detail={sessionDetail.detail}
       remoteDetail={sessionDetail.remoteDetail}
       turns={sessionDetail.turns}
@@ -65,7 +71,6 @@ export function SessionDetailHost(props: SessionDetailHostProps): ReactElement {
       language={language}
       revealLabel={revealLabel}
       showItermAction={showItermAction}
-      summarizing={sessionActions.summarizing}
       familyRefreshVersion={familyRefreshVersion}
       actions={{
         loadTurn: sessionDetail.loadTurn,
@@ -94,8 +99,6 @@ export function SessionDetailHost(props: SessionDetailHostProps): ReactElement {
         rename: sessionActions.beginRename,
         addTag: sessionActions.beginAddTag,
         removeTag: (session, tagName) => void sessionActions.removeTag(session, tagName),
-        toggleFavorite: (session) => void sessionActions.toggleFavorite(session),
-        summarize: (session) => void sessionActions.summarizeDetail(session),
         resume: (session) => void sessionActions.runAction(
           resumeActionLabel(session.source, language),
           () => window.sessionSearch.resumeSession(session.sessionKey),

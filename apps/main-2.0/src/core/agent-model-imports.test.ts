@@ -248,24 +248,18 @@ describe("scanAgentModelImports", () => {
     ]);
   });
 
-  it("imports Pi-format providers from Pi and StepCode without running key commands", async () => {
+  it("imports Pi providers without running key commands", async () => {
     const piDirectory = path.join(home, "pi-agent");
     await put("pi-agent/models.json", {
       providers: {
         relay: { baseUrl: "https://relay.example.com/v1", api: "openai-completions", apiKey: "RELAY_KEY", models: [{ id: "r1" }] },
         command: { baseUrl: "https://cmd.example.com", api: "anthropic-messages", apiKey: "!security find-generic-password -w", models: [{ id: "c1" }] },
         unset: { baseUrl: "https://unset.example.com/v1", api: "openai-completions", apiKey: "UNSET_KEY", models: [{ id: "u1" }] },
-      },
-    });
-    await put("pi-agent/auth.json", { deepseek: { type: "api_key", key: "ds-key" }, anthropic: { type: "oauth", access: "token" } });
-    await put(".stepcode/models.json", {
-      providers: {
-        "stepcode-chat": { baseUrl: "https://step.example.com/v1", api: "openai-completions", models: [{ id: "s1" }, { id: "s2" }] },
         // magpie routes agents through its own local gateway; AgentRecall would only reach magpie, not the service.
         magpie: { name: "magpie", baseUrl: "http://127.0.0.1:3425/v1", api: "openai-completions", apiKey: "magpie-local", models: [{ id: "group/x" }] },
       },
     });
-    await put(".stepcode/auth.json", { "stepcode-chat": { type: "api_key", key: "step-key" }, step: { type: "oauth", access: "token" } });
+    await put("pi-agent/auth.json", { deepseek: { type: "api_key", key: "ds-key" }, anthropic: { type: "oauth", access: "token" } });
     await put(".local/share/opencode/auth.json", { deepseek: { type: "api", key: "ds-key" }, "fireworks-ai": { type: "api", key: "fw-key" }, zai: { type: "api", key: "z-key" }, anthropic: { type: "oauth", access: "token" } });
 
     const result = await scanAgentModelImports(home, { PI_CODING_AGENT_DIR: piDirectory, RELAY_KEY: "relay-key" });
@@ -276,7 +270,6 @@ describe("scanAgentModelImports", () => {
       // OpenCode's provider ids are models.dev's; only those whose address matches the listed provider are imported.
       [["opencode"], "fw-key", [expect.stringMatching(/^fireworks /)]],
       [["pi"], "relay-key", ["https://relay.example.com/v1 r1"]],
-      [["stepcode"], "step-key", ["https://step.example.com/v1 s1", "https://step.example.com/v1 s2"]],
     ]);
   });
 });

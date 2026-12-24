@@ -41,13 +41,10 @@ const V1_SETTINGS_KEYS = [
   "includeCursorAgent",
   "includeTrae",
   "includeQoder",
-  "includeQoderIde",
   "includePi",
   "includeKimiCli",
   "includeQwenCode",
   "includeGeminiCli",
-  "summaryAutoBackfill",
-  "summaryMaxAgeDays",
   "compressionConcurrency",
   "summarySource",
   // The whole summary route, not just its source. Importing the source alone used to carry the

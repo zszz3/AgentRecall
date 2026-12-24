@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactElement } from "react";
-import { Sparkles } from "lucide-react";
 import { canonicalModelName, estimateTokenCostBreakdown, lookupModelPrice } from "../../../../core/model-pricing";
 import { tracePresentation } from "../../../../core/trace-presentation";
 import type {
@@ -82,9 +81,6 @@ export function DetailPanel({
   onRename,
   onAddTag,
   onRemoveTag,
-  onFavorite,
-  onSummarize,
-  summarizing,
   canResume,
   canMigrate,
   migrationTitle,
@@ -101,6 +97,7 @@ export function DetailPanel({
   onDelete,
   onReveal,
   readOnly = false,
+  inline = false,
   backdropClassName = "",
   sessionFamily,
   onOpenFamilySession,
@@ -135,9 +132,6 @@ export function DetailPanel({
   onRename: () => void;
   onAddTag: () => void;
   onRemoveTag: (tagName: string) => void;
-  onFavorite: () => void;
-  onSummarize: () => void;
-  summarizing: boolean;
   canResume: boolean;
   canMigrate: boolean;
   migrationTitle: string;
@@ -154,6 +148,7 @@ export function DetailPanel({
   onDelete: () => void;
   onReveal: () => void;
   readOnly?: boolean;
+  inline?: boolean;
   backdropClassName?: string;
   sessionFamily: SessionFamily;
   onOpenFamilySession?: (sessionKey: string) => void;
@@ -165,6 +160,7 @@ export function DetailPanel({
     ? traceEvents.filter((event) => tracePresentation(event).visibility !== "hidden").length
     : turns.reduce((total, turn) => total + turn.spanCount, 0)), [traceEvents, turns]);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const inlineRootRef = useRef<HTMLElement>(null);
   const pendingInitialScrollRef = useRef<string | null>(session.sessionKey);
   const [roleFilter, setRoleFilter] = useState<ConversationRoleFilter>("all");
   const [showTools, setShowTools] = useState(readInitialToolEventsVisibility);
@@ -342,10 +338,16 @@ export function DetailPanel({
       if (!el) return;
       const target = event.target as HTMLElement | null;
       const tag = target?.tagName;
+      const focusInsideDetail = !inline
+        || Boolean(inlineRootRef.current && document.activeElement && inlineRootRef.current.contains(document.activeElement));
 
-      // Ctrl+F / Cmd+F: search the trajectory, or open panel search in the other views
+      // Ctrl+F / Cmd+F: search the trajectory, or open panel search in the other views.
+      // When embedded inline on the Sessions page, leave Cmd/Ctrl+F to the main session
+      // search unless focus is inside the reading stage or in-panel search is already open.
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f") {
+        if (inline && !focusInsideDetail && !panelSearchOpen) return;
         event.preventDefault();
+        event.stopPropagation();
         if (trajectoryMode || contextMode) {
           if (contextMode) setView("trajectory");
           setTrajectoryFindRequest((current) => current + 1);
@@ -357,6 +359,13 @@ export function DetailPanel({
         return;
       }
 
+      if (event.key === "Escape" && panelSearchOpen) {
+        closePanelSearch();
+        event.preventDefault();
+        return;
+      }
+
+      if (!focusInsideDetail) return;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "BUTTON") return;
       // The trajectory ledger and the context chart scroll themselves; the panel body around them does not move.
       if (trajectoryMode || contextMode) return;
@@ -364,12 +373,6 @@ export function DetailPanel({
       const obscuredHeight = Math.min(el.clientHeight, Math.max(0, headerBottom - el.getBoundingClientRect().top - el.clientTop));
       const page = (el.clientHeight - obscuredHeight) * 0.9;
       switch (event.key) {
-        case "Escape":
-          if (panelSearchOpen) {
-            closePanelSearch();
-            event.preventDefault();
-          }
-          return;
         case "ArrowDown":
           el.scrollBy({ top: 64 });
           break;
@@ -394,9 +397,9 @@ export function DetailPanel({
       }
       event.preventDefault();
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [contextMode, panelSearchOpen, trajectoryMode, turns]);
+    window.addEventListener("keydown", onKey, inline);
+    return () => window.removeEventListener("keydown", onKey, inline);
+  }, [contextMode, inline, panelSearchOpen, trajectoryMode, turns]);
 
   const chooseView = (next: DetailView) => {
     if (next !== "turns") closePanelSearch();
@@ -468,8 +471,7 @@ export function DetailPanel({
   );
   const showTelemetryStrip = hasTokenUsage(session.tokenUsage) || mergedModels.length > 0;
 
-  return (
-    <DetailSheet backdropClassName={backdropClassName} language={language} onClose={onClose}>
+  const detailBody = (
       <div className="detail-body" ref={bodyRef}>
         <DetailHeader
           session={session}
@@ -478,7 +480,6 @@ export function DetailPanel({
           readOnly={readOnly}
           traceCount={traceCount}
           onRename={onRename}
-          onFavorite={onFavorite}
           onClose={onClose}
         >
           {panelSearchOpen ? (
@@ -511,12 +512,10 @@ export function DetailPanel({
               canResume={canResume}
               canMigrate={canMigrate}
               migrationTitle={migrationTitle}
-              summarizing={summarizing}
               remoteUploadDisabled={remoteUploadDisabled}
               onResume={onResume}
               onResumeIterm={onResumeIterm}
               onReveal={onReveal}
-              onSummarize={onSummarize}
               onAddTag={onAddTag}
               onMigrate={onMigrate}
               onUploadRemote={onUploadRemote}
@@ -630,15 +629,18 @@ export function DetailPanel({
             )}
           </div>
 
-          {session.tags.length > 0 ? (
-            <div className="detail-tags">
-              {session.tags.map((tagName) => (
-                <button key={tagName} className={`chip ${isBranchTag(tagName) ? "branch-tag" : ""}`} onClick={() => onRemoveTag(tagName)} disabled={readOnly}>
-                  #{tagName} ×
-                </button>
-              ))}
-            </div>
-          ) : null}
+          {(() => {
+            const manualTags = session.tags.filter((tagName) => !isBranchTag(tagName));
+            return manualTags.length > 0 ? (
+              <div className="detail-tags">
+                {manualTags.map((tagName) => (
+                  <button key={tagName} className="chip" onClick={() => onRemoveTag(tagName)} disabled={readOnly}>
+                    #{tagName} ×
+                  </button>
+                ))}
+              </div>
+            ) : null;
+          })()}
           {onOpenFamilySession ? (
             <SubagentSessionTree
               key={session.sessionKey}
@@ -648,15 +650,6 @@ export function DetailPanel({
               loadFailed={sessionFamilyLoadFailed}
               onRetry={onRetrySessionFamily}
             />
-          ) : null}
-          {session.aiSummary ? (
-            <div className="detail-summary">
-              <span className="detail-summary-label">
-                <Sparkles size={12} /> {l("AI summary", "AI 摘要")}
-                {session.aiSummaryStale ? ` · ${l("outdated", "已过期")}` : ""}
-              </span>
-              <p>{session.aiSummary}</p>
-            </div>
           ) : null}
         </div>
         {trajectoryMode ? (
@@ -758,6 +751,24 @@ export function DetailPanel({
           </>
         )}
       </div>
+  );
+
+  if (inline) {
+    return (
+      <section
+        ref={inlineRootRef}
+        className="detail detail-inline"
+        tabIndex={-1}
+        aria-label={l("Conversation details", "会话详情")}
+      >
+        {detailBody}
+      </section>
+    );
+  }
+
+  return (
+    <DetailSheet backdropClassName={backdropClassName} language={language} onClose={onClose}>
+      {detailBody}
     </DetailSheet>
   );
 }

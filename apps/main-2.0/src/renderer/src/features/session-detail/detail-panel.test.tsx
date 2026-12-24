@@ -102,7 +102,7 @@ describe("DetailPanel", () => {
         loading={false} actionStatus={null} query="" liveState="closed" language="en"
         revealLabel="Explorer" showItermAction={false} messagePageSize={100} olderMessageCount={0}
         onClose={vi.fn()} onShowMore={vi.fn()} onRename={vi.fn()} onAddTag={vi.fn()} onRemoveTag={vi.fn()}
-        onFavorite={vi.fn()} onSummarize={vi.fn()} summarizing={false} canResume={false} canMigrate={false}
+        canResume={false} canMigrate={false}
         migrationTitle="" onResume={vi.fn()} onResumeIterm={vi.fn()} onMigrate={vi.fn()}
         onCopyResume={vi.fn()} onCopyMarkdown={vi.fn()} onExportMarkdown={vi.fn()} onExportJson={vi.fn()}
         onCopyPlain={vi.fn()} onDelete={vi.fn()} onReveal={vi.fn()}
@@ -196,12 +196,7 @@ describe("DetailPanel", () => {
     const items = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
     await act(async () => items[1]!.click());
     expect(onExportMarkdown).toHaveBeenLastCalledWith(true);
-
-    await renderPanel({
-      session: { ...session, sessionKey: "codewiz:s1", source: "codewiz-cli", aiSummary: "Existing CodeWiz summary" },
-    });
-    expect(container.querySelector(".detail-summary")?.textContent).toContain("Existing CodeWiz summary");
-    expect([...container.querySelectorAll("button")].some((b) => b.textContent?.includes("Re-summarize"))).toBe(false);
+    expect(actionButtons().some((button) => button.textContent?.includes("AI Summary"))).toBe(false);
   });
 
   it("lists AgentRecall invocation history, switches views with Ctrl+F, and keeps virtualized turns outside chrome", async () => {
@@ -383,5 +378,40 @@ describe("DetailPanel", () => {
     await renderPanel({ session, turns: [turn] });
     expect(container.querySelector(".detail-header")?.textContent).not.toContain("$");
     expect(container.querySelector(".detail-telemetry-strip")).toBeNull();
+  });
+
+  it("renders inline without modal backdrop, omits favorite button, and scopes keyboard shortcuts to focus", async () => {
+    const scrollBy = vi.mocked(HTMLElement.prototype.scrollBy);
+    scrollBy.mockClear();
+    const outsideInput = document.createElement("input");
+    document.body.append(outsideInput);
+    outsideInput.focus();
+
+    try {
+      await renderPanel({ inline: true, turns: [turn] });
+      expect(container.querySelector(".detail-backdrop")).toBeNull();
+      expect(container.querySelector(".detail.detail-inline")).not.toBeNull();
+      expect(container.querySelector(".favorite-button")).toBeNull();
+      expect([...container.querySelectorAll('[role="tablist"][aria-label="Session view"] [role="tab"]')]
+        .map((tab) => tab.textContent)).toEqual(["Turns", "Trajectory", "Context"]);
+
+      // While focus is outside the inline reading stage, Ctrl+F and ArrowDown leave sidebar controls alone.
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true }));
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+      });
+      expect(container.querySelector(".panel-search-input")).toBeNull();
+      expect(scrollBy).not.toHaveBeenCalled();
+
+      // Once focus is inside the inline reading stage, Ctrl+F opens in-conversation search.
+      const inlineSection = container.querySelector<HTMLElement>(".detail-inline")!;
+      inlineSection.focus();
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true }));
+      });
+      expect(container.querySelector(".panel-search-input")).not.toBeNull();
+    } finally {
+      outsideInput.remove();
+    }
   });
 });

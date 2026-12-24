@@ -320,57 +320,6 @@ describe("asynchronous skill usage refresh", () => {
     }
   });
 
-  it("discovers StepCode usage and honors each record's agent and outcome", async () => {
-    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-recall-v2-stepcode-skill-usage-"));
-    try {
-      const sessionPath = path.join(homeDir, ".stepcode", "sessions", "usage.jsonl");
-      writeJsonl(sessionPath, [
-        {
-          type: "tool.call",
-          agent: "claude",
-          ts: "2026-08-04T00:00:01.000Z",
-          toolName: "Read",
-          data: { input: { path: "/tmp/.claude/skills/stepcode-claude/SKILL.md" } },
-        },
-        {
-          type: "tool.call",
-          agent: "codex",
-          ts: "2026-08-04T00:00:02.000Z",
-          toolName: "read_file",
-          data: { input: { path: "/tmp/.codex/skills/stepcode-codex/SKILL.md" } },
-        },
-        {
-          type: "tool.call",
-          agent: "codex",
-          ts: "2026-08-04T00:00:03.000Z",
-          toolName: "read_file",
-          data: { isError: true, input: { path: "/tmp/.codex/skills/ignored/SKILL.md" } },
-        },
-      ]);
-
-      const disabled = await listSkillUsageSourcesAsync({ homeDir, codexSessionsDir: null, includeStepcode: false });
-      expect(disabled).not.toEqual(expect.arrayContaining([expect.objectContaining({ path: sessionPath })]));
-
-      const sources = await listSkillUsageSourcesAsync({ homeDir, codexSessionsDir: null, includeStepcode: true });
-      const source = sources.find((item) => item.path === sessionPath);
-      const events = await readSkillUsageSourceEventsAsync(source!);
-      expect(events).toEqual([
-        expect.objectContaining({
-          agent: "claude",
-          skill: "stepcode-claude",
-          timestamp: Date.parse("2026-08-04T00:00:01.000Z"),
-        }),
-        expect.objectContaining({
-          agent: "codex",
-          skill: "stepcode-codex",
-          timestamp: Date.parse("2026-08-04T00:00:02.000Z"),
-        }),
-      ]);
-    } finally {
-      fs.rmSync(homeDir, { recursive: true, force: true });
-    }
-  });
-
   it("gates WorkBuddy usage and scans only root and subagent session layouts", async () => {
     const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-recall-v2-workbuddy-skill-usage-"));
     try {

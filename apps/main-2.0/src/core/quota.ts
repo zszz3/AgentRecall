@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { access, mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
@@ -7,13 +8,17 @@ import { homedir } from "node:os";
 import path from "node:path";
 import tls from "node:tls";
 import { fileURLToPath } from "node:url";
-import type { UsageQuota, UsageQuotaCard, UsageQuotaProvider, UsageQuotaSnapshot } from "./types";
+import type { UsageQuota, UsageQuotaCard, UsageQuotaFailureKind, UsageQuotaProvider, UsageQuotaSnapshot } from "./types";
 
 const CODEX_USAGE_PRIMARY_URL = "https://chatgpt.com/backend-api/wham/usage";
 const CODEX_USAGE_FALLBACK_URL = "https://chatgpt.com/api/codex/usage";
 const CLAUDE_OAUTH_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 const CLAUDE_OAUTH_BETA_HEADER = "oauth-2025-04-20";
 const HTTP_BODY_LIMIT = 64 * 1024;
+const ANTIGRAVITY_DIR_NAMES = ["antigravity", "antigravity-cli"] as const;
+const ANTIGRAVITY_REQUEST_TIMEOUT_MS = 5_000;
+// GetUserStatus also carries the full model catalog, which is far larger than the usage endpoints.
+const ANTIGRAVITY_BODY_LIMIT = 2 * 1024 * 1024;
 
 const QUOTA_FIVE_HOUR = "five_hour";
 const QUOTA_SEVEN_DAY = "seven_day";
@@ -32,12 +37,29 @@ interface QuotaLoadOptions {
 export interface UsageQuotaLoadOptions extends QuotaLoadOptions {
   codexFetcher?: CodexUsageFetcher;
   claudeFetcher?: ClaudeOAuthUsageFetcher;
+  antigravityFetcher?: AntigravityRpcFetcher;
   hideCodexQuota?: boolean;
   hideClaudeQuota?: boolean;
+  hideAntigravityQuota?: boolean;
 }
 
 export type CodexUsageFetcher = (accessToken: string, accountId: string) => Promise<CodexUsageResponse>;
 export type ClaudeOAuthUsageFetcher = (accessToken: string) => Promise<ClaudeOAuthUsageResponse>;
+export type AntigravityRpcFetcher = (hub: AntigravityHub, method: AntigravityRpcMethod) => Promise<unknown>;
+export type AntigravityRpcMethod = "RetrieveUserQuotaSummary" | "GetUserStatus";
+
+/** Discovery record the running Antigravity language server writes to `<cli dir>/daemon/hub_<port>.json`. */
+export interface AntigravityHub {
+  pid: number;
+  httpPort: number;
+  csrfToken: string;
+}
+
+export class AntigravityRpcError extends Error {
+  constructor(readonly statusCode: number) {
+    super(`Antigravity language server returned HTTP ${statusCode}.`);
+  }
+}
 
 export interface CodexUsageWindow {
   used_percent?: number;
@@ -131,16 +153,18 @@ export async function loadUsageQuotaSnapshot(options: UsageQuotaLoadOptions = {}
   const now = options.now ?? new Date();
   // Hidden providers are skipped at the source: no HTTP/file load and no card. They are still
   // reported in hiddenProviders so the UI can distinguish "user hid everything" from a real failure.
-  const [codex, claudeCode] = await Promise.all([
+  const [codex, claudeCode, antigravity] = await Promise.all([
     options.hideCodexQuota ? Promise.resolve(null) : loadCodexQuotaCard({ ...options, now }),
     options.hideClaudeQuota ? Promise.resolve(null) : resolveClaudeQuotaCard({ ...options, now }),
+    options.hideAntigravityQuota ? Promise.resolve(null) : loadAntigravityQuotaCard({ ...options, now }),
   ]);
   const hiddenProviders: UsageQuotaProvider[] = [];
   if (options.hideCodexQuota) hiddenProviders.push("codex");
   if (options.hideClaudeQuota) hiddenProviders.push("claude-code");
+  if (options.hideAntigravityQuota) hiddenProviders.push("antigravity");
   return {
     generatedAt: now.toISOString(),
-    providers: [codex, claudeCode].filter((card): card is UsageQuotaCard => card !== null),
+    providers: [codex, claudeCode, antigravity].filter((card): card is UsageQuotaCard => card !== null),
     hiddenProviders,
   };
 }
@@ -148,12 +172,12 @@ export async function loadUsageQuotaSnapshot(options: UsageQuotaLoadOptions = {}
 export async function loadCodexQuotaCard(options: UsageQuotaLoadOptions = {}): Promise<UsageQuotaCard> {
   const now = options.now ?? new Date();
   const card = baseQuotaCard("codex", "Codex", "Run `codex login` to show subscription quota.");
-  const authPath = firstExistingFile(codexAuthCandidates(options));
+  const authPath = await firstExistingFileAsync(codexAuthCandidates(options));
   if (!authPath) return card;
 
   let auth: CodexAuthFile;
   try {
-    auth = JSON.parse(readFileSync(authPath, "utf8")) as CodexAuthFile;
+    auth = JSON.parse(await readFile(authPath, "utf8")) as CodexAuthFile;
   } catch (error) {
     return {
       ...card,
@@ -209,6 +233,199 @@ export async function loadCodexQuotaCard(options: UsageQuotaLoadOptions = {}): P
   }
 }
 
+/**
+ * Reads the Antigravity subscription limits from the locally running Antigravity language server.
+ * The server is an undocumented Connect-RPC endpoint guarded by the CSRF token in its discovery
+ * file; using it avoids touching the Google OAuth token Antigravity keeps in the OS keychain.
+ */
+export async function loadAntigravityQuotaCard(options: UsageQuotaLoadOptions = {}): Promise<UsageQuotaCard> {
+  const now = options.now ?? new Date();
+  const card = baseQuotaCard("antigravity", "Antigravity", "Open Antigravity once to show subscription quota.");
+  const hub = await findAntigravityHub(options);
+  if (hub === "absent") return card;
+  const notRunning: UsageQuotaCard = {
+    ...card,
+    status: "error",
+    source: "language server",
+    errorKind: "transient",
+    detail: "Antigravity is not running. Open it to refresh subscription quota.",
+  };
+  if (hub === "not_running") return notRunning;
+
+  const fetcher = options.antigravityFetcher ?? fetchAntigravityRpc;
+  const [summary, status] = await Promise.allSettled([
+    fetcher(hub, "RetrieveUserQuotaSummary"),
+    fetcher(hub, "GetUserStatus"),
+  ]);
+  if (summary.status === "rejected") {
+    const kind = classifyAntigravityError(summary.reason);
+    if (kind === "transient") return notRunning;
+    return {
+      ...card,
+      status: "error",
+      source: "language server",
+      errorKind: kind,
+      detail: kind === "auth"
+        ? "Antigravity rejected the quota request. Restart Antigravity, then refresh."
+        : "Antigravity returned quota data in an unsupported format.",
+    };
+  }
+  const quotas = antigravityQuotasFromSummary(summary.value, now);
+  return {
+    provider: "antigravity",
+    displayName: "Antigravity",
+    status: "supported",
+    source: "language server",
+    // The plan name only labels the row; a failed status call must not hide quota that already loaded.
+    plan: status.status === "fulfilled" ? antigravityPlanName(status.value) : undefined,
+    quotas,
+    detail: quotas.length === 0 ? "Subscription detected, but the quota response did not include limits." : undefined,
+  };
+}
+
+async function findAntigravityHub(options: QuotaLoadOptions): Promise<AntigravityHub | "absent" | "not_running"> {
+  const home = getHomeDir(options);
+  let sawHubFile = false;
+  let newest: { hub: AntigravityHub; mtimeMs: number } | null = null;
+  for (const dirName of ANTIGRAVITY_DIR_NAMES) {
+    const daemonDir = path.join(home, ".gemini", dirName, "daemon");
+    let names: string[];
+    try {
+      names = await readdir(daemonDir);
+    } catch {
+      // A missing daemon directory means this Antigravity flavor was never started.
+      continue;
+    }
+    for (const name of names) {
+      if (!/^hub_\d+\.json$/.test(name)) continue;
+      sawHubFile = true;
+      const filePath = path.join(daemonDir, name);
+      const hub = await readAntigravityHubFile(filePath);
+      if (!hub || !isProcessAlive(hub.pid)) continue;
+      const fileStat = await stat(filePath).catch(() => null);
+      const mtimeMs = fileStat?.mtimeMs ?? 0;
+      if (!newest || mtimeMs > newest.mtimeMs) newest = { hub, mtimeMs };
+    }
+  }
+  if (newest) return newest.hub;
+  return sawHubFile ? "not_running" : "absent";
+}
+
+async function readAntigravityHubFile(filePath: string): Promise<AntigravityHub | null> {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(await readFile(filePath, "utf8"));
+  } catch {
+    // The language server rewrites this file on start; a partial or vanished file counts as not running.
+    return null;
+  }
+  if (!isPlainObject(raw)) return null;
+  const { pid, httpPort, csrfToken } = raw;
+  if (!isFiniteNumber(pid) || !isFiniteNumber(httpPort) || typeof csrfToken !== "string" || !csrfToken) return null;
+  return { pid, httpPort, csrfToken };
+}
+
+function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM means the process exists but belongs to another user; ESRCH means it has exited.
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+function antigravityQuotasFromSummary(raw: unknown, now: Date): UsageQuota[] {
+  const response = isPlainObject(raw) && isPlainObject(raw.response) ? raw.response : null;
+  if (!response || !Array.isArray(response.groups)) {
+    throw new Error("Antigravity quota summary has no groups.");
+  }
+  const quotas: UsageQuota[] = [];
+  for (const group of response.groups) {
+    if (!isPlainObject(group) || !Array.isArray(group.buckets)) continue;
+    const groupName = antigravityGroupName(typeof group.displayName === "string" ? group.displayName : "");
+    for (const bucket of group.buckets) {
+      // A disabled bucket is a limit Antigravity is not currently enforcing for this group.
+      if (!isPlainObject(bucket) || bucket.disabled === true) continue;
+      const key = bucket.window === "5h" ? QUOTA_FIVE_HOUR : bucket.window === "weekly" ? QUOTA_SEVEN_DAY : null;
+      if (!key) continue;
+      // Protobuf JSON omits zero values, so a missing fraction means the bucket is exhausted.
+      const remainingFraction = isFiniteNumber(bucket.remainingFraction) ? bucket.remainingFraction : 0;
+      const resetsAt = typeof bucket.resetTime === "string" ? bucket.resetTime : undefined;
+      const quota = quotaFromPair(key, `${groupName} ${quotaLabel(key)}`, undefined, remainingFraction * 100, resetsAt, now);
+      if (quota) quotas.push({ ...quota, group: groupName });
+    }
+  }
+  return quotas;
+}
+
+function antigravityGroupName(displayName: string): string {
+  const name = displayName.trim().replace(/\s+models?$/i, "").replace(/\s+and\s+/gi, "/");
+  return name || "Antigravity";
+}
+
+function antigravityPlanName(raw: unknown): string | undefined {
+  const userStatus = isPlainObject(raw) && isPlainObject(raw.userStatus) ? raw.userStatus : null;
+  const tier = userStatus && isPlainObject(userStatus.userTier) ? userStatus.userTier : null;
+  return tier && typeof tier.name === "string" && tier.name.trim() ? tier.name.trim() : undefined;
+}
+
+function classifyAntigravityError(error: unknown): UsageQuotaFailureKind {
+  if (error instanceof AntigravityRpcError) {
+    return error.statusCode === 401 || error.statusCode === 403 ? "auth" : "permanent";
+  }
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  if (code === "ECONNREFUSED" || code === "ECONNRESET" || code === "ETIMEDOUT") return "transient";
+  return "permanent";
+}
+
+function fetchAntigravityRpc(hub: AntigravityHub, method: AntigravityRpcMethod): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    // Plain http to loopback: proxy environment variables must not apply to the local server.
+    const request = http.request(
+      {
+        host: "127.0.0.1",
+        port: hub.httpPort,
+        path: `/exa.language_server_pb.LanguageServerService/${method}`,
+        method: "POST",
+        timeout: ANTIGRAVITY_REQUEST_TIMEOUT_MS,
+        headers: {
+          "Content-Type": "application/json",
+          "Connect-Protocol-Version": "1",
+          "X-Codeium-Csrf-Token": hub.csrfToken,
+        },
+      },
+      (response) => {
+        const statusCode = response.statusCode ?? 0;
+        const chunks: Buffer[] = [];
+        let size = 0;
+        response.on("data", (chunk: Buffer) => {
+          size += chunk.length;
+          if (size > ANTIGRAVITY_BODY_LIMIT) {
+            request.destroy(new Error("Antigravity response is too large."));
+            return;
+          }
+          chunks.push(chunk);
+        });
+        response.on("end", () => {
+          if (statusCode !== 200) {
+            reject(new AntigravityRpcError(statusCode));
+            return;
+          }
+          try {
+            resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+          } catch (error) {
+            reject(error instanceof Error ? error : new Error(String(error)));
+          }
+        });
+      },
+    );
+    request.on("timeout", () => request.destroy(Object.assign(new Error("Antigravity timed out."), { code: "ETIMEDOUT" })));
+    request.on("error", reject);
+    request.end("{}");
+  });
+}
+
 export function loadClaudeQuotaCard(options: QuotaLoadOptions = {}): UsageQuotaCard {
   const now = options.now ?? new Date();
   const card = baseQuotaCard("claude-code", "Claude Code", "Install a Claude Code statusline bridge that writes ~/.claude/statusline-snapshot.json.");
@@ -257,16 +474,64 @@ export function loadClaudeQuotaCard(options: QuotaLoadOptions = {}): UsageQuotaC
   return next;
 }
 
+async function loadClaudeQuotaCardAsync(options: QuotaLoadOptions = {}): Promise<UsageQuotaCard> {
+  const now = options.now ?? new Date();
+  const card = baseQuotaCard("claude-code", "Claude Code", "Install a Claude Code statusline bridge that writes ~/.claude/statusline-snapshot.json.");
+  const bridgeStatus = await ensureClaudeStatuslineBridgeAsync(options);
+  const statuslinePath = await firstExistingFileAsync(claudeStatuslineCandidates(options));
+  if (!statuslinePath) {
+    return {
+      ...card,
+      detail:
+        bridgeStatus === "installed"
+          ? "Claude Code statusline bridge installed. Restart Claude Code, then run one request to generate quota data."
+          : bridgeStatus === "conflict"
+            ? "Claude Code has a different statusLine configured, so AgentRecall cannot generate quota data automatically."
+            : card.detail,
+    };
+  }
+
+  let raw: ClaudeStatuslineFile;
+  try {
+    raw = JSON.parse(await readFile(statuslinePath, "utf8")) as ClaudeStatuslineFile;
+  } catch (error) {
+    return {
+      ...card,
+      status: "error",
+      source: "statusline",
+      detail: error instanceof SyntaxError ? "Statusline file is not valid JSON." : "Could not read statusline file.",
+    };
+  }
+
+  const quotas = claudeQuotasFromStatusline(raw, now);
+  const next: UsageQuotaCard = {
+    provider: "claude-code",
+    displayName: "Claude Code",
+    status: quotas.length > 0 ? "supported" : "not_configured",
+    source: raw.source?.trim() || "statusline",
+    plan: displayPlanName(raw.plan),
+    quotas,
+  };
+
+  if (quotas.length === 0) {
+    next.status = looksLikeClaudeApiUsage(raw) ? "unsupported_api_key" : "not_configured";
+    next.detail = looksLikeClaudeApiUsage(raw)
+      ? "Claude statusline has API usage data, but no subscription quota."
+      : "Claude statusline file has no quota data.";
+  }
+  return next;
+}
+
 async function resolveClaudeQuotaCard(options: UsageQuotaLoadOptions = {}): Promise<UsageQuotaCard> {
   const now = options.now ?? new Date();
-  const statusCard = loadClaudeQuotaCard({ ...options, now });
+  const statusCard = await loadClaudeQuotaCardAsync({ ...options, now });
   const hasFreshQuotas =
     statusCard.status === "supported" &&
     statusCard.quotas.length > 0 &&
     statusCard.quotas.some((item) => !item.stale);
   if (hasFreshQuotas) return statusCard;
 
-  const oauthCred = readClaudeOAuthCredential(options);
+  const oauthCred = await readClaudeOAuthCredentialAsync(options);
   if (!oauthCred) return statusCard;
 
   const proxyUrl = selectProxyUrl(options.env ?? process.env);
@@ -304,15 +569,14 @@ function claudeConfigDir(options: QuotaLoadOptions): string | null {
   return home ? path.join(home, ".claude") : null;
 }
 
-function readClaudeOAuthCredential(options: QuotaLoadOptions): { accessToken: string; plan?: string } | null {
+async function readClaudeOAuthCredentialAsync(options: QuotaLoadOptions): Promise<{ accessToken: string; plan?: string } | null> {
   const claudeDir = claudeConfigDir(options);
   if (!claudeDir) return null;
 
   for (const filename of [".credentials.json", "credentials.json"]) {
     const credPath = path.join(claudeDir, filename);
-    if (!existsSync(credPath)) continue;
     try {
-      const parsed = JSON.parse(readFileSync(credPath, "utf8")) as ClaudeCredentialsFile;
+      const parsed = JSON.parse(await readFile(credPath, "utf8")) as ClaudeCredentialsFile;
       const token = parsed?.claudeAiOauth?.accessToken?.trim() ?? "";
       if (token) {
         return {
@@ -321,25 +585,23 @@ function readClaudeOAuthCredential(options: QuotaLoadOptions): { accessToken: st
         };
       }
     } catch {
-      // Ignore unreadable or malformed credential files and try remaining candidates.
+      // Ignore missing, unreadable, or malformed credential files and try remaining candidates.
     }
   }
 
   const settingsPath = path.join(claudeDir, "settings.json");
-  if (existsSync(settingsPath)) {
-    try {
-      const parsed = JSON.parse(readFileSync(settingsPath, "utf8")) as unknown;
-      if (isPlainObject(parsed) && isPlainObject(parsed.env)) {
-        const baseUrl = typeof parsed.env.ANTHROPIC_BASE_URL === "string" ? parsed.env.ANTHROPIC_BASE_URL.trim() : "";
-        const isOfficialHost = !baseUrl || /^https:\/\/api\.anthropic\.com\/?$/i.test(baseUrl);
-        const authToken = typeof parsed.env.ANTHROPIC_AUTH_TOKEN === "string" ? parsed.env.ANTHROPIC_AUTH_TOKEN.trim() : "";
-        if (isOfficialHost && /^sk-ant-oat/i.test(authToken)) {
-          return { accessToken: authToken };
-        }
+  try {
+    const parsed = JSON.parse(await readFile(settingsPath, "utf8")) as unknown;
+    if (isPlainObject(parsed) && isPlainObject(parsed.env)) {
+      const baseUrl = typeof parsed.env.ANTHROPIC_BASE_URL === "string" ? parsed.env.ANTHROPIC_BASE_URL.trim() : "";
+      const isOfficialHost = !baseUrl || /^https:\/\/api\.anthropic\.com\/?$/i.test(baseUrl);
+      const authToken = typeof parsed.env.ANTHROPIC_AUTH_TOKEN === "string" ? parsed.env.ANTHROPIC_AUTH_TOKEN.trim() : "";
+      if (isOfficialHost && /^sk-ant-oat/i.test(authToken)) {
+        return { accessToken: authToken };
       }
-    } catch {
-      // Ignore malformed settings.json; statusline card reports details separately.
     }
+  } catch {
+    // Ignore missing or malformed settings.json; statusline card reports details separately.
   }
   return null;
 }
@@ -407,6 +669,72 @@ function localClaudeStatuslineScriptPath(): string | null {
 
 function isOurClaudeStatuslineCommand(command: string): boolean {
   return command.includes(CLAUDE_STATUSLINE_SCRIPT_BASENAME) || command.includes(CLAUDE_STATUSLINE_BIN_NAME);
+}
+
+async function ensureClaudeStatuslineBridgeAsync(options: QuotaLoadOptions): Promise<ClaudeStatuslineBridgeStatus> {
+  const claudeDir = claudeConfigDir(options);
+  if (!claudeDir) return "skipped";
+  const settingsPath = path.join(claudeDir, "settings.json");
+  const command = await buildClaudeStatuslineCommandAsync();
+
+  let settings: Record<string, unknown> = {};
+  try {
+    const raw = await readFile(settingsPath, "utf8");
+    if (raw.trim()) {
+      const parsed = JSON.parse(raw) as unknown;
+      if (!isPlainObject(parsed)) return "error";
+      settings = parsed;
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code !== "ENOENT") return "error";
+  }
+
+  const existing = settings.statusLine;
+  if (existing !== undefined && existing !== null) {
+    const existingCommand = isPlainObject(existing) && typeof existing.command === "string" ? existing.command : "";
+    if (isOurClaudeStatuslineCommand(existingCommand)) return "already";
+    if (existingCommand) return "conflict";
+  }
+
+  settings.statusLine = { type: "command", command };
+  try {
+    await mkdir(path.dirname(settingsPath), { recursive: true });
+    await writeJsonAtomicAsync(settingsPath, settings);
+    return "installed";
+  } catch {
+    return "error";
+  }
+}
+
+async function buildClaudeStatuslineCommandAsync(): Promise<string> {
+  const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+  const scriptPath = await firstExistingFileAsync([
+    path.resolve(moduleDir, "../../bin", CLAUDE_STATUSLINE_SCRIPT_BASENAME),
+    path.resolve(process.cwd(), "bin", CLAUDE_STATUSLINE_SCRIPT_BASENAME),
+  ]);
+  if (scriptPath) {
+    return process.platform === "win32" ? `node "${scriptPath}"` : `"${scriptPath}"`;
+  }
+  return process.platform === "win32" ? `${CLAUDE_STATUSLINE_BIN_NAME}.cmd` : CLAUDE_STATUSLINE_BIN_NAME;
+}
+
+async function writeJsonAtomicAsync(filePath: string, value: unknown): Promise<void> {
+  const tmpPath = `${filePath}.${process.pid}.tmp`;
+  await writeFile(tmpPath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+  await rename(tmpPath, filePath);
+}
+
+async function firstExistingFileAsync(paths: string[]): Promise<string | null> {
+  for (const candidate of paths) {
+    if (!candidate) continue;
+    try {
+      await access(candidate);
+      return candidate;
+    } catch {
+      // Ignore missing or invalid paths from environment overrides.
+    }
+  }
+  return null;
 }
 
 function writeJsonAtomic(filePath: string, value: unknown): void {

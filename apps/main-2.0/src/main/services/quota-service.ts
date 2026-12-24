@@ -29,9 +29,15 @@ export interface QuotaCacheRecord {
   snapshot: UsageQuotaSnapshot;
 }
 
+export interface QuotaVisibilitySettings {
+  hideCodexQuota: boolean;
+  hideClaudeQuota: boolean;
+  hideAntigravityQuota: boolean;
+}
+
 export interface QuotaServiceDependencies {
-  load(options: { hideCodexQuota: boolean; hideClaudeQuota: boolean }): Promise<UsageQuotaSnapshot>;
-  getSettings(): { hideCodexQuota: boolean; hideClaudeQuota: boolean };
+  load(options: QuotaVisibilitySettings): Promise<UsageQuotaSnapshot>;
+  getSettings(): QuotaVisibilitySettings;
   authPath(): string | null;
   identity(path: string | null): Promise<string | null>;
   readCache(): Promise<QuotaCacheRecord | null>;

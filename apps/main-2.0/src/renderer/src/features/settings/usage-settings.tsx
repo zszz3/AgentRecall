@@ -46,6 +46,19 @@ export function UsageSettings({
           onChange={(event) => onSettingsChange({ hideClaudeQuota: event.currentTarget.checked })}
         />
       </label>
+      <label className="settings-field settings-toggle">
+        <div className="settings-field-text">
+          <span className="settings-field-title">{l("Hide Antigravity usage", "隐藏 Antigravity 额度")}</span>
+          <span className="settings-field-sub">{l("Skip reading quota from the running Antigravity app.", "不从运行中的 Antigravity 读取额度。")}</span>
+        </div>
+        <input
+          type="checkbox"
+          className="switch"
+          checked={Boolean(settings?.hideAntigravityQuota)}
+          disabled={!settings}
+          onChange={(event) => onSettingsChange({ hideAntigravityQuota: event.currentTarget.checked })}
+        />
+      </label>
     </section>
   );
 }

@@ -10,8 +10,6 @@ export type SessionSource =
   | "claude-app"
   | "codex-cli"
   | "codex-app"
-  | "stepcode-claude"
-  | "stepcode-codex"
   | "tclaude-cli"
   | "tcodex-cli"
   | "codebuddy-cli"
@@ -26,6 +24,7 @@ export type SessionSource =
   | "qoder"
   | "qoder-ide"
   | "pi-cli"
+  | "pi-desktop"
   | "omp-cli"
   | "deepseek-cli"
   | "kimi-cli"
@@ -33,7 +32,7 @@ export type SessionSource =
   | "gemini-cli"
   | "antigravity"
   | "antigravity-cli";
-export type SessionFormat = "claude" | "codex" | "codebuddy" | "workbuddy" | "codewiz" | "openclaw" | "hermes" | "opencode" | "zcode" | "cursor" | "trae" | "qoder" | "pi" | "deepseek" | "kimi" | "qwen" | "gemini" | "antigravity" | "antigravity-cli";
+export type SessionFormat = "claude" | "codex" | "codebuddy" | "workbuddy" | "codewiz" | "openclaw" | "hermes" | "opencode" | "zcode" | "cursor" | "trae" | "qoder" | "pi" | "pi-desktop" | "deepseek" | "kimi" | "qwen" | "gemini" | "antigravity" | "antigravity-cli";
 export type SessionSortBy = "smart" | "activity" | "created";
 export type EnvironmentKind = "local" | "wsl" | "ssh";
 export type EnvironmentSyncState = "idle" | "syncing" | "watching" | "polling" | "disconnected" | "error";
@@ -441,7 +440,7 @@ export interface LoadedSession {
   };
 }
 
-export type SessionSourceFilter = SessionSource | "claude" | "codex" | "stepcode" | "all";
+export type SessionSourceFilter = SessionSource | "claude" | "codex" | "all";
 /** Selects ordinary Sessions, AgentRecall-created Sessions, or both. */
 export type SessionOriginFilter = "ordinary" | "agentrecall" | "all";
 export interface SearchOptions {
@@ -752,6 +751,34 @@ export interface HarnessObservabilityCard {
   cacheSavingsUsd?: number;
 }
 
+/**
+ * Why a call lost the cache its predecessor had built, checked in this order: a different model never
+ * shares a cache, a gap of five minutes or more outlives the shortest provider cache lifetime, and any
+ * other loss means the harness rewrote part of the prompt prefix.
+ */
+export type CacheBreakCause = "model-switch" | "idle-expired" | "prefix-changed";
+
+/** A main-conversation call whose cached prefix collapsed although its prompt did not shrink. */
+export interface ObservabilityCacheBreak {
+  /** 1-based position in the session's main conversation stream. */
+  callIndex: number;
+  occurredAtMs: number;
+  /** Time since the previous main-conversation call. */
+  gapMs: number;
+  cause: CacheBreakCause;
+  model: string | null;
+  previousModel: string | null;
+  promptTokens: number;
+  cachedTokens: number;
+  /** Prefix the call could have reused: the smaller of this prompt and the previous one. */
+  expectedCachedTokens: number;
+  costUsd: number;
+  /** Median cost of the session's other main-conversation calls; null when there are none. */
+  typicalCostUsd: number | null;
+  /** Price of the lost prefix at the rate actually paid minus the cache-read rate. */
+  extraCostUsd: number;
+}
+
 /** One main session active in the observed period; its subagents are merged into it. */
 export interface ObservabilitySessionRow {
   sessionKey: string;
@@ -779,6 +806,8 @@ export interface ObservabilitySessionRow {
   /** Prompt tokens across all main-session calls, and the cached share of them. */
   promptTokens: number;
   cachedPromptTokens: number;
+  /** Empty when the source reports no cache reads, because a miss cannot be told from missing data. */
+  cacheBreaks: ObservabilityCacheBreak[];
   /** Main-session estimated cost only; subagent cost is in `subagentCostUsd`. */
   estimatedCostUsd: number;
   /** Main plus subagent cost split by canonical model, summing to `estimatedCostUsd + subagentCostUsd`. */
@@ -818,6 +847,20 @@ export interface AgentObservabilityDetail {
   callLimitReached: boolean;
 }
 
+/**
+ * Health input for the agents used most recently, independent of any period: each agent covers its
+ * own latest main sessions long enough to score, so a rarely used agent is judged on the same number
+ * of sessions as a busy one.
+ */
+export interface RecentAgentObservability {
+  agents: Array<{
+    harnessId: string;
+    /** Newest first; `detail.sessions` holds only these sessions. */
+    sessionKeys: string[];
+    detail: AgentObservabilityDetail;
+  }>;
+}
+
 export interface SessionStats {
   total: SessionStatsSummary;
   bySource: SessionSourceStats[];
@@ -835,7 +878,7 @@ export interface SessionStats {
   previousTotal: SessionStatsSummary | null;
 }
 
-export type UsageQuotaProvider = "codex" | "claude-code";
+export type UsageQuotaProvider = "codex" | "claude-code" | "antigravity";
 export type UsageQuotaStatus = "supported" | "unsupported_api_key" | "not_configured" | "error";
 export type UsageQuotaFreshness = "fresh" | "stale" | "auth-required" | "unavailable";
 export type UsageQuotaFailureKind = "transient" | "auth" | "rate_limit" | "permanent";
@@ -849,6 +892,8 @@ export interface UsageQuota {
   remainingDisplay: string;
   resetsAt?: string;
   stale?: boolean;
+  /** Model group sharing this limit; set when one subscription has separate limits per group (Antigravity). */
+  group?: string;
 }
 
 export interface UsageQuotaCard {

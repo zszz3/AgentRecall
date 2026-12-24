@@ -71,7 +71,7 @@ describe("DailyBarChart", () => {
     const onSelectDay = await render({ points });
 
     expect(bars()).toHaveLength(30);
-    expect(container.textContent).toContain("2/30 days active");
+    expect(container.textContent).toContain("2 days active");
     const peak = bars()[28]!;
     expect(peak.classList.contains("is-peak")).toBe(true);
     expect(peak.querySelector<HTMLElement>(".workbench-daily-stack")?.style.height).toBe("100%");

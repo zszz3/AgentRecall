@@ -534,4 +534,97 @@ describe("SqliteDatabase & schema", () => {
       { session_key: "ssh:claude:remote", content_indexed_mtime_ms: 100, estimated_cost_usd: null },
     ]);
   });
+
+  it("drops indexed sessions and orphaned tags of the removed StepCode source on upgrade", async () => {
+    const dbPath = makeTempDbPath();
+    const legacy = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS.slice(0, 16) });
+    openDbs.push(legacy);
+    await legacy.initialize();
+    const insertSession = `INSERT INTO sessions (
+      session_key, raw_id, source, environment_id, project_path, file_path,
+      original_title, first_question, started_at, file_mtime_ms, file_size, indexed_at, content_indexed_mtime_ms
+    ) VALUES (?, ?, ?, 'local', '', '/example.jsonl', 'Title', '', 100, 100, 42, 100, 100)`;
+    legacy.run(insertSession, "claude:kept", "kept", "claude-cli");
+    legacy.run(insertSession, "stepcode-claude:a", "a", "stepcode-claude");
+    legacy.run(insertSession, "stepcode:b", "b", "stepcode-codex");
+    legacy.run("INSERT INTO tags (id, name) VALUES (1, 'shared'), (2, 'stepcode-only')");
+    legacy.run(
+      `INSERT INTO session_tags (session_key, tag_id)
+       VALUES ('claude:kept', 1), ('stepcode-claude:a', 1), ('stepcode:b', 2)`,
+    );
+    await legacy.close();
+
+    const upgraded = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS });
+    openDbs.push(upgraded);
+    await upgraded.initialize();
+    expect(upgraded.all("SELECT session_key, source FROM sessions")).toEqual([
+      { session_key: "claude:kept", source: "claude-cli" },
+    ]);
+    expect(upgraded.all("SELECT session_key, tag_id FROM session_tags")).toEqual([
+      { session_key: "claude:kept", tag_id: 1 },
+    ]);
+    expect(upgraded.all("SELECT name FROM tags")).toEqual([{ name: "shared" }]);
+  });
+
+  it("backfills and maintains precomputed session activity and turn summary columns across v18 upgrade", async () => {
+    const dbPath = makeTempDbPath();
+    const legacy = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS.slice(0, 17) });
+    openDbs.push(legacy);
+    await legacy.initialize();
+    legacy.run(
+      `INSERT INTO sessions (
+        session_key, raw_id, source, environment_id, project_path, file_path,
+        original_title, first_question, started_at, file_mtime_ms, file_size, indexed_at, content_indexed_mtime_ms
+      ) VALUES ('codex:s1', 's1', 'codex-cli', 'local', '/repo', '/s1.jsonl', 'Title', 'Q', 1000, 1500, 42, 1600, 1500)`,
+    );
+    legacy.run(
+      `INSERT INTO session_turns (
+        id, session_key, turn_index, status, started_at, ended_at,
+        user_text, assistant_text, tool_text, search_text, derivation_version
+      ) VALUES ('t1', 'codex:s1', 0, 'completed', 2000, 2500, 'u', 'a', '', 'u a', 7)`,
+    );
+    legacy.run(
+      `INSERT INTO turn_messages (turn_id, message_index, role, content)
+       VALUES ('t1', 0, 'user', 'u'), ('t1', 1, 'assistant', 'a')`,
+    );
+    legacy.run(
+      `INSERT INTO trace_spans (id, turn_id, span_index, kind, name, status, attributes)
+       VALUES
+         ('sp1', 't1', 0, 'tool', 'shell', 'completed', '{}'),
+         ('sp2', 't1', 1, 'event', 'collab', 'completed', '{"eventType":"codex.collaboration.message","collaboration":{"direction":"incoming","triggerTurn":true,"messageType":"new_task"}}')`,
+    );
+    await legacy.close();
+
+    const upgraded = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS });
+    openDbs.push(upgraded);
+    await upgraded.initialize();
+
+    expect(upgraded.get("SELECT last_activity_at FROM local_sessions WHERE session_key = 'codex:s1'")).toEqual({
+      last_activity_at: 2500,
+    });
+    expect(upgraded.get(
+      "SELECT message_count, span_count, agent_triggered, subagent_execution_start FROM session_turns WHERE id = 't1'",
+    )).toEqual({
+      message_count: 2,
+      span_count: 1,
+      agent_triggered: 1,
+      subagent_execution_start: 1,
+    });
+
+    upgraded.run("DELETE FROM trace_spans WHERE id = 'sp2'");
+    upgraded.run("DELETE FROM turn_messages WHERE turn_id = 't1' AND message_index = 1");
+    expect(upgraded.get(
+      "SELECT message_count, span_count, agent_triggered, subagent_execution_start FROM session_turns WHERE id = 't1'",
+    )).toEqual({
+      message_count: 1,
+      span_count: 1,
+      agent_triggered: 0,
+      subagent_execution_start: 0,
+    });
+
+    upgraded.run("DELETE FROM session_turns WHERE id = 't1'");
+    expect(upgraded.get("SELECT last_activity_at FROM local_sessions WHERE session_key = 'codex:s1'")).toEqual({
+      last_activity_at: 1500,
+    });
+  });
 });

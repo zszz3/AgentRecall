@@ -215,18 +215,6 @@ export function SessionOverlaysHost(props: SessionOverlaysHostProps): ReactEleme
           showMacActions={showMacActions}
           canResume={supportsResumeSource(contextMenu.session.source)}
           canOpenApp={supportsOpenAppSource(contextMenu.session.source)}
-          canStepcodeResume={Boolean(
-            appSettings?.includeStepcode
-            && contextMenu.session.environmentKind === "local"
-            && (
-              contextMenu.session.source === "claude-cli"
-              || contextMenu.session.source === "claude-app"
-              || contextMenu.session.source === "stepcode-claude"
-              || contextMenu.session.source === "codex-cli"
-              || contextMenu.session.source === "codex-app"
-              || contextMenu.session.source === "stepcode-codex"
-            ),
-          )}
           canMigrate={canMigrateSession(contextMenu.session, appSettings ?? DEFAULT_MIGRATION_TARGET_SETTINGS)}
           onShareTeam={() => {
             const session = contextMenu.session;
@@ -242,32 +230,11 @@ export function SessionOverlaysHost(props: SessionOverlaysHostProps): ReactEleme
           onRename={() => beginRename(contextMenu.session)}
           onAddTag={() => beginAddTag(contextMenu.session)}
           onSelectMultiple={() => bulkDelete.begin(contextMenu.session.sessionKey)}
-          onFavorite={() =>
-            void runAction(
-              contextMenu.session.favorited ? t("Removing favorite", "正在取消收藏") : t("Adding favorite", "正在加入收藏"),
-              () => window.sessionSearch.setFavorited(contextMenu.session.sessionKey, !contextMenu.session.favorited),
-              contextMenu.session.favorited ? t("Removed from favorites.", "已取消收藏。") : t("Added to favorites.", "已加入收藏。"),
-            )
-          }
-          onHide={() =>
-            void runAction(
-              t("Updating visibility", "正在更新可见性"),
-              () => window.sessionSearch.setHidden(contextMenu.session.sessionKey, !contextMenu.session.hidden),
-              t("Visibility updated.", "可见性已更新。"),
-            )
-          }
           onResume={() =>
             void runAction(
               resumeActionLabel(contextMenu.session.source, language),
               () => window.sessionSearch.resumeSession(contextMenu.session.sessionKey),
               (result) => resumeRouteMessage(result, language),
-            )
-          }
-          onStepcodeResume={() =>
-            void runAction(
-              t("Opening StepCode", "正在通过 StepCode 恢复"),
-              () => window.sessionSearch.resumeSessionWithStepcode(contextMenu.session.sessionKey),
-              t("StepCode resume command sent to terminal.", "StepCode 恢复命令已发送到终端。"),
             )
           }
           onResumeIterm={() =>

@@ -1,5 +1,6 @@
 import type {
   AgentObservabilityDetail,
+  ObservabilityCacheBreak,
   ObservabilitySessionRow,
   ObservabilityToolStat,
   SessionSource,
@@ -13,8 +14,8 @@ import type {
 export const HEALTH_RULE_VERSION = "v1";
 /** Sessions with fewer turns say too little about how an agent runs. */
 export const HEALTH_MIN_TURNS = 3;
-/** An agent needs this many qualifying sessions before a total score is shown. */
-export const HEALTH_MIN_SESSIONS = 10;
+/** How many of its latest qualifying sessions each recently used agent is judged on. */
+export const HEALTH_SAMPLE_SESSIONS = 10;
 export const NEAR_WINDOW_FILL_PERCENT = 80;
 
 export type HealthDimensionKey = "stability" | "context" | "redundancy" | "cache";
@@ -70,7 +71,7 @@ export interface HealthDimensionResult {
 
 export interface HealthScoreResult {
   qualifiedSessionCount: number;
-  /** Null while there are fewer than HEALTH_MIN_SESSIONS qualifying sessions. */
+  /** Null when no qualifying session could be judged on any dimension. */
   score: number | null;
   dimensions: HealthDimensionResult[];
   supportedDimensionCount: number;
@@ -107,7 +108,7 @@ export function computeHealthScore(rows: readonly ObservabilitySessionRow[]): He
     : null;
   return {
     qualifiedSessionCount: qualified.length,
-    score: weighted !== null && qualified.length >= HEALTH_MIN_SESSIONS ? Math.round(weighted) : null,
+    score: weighted !== null ? Math.round(weighted) : null,
     dimensions,
     supportedDimensionCount: supported.length,
   };
@@ -140,6 +141,8 @@ export interface AgentSummary {
   errorTurnCount: number;
   hasToolData: boolean;
   hasToolDurations: boolean;
+  cacheBreakCount: number;
+  cacheBreakExtraUsd: number;
   health: HealthScoreResult;
 }
 
@@ -183,6 +186,11 @@ function summarizeAgent(
     errorTurnCount: rows.reduce((sum, row) => sum + row.errorTurnCount, 0),
     hasToolData: scopedTools.length > 0,
     hasToolDurations: scopedTools.some((tool) => tool.timedCallCount > 0),
+    cacheBreakCount: rows.reduce((sum, row) => sum + row.cacheBreaks.length, 0),
+    cacheBreakExtraUsd: rows.reduce(
+      (sum, row) => sum + row.cacheBreaks.reduce((inner, entry) => inner + entry.extraCostUsd, 0),
+      0,
+    ),
     health: computeHealthScore(rows),
   };
 }
@@ -201,6 +209,7 @@ export type FindingAction =
   | { kind: "filter-near-window" }
   | { kind: "show-tools"; tab: "tools" | "mcp" }
   | { kind: "open-session"; sessionKey: string }
+  | { kind: "show-cache-breaks" }
   /** harnessId null means every agent in the current scope. */
   | { kind: "filter-dimension"; harnessId: string | null; dimension: HealthDimensionKey };
 
@@ -210,7 +219,8 @@ export type Finding =
   | { id: string; severity: FindingSeverity; kind: "mcp-slow"; server: string; p95Ms: number; callCount: number; action: FindingAction }
   | { id: string; severity: FindingSeverity; kind: "subagent-heavy"; title: string; subagentCount: number; sharePercent: number; action: FindingAction }
   | { id: string; severity: FindingSeverity; kind: "low-cache"; label: string; cacheHitPercent: number; action: FindingAction }
-  | { id: string; severity: FindingSeverity; kind: "repeated-calls"; count: number; total: number; action: FindingAction };
+  | { id: string; severity: FindingSeverity; kind: "repeated-calls"; count: number; total: number; action: FindingAction }
+  | { id: string; severity: FindingSeverity; kind: "cache-breaks"; count: number; extraCostUsd: number; action: FindingAction };
 
 const SEVERITY_ORDER: Record<FindingSeverity, number> = { high: 0, medium: 1, low: 2 };
 
@@ -219,6 +229,16 @@ export interface AttributionRow {
   label: string;
   costUsd: number;
 }
+
+export interface ReportCacheBreak extends ObservabilityCacheBreak {
+  sessionKey: string;
+  sessionTitle: string;
+  harnessId: string;
+  harnessLabel: string;
+}
+
+/** Below this total, lost caches are noise next to ordinary spend. */
+const CACHE_BREAK_FINDING_MIN_USD = 0.5;
 
 export interface ObservabilityReport {
   sessions: ObservabilitySessionRow[];
@@ -241,6 +261,8 @@ export interface ObservabilityReport {
   pressure: Array<{ from: number; to: number; byAgent: Map<string, number>; total: number }>;
   attribution: { model: AttributionRow[]; project: AttributionRow[]; agent: AttributionRow[] };
   mcpServers: McpServerSummary[];
+  /** Most expensive first. */
+  cacheBreaks: ReportCacheBreak[];
   findings: Finding[];
 }
 
@@ -337,6 +359,16 @@ export function buildObservabilityReport(
   }
   const mcpServers = [...mcpByServer.values()].sort((a, b) => b.callCount - a.callCount);
 
+  const cacheBreaks = sessions
+    .flatMap((row) => row.cacheBreaks.map((entry): ReportCacheBreak => ({
+      ...entry,
+      sessionKey: row.sessionKey,
+      sessionTitle: row.title,
+      harnessId: row.harnessId,
+      harnessLabel: row.harnessLabel,
+    })))
+    .sort((a, b) => b.extraCostUsd - a.extraCostUsd);
+
   const health = computeHealthScore(sessions);
   return {
     sessions,
@@ -347,7 +379,8 @@ export function buildObservabilityReport(
     pressure,
     attribution: { model: sortAttribution(byModel), project: sortAttribution(byProject), agent: sortAttribution(byAgent) },
     mcpServers,
-    findings: buildFindings(sessions, tools, mcpServers, agents, totals),
+    cacheBreaks,
+    findings: buildFindings(sessions, tools, mcpServers, agents, totals, cacheBreaks),
   };
 }
 
@@ -357,8 +390,20 @@ function buildFindings(
   mcpServers: readonly McpServerSummary[],
   agents: readonly AgentSummary[],
   totals: ObservabilityReport["totals"],
+  cacheBreaks: readonly ReportCacheBreak[],
 ): Finding[] {
   const findings: Finding[] = [];
+  const cacheBreakExtraUsd = cacheBreaks.reduce((sum, entry) => sum + entry.extraCostUsd, 0);
+  if (cacheBreakExtraUsd >= CACHE_BREAK_FINDING_MIN_USD) {
+    findings.push({
+      id: "cache-breaks",
+      severity: cacheBreakExtraUsd >= 20 ? "high" : cacheBreakExtraUsd >= 5 ? "medium" : "low",
+      kind: "cache-breaks",
+      count: cacheBreaks.length,
+      extraCostUsd: cacheBreakExtraUsd,
+      action: { kind: "show-cache-breaks" },
+    });
+  }
   if (totals.nearWindowCount > 0) {
     const share = totals.nearWindowCount / Math.max(1, totals.sessionCount);
     findings.push({

@@ -249,7 +249,6 @@ describe("SQLite core session/search/stats/family contract", () => {
 
     await h.sessions.upsertIndexedSession(makeSession({ fileMtimeMs: 400, fileSize: 120 }), baseMessages);
     expect((await h.sessions.getSession(key))?.aiSummaryStale).toBe(false);
-    expect(await h.sessions.listSessionsNeedingSummary(500, 500, 25)).toEqual([]);
 
     const edited = baseMessages.map((message, index) => index === 0
       ? { ...message, content: "Edited question" }
@@ -257,10 +256,6 @@ describe("SQLite core session/search/stats/family contract", () => {
     await h.sessions.upsertIndexedSession(makeSession({ fileMtimeMs: 300, fileSize: 120 }), edited);
     await h.sessions.setAiSummary(key, "Finished for the old transcript", "test-model", original?.summaryContentDigest);
     expect((await h.sessions.getSession(key))?.aiSummaryStale).toBe(true);
-    expect((await h.sessions.listSessionsNeedingSummary(500, 500, 25)).map((s) => s.sessionKey)).toEqual([key]);
-
-    await h.sessions.setAiSummary(key, "Updated summary", "test-model");
-    expect(await h.sessions.listSessionsNeedingSummary(500, 500, 25)).toEqual([]);
   });
 
   it("upserts sessions, preserves user state, refreshes fingerprints, and sanitizes NUL/surrogates", async () => {
@@ -676,7 +671,7 @@ describe("SQLite core session/search/stats/family contract", () => {
     await expect(h.sessions.resolveRuntimeInvocationSession({ ownerReference: { runId: "run-1" } }))
       .resolves.toMatchObject({ status: "found", session: { sessionKey: "codex:one" } });
 
-    // 6. StepCode family merging + Windows drive-letter normalization
+    // 6. Claude family merging + Windows drive-letter normalization
     await h.sessions.upsertIndexedSession(mk("claude:shared-win", "Win", "2026-07-24T08:00:00.000Z", {
       rawId: "shared-win", source: "claude-cli", projectPath: "C:\\repo",
     }), [msg("user", "win cli", "2026-07-24T08:00:00.000Z", 0)]);
@@ -927,13 +922,6 @@ describe("SQLite core session/search/stats/family contract", () => {
     await h.sessions.upsertIndexedSession(makeSession({
       sessionKey: "codewiz:skip", rawId: "skip", source: "codewiz-cli", fileMtimeMs: 950,
     }), baseMessages);
-    await h.sessions.upsertIndexedSession(makeSession({
-      sessionKey: "codex:hidden-summary", rawId: "hidden-summary", filePath: "/repo/hidden.jsonl", fileMtimeMs: 960,
-    }), baseMessages);
-    await h.sessions.setHidden("codex:hidden-summary", true);
-    const needingSummary = await h.sessions.listSessionsNeedingSummary(1_000, 1_000, 25);
-    expect(needingSummary.some((s) => s.source === "codewiz-cli")).toBe(false);
-    expect(needingSummary.some((s) => s.sessionKey === "codex:hidden-summary")).toBe(false);
 
     // 22 runtime invocations capped at 20 on list, full 22 on detail + channel collision refusal
     for (let i = 0; i < 22; i += 1) {
@@ -1212,6 +1200,52 @@ describe("SQLite incremental indexing write avoidance", () => {
         harnessId: "claude-code",
         points: expect.any(Array),
       });
+    } finally {
+      await db.close();
+    }
+  });
+
+  it("judges each recently used agent on its own latest sessions regardless of period", async () => {
+    const db = SqliteDatabase.open(":memory:", { migrations: SQLITE_MIGRATIONS });
+    await db.initialize();
+    try {
+      const repo = new SqliteSessionRepository(db);
+      const day = (offset: number) => Date.parse("2026-07-01T08:00:00.000Z") + offset * 86_400_000;
+      const index = async (source: "claude-cli" | "codex-cli", rawId: string, at: number) => {
+        await repo.upsertIndexedSession(
+          makeSession({ sessionKey: `${source}:${rawId}`, rawId, source, timestamp: at, fileMtimeMs: at + 60_000 }),
+          [{ role: "user", content: "Hi", timestamp: new Date(at).toISOString(), index: 0 }],
+          [{
+            timestamp: at + 1_000,
+            dedupeKey: `${rawId}:call`,
+            model: "claude-sonnet-4-6",
+            inputTokens: 1_000,
+            outputTokens: 100,
+            cachedInputTokens: 0,
+            reasoningOutputTokens: 0,
+            totalTokens: 1_100,
+          }],
+        );
+      };
+      // Claude Code was used long ago and recently; Codex only a month ago.
+      await index("claude-cli", "old", day(0));
+      await index("claude-cli", "mid", day(40));
+      await index("claude-cli", "new", day(41));
+      await index("codex-cli", "c1", day(10));
+
+      const statsRepo = new SqliteSessionStatsRepository(db);
+      const recent = await statsRepo.getRecentAgentObservability({ sessionsPerAgent: 2, minTurns: 1, maxAgents: 1 }, day(42));
+      expect(recent.agents.map((agent) => agent.harnessId)).toEqual(["claude-code"]);
+      expect(recent.agents[0]?.sessionKeys).toEqual(["claude-cli:new", "claude-cli:mid"]);
+      expect(recent.agents[0]?.detail.sessions.map((row) => row.sessionKey).sort()).toEqual(["claude-cli:mid", "claude-cli:new"]);
+
+      const both = await statsRepo.getRecentAgentObservability({ sessionsPerAgent: 2, minTurns: 1, maxAgents: 3 }, day(42));
+      expect(both.agents.map((agent) => agent.harnessId)).toEqual(["claude-code", "codex"]);
+      expect(both.agents[1]?.detail.sessions.map((row) => row.sessionKey)).toEqual(["codex-cli:c1"]);
+
+      // Sessions too short to score are skipped rather than counted toward the agent's sample.
+      const longOnly = await statsRepo.getRecentAgentObservability({ sessionsPerAgent: 2, minTurns: 2, maxAgents: 3 }, day(42));
+      expect(longOnly.agents).toEqual([]);
     } finally {
       await db.close();
     }

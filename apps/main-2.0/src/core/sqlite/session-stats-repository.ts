@@ -12,6 +12,7 @@ import type {
   HarnessObservabilityCard,
   ObservabilitySessionRow,
   ObservabilityToolStat,
+  RecentAgentObservability,
   SessionDailyTokenUsage,
   SessionPeriodModelStats,
   SessionSource,
@@ -43,7 +44,6 @@ const TOKEN_DEDUPE_ORDER_SQL = `
   events.occurred_at
 `;
 
-const MAX_HARNESS_OBSERVABILITY_EVENTS = 10_000;
 /** The observability page reads far more calls than the Workbench cards; the page reports when this cap is hit. */
 const MAX_OBSERVABILITY_PAGE_EVENTS = 250_000;
 
@@ -189,6 +189,25 @@ interface DailyUsageAggregateRow extends Record<string, unknown> {
   total_tokens: number | string;
 }
 
+interface ModelTokenAggregateRow extends Record<string, unknown> {
+  model: string;
+  session_key: string;
+  is_subagent: number | boolean;
+  call_count: number | string;
+  input_tokens: number | string;
+  output_tokens: number | string;
+  cached_input_tokens: number | string;
+  cache_creation_input_tokens: number | string;
+  reasoning_output_tokens: number | string;
+  total_tokens: number | string;
+  reported_cost_usd: number | string;
+  unpriced_input_tokens: number | string;
+  unpriced_output_tokens: number | string;
+  unpriced_cached_input_tokens: number | string;
+  unpriced_cache_creation_input_tokens: number | string;
+  unpriced_reasoning_output_tokens: number | string;
+}
+
 const DAILY_ROLLUP_TZ_META_KEY = "tz_signature";
 const MAX_INCREMENTAL_DIRTY_DAYS = 31;
 
@@ -259,14 +278,31 @@ export class SqliteSessionStatsRepository {
       ...(options.excludeSubagents ? ["sessions.is_subagent = 0"] : []),
       ...tokenPredicates,
     ];
-    const { total, bySource } = this.aggregateStatsForRange(range, sessionPredicates, tokenPredicates);
-    const byModel = this.aggregateModelStatsForRange(range, tokenPredicates);
-    const callLimit = options.includeObservability ? MAX_OBSERVABILITY_PAGE_EVENTS : MAX_HARNESS_OBSERVABILITY_EVENTS;
-    const { byHarness, calls: harnessCalls, callLimitReached } =
-      this.aggregateHarnessStatsForRange(range, tokenPredicates, callLimit);
-    const observability = options.includeObservability
-      ? this.aggregateObservabilityDetailForRange(range, tokenPredicates, harnessCalls, callLimitReached)
-      : undefined;
+    const excludeSubagentSessions = Boolean(options.excludeSubagents);
+    const { total, bySource, modelTokenRows } = this.aggregateStatsAndModelTokensForRange(
+      range,
+      sessionPredicates,
+      tokenPredicates,
+      excludeSubagentSessions,
+      true,
+    );
+    const byModel = this.buildModelStatsFromTokenRows(range, tokenPredicates, modelTokenRows);
+    let byHarness: HarnessObservabilityCard[] | undefined;
+    let observability: AgentObservabilityDetail | undefined;
+    if (options.includeObservability) {
+      const harnessResult = this.aggregateHarnessStatsForRange(
+        range,
+        tokenPredicates,
+        MAX_OBSERVABILITY_PAGE_EVENTS,
+      );
+      byHarness = harnessResult.byHarness;
+      observability = this.aggregateObservabilityDetailForRange(
+        range,
+        tokenPredicates,
+        harnessResult.calls,
+        harnessResult.callLimitReached,
+      );
+    }
     const tokenAnd = tokenPredicates.map((predicate) => `and ${predicate}`).join(" ");
 
     const historyDays = options.dailyHistoryDays === 30
@@ -298,19 +334,113 @@ export class SqliteSessionStatsRepository {
 
     const previousRange = resolvePreviousStatsRange(range);
     const previousTotal = previousRange
-      ? this.aggregateStatsForRange(previousRange, sessionPredicates, tokenPredicates).total
+      ? this.aggregateStatsAndModelTokensForRange(
+          previousRange,
+          sessionPredicates,
+          tokenPredicates,
+          excludeSubagentSessions,
+          false,
+        ).total
       : null;
 
     return {
       total,
       bySource,
       byModel,
-      byHarness,
+      ...(byHarness ? { byHarness } : {}),
       ...(observability ? { observability } : {}),
       dailyTokenUsage,
       range,
       previousTotal,
     };
+  }
+
+  /**
+   * Reads the latest `sessionsPerAgent` main sessions of each of the `maxAgents` most recently used
+   * agents. Each agent's calls are analysed from the start of its oldest selected session, so tool
+   * statistics may also include other sessions of that agent active in the same window.
+   */
+  async getRecentAgentObservability(
+    { sessionsPerAgent, minTurns, maxAgents }: { sessionsPerAgent: number; minTurns: number; maxAgents: number },
+    now = Date.now(),
+  ): Promise<RecentAgentObservability> {
+    const sessionRows = this.database.all<{
+      session_key: string;
+      raw_id: string;
+      source: SessionSource;
+      started_at: number | string | null;
+      last_active: number | string | null;
+    }>(
+      `
+        select session_key, raw_id, source, started_at, coalesce(file_mtime_ms, started_at) as last_active
+        from local_sessions
+        where is_subagent = 0 and hidden = 0 and total_tokens > 0 and turn_count >= ?
+        order by coalesce(file_mtime_ms, started_at) desc
+      `,
+      minTurns,
+    );
+    const byHarness = new Map<string, { sources: Set<SessionSource>; sessionKeys: string[]; rawIds: string[]; since: number }>();
+    for (const row of sessionRows) {
+      const harnessId = normalizeHarnessFamily(row.source).id;
+      let entry = byHarness.get(harnessId);
+      if (!entry) {
+        if (byHarness.size >= maxAgents) continue;
+        entry = { sources: new Set(), sessionKeys: [], rawIds: [], since: Number.POSITIVE_INFINITY };
+        byHarness.set(harnessId, entry);
+      }
+      if (entry.sessionKeys.length >= sessionsPerAgent) continue;
+      entry.sources.add(row.source);
+      entry.sessionKeys.push(row.session_key);
+      entry.rawIds.push(row.raw_id);
+      const startedAt = timeValue(row.started_at ?? row.last_active);
+      if (startedAt > 0) entry.since = Math.min(entry.since, startedAt);
+    }
+
+    const agents: RecentAgentObservability["agents"] = [];
+    for (const [harnessId, entry] of byHarness) {
+      // Resolve subagent session_keys upfront via sessions_family_parent_idx so downstream
+      // token_events, session_turns, and trace_spans queries drive from a single indexed
+      // `session_key IN (...)` list instead of an OR predicate that forces multi-month scans.
+      const list = (values: Iterable<string>) => [...values].map(sqlStringLiteral).join(", ");
+      const subagentRows = this.database.all<{ session_key: string }>(
+        `
+          select session_key
+          from local_sessions
+          where is_subagent = 1
+            and parent_session_id is not null
+            and parent_session_id in (${list(entry.rawIds)})
+            and source in (${list(entry.sources)})
+        `,
+      );
+      const scopedSessionKeys = [
+        ...entry.sessionKeys,
+        ...subagentRows.map((row) => row.session_key),
+      ];
+      const predicates = [`sessions.session_key in (${list(scopedSessionKeys)})`];
+      const range: StatsRange = {
+        period: "allTime",
+        since: Number.isFinite(entry.since) ? entry.since : null,
+        until: now,
+      };
+      const { calls, callLimitReached } = this.aggregateHarnessStatsForRange(
+        range,
+        predicates,
+        MAX_OBSERVABILITY_PAGE_EVENTS,
+        scopedSessionKeys,
+      );
+      agents.push({
+        harnessId,
+        sessionKeys: entry.sessionKeys,
+        detail: this.aggregateObservabilityDetailForRange(
+          range,
+          predicates,
+          calls,
+          callLimitReached,
+          scopedSessionKeys,
+        ),
+      });
+    }
+    return { agents };
   }
 
   private queryDailyUsageRows(
@@ -630,11 +760,13 @@ export class SqliteSessionStatsRepository {
     }
   }
 
-  private aggregateStatsForRange(
+  private aggregateStatsAndModelTokensForRange(
     range: StatsRange,
     sessionPredicates: readonly string[],
     tokenPredicates: readonly string[],
-  ): Pick<SessionStats, "total" | "bySource"> {
+    excludeSubagentSessions: boolean,
+    includeModelBreakdown: boolean,
+  ): Pick<SessionStats, "total" | "bySource"> & { modelTokenRows: ModelTokenAggregateRow[] } {
     const sessionWhere = sessionPredicates.length > 0
       ? `where ${sessionPredicates.join(" and ")}`
       : "";
@@ -642,119 +774,237 @@ export class SqliteSessionStatsRepository {
     const since = range.since === null ? null : Math.trunc(range.since);
     const until = Math.trunc(range.until);
 
-    const sessionRows = since === null
-      ? this.database.all<{ source: SessionSource; session_count: number | string }>(
-          `
-            select source, count(*) as session_count
-            from local_sessions sessions
-            ${sessionWhere}
-            group by source
-          `,
-        )
-      : this.database.all<{ source: SessionSource; session_count: number | string }>(
-          `
-            with active as (
-              select sessions.source, sessions.session_key
-              from local_sessions sessions
-              join session_message_events events on events.session_key = sessions.session_key
-              where events.occurred_at >= ? and events.occurred_at <= ? ${sessionAnd}
-              union
-              select sessions.source, sessions.session_key
-              from local_sessions sessions
-              join token_events events on events.session_key = sessions.session_key
-              where events.occurred_at >= ? and events.occurred_at <= ? ${sessionAnd}
-            )
-            select source, count(distinct session_key) as session_count
-            from active
-            group by source
-          `,
-          since,
-          until,
-          since,
-          until,
-        );
+    const summaries = new Map<SessionSource, SessionStatsSummary>();
+    const getSummary = (source: SessionSource) => {
+      const existing = summaries.get(source);
+      if (existing) return existing;
+      const created = emptyStatsSummary();
+      summaries.set(source, created);
+      return created;
+    };
 
-    const messageRows = since === null
-      ? this.database.all<{ source: SessionSource; message_count: number | string }>(
-          `
-            select source, coalesce(sum(message_count), 0) as message_count
-            from local_sessions sessions
-            ${sessionWhere}
-            group by source
-          `,
-        )
-      : this.database.all<{ source: SessionSource; message_count: number | string }>(
-          `
-            select sessions.source, count(*) as message_count
-            from session_message_events events
-            join local_sessions sessions on sessions.session_key = events.session_key
-            where events.occurred_at >= ? and events.occurred_at <= ? ${sessionAnd}
-            group by sessions.source
-          `,
-          since,
-          until,
-        );
+    const activeSessionsBySource = new Map<SessionSource, Set<string>>();
+    const markActiveSession = (source: SessionSource, sessionKey: string) => {
+      let set = activeSessionsBySource.get(source);
+      if (!set) {
+        set = new Set<string>();
+        activeSessionsBySource.set(source, set);
+      }
+      set.add(sessionKey);
+    };
+
+    if (since === null) {
+      const sessionAndMsgRows = this.database.all<{
+        source: SessionSource;
+        session_count: number | string;
+        message_count: number | string;
+      }>(
+        `
+          select
+            source,
+            count(*) as session_count,
+            coalesce(sum(message_count), 0) as message_count
+          from local_sessions sessions
+          ${sessionWhere}
+          group by source
+        `,
+      );
+      for (const row of sessionAndMsgRows) {
+        const summary = getSummary(row.source);
+        summary.sessionCount = numberValue(row.session_count);
+        summary.messageCount = numberValue(row.message_count);
+      }
+    } else {
+      const msgBySessionRows = this.database.all<{
+        source: SessionSource;
+        session_key: string;
+        message_count: number | string;
+      }>(
+        `
+          select
+            sessions.source as source,
+            events.session_key as session_key,
+            count(*) as message_count
+          from session_message_events events
+          join local_sessions sessions on sessions.session_key = events.session_key
+          where events.occurred_at >= ? and events.occurred_at <= ? ${sessionAnd}
+          group by sessions.source, events.session_key
+        `,
+        since,
+        until,
+      );
+      for (const row of msgBySessionRows) {
+        getSummary(row.source).messageCount += numberValue(row.message_count);
+        markActiveSession(row.source, row.session_key);
+      }
+    }
 
     const tokenWhere = [
       ...(since === null ? [] : ["events.occurred_at >= ? and events.occurred_at <= ?"]),
       ...tokenPredicates,
     ];
     const tokenParams: SQLInputValue[] = since === null ? [] : [since, until];
-    let effectiveTokenRows = this.database.all<{
-      source: SessionSource;
-      input_tokens: number | string;
-      output_tokens: number | string;
-      cached_input_tokens: number | string;
-      cache_creation_input_tokens: number | string;
-      reasoning_output_tokens: number | string;
-      total_tokens: number | string;
-    }>(
-      `
-        with ranked as (
-          select
-            sessions.source,
-            events.dedupe_key,
-            events.occurred_at,
-            events.input_tokens,
-            events.output_tokens,
-            events.cached_input_tokens,
-            events.cache_creation_input_tokens,
-            events.reasoning_output_tokens,
-            events.total_tokens,
-            row_number() over (
-              partition by events.dedupe_key
-              order by
-                events.total_tokens desc,
-                case sessions.source
-                  when 'codex-cli' then 1
-                  when 'claude-cli' then 1
-                  when 'codex-app' then 2
-                  when 'claude-app' then 2
-                  else 9
-                end,
-                events.occurred_at
-            ) as row_rank
-          from token_events events
-          join local_sessions sessions on sessions.session_key = events.session_key
-          ${tokenWhere.length > 0 ? `where ${tokenWhere.join(" and ")}` : ""}
-        )
-        select
-          source,
-          coalesce(sum(input_tokens), 0) as input_tokens,
-          coalesce(sum(output_tokens), 0) as output_tokens,
-          coalesce(sum(cached_input_tokens), 0) as cached_input_tokens,
-          coalesce(sum(cache_creation_input_tokens), 0) as cache_creation_input_tokens,
-          coalesce(sum(reasoning_output_tokens), 0) as reasoning_output_tokens,
-          coalesce(sum(total_tokens), 0) as total_tokens
-        from ranked
-        where row_rank = 1
-        group by source
-      `,
-      ...tokenParams,
-    );
+    const modelTokenRows: ModelTokenAggregateRow[] = [];
+    let hasAnyRankedTokenRow = false;
 
-    if (since === null && effectiveTokenRows.length === 0) {
-      effectiveTokenRows = this.database.all<{
+    if (includeModelBreakdown) {
+      const combinedRows = this.database.all<ModelTokenAggregateRow & {
+        source: SessionSource;
+        raw_cache_creation_input_tokens: number | string;
+      }>(
+        `
+          with ranked as (
+            select
+              sessions.source as source,
+              events.session_key as session_key,
+              sessions.is_subagent as is_subagent,
+              case
+                when events.model is not null and trim(events.model) <> '' then events.model
+                else ''
+              end as model,
+              events.input_tokens as input_tokens,
+              events.output_tokens as output_tokens,
+              events.cached_input_tokens as cached_input_tokens,
+              events.cache_creation_input_tokens as cache_creation_input_tokens,
+              events.reasoning_output_tokens as reasoning_output_tokens,
+              events.total_tokens as total_tokens,
+              events.estimated_cost_usd as estimated_cost_usd,
+              row_number() over (
+                partition by events.dedupe_key
+                order by ${TOKEN_DEDUPE_ORDER_SQL}
+              ) as row_rank
+            from token_events events
+            join local_sessions sessions on sessions.session_key = events.session_key
+            ${tokenWhere.length > 0 ? `where ${tokenWhere.join(" and ")}` : ""}
+          )
+          select
+            source,
+            session_key,
+            max(is_subagent) as is_subagent,
+            case when row_rank = 1 then model else '__dup__' end as model,
+            count(*) as call_count,
+            coalesce(sum(case when row_rank = 1 then input_tokens else 0 end), 0) as input_tokens,
+            coalesce(sum(case when row_rank = 1 then output_tokens else 0 end), 0) as output_tokens,
+            coalesce(sum(case when row_rank = 1 then cached_input_tokens else 0 end), 0) as cached_input_tokens,
+            coalesce(sum(case when row_rank = 1 then cache_creation_input_tokens else 0 end), 0) as raw_cache_creation_input_tokens,
+            coalesce(sum(case when row_rank = 1 then max(cache_creation_input_tokens, 0) else 0 end), 0) as cache_creation_input_tokens,
+            coalesce(sum(case when row_rank = 1 then reasoning_output_tokens else 0 end), 0) as reasoning_output_tokens,
+            coalesce(sum(case when row_rank = 1 then total_tokens else 0 end), 0) as total_tokens,
+            coalesce(sum(case when row_rank = 1 and estimated_cost_usd is not null then estimated_cost_usd else 0 end), 0) as reported_cost_usd,
+            coalesce(sum(case when row_rank = 1 and estimated_cost_usd is null then input_tokens else 0 end), 0) as unpriced_input_tokens,
+            coalesce(sum(case when row_rank = 1 and estimated_cost_usd is null then output_tokens else 0 end), 0) as unpriced_output_tokens,
+            coalesce(sum(case when row_rank = 1 and estimated_cost_usd is null then cached_input_tokens else 0 end), 0) as unpriced_cached_input_tokens,
+            coalesce(sum(case when row_rank = 1 and estimated_cost_usd is null then max(cache_creation_input_tokens, 0) else 0 end), 0) as unpriced_cache_creation_input_tokens,
+            coalesce(sum(case when row_rank = 1 and estimated_cost_usd is null then reasoning_output_tokens else 0 end), 0) as unpriced_reasoning_output_tokens
+          from ranked
+          group by source, session_key, case when row_rank = 1 then model else '__dup__' end
+        `,
+        ...tokenParams,
+      );
+
+      for (const row of combinedRows) {
+        const isSub = row.is_subagent === true || numberValue(row.is_subagent) === 1;
+        if (since !== null && (!excludeSubagentSessions || !isSub)) {
+          markActiveSession(row.source, row.session_key);
+        }
+        if (row.model === "__dup__") continue;
+        hasAnyRankedTokenRow = true;
+        const summary = getSummary(row.source);
+        summary.inputTokens += numberValue(row.input_tokens);
+        summary.outputTokens += numberValue(row.output_tokens);
+        summary.cachedInputTokens += numberValue(row.cached_input_tokens);
+        const rawCacheCreated = numberValue(row.raw_cache_creation_input_tokens);
+        if (rawCacheCreated !== 0) {
+          const nextCacheCreated = (summary.cacheCreationInputTokens ?? 0) + rawCacheCreated;
+          if (nextCacheCreated > 0) summary.cacheCreationInputTokens = nextCacheCreated;
+          else delete summary.cacheCreationInputTokens;
+        }
+        summary.reasoningOutputTokens += numberValue(row.reasoning_output_tokens);
+        summary.totalTokens += numberValue(row.total_tokens);
+        if (row.model !== "") {
+          modelTokenRows.push(row);
+        }
+      }
+    } else {
+      const sourceTokenRows = this.database.all<{
+        source: SessionSource;
+        session_key: string;
+        is_subagent: number | boolean;
+        has_ranked: number | string;
+        input_tokens: number | string;
+        output_tokens: number | string;
+        cached_input_tokens: number | string;
+        cache_creation_input_tokens: number | string;
+        reasoning_output_tokens: number | string;
+        total_tokens: number | string;
+      }>(
+        `
+          with ranked as (
+            select
+              sessions.source as source,
+              events.session_key as session_key,
+              sessions.is_subagent as is_subagent,
+              events.input_tokens as input_tokens,
+              events.output_tokens as output_tokens,
+              events.cached_input_tokens as cached_input_tokens,
+              events.cache_creation_input_tokens as cache_creation_input_tokens,
+              events.reasoning_output_tokens as reasoning_output_tokens,
+              events.total_tokens as total_tokens,
+              row_number() over (
+                partition by events.dedupe_key
+                order by ${TOKEN_DEDUPE_ORDER_SQL}
+              ) as row_rank
+            from token_events events
+            join local_sessions sessions on sessions.session_key = events.session_key
+            ${tokenWhere.length > 0 ? `where ${tokenWhere.join(" and ")}` : ""}
+          )
+          select
+            source,
+            session_key,
+            max(is_subagent) as is_subagent,
+            max(case when row_rank = 1 then 1 else 0 end) as has_ranked,
+            coalesce(sum(case when row_rank = 1 then input_tokens else 0 end), 0) as input_tokens,
+            coalesce(sum(case when row_rank = 1 then output_tokens else 0 end), 0) as output_tokens,
+            coalesce(sum(case when row_rank = 1 then cached_input_tokens else 0 end), 0) as cached_input_tokens,
+            coalesce(sum(case when row_rank = 1 then cache_creation_input_tokens else 0 end), 0) as cache_creation_input_tokens,
+            coalesce(sum(case when row_rank = 1 then reasoning_output_tokens else 0 end), 0) as reasoning_output_tokens,
+            coalesce(sum(case when row_rank = 1 then total_tokens else 0 end), 0) as total_tokens
+          from ranked
+          group by source, session_key
+        `,
+        ...tokenParams,
+      );
+
+      for (const row of sourceTokenRows) {
+        const isSub = row.is_subagent === true || numberValue(row.is_subagent) === 1;
+        if (since !== null && (!excludeSubagentSessions || !isSub)) {
+          markActiveSession(row.source, row.session_key);
+        }
+        if (numberValue(row.has_ranked) <= 0) continue;
+        hasAnyRankedTokenRow = true;
+        const summary = getSummary(row.source);
+        summary.inputTokens += numberValue(row.input_tokens);
+        summary.outputTokens += numberValue(row.output_tokens);
+        summary.cachedInputTokens += numberValue(row.cached_input_tokens);
+        const rawCacheCreated = numberValue(row.cache_creation_input_tokens);
+        if (rawCacheCreated !== 0) {
+          const nextCacheCreated = (summary.cacheCreationInputTokens ?? 0) + rawCacheCreated;
+          if (nextCacheCreated > 0) summary.cacheCreationInputTokens = nextCacheCreated;
+          else delete summary.cacheCreationInputTokens;
+        }
+        summary.reasoningOutputTokens += numberValue(row.reasoning_output_tokens);
+        summary.totalTokens += numberValue(row.total_tokens);
+      }
+    }
+
+    if (since !== null) {
+      for (const [source, keys] of activeSessionsBySource) {
+        getSummary(source).sessionCount = keys.size;
+      }
+    }
+
+    if (since === null && !hasAnyRankedTokenRow) {
+      const fallbackTokenRows = this.database.all<{
         source: SessionSource;
         input_tokens: number | string;
         output_tokens: number | string;
@@ -777,29 +1027,19 @@ export class SqliteSessionStatsRepository {
           group by source
         `,
       );
+      for (const row of fallbackTokenRows) {
+        const summary = getSummary(row.source);
+        summary.inputTokens = numberValue(row.input_tokens);
+        summary.outputTokens = numberValue(row.output_tokens);
+        summary.cachedInputTokens = numberValue(row.cached_input_tokens);
+        if (numberValue(row.cache_creation_input_tokens) > 0) {
+          summary.cacheCreationInputTokens = numberValue(row.cache_creation_input_tokens);
+        }
+        summary.reasoningOutputTokens = numberValue(row.reasoning_output_tokens);
+        summary.totalTokens = numberValue(row.total_tokens);
+      }
     }
 
-    const summaries = new Map<SessionSource, SessionStatsSummary>();
-    const getSummary = (source: SessionSource) => {
-      const existing = summaries.get(source);
-      if (existing) return existing;
-      const created = emptyStatsSummary();
-      summaries.set(source, created);
-      return created;
-    };
-    for (const row of sessionRows) getSummary(row.source).sessionCount = numberValue(row.session_count);
-    for (const row of messageRows) getSummary(row.source).messageCount = numberValue(row.message_count);
-    for (const row of effectiveTokenRows) {
-      const summary = getSummary(row.source);
-      summary.inputTokens = numberValue(row.input_tokens);
-      summary.outputTokens = numberValue(row.output_tokens);
-      summary.cachedInputTokens = numberValue(row.cached_input_tokens);
-      if (numberValue(row.cache_creation_input_tokens) > 0) {
-        summary.cacheCreationInputTokens = numberValue(row.cache_creation_input_tokens);
-      }
-      summary.reasoningOutputTokens = numberValue(row.reasoning_output_tokens);
-      summary.totalTokens = numberValue(row.total_tokens);
-    }
     const bySource = [...summaries.entries()]
       .map(([source, summary]) => ({ source, ...summary }))
       .filter((summary) => summary.sessionCount > 0 || summary.messageCount > 0 || summary.totalTokens > 0)
@@ -819,89 +1059,25 @@ export class SqliteSessionStatsRepository {
       }),
       emptyStatsSummary(),
     );
-    return { total, bySource };
+    return { total, bySource, modelTokenRows };
   }
 
-  private aggregateModelStatsForRange(
+  private buildModelStatsFromTokenRows(
     range: StatsRange,
     tokenPredicates: readonly string[],
+    rows: readonly ModelTokenAggregateRow[],
   ): SessionPeriodModelStats[] {
+    if (rows.length === 0) return [];
     const since = range.since === null ? null : Math.trunc(range.since);
     const until = Math.trunc(range.until);
-    const whereClauses = [
-      "events.model is not null",
-      "trim(events.model) <> ''",
-      ...(since === null ? [] : ["events.occurred_at >= ? and events.occurred_at <= ?"]),
-      ...tokenPredicates,
-    ];
     const params: SQLInputValue[] = since === null ? [] : [since, until];
-    const rows = this.database.all<{
-      model: string;
-      session_key: string;
-      is_subagent: number | boolean;
-      call_count: number | string;
-      input_tokens: number | string;
-      output_tokens: number | string;
-      cached_input_tokens: number | string;
-      cache_creation_input_tokens: number | string;
-      reasoning_output_tokens: number | string;
-      total_tokens: number | string;
-      reported_cost_usd: number | string;
-      unpriced_input_tokens: number | string;
-      unpriced_output_tokens: number | string;
-      unpriced_cached_input_tokens: number | string;
-      unpriced_cache_creation_input_tokens: number | string;
-      unpriced_reasoning_output_tokens: number | string;
-    }>(
-      `
-        with ranked as (
-          select
-            events.model,
-            events.session_key,
-            sessions.is_subagent,
-            events.input_tokens,
-            events.output_tokens,
-            events.cached_input_tokens,
-            events.cache_creation_input_tokens,
-            events.reasoning_output_tokens,
-            events.total_tokens,
-            events.estimated_cost_usd,
-            row_number() over (
-              partition by events.dedupe_key
-              order by ${TOKEN_DEDUPE_ORDER_SQL}
-            ) as row_rank
-          from token_events events
-          join local_sessions sessions on sessions.session_key = events.session_key
-          where ${whereClauses.join(" and ")}
-        )
-        select
-          model,
-          session_key,
-          max(is_subagent) as is_subagent,
-          count(*) as call_count,
-          coalesce(sum(input_tokens), 0) as input_tokens,
-          coalesce(sum(output_tokens), 0) as output_tokens,
-          coalesce(sum(cached_input_tokens), 0) as cached_input_tokens,
-          coalesce(sum(max(cache_creation_input_tokens, 0)), 0) as cache_creation_input_tokens,
-          coalesce(sum(reasoning_output_tokens), 0) as reasoning_output_tokens,
-          coalesce(sum(total_tokens), 0) as total_tokens,
-          coalesce(sum(case when estimated_cost_usd is not null then estimated_cost_usd else 0 end), 0) as reported_cost_usd,
-          coalesce(sum(case when estimated_cost_usd is null then input_tokens else 0 end), 0) as unpriced_input_tokens,
-          coalesce(sum(case when estimated_cost_usd is null then output_tokens else 0 end), 0) as unpriced_output_tokens,
-          coalesce(sum(case when estimated_cost_usd is null then cached_input_tokens else 0 end), 0) as unpriced_cached_input_tokens,
-          coalesce(sum(case when estimated_cost_usd is null then max(cache_creation_input_tokens, 0) else 0 end), 0) as unpriced_cache_creation_input_tokens,
-          coalesce(sum(case when estimated_cost_usd is null then reasoning_output_tokens else 0 end), 0) as unpriced_reasoning_output_tokens
-        from ranked
-        where row_rank = 1
-        group by model, session_key
-      `,
-      ...params,
-    );
-
-    if (rows.length === 0) return [];
+    const tokenAnd = tokenPredicates.map((predicate) => `and ${predicate}`).join(" ");
 
     // Count real user prompts (`session_turns` with `synthetic = 0` on non-subagent sessions)
     // and aggregate behavioral engineering efficiency metrics per canonical model.
+    // Splitting `started_at IS NOT NULL` from `started_at IS NULL` lets SQLite seek directly
+    // into `session_turns_model_health_idx` as a covering index without reading turn text pages
+    // or running per-turn subqueries on `trace_spans`.
     const promptCountByModel = new Map<string, number>();
     const turnHealthByModel = new Map<string, {
       evaluatedTurns: number;
@@ -911,51 +1087,72 @@ export class SqliteSessionStatsRepository {
       durationCount: number;
     }>();
     const sessionsWithTurnModels = new Set<string>();
-    const turnWhere = [
-      "turns.synthetic = 0",
-      "sessions.is_subagent = 0",
-      "turns.models is not null",
-      ...(since === null
-        ? []
-        : [
-            "coalesce(turns.started_at, turns.ended_at, sessions.started_at) >= ? and coalesce(turns.started_at, turns.ended_at, sessions.started_at) <= ?",
-          ]),
-      ...tokenPredicates,
-    ];
-    const turnRows = this.database.all<{
-      session_key: string;
-      models_json: string;
-      status: string;
-      error_count: number | string;
-      resolved_duration_ms: number | string | null;
-      tool_span_count: number | string;
-    }>(
-      `
-        select
-          turns.session_key as session_key,
-          turns.models as models_json,
-          turns.status as status,
-          turns.error_count as error_count,
-          case
-            when turns.duration_ms is not null and turns.duration_ms > 0 then turns.duration_ms
-            when turns.started_at is not null and turns.ended_at is not null and turns.ended_at > turns.started_at
-              then (turns.ended_at - turns.started_at)
-            else null
-          end as resolved_duration_ms,
-          case
-            when turns.tool_names is null or turns.tool_names = '[]' then 0
-            else (
-              select count(*)
-              from trace_spans spans
-              where spans.turn_id = turns.id
-            )
-          end as tool_span_count
-        from session_turns turns
-        join local_sessions sessions on sessions.session_key = turns.session_key
-        where ${turnWhere.join(" and ")}
-      `,
-      ...params,
-    );
+    const turnProjectionSql = `
+      turns.session_key as session_key,
+      turns.models as models_json,
+      turns.status as status,
+      turns.error_count as error_count,
+      case
+        when turns.duration_ms is not null and turns.duration_ms > 0 then turns.duration_ms
+        when turns.started_at is not null and turns.ended_at is not null and turns.ended_at > turns.started_at
+          then (turns.ended_at - turns.started_at)
+        else null
+      end as resolved_duration_ms,
+      turns.span_count as tool_span_count
+    `;
+    const turnRows = since === null
+      ? this.database.all<{
+          session_key: string;
+          models_json: string;
+          status: string;
+          error_count: number | string;
+          resolved_duration_ms: number | string | null;
+          tool_span_count: number | string;
+        }>(
+          `
+            select ${turnProjectionSql}
+            from session_turns turns
+            join local_sessions sessions on sessions.session_key = turns.session_key
+            where turns.synthetic = 0
+              and turns.models is not null
+              and sessions.is_subagent = 0
+              ${tokenAnd}
+          `,
+        )
+      : this.database.all<{
+          session_key: string;
+          models_json: string;
+          status: string;
+          error_count: number | string;
+          resolved_duration_ms: number | string | null;
+          tool_span_count: number | string;
+        }>(
+          `
+            select ${turnProjectionSql}
+            from session_turns turns
+            join local_sessions sessions on sessions.session_key = turns.session_key
+            where turns.synthetic = 0
+              and turns.models is not null
+              and turns.started_at >= ? and turns.started_at <= ?
+              and sessions.is_subagent = 0
+              ${tokenAnd}
+            union all
+            select ${turnProjectionSql}
+            from session_turns turns
+            join local_sessions sessions on sessions.session_key = turns.session_key
+            where turns.synthetic = 0
+              and turns.models is not null
+              and turns.started_at is null
+              and coalesce(turns.ended_at, sessions.started_at) >= ?
+              and coalesce(turns.ended_at, sessions.started_at) <= ?
+              and sessions.is_subagent = 0
+              ${tokenAnd}
+          `,
+          since,
+          until,
+          since,
+          until,
+        );
     for (const turnRow of turnRows) {
       sessionsWithTurnModels.add(turnRow.session_key);
       let parsedModels: unknown;
@@ -1225,14 +1422,23 @@ export class SqliteSessionStatsRepository {
     range: StatsRange,
     tokenPredicates: readonly string[],
     callLimit: number,
+    scopedSessionKeys?: readonly string[],
   ): { byHarness: HarnessObservabilityCard[]; calls: RawHarnessCallRecord[]; callLimitReached: boolean } {
     const since = range.since === null ? null : Math.trunc(range.since);
     const until = Math.trunc(range.until);
+    const scopedKeysSql = scopedSessionKeys && scopedSessionKeys.length > 0
+      ? `events.session_key in (${scopedSessionKeys.map(sqlStringLiteral).join(", ")})`
+      : null;
     const whereClauses = [
+      ...(scopedKeysSql ? [scopedKeysSql] : []),
       ...(since === null ? [] : ["events.occurred_at >= ? and events.occurred_at <= ?"]),
       ...tokenPredicates,
     ];
     const params: SQLInputValue[] = since === null ? [] : [since, until];
+    // When restricted to a handful of sessions (such as Recent Agents), `+events.occurred_at`
+    // prevents SQLite's ORDER BY ... LIMIT heuristic from scanning months of `token_events_time_idx`
+    // backwards across all sessions instead of seeking `token_events_session_time_idx`.
+    const orderBySql = scopedKeysSql ? "+events.occurred_at desc" : "events.occurred_at desc";
 
     const rawRows = this.database.all<{
       source: SessionSource;
@@ -1263,7 +1469,7 @@ export class SqliteSessionStatsRepository {
         from token_events events
         join local_sessions sessions on sessions.session_key = events.session_key
         ${whereClauses.length > 0 ? `where ${whereClauses.join(" and ")}` : ""}
-        order by events.occurred_at desc
+        order by ${orderBySql}
         limit ${callLimit}
       `,
       ...params,
@@ -1311,8 +1517,12 @@ export class SqliteSessionStatsRepository {
       });
     }
 
+    const scopedTurnsSql = scopedSessionKeys && scopedSessionKeys.length > 0
+      ? `turns.session_key in (${scopedSessionKeys.map(sqlStringLiteral).join(", ")})`
+      : null;
     const turnWhere = [
-      "turns.synthetic = 0",
+      scopedTurnsSql ? "+turns.synthetic = 0" : "turns.synthetic = 0",
+      ...(scopedTurnsSql ? [scopedTurnsSql] : []),
       "sessions.is_subagent = 0",
       ...(since === null
         ? []
@@ -1358,6 +1568,7 @@ export class SqliteSessionStatsRepository {
     tokenPredicates: readonly string[],
     calls: readonly RawHarnessCallRecord[],
     callLimitReached: boolean,
+    scopedSessionKeys?: readonly string[],
   ): AgentObservabilityDetail {
     const since = range.since === null ? null : Math.trunc(range.since);
     const until = Math.trunc(range.until);
@@ -1379,7 +1590,16 @@ export class SqliteSessionStatsRepository {
     const mainKeys = [...mainCallsBySession.keys()];
     const mainKeySet = new Set<string>();
     if (mainKeys.length > 0) {
-      const keysJson = JSON.stringify(mainKeys);
+      const inlineMainKeys = mainKeys.length <= 200
+        ? mainKeys.map(sqlStringLiteral).join(", ")
+        : null;
+      const keysJson = inlineMainKeys === null ? JSON.stringify(mainKeys) : null;
+      const sessionKeyInSql = (column: string) =>
+        inlineMainKeys !== null
+          ? `${column} in (${inlineMainKeys})`
+          : `${column} in (select value from json_each(?))`;
+      const keyParams: SQLInputValue[] = keysJson !== null ? [keysJson] : [];
+
       const metaRows = this.database.all<{
         session_key: string;
         raw_id: string;
@@ -1395,11 +1615,11 @@ export class SqliteSessionStatsRepository {
           select session_key, raw_id, source, project_path, custom_title, original_title,
             first_question, started_at, file_mtime_ms
           from local_sessions
-          where is_subagent = 0
-            and hidden = 0
-            and session_key in (select value from json_each(?))
+          where +is_subagent = 0
+            and +hidden = 0
+            and ${sessionKeyInSql("session_key")}
         `,
-        keysJson,
+        ...keyParams,
       );
 
       const turnAggRows = this.database.all<{
@@ -1416,10 +1636,10 @@ export class SqliteSessionStatsRepository {
             coalesce(sum(case when turns.status = 'aborted' then 1 else 0 end), 0) as aborted_turns
           from session_turns turns
           join local_sessions sessions on sessions.session_key = turns.session_key
-          where ${["turns.synthetic = 0", "turns.session_key in (select value from json_each(?))", ...turnTimePredicates].join(" and ")}
+          where ${["+turns.synthetic = 0", sessionKeyInSql("turns.session_key"), ...turnTimePredicates].join(" and ")}
           group by turns.session_key
         `,
-        keysJson,
+        ...keyParams,
         ...params,
       );
       const turnAggBySession = new Map(turnAggRows.map((row) => [row.session_key, row]));
@@ -1433,8 +1653,8 @@ export class SqliteSessionStatsRepository {
             join local_sessions sessions on sessions.session_key = turns.session_key
             join trace_spans spans on spans.turn_id = turns.id
             where ${[
-              "turns.synthetic = 0",
-              "turns.session_key in (select value from json_each(?))",
+              "+turns.synthetic = 0",
+              sessionKeyInSql("turns.session_key"),
               "spans.kind = 'tool'",
               "spans.input is not null",
               "length(spans.input) > 2",
@@ -1445,24 +1665,42 @@ export class SqliteSessionStatsRepository {
           )
           group by session_key
         `,
-        keysJson,
+        ...keyParams,
         ...params,
       );
       const repeatsBySession = new Map(repeatRows.map((row) => [row.session_key, numberValue(row.repeated)]));
 
-      const subRows = this.database.all<{
-        session_key: string;
-        parent_session_id: string;
-        total_tokens: number | string;
-      }>(
-        `
-          select session_key, parent_session_id, total_tokens
-          from local_sessions
-          where is_subagent = 1
-            and parent_session_id in (select value from json_each(?))
-        `,
-        JSON.stringify(metaRows.map((row) => row.raw_id)),
-      );
+      const parentRawIds = metaRows.map((row) => row.raw_id);
+      const subRows = parentRawIds.length === 0
+        ? []
+        : parentRawIds.length <= 200
+          ? this.database.all<{
+              session_key: string;
+              parent_session_id: string;
+              total_tokens: number | string;
+            }>(
+              `
+                select session_key, parent_session_id, total_tokens
+                from local_sessions
+                where is_subagent = 1
+                  and parent_session_id is not null
+                  and parent_session_id in (${parentRawIds.map(sqlStringLiteral).join(", ")})
+              `,
+            )
+          : this.database.all<{
+              session_key: string;
+              parent_session_id: string;
+              total_tokens: number | string;
+            }>(
+              `
+                select session_key, parent_session_id, total_tokens
+                from local_sessions
+                where is_subagent = 1
+                  and parent_session_id is not null
+                  and parent_session_id in (select value from json_each(?))
+              `,
+              JSON.stringify(parentRawIds),
+            );
       const subagentsByParentRawId = new Map<string, typeof subRows>();
       for (const sub of subRows) {
         const list = subagentsByParentRawId.get(sub.parent_session_id);
@@ -1522,6 +1760,7 @@ export class SqliteSessionStatsRepository {
           steadyCacheHitPercent: summary.steadyCacheHitPercent,
           promptTokens: summary.promptTokens,
           cachedPromptTokens: summary.cachedPromptTokens,
+          cacheBreaks: summary.cacheBreaks,
           estimatedCostUsd: roundUsd(summary.estimatedCostUsd),
           costByModel: [...costByModel.entries()]
             .map(([model, costUsd]) => ({ model, costUsd: roundUsd(costUsd) }))
@@ -1543,6 +1782,9 @@ export class SqliteSessionStatsRepository {
 
     // Tool spans from every session in the period, including subagents, so tool and MCP
     // rankings reflect all executions; per-session counts only use main sessions.
+    const scopedSpanTurnsSql = scopedSessionKeys && scopedSessionKeys.length > 0
+      ? `turns.session_key in (${scopedSessionKeys.map(sqlStringLiteral).join(", ")})`
+      : null;
     const spanRows = this.database.all<{
       session_key: string;
       source: SessionSource;
@@ -1567,7 +1809,8 @@ export class SqliteSessionStatsRepository {
         join local_sessions sessions on sessions.session_key = turns.session_key
         join trace_spans spans on spans.turn_id = turns.id
         where ${[
-          "turns.synthetic = 0",
+          scopedSpanTurnsSql ? "+turns.synthetic = 0" : "turns.synthetic = 0",
+          ...(scopedSpanTurnsSql ? [scopedSpanTurnsSql] : []),
           "spans.kind = 'tool'",
           "trim(spans.name) <> ''",
           ...turnTimePredicates,
@@ -1739,4 +1982,8 @@ export class SqliteSessionStatsRepository {
       buckets: firstNonZero === -1 ? [] : buckets.slice(firstNonZero),
     };
   }
+}
+
+function sqlStringLiteral(value: string): string {
+  return `'${value.replaceAll("'", "''")}'`;
 }

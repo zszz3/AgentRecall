@@ -126,13 +126,6 @@ export function useSessionDetail(onLoadError: (error: unknown) => void) {
     cache.turns.read(JSON.stringify([session.sessionKey, session.fileMtimeMs, session.fileSize, turnId]),
       () => window.sessionSearch.getSessionTurn(session.sessionKey, turnId)), [cache]);
 
-  const applyUpdatedLocal = useCallback((updated: SessionSearchResult): void => {
-    loadSequence.current++;
-    cache.clear();
-    setTurnsLoading(false);
-    setDetail((current) => current?.sessionKey === updated.sessionKey ? updated : current);
-  }, [cache]);
-
   return {
     detail,
     remoteDetail,
@@ -145,7 +138,6 @@ export function useSessionDetail(onLoadError: (error: unknown) => void) {
     openRemote,
     closeRemote,
     refreshLocal,
-    applyUpdatedLocal,
     loadTurn,
   };
 }

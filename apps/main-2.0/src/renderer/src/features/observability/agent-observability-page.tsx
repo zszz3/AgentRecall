@@ -11,17 +11,18 @@ import {
   type ObservabilityReport,
 } from "../../../../core/agent-observability-report";
 import { formatRelativeTime } from "../../../../core/format-session";
-import type { ObservabilitySessionRow, SessionStats, SessionStatsPeriod } from "../../../../core/types";
+import type { ObservabilitySessionRow, SessionStats, SessionStatsPeriod, SessionTurnSummary } from "../../../../core/types";
 import { localize, type LanguageMode } from "../../language";
 import { statsPeriodLabel } from "../../session-ui";
 import { formatUsd } from "../workbench/workbench-economics";
 import {
   AgentTable,
+  AgentTabs,
   AttributionCard,
+  CacheBreaksCard,
   Card,
   FindingsCard,
   HealthCard,
-  KpiGrid,
   PressureCard,
   SubagentCard,
   ToolsCard,
@@ -33,12 +34,21 @@ const PERIODS: SessionStatsPeriod[] = ["today", "sevenDay", "thirtyDay", "allTim
 const SESSION_PAGE_SIZE = 20;
 const SECTION_SESSIONS = 10;
 const SECTION_TOOLS = 8;
+const SECTION_CACHE_BREAKS = 11;
 
 export interface AgentObservabilityPageProps {
   language: LanguageMode;
   refreshTrigger?: string | number;
-  onOpenSessionByKey: (sessionKey: string) => void;
+  /** Opens a session, focused on `turn` when a finding points at one. */
+  onOpenSessionByKey: (sessionKey: string, turn?: SessionTurnSummary) => void;
   loadStats?: (period: SessionStatsPeriod) => Promise<SessionStats>;
+  loadSessionTurns?: (sessionKey: string) => Promise<SessionTurnSummary[]>;
+  /**
+   * Agent and period to show, such as a row clicked on the workbench overview ("all" for every agent),
+   * so the page repeats the numbers the user clicked. A new requestId re-applies them after the user
+   * switched tabs, because the page stays mounted.
+   */
+  focusRequest?: { harnessId: string; requestId: number };
 }
 
 type LoadState = { status: "loading" } | { status: "ready" } | { status: "error"; message: string };
@@ -107,10 +117,12 @@ export function AgentObservabilityPage({
   refreshTrigger,
   onOpenSessionByKey,
   loadStats,
+  loadSessionTurns = (sessionKey) => window.sessionSearch.listSessionTurns(sessionKey),
+  focusRequest,
 }: AgentObservabilityPageProps): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
   const [period, setPeriod] = useState<SessionStatsPeriod>("sevenDay");
-  const [harnessFilter, setHarnessFilter] = useState("all");
+  const [harnessFilter, setHarnessFilter] = useState(focusRequest?.harnessId ?? "all");
   const [stats, setStats] = useState<SessionStats | null>(null);
   const [loadState, setLoadState] = useState<LoadState>({ status: "loading" });
   const [toolsTab, setToolsTab] = useState<ToolsTab>("tools");
@@ -177,10 +189,18 @@ export function AgentObservabilityPage({
     ? harnessFilter
     : "all";
 
+  const allReport = useMemo(() => (detail ? buildObservabilityReport(detail, "all") : null), [detail]);
   const report = useMemo(
-    () => (detail ? buildObservabilityReport(detail, activeFilter) : null),
-    [activeFilter, detail],
+    () => (detail && activeFilter !== "all" ? buildObservabilityReport(detail, activeFilter) : allReport),
+    [activeFilter, allReport, detail],
   );
+
+  useEffect(() => {
+    if (!focusRequest) return;
+    setHarnessFilter(focusRequest.harnessId);
+    setDimensionFilter(null);
+    setNearWindowOnly(false);
+  }, [focusRequest]);
 
   useEffect(() => {
     setVisibleCount(SESSION_PAGE_SIZE);
@@ -231,7 +251,15 @@ export function AgentObservabilityPage({
       case "open-session":
         onOpenSessionByKey(action.sessionKey);
         return;
+      case "show-cache-breaks":
+        scrollToSection(SECTION_CACHE_BREAKS);
+        return;
     }
+  };
+
+  const changeAgent = (harnessId: string) => {
+    setHarnessFilter(harnessId);
+    setDimensionFilter(null);
   };
 
   const toggleSort = (key: SortKey) => {
@@ -338,8 +366,15 @@ export function AgentObservabilityPage({
           ) : null}
         </div>
 
-        <KpiGrid report={report} language={language} />
-        <FindingsCard findings={report.findings} language={language} onAction={handleFindingAction} />
+        {allReport && allReport.agents.length > 1 ? (
+          <AgentTabs
+            agents={allReport.agents}
+            agentOrder={agentOrder}
+            value={activeFilter}
+            language={language}
+            onChange={changeAgent}
+          />
+        ) : null}
         <HealthCard
           agents={report.agents}
           agentOrder={agentOrder}
@@ -350,7 +385,9 @@ export function AgentObservabilityPage({
             scrollToSection(SECTION_SESSIONS);
           }}
         />
-        <AgentTable report={report} agentOrder={agentOrder} language={language} />
+        <FindingsCard findings={report.findings} language={language} onAction={handleFindingAction} />
+        <CacheBreaksCard report={report} language={language} onOpenSession={onOpenSessionByKey} loadSessionTurns={loadSessionTurns} />
+        {report.agents.length > 1 ? <AgentTable report={report} agentOrder={agentOrder} language={language} /> : null}
         <div className="obs-grid-2">
           <PressureCard
             report={report}
@@ -480,21 +517,6 @@ export function AgentObservabilityPage({
               </button>
             ))}
           </div>
-          <select
-            className="obs-select"
-            value={activeFilter}
-            aria-label={l("Agent", "Agent")}
-            disabled={agentOptions.length === 0}
-            onChange={(event) => {
-              setHarnessFilter(event.target.value);
-              setDimensionFilter(null);
-            }}
-          >
-            <option value="all">{l(`All agents (${agentOptions.length})`, `全部 Agent（${agentOptions.length}）`)}</option>
-            {agentOptions.map((option) => (
-              <option key={option.harnessId} value={option.harnessId}>{option.label}</option>
-            ))}
-          </select>
           <button
             type="button"
             className="obs-button"

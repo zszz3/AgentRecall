@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactElement, type ReactNode } from "react";
+import { memo, useMemo, useState, type ReactElement, type ReactNode } from "react";
 import type { SessionDailyTokenUsage } from "../../../../core/types";
 import { formatTokenCount } from "../../format-count";
 import type { LanguageMode } from "../../language";
@@ -12,11 +12,13 @@ interface DailyBarChartProps {
   failed: boolean;
   language: LanguageMode;
   headerAction?: ReactNode;
+  /** Period totals shown above the chart. */
+  summary?: ReactNode;
   onSelectDay: (day: SessionDailyTokenUsage) => void;
 }
 
 /** Last 30 days of token usage as stacked fresh/cache-read bars; a click filters sessions to that day. */
-export function DailyBarChart({ points, loading, failed, language, headerAction, onSelectDay }: DailyBarChartProps): ReactElement {
+export const DailyBarChart = memo(function DailyBarChart({ points, loading, failed, language, headerAction, summary, onSelectDay }: DailyBarChartProps): ReactElement {
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
   const l = (en: string, zh: string) => localize(language, en, zh);
   const locale = language === "zh" ? "zh-CN" : "en-US";
@@ -65,7 +67,13 @@ export function DailyBarChart({ points, loading, failed, language, headerAction,
               </span>
             </>
           ) : (
-            <span>{l("Hover a day for its breakdown; click to list that day's sessions.", "悬停查看单日明细，点击查看当天会话。")}</span>
+            <>
+              <span>{l(`${activeDays} days active`, `活跃 ${activeDays} 天`)}</span>
+              <span className="workbench-daily-legend" aria-hidden="true">
+                <span><i className="is-fresh" />{l("Fresh", "新增")}</span>
+                <span><i className="is-cache" />{l("Cache read", "缓存读取")}</span>
+              </span>
+            </>
           )}
         </div>
         <div className="workbench-daily-bars" role="group" aria-label={l("Daily token usage, last 30 days", "近 30 天每日 Token 用量")} onPointerLeave={() => setHoveredIndex(null)}>
@@ -116,19 +124,12 @@ export function DailyBarChart({ points, loading, failed, language, headerAction,
       <header className="workbench-panel-head">
         <div className="workbench-panel-title-group">
           <strong>{l("Daily usage", "每日用量")}</strong>
-          {!loading && !failed && activeDays > 0 ? (
-            <span className="workbench-head-caption">{l(`${activeDays}/${recent.length} days active`, `近 ${recent.length} 天活跃 ${activeDays} 天`)}</span>
-          ) : null}
+          <span className="workbench-head-caption">{l(`${VISIBLE_DAYS} days`, `近 ${VISIBLE_DAYS} 天`)}</span>
         </div>
-        <div className="workbench-panel-actions">
-          <span className="workbench-daily-legend" aria-hidden="true">
-            <span><i className="is-fresh" />{l("Fresh", "新增")}</span>
-            <span><i className="is-cache" />{l("Cache read", "缓存读取")}</span>
-          </span>
-          {headerAction}
-        </div>
+        {headerAction}
       </header>
+      {summary}
       {body}
     </section>
   );
-}
+});

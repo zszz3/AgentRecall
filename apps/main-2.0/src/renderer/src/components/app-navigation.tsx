@@ -16,8 +16,6 @@ import type { LanguageMode } from "../language";
 import type { ResolvedTheme } from "../theme";
 import { sectionOfPage } from "./section-subnav";
 
-const BRAND_LOGO_URL = new URL("../../../../assets/logo.png", import.meta.url).href;
-
 export type AppPage =
   | "workbench"
   | "sessions"
@@ -29,7 +27,7 @@ export type AppPage =
   | "providers"
   | "team-space";
 
-const RAIL_ICON = { size: 19, strokeWidth: 1.75, "aria-hidden": true } as const;
+const RAIL_ICON = { size: 18, strokeWidth: 1.8, "aria-hidden": true } as const;
 
 /**
  * Icon rail. Library (Skills, MCP, Instructions, Memory) is a single entry that reopens the section page
@@ -76,12 +74,6 @@ export const AppNavigation = memo(function AppNavigation({
 
   return (
     <aside className="app-navigation nav-rail">
-      <button type="button" className="nav-rail-logo" onClick={() => onNavigate("workbench")} aria-label="AgentRecall" title="AgentRecall">
-        <svg viewBox="75 240 280 280" aria-hidden="true">
-          <image href={BRAND_LOGO_URL} width="1800" height="796" />
-        </svg>
-      </button>
-
       {onOpenCommandPalette ? (
         <RailButton
           label={l("Search", "搜索")}
@@ -103,8 +95,8 @@ export const AppNavigation = memo(function AppNavigation({
         <RailButton
           page="sessions"
           active={isActive(activePage === "sessions")}
-          label="Session"
-          title="Session"
+          label={l("Sessions", "会话")}
+          title={l("Sessions", "会话")}
           icon={<MessagesSquare {...RAIL_ICON} />}
           dot={liveSessionCount > 0 ? { tone: "success", label: l(`${liveSessionCount} live sessions`, `${liveSessionCount} 个活跃会话`) } : undefined}
           onClick={() => onNavigate("sessions")}
@@ -158,7 +150,7 @@ export const AppNavigation = memo(function AppNavigation({
         {indexingRunning ? (
           <div className="nav-rail-indexing" role="status" title={l("Indexing local sessions…", "正在索引本地会话…")}>
             <i aria-hidden="true" />
-            <span>{l("Sync", "索引中")}</span>
+            <span className="nav-rail-sr-only">{l("Sync", "索引中")}</span>
           </div>
         ) : null}
         {onSelectTheme ? (
@@ -211,6 +203,7 @@ function RailButton({
       type="button"
       title={title}
       aria-label={title}
+      data-tooltip={label}
       data-page={page}
       aria-current={page && active ? "page" : undefined}
       data-active={active || undefined}
@@ -221,7 +214,6 @@ function RailButton({
         {icon}
         {dot ? <i className={`nav-rail-dot is-${dot.tone}`} role="img" aria-label={dot.label} title={dot.label} /> : null}
       </span>
-      <span className="nav-rail-label">{label}</span>
     </button>
   );
 }

@@ -196,7 +196,6 @@ const IMPORT_SOURCE_TO_SESSION_SOURCES: Partial<Record<AgentModelImportSource, S
   codex: ["codex-cli", "codex-app", "tcodex-cli"],
   dsh: ["deepseek-cli"],
   zcode: ["zcode-cli"],
-  stepcode: ["stepcode-claude", "stepcode-codex"],
   pi: ["pi-cli", "omp-cli"],
   opencode: ["opencode-cli"],
 };
@@ -242,15 +241,20 @@ function estimateLocalSpendLabel(options: {
   return `≈ ${formatPoolMoney(amount, currency)}`;
 }
 
-export type QuotaPoolGroup = "claude" | "codex" | "other";
 export type QuotaPoolRowTone = "active" | "low" | "cooling" | "standby" | "disabled";
-export type QuotaPoolValueStyle = "meter" | "balance" | "unlimited" | "muted";
+export type QuotaPoolValueStyle = "meter" | "windows" | "balance" | "unlimited" | "muted";
+
+/** One stacked limit window; `percent` is null while the provider pauses that window. */
+export interface QuotaPoolWindow {
+  label: string;
+  percent: number | null;
+  tone: QuotaPoolRowTone;
+}
 
 export interface QuotaPoolRow {
   id: string;
   name: string;
   sublabel?: string;
-  group: QuotaPoolGroup;
   dotSource: "claude" | "codex" | "deepseek" | "other";
   statusLabel: string;
   tone: QuotaPoolRowTone;
@@ -258,6 +262,8 @@ export interface QuotaPoolRow {
   fiveHourPercent: number | null;
   fiveHourLabel: string;
   sevenDayLabel: string;
+  /** Present with quotaStyle "windows": 5h and 7d subscription windows stacked across both quota columns. */
+  windows?: QuotaPoolWindow[];
   resetLabel: string;
   lastUsedAt: number;
   sortRank: number;
@@ -272,10 +278,10 @@ export function formatPoolMoney(amount: number, currency: "USD" | "CNY" = "USD")
   return `${symbol}${Math.round(amount).toLocaleString()}`;
 }
 
-function classifyGroup(text: string): { group: QuotaPoolGroup; dotSource: QuotaPoolRow["dotSource"] } {
+function classifyDotSource(text: string): QuotaPoolRow["dotSource"] {
   const lower = text.toLowerCase();
   if (lower.includes("deepseek") || lower.includes("dsh")) {
-    return { group: "other", dotSource: "deepseek" };
+    return "deepseek";
   }
   if (
     lower.includes("openrouter") ||
@@ -285,15 +291,15 @@ function classifyGroup(text: string): { group: QuotaPoolGroup; dotSource: QuotaP
     lower.includes("moonshot") ||
     lower.includes("glm")
   ) {
-    return { group: "other", dotSource: "other" };
+    return "other";
   }
   if (lower.includes("claude") || lower.includes("anthropic")) {
-    return { group: "claude", dotSource: "claude" };
+    return "claude";
   }
   if (lower.includes("codex") || lower.includes("openai") || lower.includes("gpt")) {
-    return { group: "codex", dotSource: "codex" };
+    return "codex";
   }
-  return { group: "other", dotSource: "other" };
+  return "other";
 }
 
 export function formatShortQuotaReset(resetsAt: string | undefined, language: LanguageMode): string {
@@ -328,8 +334,47 @@ function formatSevenDayWindowLabel(
   return `${prefix} ${clamped}%`;
 }
 
+/** One subscription row; Antigravity yields one per model group because each group has its own limits. */
+interface SubscriptionRowSpec {
+  id: string;
+  name: string;
+  dotSource: QuotaPoolRow["dotSource"];
+  quotas: UsageQuotaCard["quotas"];
+}
+
+function windowTone(percent: number): QuotaPoolRowTone {
+  return percent <= 8 ? "cooling" : percent <= 25 ? "low" : "active";
+}
+
+/** 5h above 7d; a null percent (window absent or paused by the provider) keeps an empty line. */
+function stackedWindows(fiveHour: number | null, sevenDay: number | null, language: LanguageMode): QuotaPoolWindow[] {
+  return [
+    { label: fiveHour !== null ? `5h ${fiveHour}%` : "5h —", percent: fiveHour, tone: fiveHour !== null ? windowTone(fiveHour) : "standby" },
+    { label: formatSevenDayWindowLabel(sevenDay, language), percent: sevenDay, tone: sevenDay !== null ? windowTone(sevenDay) : "standby" },
+  ];
+}
+
+function subscriptionRowSpecs(card: UsageQuotaCard): SubscriptionRowSpec[] {
+  const planSuffix = card.plan ? ` (${card.plan})` : "";
+  if (card.provider === "claude-code") {
+    return [{ id: "quota:claude-code", name: `Claude Code${planSuffix}`, dotSource: "claude", quotas: card.quotas }];
+  }
+  if (card.provider === "codex") {
+    return [{ id: "quota:codex", name: `Codex${planSuffix}`, dotSource: "codex", quotas: card.quotas }];
+  }
+  // Only the Gemini group is shown; the Claude/GPT group duplicates the Claude Code subscription row.
+  const gemini = card.quotas.filter((quota) => quota.group === "Gemini");
+  return [{
+    id: "quota:antigravity",
+    name: gemini.length > 0 ? "Antigravity · Gemini" : `Antigravity${planSuffix}`,
+    dotSource: classifyDotSource("gemini"),
+    quotas: gemini,
+  }];
+}
+
 function rowFromSubscriptionCard(
   card: UsageQuotaCard,
+  spec: SubscriptionRowSpec,
   language: LanguageMode,
   lastUsedAt: number,
   showWhenPending = false,
@@ -337,25 +382,23 @@ function rowFromSubscriptionCard(
   if (card.status === "unsupported_api_key") return null;
   if (card.status === "not_configured" && !showWhenPending) return null;
   const l = (en: string, zh: string) => localize(language, en, zh);
-  const fiveHour = card.quotas.find((item) => item.key === "five_hour") ?? null;
-  const sevenDay = card.quotas.find((item) => item.key === "seven_day") ?? null;
-  const group: QuotaPoolGroup = card.provider === "claude-code" ? "claude" : "codex";
-  const dotSource = group;
-  const planSuffix = card.plan ? ` (${card.plan})` : "";
-  const baseName = card.provider === "claude-code" ? `Claude Code${planSuffix}` : `Codex${planSuffix}`;
+  const fiveHour = spec.quotas.find((item) => item.key === "five_hour") ?? null;
+  const sevenDay = spec.quotas.find((item) => item.key === "seven_day") ?? null;
+  const dotSource = spec.dotSource;
+  const baseName = spec.name;
 
   if (card.status !== "supported" || (!fiveHour && !sevenDay)) {
+    const notRunning = card.provider === "antigravity" && card.errorKind === "transient";
     return {
-      id: `quota:${card.provider}`,
+      id: spec.id,
       name: baseName,
-      sublabel: l("5h / 7d", "5h · 7天"),
-      group,
+      sublabel: notRunning ? l("Open Antigravity to refresh", "打开 Antigravity 后刷新") : l("5h / 7d", "5h · 7天"),
       dotSource,
-      statusLabel: l("Check", "待刷新"),
-      tone: card.status === "error" ? "low" : "standby",
+      statusLabel: notRunning ? l("Closed", "未运行") : l("Check", "待刷新"),
+      tone: notRunning ? "standby" : card.status === "error" ? "low" : "standby",
       quotaStyle: "muted",
       fiveHourPercent: null,
-      fiveHourLabel: card.status === "error" ? l("5h auth", "5h 需刷新") : "5h —",
+      fiveHourLabel: notRunning ? "5h —" : card.status === "error" ? l("5h auth", "5h 需刷新") : "5h —",
       sevenDayLabel: formatSevenDayWindowLabel(null, language),
       resetLabel: "—",
       lastUsedAt,
@@ -365,12 +408,9 @@ function rowFromSubscriptionCard(
 
   const pct = fiveHour ? Math.max(0, Math.min(100, Math.round(fiveHour.remainingPercent))) : null;
   const pct7 = sevenDay ? Math.max(0, Math.min(100, Math.round(sevenDay.remainingPercent))) : null;
-  const effectivePct = pct ?? pct7 ?? 100;
-  const tone: QuotaPoolRowTone = effectivePct <= 8
-    ? "cooling"
-    : effectivePct <= 25
-      ? "low"
-      : "active";
+  // The tighter window decides usability: a full 5h window does not help once the weekly one is spent.
+  const effectivePct = Math.min(pct ?? 100, pct7 ?? 100);
+  const tone = windowTone(effectivePct);
   const statusLabel = tone === "cooling"
     ? l("Cooling", "冷却")
     : tone === "low"
@@ -385,17 +425,17 @@ function rowFromSubscriptionCard(
     : l("5h / 7d", "5h · 7天");
 
   return {
-    id: `quota:${card.provider}`,
+    id: spec.id,
     name: baseName,
     sublabel,
-    group,
     dotSource,
     statusLabel,
     tone,
-    quotaStyle: pct !== null ? "meter" : "balance",
+    quotaStyle: "windows",
     fiveHourPercent: pct,
     fiveHourLabel: pct !== null ? `5h ${pct}%` : "5h —",
     sevenDayLabel: formatSevenDayWindowLabel(pct7, language),
+    windows: stackedWindows(pct, pct7, language),
     resetLabel: resetText,
     lastUsedAt,
     sortRank: tone === "cooling" ? 0 : tone === "low" ? 1 : 2,
@@ -511,10 +551,15 @@ function applyProbedQuota(
         ...(mergedSublabel ? { sublabel: mergedSublabel } : {}),
         tone,
         statusLabel,
-        quotaStyle: "meter",
+        quotaStyle: "windows",
         fiveHourPercent: pct,
         fiveHourLabel: `5h ${pct}%`,
         sevenDayLabel: formatSevenDayWindowLabel(probed.secondaryPercent, language),
+        windows: stackedWindows(
+          pct,
+          probed.secondaryPercent === undefined ? null : Math.max(0, Math.min(100, Math.round(probed.secondaryPercent))),
+          language,
+        ),
         resetLabel: expirySuffix || base.resetLabel,
         sortRank: isDepleted ? 0 : isLow ? 1 : Math.min(base.sortRank, 2.2),
       };
@@ -720,7 +765,7 @@ export function buildQuotaPoolRows(options: {
   let deepseekDshCount = 0;
   for (const imp of modelImports ?? []) {
     const firstModel = imp.choices[0]?.config.model ?? "";
-    const { dotSource } = classifyGroup(`${imp.name} ${firstModel}`);
+    const dotSource = classifyDotSource(`${imp.name} ${firstModel}`);
     if (dotSource === "deepseek" && imp.sources.includes("dsh")) {
       deepseekDshCount += 1;
     }
@@ -772,7 +817,7 @@ export function buildQuotaPoolRows(options: {
 
   const allClaudeTs = maxSessionActivity(["claude-cli", "claude-app", "tclaude-cli"]);
   const allCodexTs = maxSessionActivity(["codex-cli", "codex-app", "tcodex-cli"]);
-  for (const provider of ["claude-code", "codex"] as const) {
+  for (const provider of ["claude-code", "codex", "antigravity"] as const) {
     if (quotas.hiddenProviders?.includes(provider)) continue;
     const card = quotas.providers.find((item) => item.provider === provider);
     if (!card) continue;
@@ -780,14 +825,18 @@ export function buildQuotaPoolRows(options: {
       ? (hasCustomClaudeCli
           ? Math.max(maxSessionActivity(["claude-app"]), card.status === "supported" && allClaudeTs > 0 ? allClaudeTs - 1 : 0)
           : allClaudeTs)
-      : (hasCustomCodexCli
-          ? Math.max(maxSessionActivity(["codex-app"]), card.status === "supported" && allCodexTs > 0 ? allCodexTs - 1 : 0)
-          : allCodexTs);
+      : provider === "codex"
+        ? (hasCustomCodexCli
+            ? Math.max(maxSessionActivity(["codex-app"]), card.status === "supported" && allCodexTs > 0 ? allCodexTs - 1 : 0)
+            : allCodexTs)
+        : maxSessionActivity(["antigravity", "antigravity-cli"]);
     const showWhenPending = provider === "claude-code" && !hasCustomClaudeCli && allClaudeTs > 0;
-    const built = rowFromSubscriptionCard(card, language, subLastUsed, showWhenPending);
-    if (built) {
-      pushOrMergeRow(built);
-      seenKeys.add(built.name.toLowerCase());
+    for (const spec of subscriptionRowSpecs(card)) {
+      const built = rowFromSubscriptionCard(card, spec, language, subLastUsed, showWhenPending);
+      if (built) {
+        pushOrMergeRow(built);
+        seenKeys.add(built.name.toLowerCase());
+      }
     }
   }
 
@@ -812,7 +861,7 @@ export function buildQuotaPoolRows(options: {
       : provider.protocol === "openai_responses"
         ? "codex"
         : "";
-    const { group, dotSource } = classifyGroup(`${provider.name} ${provider.defaultModel} ${protocolHint}`);
+    const dotSource = classifyDotSource(`${provider.name} ${provider.defaultModel} ${protocolHint}`);
     const isPrimary = provider.id === primaryId;
     const isFallback = fallbackIds.has(provider.id);
     const reqCount = requestCounts.get(provider.name) ?? 0;
@@ -845,7 +894,6 @@ export function buildQuotaPoolRows(options: {
           id: rowId,
           name: provider.name,
           ...(provider.defaultModel ? { sublabel: provider.defaultModel } : {}),
-          group,
           dotSource,
           statusLabel,
           tone,
@@ -879,7 +927,7 @@ export function buildQuotaPoolRows(options: {
     const dedupeKey = `gw:${saved.name.toLowerCase()}::${baseUrl.toLowerCase()}`;
     if (seenKeys.has(dedupeKey)) continue;
     seenKeys.add(dedupeKey);
-    const group: QuotaPoolGroup = saved.target === "claude" ? "claude" : "codex";
+    const dotSource: QuotaPoolRow["dotSource"] = saved.target === "claude" ? "claude" : "codex";
     const model = saved.config.customModel || "";
     const rowId = `saved:${saved.id}`;
     const probed = probedEntries[rowId] ?? probedEntries[dedupeKey];
@@ -889,8 +937,7 @@ export function buildQuotaPoolRows(options: {
           id: rowId,
           name: saved.name,
           ...(model ? { sublabel: model } : {}),
-          group,
-          dotSource: group,
+          dotSource,
           statusLabel: l("Saved", "备用"),
           tone: "standby",
           sevenDayLabel: "—",
@@ -919,7 +966,7 @@ export function buildQuotaPoolRows(options: {
     if (!accountKeyId && seenKeys.has(dedupeKey)) continue;
     seenKeys.add(dedupeKey);
 
-    const { group, dotSource } = classifyGroup(`${imp.name} ${firstModel}`);
+    const dotSource = classifyDotSource(`${imp.name} ${firstModel}`);
     const mappedSessionSources = [
       ...new Set(imp.sources.flatMap((src) => IMPORT_SOURCE_TO_SESSION_SOURCES[src] ?? [])),
     ];
@@ -948,7 +995,6 @@ export function buildQuotaPoolRows(options: {
           id: rowId,
           name: imp.name,
           ...(firstModel ? { sublabel: firstModel } : {}),
-          group,
           dotSource,
           statusLabel: l("Local", "本机"),
           tone: "standby",

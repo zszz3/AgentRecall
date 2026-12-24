@@ -36,6 +36,7 @@ import type {
   SessionStats,
   SessionStatsOptions,
   SessionStatsTrend,
+  RecentAgentObservability,
   SessionTraceEvent,
   SessionTurnDetail,
   SessionContextSample,
@@ -99,17 +100,9 @@ const api = {
   getSessionContext: (sessionKey: string): Promise<SessionContextSample[]> =>
     ipcRenderer.invoke("session:context", sessionKey),
   getLiveSessions: (fresh = false): Promise<LiveSessionSnapshot> => ipcRenderer.invoke("sessions:live", fresh),
-  summarizeSession: (sessionKey: string): Promise<SessionSearchResult | null> =>
-    ipcRenderer.invoke("session:summarize", sessionKey),
-  summarizeMissingSessions: (): Promise<{ processed: number; failed: number; total: number }> =>
-    ipcRenderer.invoke("session:summarize-missing"),
-  onSummaryProgress: (callback: (progress: { processed: number; failed: number; total: number }) => void): (() => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, progress: { processed: number; failed: number; total: number }) => callback(progress);
-    ipcRenderer.on("summary:progress", listener);
-    return () => ipcRenderer.removeListener("summary:progress", listener);
-  },
-  getStats: (options?: SessionStatsOptions): Promise<SessionStats> => ipcRenderer.invoke("stats:get", options),
+  getStats: (options?: SessionStatsOptions, fresh = false): Promise<SessionStats> => ipcRenderer.invoke("stats:get", options, fresh),
   getStatsTrend: (options?: SessionStatsOptions): Promise<SessionStatsTrend> => ipcRenderer.invoke("stats:trend", options),
+  getRecentAgentObservability: (fresh = false): Promise<RecentAgentObservability> => ipcRenderer.invoke("stats:recent-agents", fresh),
   ...createQuotaApi(ipcRenderer),
   listTags: (options?: TagListOptions): Promise<string[]> => ipcRenderer.invoke("tags:list", options),
   listProjects: (options?: ProjectQueryOptions): Promise<ProjectSummary[]> => ipcRenderer.invoke("projects:list", options),
@@ -159,8 +152,6 @@ const api = {
   openSupabaseSqlEditor: (target: "sessions" | "skills"): Promise<void> => ipcRenderer.invoke("supabase:open-sql-editor", target),
   copyResumeCommand: (sessionKey: string): Promise<void> => ipcRenderer.invoke("command:copy-resume", sessionKey),
   resumeSession: (sessionKey: string): Promise<ResumeRouteResult> => ipcRenderer.invoke("command:resume", sessionKey),
-  resumeSessionWithStepcode: (sessionKey: string): Promise<void> =>
-    ipcRenderer.invoke("command:resume-stepcode", sessionKey),
   resumeSessionInIterm: (sessionKey: string): Promise<void> => ipcRenderer.invoke("command:resume-iterm", sessionKey),
   migrateSession: (request: SessionMigrationRequest): Promise<SessionMigrationResult> =>
     ipcRenderer.invoke("session:migrate", request),

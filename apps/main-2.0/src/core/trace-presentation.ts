@@ -39,7 +39,7 @@ export function tracePresentation(
   ) {
     return { category: "lifecycle", visibility: "turn_summary" };
   }
-  if (eventType === "codex.reasoning_summary" || eventType === "agent_reasoning" || eventType === "qwen.thought" || eventType === "gemini.thought" || eventType === "antigravity.thought" || eventType === "deepseek.step") {
+  if (eventType === "codex.reasoning_summary" || eventType === "agent_reasoning" || eventType === "qwen.thought" || eventType === "gemini.thought" || eventType === "antigravity.thought" || eventType === "deepseek.step" || eventType === "pi-desktop.thinking") {
     return { category: "reasoning", visibility: "timeline" };
   }
   if (
@@ -58,6 +58,7 @@ export function tracePresentation(
     || eventType === "codex.thread.settings"
     || eventType === "codex.thread.rolled_back"
     || eventType === "antigravity.context.compaction"
+    || eventType === "pi-desktop.compaction"
     || eventType === "context_compacted"
     || eventType === "thread_rolled_back"
   ) {

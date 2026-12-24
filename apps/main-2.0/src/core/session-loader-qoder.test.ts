@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { loadQoderIdeSessions, loadQoderSessions } from "./session-loader";
+import { loadDefaultSessions, loadQoderIdeSessions, loadQoderSessions } from "./session-loader";
 
 const temporaryRoots: string[] = [];
 
@@ -133,6 +133,27 @@ describe("Qoder session loading", () => {
       sessionKey: "qoder-ide:demo-app-1a2b3c4d/task-ide",
       firstQuestion: "IDE question",
     });
+  });
+
+  it("indexes both Qoder layouts under the single Qoder setting", () => {
+    const home = temporaryRoot("default-setting");
+    const root = path.join(home, ".qoder");
+    writeJsonl(path.join(root, "cache", "projects", "demo-app-1a2b3c4d", "conversation-history", "task-ide", "task-ide.jsonl"), [
+      { role: "user", message: { content: [{ type: "text", text: "IDE question" }] } },
+    ]);
+    writeJsonl(path.join(root, "projects", "-Users-me-demo-app", "cli-session.jsonl"), [
+      {
+        type: "user",
+        uuid: "u1",
+        parentUuid: null,
+        cwd: "/Users/me/demo-app",
+        message: { role: "user", content: [{ type: "text", text: "CLI question" }] },
+      },
+    ]);
+
+    expect(loadDefaultSessions({ homeDir: home }).map((entry) => entry.session.source)).toEqual([]);
+    expect(loadDefaultSessions({ homeDir: home, includeQoder: true }).map((entry) => entry.session.source).sort())
+      .toEqual(["qoder", "qoder-ide"]);
   });
 
   it("loads the legacy conversation-history tree when the projects layout is absent", () => {

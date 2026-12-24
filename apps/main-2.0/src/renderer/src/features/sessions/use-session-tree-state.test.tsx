@@ -42,20 +42,20 @@ describe("useSessionTreeState", () => {
 
   it("remembers folded sidebar sections and environments across restarts but not unfolded projects", async () => {
     await mount();
-    expect(tree.sections.views).toBe(false);
+    expect(tree.sections.projects).toBe(true);
     await act(async () => {
-      tree.toggleSection("views");
+      tree.toggleSection("projects");
       tree.toggleEnvironment("local");
       tree.toggleProject("local:/repo");
     });
-    expect(tree.sections.views).toBe(true);
+    expect(tree.sections.projects).toBe(false);
     expect([...tree.collapsedEnvironments]).toEqual(["local"]);
     expect([...tree.expandedProjects]).toEqual(["local:/repo"]);
 
     await act(async () => root.unmount());
     root = createRoot(container);
     await mount();
-    expect(tree.sections.views).toBe(true);
+    expect(tree.sections.projects).toBe(false);
     expect([...tree.collapsedEnvironments]).toEqual(["local"]);
     expect([...tree.expandedProjects]).toEqual([]);
 
@@ -68,6 +68,6 @@ describe("useSessionTreeState", () => {
     stored.set("agent-recall-sidebar-sections", "[]");
     await mount();
     expect([...tree.collapsedEnvironments]).toEqual([]);
-    expect(tree.sections).toEqual({ environments: true, remaining: true, sources: true, views: false });
+    expect(tree.sections).toEqual({ projects: true, environments: true, remaining: true, sources: true });
   });
 });

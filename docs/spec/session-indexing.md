@@ -46,6 +46,7 @@ V2 的本地索引执行归属独立常驻 Node 后台，桌面与 CLI/Gateway M
 - V2 的本地 DeepSeek Harness Resume 优先前置已运行的桌面窗口；此分支不启动桌面应用、不打开指定会话，也不更新该会话的最近恢复时间。前置失败时沿用 DSH Web 路径。SSH 和 WSL 路由不变。见 [Resume 路由测试](../../apps/main-2.0/src/main/services/session-command-service.test.ts)及[使用说明](../v2/session-lifecycle.md#继续迁移与共享恢复如何选择)。
 - Oh My Pi（omp）沿用 Pi 的 JSONL 树形格式，复用 Pi 解析：去掉文件开头固定宽度的 `title` 槽位后再读取会话头，标题依次取标题槽位、最后一条 `title_change`、会话头 `title`；用量同时统计助手消息和 `model_usage` 附带调用。`<会话>/<AgentId>.jsonl` 形式的子代理转录以同名父文件的会话头 id 作为父会话，只读取父文件开头而不解析全文。删除会话时同时移除其 `<会话>/` 产物目录（溢出文件与子代理转录），文件名不以 `_<rawId>` 结尾时不认领目录；删除子代理只移除它自己的文件和嵌套目录。迁移到 omp 与云端恢复总是以独占方式新建会话文件，写入后经 omp 加载器回读校验，不覆盖已有会话。SSH/WSL 消息分页与本地一样只取当前分支。SSH 同步该分支的可搜索正文，流程见下文。
 - 本机 Oh My Pi 的图片内容引用从本机附件目录读取，受单文件和会话总附件大小限制，并校验内容摘要。图片不存在或与摘要不符时显示为不可用；远程会话不能用本机目录解析此类引用。升级后，包含图片的已有本机会话会重新索引附件，不改写会话源文件。
+- PI-Desktop 仅以只读方式打开 `<数据目录>/pi.sqlite`，数据目录依次取绝对路径的 `PI_DESKTOP_DATA_DIR`、PI-Desktop `<userData>/storage-location.json` 的 `roots.data`、`~/.pi-desktop`（测试或指定 `homeDir` 时不读取环境变量）；不发现开发版 `~/.pi-desktop-dev`。按列存在性而非 `user_version` 判断兼容；跳过 `deleted_at` 非空、`source` 非空或出现在 `session_import_origins` 中的导入会话，以及 `last_seq = 0` 的空会话。正文取自 `sessions/<id>.jsonl`：丢弃 schema 2 的 `binaryStorage` 信封、未知记录类型、半写入的末行、`meta.modelSystem` 系统行和流式中的行，重复消息 id 以最后一行为准；`thinking` 块记为推理轨迹，`tool_call` 块记为工具轨迹。带 `meta.agentName` 与 `meta.parentToolCallId` 的内嵌子代理行不进入正文和轨迹，但用量计入；用量按 `operationId`（或 `operations` 列表中的每条请求）去重，输出扣除推理 token，`costStatus` 非 `unknown` 时采用上报费用。每个会话以自身转录文件和目录行的 `updated_at` 判断是否重新索引；转录缺失时回退到 `messages` 文本与 `turns` 用量，并以数据库文件作为来源路径。`session_collaboration_links` 提供父会话。该来源不支持删除、Resume、迁移、同步和远程采集。见 [PI-Desktop 加载器测试](../../apps/main-2.0/src/core/session-loader-pi-desktop.test.ts)。
 - V2 文本尾部写入在同一事务内锁定会话，核对正文游标的大小和修改时间，再写消息、Turn 和源文件游标；过期写入失败并等待重试。它复用现有持久化字段，不新增磁盘格式。旧记录的派生版本、格式或尾部条件不满足时使用完整解析，不把旧记录当作有效增量检查点。
 - 批量写入中一条会话失败时，其他会话继续处理；失败会计入最终状态并保留诊断信息，不应将整轮显示为完全成功。
 - 失败退避、源版本变化和手动重试分别处理。完整扫描完成后才能据此清理已消失来源的失败记录；未完成扫描不能视为文件被删除。
@@ -155,6 +156,14 @@ SSH 上的 Antigravity 和 Antigravity CLI 分别受对应的会话来源开关�
 SSH 正文回填的每次批量请求使用该环境的采集限制。按需从远端读取消息页和单文件、连接诊断和监听使用各自的执行限制。超时错误显示本次实际使用的秒数，缓冲超限错误显示本次 MiB 上限；整轮采集失败时不回显命令或原始输出。设置保存失败时保留输入供重试，保存进行中禁止重复提交。
 
 实现见 [环境仓储](../../apps/main-2.0/src/core/sqlite/environment-repository.ts)、[采集执行](../../apps/main-2.0/src/core/remote-sync.ts)和 [SSH 服务](../../apps/main-2.0/src/main/services/ssh-command-service.ts)。验证见 [持久化契约](../../apps/main-2.0/src/core/sqlite/lightweight-contract.test.ts)、[数据库升级](../../apps/main-2.0/src/core/sqlite/database.test.ts)、[执行限制](../../apps/main-2.0/src/core/remote-collection.test.ts)、[环境生命周期](../../apps/main-2.0/src/core/remote-environment-lifecycle.test.ts)、[桌面注入](../../apps/main-2.0/src/main/services/session-indexing-runtime.test.ts)和 [设置交互](../../apps/main-2.0/src/renderer/src/features/settings/environment-collection-settings.test.tsx)。
+
+## 工作台统计快照
+
+桌面工作台的用量和最近 Agent 分析由[统计服务](../../apps/main-2.0/src/main/services/session-stats-service.ts)分别按需启动线程计算。两张卡片独立显示结果，切换用量周期复用当前的 Agent 分析。隐藏窗口或切换页面会忽略过期响应，返回时重新核对快照。手动刷新和索引写入后的刷新直接请求新结果。
+
+每个线程持有独立 SQLite 连接，按本地日期、时区偏移和连接上的 `PRAGMA data_version` 核对内存快照，最多复用 60 秒。其他连接的提交会使快照失效。工作台按周期分别缓存用量，完整可观测性报告不进入缓存。关闭窗口可保留快照，退出桌面应用会释放线程和快照。线程异常退出时本次请求失败，下次请求可重新启动。
+
+验证见[快照测试](../../apps/main-2.0/src/main/services/session-stats-snapshots.test.ts)、[线程生命周期测试](../../apps/main-2.0/src/main/services/session-stats-service.test.ts)和[工作台加载测试](../../apps/main-2.0/src/renderer/src/features/workbench/use-workbench-overview.test.tsx)。
 
 ## V2 会话阅读缓存
 

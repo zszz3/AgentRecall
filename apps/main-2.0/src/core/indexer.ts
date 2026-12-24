@@ -165,11 +165,9 @@ export async function syncLoadedSessionsInBatches(
         const resumableFamily =
           item.session.source === "claude-cli"
           || item.session.source === "claude-app"
-          || item.session.source === "stepcode-claude"
             ? "claude"
             : item.session.source === "codex-cli"
               || item.session.source === "codex-app"
-              || item.session.source === "stepcode-codex"
               ? "codex"
               : null;
         if (resumableFamily) {
@@ -178,12 +176,10 @@ export async function syncLoadedSessionsInBatches(
             for (const source of [
               "claude-cli",
               "claude-app",
-              "stepcode-claude",
               "codex-cli",
               "codex-app",
-              "stepcode-codex",
             ] as const) {
-              const family = source === "claude-cli" || source === "claude-app" || source === "stepcode-claude"
+              const family = source === "claude-cli" || source === "claude-app"
                 ? "claude"
                 : "codex";
               for (const identity of await store.listSessionIdentitiesBySource(source)) {
@@ -339,7 +335,6 @@ export async function syncDefaultSessionsInBatches(
     if (
       file.source !== "codex-cli"
       && file.source !== "codex-app"
-      && file.source !== "stepcode-codex"
       && file.source !== "tcodex-cli"
     ) continue;
     if (file.contentIndexedMtimeMs <= 0 || !file.turnDerivationCurrent) continue;

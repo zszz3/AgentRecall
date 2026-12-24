@@ -120,7 +120,8 @@ export function useAppSettings(options: AppSettingsOptions): AppSettingsControll
     const changedSources = OPTIONAL_SOURCE_SETTINGS.filter((item) => item.key in next && next[item.key] !== current?.[item.key]);
     const quotaVisibilityChanged =
       ("hideCodexQuota" in next && next.hideCodexQuota !== current?.hideCodexQuota) ||
-      ("hideClaudeQuota" in next && next.hideClaudeQuota !== current?.hideClaudeQuota);
+      ("hideClaudeQuota" in next && next.hideClaudeQuota !== current?.hideClaudeQuota) ||
+      ("hideAntigravityQuota" in next && next.hideAntigravityQuota !== current?.hideAntigravityQuota);
     const remoteSyncConfigurationChanged =
       ("remoteSyncEnabled" in next && next.remoteSyncEnabled !== current?.remoteSyncEnabled) ||
       ("remoteSyncSupabaseUrl" in next && next.remoteSyncSupabaseUrl !== current?.remoteSyncSupabaseUrl) ||

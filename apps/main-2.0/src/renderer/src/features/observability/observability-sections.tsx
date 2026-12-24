@@ -1,9 +1,8 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import type { ReactElement, ReactNode } from "react";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, ChevronDown } from "lucide-react";
 import {
   HEALTH_DIMENSIONS,
-  HEALTH_MIN_SESSIONS,
   HEALTH_MIN_TURNS,
   HEALTH_RULE_VERSION,
   healthGrade,
@@ -14,7 +13,9 @@ import {
   type HealthDimensionKey,
   type HealthScoreResult,
   type ObservabilityReport,
+  type ReportCacheBreak,
 } from "../../../../core/agent-observability-report";
+import type { CacheBreakCause, SessionTurnSummary } from "../../../../core/types";
 import { formatTokenCount } from "../../format-count";
 import { localize, type LanguageMode } from "../../language";
 import { formatUsd } from "../workbench/workbench-economics";
@@ -117,52 +118,73 @@ export function Tabs<T extends string>({
   );
 }
 
-export function KpiGrid({ report, language }: { report: ObservabilityReport; language: LanguageMode }): ReactElement {
+/** Plain-language meaning of losing points on a dimension. */
+function dimensionHint(key: HealthDimensionKey, language: LanguageMode): string {
+  switch (key) {
+    case "stability":
+      return localize(language, "Turns failed or were interrupted, or tools errored often", "有轮次失败或被中断，或工具经常报错");
+    case "context":
+      return localize(language, "Context often nears the window or keeps getting compacted", "上下文经常逼近窗口上限，或反复被压缩");
+    case "redundancy":
+      return localize(language, "The agent repeats identical tool calls", "反复发起完全相同的工具调用");
+    case "cache":
+      return localize(language, "Little of each prompt is served from cache, so repeated context is billed again", "每次请求只有少量内容命中缓存，重复内容被重新计费");
+  }
+}
+
+/** The dimension costing the most points, or null when nothing is lost or the agent is unscored. */
+export function agentTopIssue(
+  agent: AgentSummary,
+  language: LanguageMode,
+): { label: string; hint: string; dimension: HealthDimensionKey } | null {
+  const worst = agent.health.dimensions
+    .filter((dimension) => dimension.pointsLost !== null && dimension.pointsLost > 0)
+    .sort((a, b) => (b.pointsLost ?? 0) - (a.pointsLost ?? 0))[0];
+  if (!worst) return null;
+  return { label: dimensionLabel(worst.key, language), hint: dimensionHint(worst.key, language), dimension: worst.key };
+}
+
+export function AgentTabs({
+  agents,
+  agentOrder,
+  value,
+  language,
+  onChange,
+}: {
+  agents: readonly AgentSummary[];
+  agentOrder: readonly string[];
+  value: string;
+  language: LanguageMode;
+  onChange: (harnessId: string) => void;
+}): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
-  const { totals } = report;
-  const items: Array<{ label: string; value: string; sub: string; tone?: "warn" | "danger" }> = [
-    {
-      label: l("Estimated spend", "估算花费"),
-      value: formatUsd(totals.costUsd),
-      sub: l(`Subagents ${formatUsd(totals.subagentCostUsd)}`, `其中子代理 ${formatUsd(totals.subagentCostUsd)}`),
-    },
-    {
-      label: l("Cache hit", "缓存命中率"),
-      value: totals.cacheHitPercent === null ? "—" : formatPercent(totals.cacheHitPercent),
-      sub: totals.cacheHitPercent === null
-        ? l("No cache data reported", "来源没有缓存数据")
-        : l("Cached share of prompt tokens", "缓存读取占输入"),
-      tone: totals.cacheHitPercent !== null && totals.cacheHitPercent < 60 ? "warn" : undefined,
-    },
-    {
-      label: l("Turn failure rate", "轮次失败率"),
-      value: formatRate(totals.errorTurnCount, totals.turnCount),
-      sub: l(`${totals.errorTurnCount} / ${totals.turnCount} turns`, `${totals.errorTurnCount} / ${totals.turnCount} 轮`),
-      tone: totals.turnCount > 0 && totals.errorTurnCount / totals.turnCount >= 0.05 ? "danger" : undefined,
-    },
-    {
-      label: l("Near context limit", "逼近窗口的会话"),
-      value: formatRate(totals.nearWindowCount, totals.sessionCount),
-      sub: l(
-        `${totals.nearWindowCount} / ${totals.sessionCount} peaked ≥ 80%`,
-        `${totals.nearWindowCount} / ${totals.sessionCount} 个会话峰值 ≥ 80%`,
-      ),
-      tone: totals.sessionCount > 0 && totals.nearWindowCount / totals.sessionCount >= 0.2 ? "warn" : undefined,
-    },
-    {
-      label: l("Subagent spend share", "子代理费用占比"),
-      value: formatRate(totals.subagentCostUsd, totals.costUsd),
-      sub: l(`${totals.subagentCount} subagents`, `${totals.subagentCount} 个子代理`),
-    },
-  ];
   return (
-    <div className="obs-kpis">
-      {items.map((item) => (
-        <div key={item.label} className="obs-kpi">
-          <span className="obs-kpi-label">{item.label}</span>
-          <strong data-tone={item.tone}>{item.value}</strong>
-          <span className="obs-kpi-sub">{item.sub}</span>
-        </div>
+    <div className="obs-agent-tabs" role="tablist" aria-label={l("Agent", "Agent")}>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={value === "all"}
+        className={value === "all" ? "is-active" : undefined}
+        onClick={() => onChange("all")}
+      >
+        <span className="obs-agent-name">{l("All agents", "全部 Agent")}</span>
+        <span className="obs-muted">{agents.length}</span>
+      </button>
+      {agents.map((agent) => (
+        <button
+          key={agent.harnessId}
+          type="button"
+          role="tab"
+          aria-selected={value === agent.harnessId}
+          className={value === agent.harnessId ? "is-active" : undefined}
+          onClick={() => onChange(agent.harnessId)}
+        >
+          <span className="obs-agent-name">
+            <i className="obs-dot" style={{ background: agentColor(agent.harnessId, agentOrder) }} />
+            {agent.label}
+          </span>
+          <ScoreValue health={agent.health} language={language} />
+        </button>
       ))}
     </div>
   );
@@ -221,6 +243,14 @@ export function findingText(finding: Finding, language: LanguageMode): { categor
           `${finding.label} 缓存命中只有 ${finding.cacheHitPercent}%`,
         ),
       };
+    case "cache-breaks":
+      return {
+        category: l("Cache", "缓存"),
+        text: l(
+          `${finding.count} calls suddenly lost the cache, costing about ${formatUsd(finding.extraCostUsd)} extra`,
+          `${finding.count} 次调用突然掉缓存，多花了约 ${formatUsd(finding.extraCostUsd)}`,
+        ),
+      };
     case "repeated-calls":
       return {
         category: l("Redundancy", "冗余"),
@@ -242,6 +272,8 @@ function findingActionLabel(action: FindingAction, language: LanguageMode): stri
       return action.tab === "mcp" ? l("View MCP", "查看 MCP") : l("View tools", "查看工具");
     case "open-session":
       return l("Open session", "打开会话");
+    case "show-cache-breaks":
+      return l("See calls", "查看调用");
   }
 }
 
@@ -257,7 +289,7 @@ export function FindingsCard({
   const l = (en: string, zh: string) => localize(language, en, zh);
   const severityLabel = { high: l("High", "高"), medium: l("Medium", "中"), low: l("Low", "低") } as const;
   return (
-    <Card index={3} title={<>{l("Worth fixing", "值得处理的问题")}<span className="obs-count">{findings.length}</span></>}>
+    <Card index={3} title={<>{l("Needs attention", "需要处理")}<span className="obs-count">{findings.length}</span></>}>
       {findings.length === 0 ? (
         <p className="obs-empty-line">{l("Nothing stands out in this period.", "这段时间没有明显问题。")}</p>
       ) : (
@@ -292,7 +324,7 @@ function healthRulesTitle(language: LanguageMode): string {
       "Context: peak < 60% of the window is good; ≤ 85% with fewer than 2 compactions is tolerable.",
       "Redundancy: repeated identical tool calls < 5% is good; < 15% is tolerable.",
       "Cache: cache hit after the first call ≥ 85% is good; ≥ 60% is tolerable.",
-      `Dimensions the source cannot measure are skipped. No total below ${HEALTH_MIN_SESSIONS} sessions.`,
+      "Dimensions the source cannot measure are skipped.",
     ].join("\n"),
     [
       `规则 ${HEALTH_RULE_VERSION}：每个 ≥${HEALTH_MIN_TURNS} 轮的主会话在每个维度上判为 良好 / 可接受 / 有问题。`,
@@ -301,7 +333,7 @@ function healthRulesTitle(language: LanguageMode): string {
       "上下文：峰值 <60% 窗口为良好；≤85% 且压缩少于 2 次为可接受。",
       "冗余：完全相同的重复工具调用 <5% 为良好，<15% 为可接受。",
       "缓存：首轮之后的缓存命中 ≥85% 为良好，≥60% 为可接受。",
-      `来源测不到的维度不计入；少于 ${HEALTH_MIN_SESSIONS} 个会话不给总分。`,
+      "来源测不到的维度不计入。",
     ].join("\n"),
   );
 }
@@ -337,7 +369,7 @@ export function HealthCard({
       index={4}
       title={
         <>
-          {l("Agent run health", "Agent 运行健康分")}
+          {l("Agent checkup", "Agent 体检")}
           <span className="obs-rule-badge" title={healthRulesTitle(language)} tabIndex={0}>
             {l(`Rules ${HEALTH_RULE_VERSION}`, `规则 ${HEALTH_RULE_VERSION}`)}
           </span>
@@ -347,7 +379,8 @@ export function HealthCard({
       {!selected ? (
         <p className="obs-empty-line">{l("No sessions to score.", "没有可评分的会话。")}</p>
       ) : (
-        <div className="obs-health">
+        <div className={`obs-health${agents.length > 1 ? "" : " is-single"}`}>
+          {agents.length > 1 ? (
           <ul className="obs-health-agents">
             {agents.map((agent) => (
               <li key={agent.harnessId}>
@@ -374,6 +407,7 @@ export function HealthCard({
               </li>
             ))}
           </ul>
+          ) : null}
           <div className="obs-health-detail">
             <div className="obs-health-head">
               <ScoreValue health={selected.health} language={language} large />
@@ -384,6 +418,26 @@ export function HealthCard({
                   `${selected.sessionCount} 个会话中 ${selected.health.qualifiedSessionCount} 个计分（≥${HEALTH_MIN_TURNS} 轮）`,
                 )}
               </span>
+              {(() => {
+                const issue = agentTopIssue(selected, language);
+                if (selected.health.score === null) {
+                  return (
+                    <span className="obs-health-verdict">
+                      {l(
+                        `No session of ${HEALTH_MIN_TURNS}+ turns to score yet`,
+                        `还没有 ${HEALTH_MIN_TURNS} 轮以上的会话，暂不打分`,
+                      )}
+                    </span>
+                  );
+                }
+                return (
+                  <span className="obs-health-verdict">
+                    {issue
+                      ? l(`Most points lost on ${issue.label}: ${issue.hint}`, `主要扣分在「${issue.label}」：${issue.hint}`)
+                      : l("No dimension loses points.", "各项都没有扣分。")}
+                  </span>
+                );
+              })()}
               <span className="obs-legend">
                 <span><i data-verdict="good" />{l("Good", "良好")}</span>
                 <span><i data-verdict="tolerable" />{l("Tolerable", "可接受")}</span>
@@ -394,9 +448,10 @@ export function HealthCard({
               const judged = dimension.good + dimension.tolerable + dimension.problem;
               return (
                 <div key={dimension.key} className="obs-dim-row">
-                  <span className="obs-dim-name">
+                  <span className="obs-dim-name" title={dimensionHint(dimension.key, language)}>
                     {dimensionLabel(dimension.key, language)}
                     <em>{`${dimension.weight}%`}</em>
+                    <small>{dimensionHint(dimension.key, language)}</small>
                   </span>
                   {dimension.score === null ? (
                     <span className="obs-dim-none">{l("Not recorded by this agent", "该 Agent 没有记录这项数据")}</span>
@@ -816,6 +871,376 @@ export function SubagentCard({
           </ul>
         </>
       )}
+    </Card>
+  );
+}
+
+const CACHE_BREAK_ROW_LIMIT = 8;
+const CACHE_BREAK_TURN_LIMIT = 10;
+const CACHE_BREAK_CAUSES: readonly CacheBreakCause[] = ["idle-expired", "model-switch", "prefix-changed"];
+
+function cacheBreakCauseLabel(cause: CacheBreakCause, language: LanguageMode): string {
+  switch (cause) {
+    case "idle-expired":
+      return localize(language, "Idle past cache lifetime", "闲置过期");
+    case "model-switch":
+      return localize(language, "Model switched", "切换模型");
+    case "prefix-changed":
+      return localize(language, "Prefix rewritten", "前缀改动");
+  }
+}
+
+function formatGap(ms: number, language: LanguageMode): string {
+  const minutes = Math.round(ms / 60_000);
+  if (minutes < 1) return localize(language, `${Math.round(ms / 1_000)}s`, `${Math.round(ms / 1_000)} 秒`);
+  if (minutes < 60) return localize(language, `${minutes} min`, `${minutes} 分钟`);
+  const hours = Math.round(minutes / 6) / 10;
+  return localize(language, `${hours} h`, `${hours} 小时`);
+}
+
+function formatCallTime(ms: number): string {
+  const date = new Date(ms);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function cacheBreakDetail(entry: ReportCacheBreak, language: LanguageMode): string {
+  const l = (en: string, zh: string) => localize(language, en, zh);
+  const hitBefore = Math.round((entry.cachedTokens / Math.max(1, entry.expectedCachedTokens)) * 100);
+  switch (entry.cause) {
+    case "idle-expired":
+      return l(`${formatGap(entry.gapMs, language)} after the previous call`, `距上一次调用 ${formatGap(entry.gapMs, language)}`);
+    case "model-switch":
+      return `${entry.previousModel ?? "?"} → ${entry.model ?? "?"}`;
+    case "prefix-changed":
+      return l(
+        `Context kept its size, but only ${hitBefore}% of the reusable prefix hit the cache`,
+        `上下文没变短，可复用的前缀只命中了 ${hitBefore}%`,
+      );
+  }
+}
+
+interface SessionCacheBreaks {
+  sessionKey: string;
+  sessionTitle: string;
+  count: number;
+  extraCostUsd: number;
+  mainCause: CacheBreakCause;
+  /** Costliest break in the session; report breaks arrive sorted by cost. */
+  worst: ReportCacheBreak;
+  entries: ReportCacheBreak[];
+}
+
+function mostFrequentCause(entries: readonly ReportCacheBreak[]): CacheBreakCause {
+  const causes = new Map<CacheBreakCause, number>();
+  for (const entry of entries) causes.set(entry.cause, (causes.get(entry.cause) ?? 0) + 1);
+  return [...causes.entries()].sort((a, b) => b[1] - a[1])[0]![0];
+}
+
+function groupCacheBreaksBySession(breaks: readonly ReportCacheBreak[]): SessionCacheBreaks[] {
+  const groups = new Map<string, SessionCacheBreaks>();
+  for (const entry of breaks) {
+    let group = groups.get(entry.sessionKey);
+    if (!group) {
+      group = {
+        sessionKey: entry.sessionKey,
+        sessionTitle: entry.sessionTitle,
+        count: 0,
+        extraCostUsd: 0,
+        mainCause: entry.cause,
+        worst: entry,
+        entries: [],
+      };
+      groups.set(entry.sessionKey, group);
+    }
+    group.count += 1;
+    group.extraCostUsd += entry.extraCostUsd;
+    group.entries.push(entry);
+  }
+  return [...groups.values()]
+    .map((group) => ({ ...group, mainCause: mostFrequentCause(group.entries) }))
+    .sort((a, b) => b.extraCostUsd - a.extraCostUsd);
+}
+
+/**
+ * The turn a call belongs to: usage records carry only a time, so a call is attributed to the
+ * last turn that had started by then.
+ */
+function turnAtTime(turns: readonly SessionTurnSummary[], atMs: number): SessionTurnSummary | null {
+  let match: SessionTurnSummary | null = null;
+  for (const turn of turns) {
+    const startedAt = turn.startedAt ? Date.parse(turn.startedAt) : Number.NaN;
+    if (!Number.isFinite(startedAt) || startedAt > atMs) continue;
+    if (!match || startedAt >= Date.parse(match.startedAt!)) match = turn;
+  }
+  return match;
+}
+
+interface TurnCacheBreaks {
+  turn: SessionTurnSummary;
+  count: number;
+  extraCostUsd: number;
+  mainCause: CacheBreakCause;
+  worst: ReportCacheBreak;
+  entries: ReportCacheBreak[];
+}
+
+function groupCacheBreaksByTurn(entries: readonly ReportCacheBreak[], turns: readonly SessionTurnSummary[]): TurnCacheBreaks[] {
+  const groups = new Map<string, TurnCacheBreaks>();
+  for (const entry of entries) {
+    const turn = turnAtTime(turns, entry.occurredAtMs);
+    if (!turn) continue;
+    let group = groups.get(turn.id);
+    if (!group) {
+      group = { turn, count: 0, extraCostUsd: 0, mainCause: entry.cause, worst: entry, entries: [] };
+      groups.set(turn.id, group);
+    }
+    group.count += 1;
+    group.extraCostUsd += entry.extraCostUsd;
+    if (entry.extraCostUsd > group.worst.extraCostUsd) group.worst = entry;
+    group.entries.push(entry);
+  }
+  return [...groups.values()]
+    .map((group) => ({ ...group, mainCause: mostFrequentCause(group.entries) }))
+    .sort((a, b) => b.extraCostUsd - a.extraCostUsd);
+}
+
+type SessionTurnsState =
+  | { status: "loading" }
+  | { status: "ready"; turns: SessionTurnSummary[] }
+  | { status: "error" };
+
+function CacheBreakTurns({
+  group,
+  state,
+  language,
+  turnLabel,
+  onRetry,
+  onOpenTurn,
+}: {
+  group: SessionCacheBreaks;
+  state: SessionTurnsState | undefined;
+  language: LanguageMode;
+  turnLabel: (turn: SessionTurnSummary) => string;
+  onRetry: () => void;
+  onOpenTurn: (turn: SessionTurnSummary) => void;
+}): ReactElement {
+  const l = (en: string, zh: string) => localize(language, en, zh);
+  if (!state || state.status === "loading") {
+    return <p className="obs-cache-turns obs-muted" role="status">{l("Reading the session's turns…", "正在读取会话的对话轮次…")}</p>;
+  }
+  if (state.status === "error") {
+    return (
+      <p className="obs-cache-turns obs-muted">
+        {l("Couldn't read this session's turns.", "读取这个会话的对话轮次失败。")}
+        <button type="button" className="obs-link" onClick={onRetry}>{l("Retry", "重试")}</button>
+      </p>
+    );
+  }
+  const turns = groupCacheBreaksByTurn(group.entries, state.turns);
+  if (turns.length === 0) {
+    return <p className="obs-cache-turns obs-muted">{l("These calls fall outside the recorded turns.", "这些调用对不上已记录的对话轮次。")}</p>;
+  }
+  return (
+    <div className="obs-cache-turns">
+      <ol>
+        {turns.slice(0, CACHE_BREAK_TURN_LIMIT).map((item) => (
+          <li key={item.turn.id}>
+            <span className="obs-cache-turn-copy">
+              <strong>{turnLabel(item.turn)}</strong>
+              <span title={item.turn.userPreview}>{item.turn.userPreview || l("(no user message)", "（没有用户消息）")}</span>
+              <small>
+                {`${formatCallTime(item.worst.occurredAtMs)} · `}
+                {item.count > 1 ? l(`${item.count} misses · `, `掉了 ${item.count} 次 · `) : ""}
+                {cacheBreakDetail(item.worst, language)}
+              </small>
+            </span>
+            <span className="obs-chip" data-cause={item.mainCause}>{cacheBreakCauseLabel(item.mainCause, language)}</span>
+            <strong className="obs-cache-turn-cost">{`+${formatUsd(item.extraCostUsd)}`}</strong>
+            <button type="button" className="obs-link" onClick={() => onOpenTurn(item.turn)}>
+              {l("Go to turn", "定位")}
+              <ArrowRight size={12} aria-hidden="true" />
+            </button>
+          </li>
+        ))}
+      </ol>
+      {turns.length > CACHE_BREAK_TURN_LIMIT ? (
+        <p className="obs-card-foot">
+          {l(`Showing the ${CACHE_BREAK_TURN_LIMIT} costliest of ${turns.length} turns`, `只列出损失最大的 ${CACHE_BREAK_TURN_LIMIT} 轮，共 ${turns.length} 轮`)}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/** Calls that lost the cache their predecessor built, grouped by session and ranked by what the loss cost. */
+export function CacheBreaksCard({
+  report,
+  language,
+  onOpenSession,
+  loadSessionTurns,
+}: {
+  report: ObservabilityReport;
+  language: LanguageMode;
+  /** Opens the session, focused on `turn` when the break could be placed in one. */
+  onOpenSession: (sessionKey: string, turn?: SessionTurnSummary) => void;
+  loadSessionTurns: (sessionKey: string) => Promise<SessionTurnSummary[]>;
+}): ReactElement {
+  const l = (en: string, zh: string) => localize(language, en, zh);
+  const [expandedSession, setExpandedSession] = useState<string | null>(null);
+  const [turnsBySession, setTurnsBySession] = useState<ReadonlyMap<string, SessionTurnsState>>(new Map());
+  const turnRequests = useRef(new Map<string, Promise<SessionTurnSummary[] | null>>());
+  // One request per session; a failed one is dropped so expanding the row again retries it.
+  const ensureTurns = (sessionKey: string): Promise<SessionTurnSummary[] | null> => {
+    const pending = turnRequests.current.get(sessionKey);
+    if (pending) return pending;
+    setTurnsBySession((current) => new Map(current).set(sessionKey, { status: "loading" }));
+    const request = loadSessionTurns(sessionKey).then(
+      (turns) => {
+        setTurnsBySession((current) => new Map(current).set(sessionKey, { status: "ready", turns }));
+        return turns;
+      },
+      () => {
+        turnRequests.current.delete(sessionKey);
+        setTurnsBySession((current) => new Map(current).set(sessionKey, { status: "error" }));
+        return null;
+      },
+    );
+    turnRequests.current.set(sessionKey, request);
+    return request;
+  };
+  const toggleSession = (sessionKey: string): void => {
+    if (expandedSession === sessionKey) {
+      setExpandedSession(null);
+      return;
+    }
+    setExpandedSession(sessionKey);
+    void ensureTurns(sessionKey);
+  };
+  const openAt = async (sessionKey: string, atMs: number): Promise<void> => {
+    const turns = await ensureTurns(sessionKey);
+    onOpenSession(sessionKey, (turns && turnAtTime(turns, atMs)) ?? undefined);
+  };
+  const turnLabel = (turn: SessionTurnSummary): string => l(`Turn ${turn.turnIndex + 1}`, `第 ${turn.turnIndex + 1} 轮`);
+  const breaks = report.cacheBreaks;
+  const extraUsd = breaks.reduce((sum, entry) => sum + entry.extraCostUsd, 0);
+  const causeCounts = new Map<CacheBreakCause, number>();
+  for (const entry of breaks) causeCounts.set(entry.cause, (causeCounts.get(entry.cause) ?? 0) + 1);
+  const sessions = groupCacheBreaksBySession(breaks);
+  const ttlFixable = breaks.filter((entry) => entry.cause === "idle-expired" && entry.gapMs < 60 * 60_000).length;
+  const unsupported = report.agents.filter((agent) => agent.cacheHitPercent === null).map((agent) => agent.label);
+  return (
+    <Card
+      index={11}
+      className="obs-cache-breaks"
+      title={<>{l("Sudden cost spikes · cache lost", "突然变贵 · 掉缓存")}<span className="obs-count">{breaks.length}</span></>}
+      extra={breaks.length > 0 ? (
+        <span className="obs-cache-breaks-total">
+          {l("Extra spend", "多花了")}
+          <strong>{formatUsd(extraUsd)}</strong>
+        </span>
+      ) : undefined}
+    >
+      {breaks.length === 0 ? (
+        <p className="obs-empty-line">
+          {l("No call lost its cache in this period.", "这段时间没有调用掉缓存。")}
+        </p>
+      ) : (
+        <>
+          <div className="obs-cache-causes">
+            {CACHE_BREAK_CAUSES.filter((cause) => causeCounts.has(cause)).map((cause) => (
+              <span key={cause} className="obs-chip" data-cause={cause}>
+                {cacheBreakCauseLabel(cause, language)}
+                <strong>{causeCounts.get(cause)}</strong>
+              </span>
+            ))}
+          </div>
+          <ul className="obs-cache-break-list">
+            {sessions.slice(0, CACHE_BREAK_ROW_LIMIT).map((group) => {
+              const turnsState = turnsBySession.get(group.sessionKey);
+              const loadedTurns = turnsState?.status === "ready" ? turnsState.turns : null;
+              const worstTurn = loadedTurns ? turnAtTime(loadedTurns, group.worst.occurredAtMs) : null;
+              const expanded = expandedSession === group.sessionKey;
+              return (
+              <li key={group.sessionKey}>
+                <span className="obs-cache-break-copy">
+                  <strong title={group.sessionTitle}>{group.sessionTitle}</strong>
+                  <small>
+                    {worstTurn
+                      ? l(`Costliest: ${formatCallTime(group.worst.occurredAtMs)}, ${turnLabel(worstTurn)}`, `最贵一次：${formatCallTime(group.worst.occurredAtMs)} ${turnLabel(worstTurn)}`)
+                      : l(`Costliest: ${formatCallTime(group.worst.occurredAtMs)}, call #${group.worst.callIndex}`, `最贵一次：${formatCallTime(group.worst.occurredAtMs)} 第 ${group.worst.callIndex} 次调用`)}
+                    {` · ${cacheBreakDetail(group.worst, language)}`}
+                  </small>
+                </span>
+                <button
+                  type="button"
+                  className="obs-cache-break-count"
+                  aria-expanded={expanded}
+                  title={l("Show which turns lost the cache", "查看是哪几轮掉了缓存")}
+                  onClick={() => toggleSession(group.sessionKey)}
+                >
+                  {l(`${group.count} times`, `${group.count} 次`)}
+                  <ChevronDown size={12} aria-hidden="true" />
+                </button>
+                <span className="obs-cache-break-cost">
+                  <strong>{`+${formatUsd(group.extraCostUsd)}`}</strong>
+                  {group.worst.typicalCostUsd !== null ? (
+                    <small>
+                      {l(
+                        `usually ${formatUsd(group.worst.typicalCostUsd)}, up to ${formatUsd(group.worst.costUsd)}`,
+                        `平时 ${formatUsd(group.worst.typicalCostUsd)}，最贵 ${formatUsd(group.worst.costUsd)}`,
+                      )}
+                    </small>
+                  ) : null}
+                </span>
+                <span className="obs-chip" data-cause={group.mainCause}>{cacheBreakCauseLabel(group.mainCause, language)}</span>
+                <button
+                  type="button"
+                  className="obs-link"
+                  disabled={turnsState?.status === "loading"}
+                  title={l("Open the session at the costliest turn", "打开会话并定位到最贵的那一轮")}
+                  onClick={() => void openAt(group.sessionKey, group.worst.occurredAtMs)}
+                >
+                  {l("Open session", "打开会话")}
+                  <ArrowRight size={12} aria-hidden="true" />
+                </button>
+                {expanded ? (
+                  <CacheBreakTurns
+                    group={group}
+                    state={turnsState}
+                    language={language}
+                    turnLabel={turnLabel}
+                    onRetry={() => void ensureTurns(group.sessionKey)}
+                    onOpenTurn={(turn) => onOpenSession(group.sessionKey, turn)}
+                  />
+                ) : null}
+              </li>
+              );
+            })}
+          </ul>
+          {sessions.length > CACHE_BREAK_ROW_LIMIT ? (
+            <p className="obs-card-foot">
+              {l(`Showing the ${CACHE_BREAK_ROW_LIMIT} costliest of ${sessions.length} sessions`, `只列出损失最大的 ${CACHE_BREAK_ROW_LIMIT} 个会话，共 ${sessions.length} 个`)}
+            </p>
+          ) : null}
+          {ttlFixable > 0 ? (
+            <p className="obs-cache-break-tip">
+              {l(
+                `${ttlFixable} idle misses came back within an hour; a 1-hour cache lifetime would have kept them.`,
+                `其中 ${ttlFixable} 次闲置过期在 1 小时内就回来了，把缓存有效期设成 1 小时可以避免。`,
+              )}
+            </p>
+          ) : null}
+        </>
+      )}
+      {unsupported.length > 0 ? (
+        <p className="obs-muted obs-cache-break-note">
+          {l(
+            `${unsupported.join(", ")} report no cache data, so their misses can't be detected.`,
+            `${unsupported.join("、")} 不上报缓存数据，无法判断是否掉缓存。`,
+          )}
+        </p>
+      ) : null}
     </Card>
   );
 }

@@ -27,7 +27,7 @@ AgentRecall 用来集中管理分散在不同 AI Coding Agent 中的会话，并
 
 ## 核心功能
 
-- **工作台与会话管理**：统一索引 Claude Code、Codex、DeepSeek Harness、Gemini CLI、Pi、ZCode 以及可选的 CodeBuddy、WorkBuddy、CodeWiz、Cursor Agent、OpenCode、Hermes、OpenClaw、WSL、SSH 等来源；支持按轮次查看轨迹与上下文曲线、全文与 AI 检索、Resume、跨 Agent 迁移、导出和 Supabase 云端恢复。
+- **工作台与会话管理**：统一索引 Claude Code、Codex、DeepSeek Harness、Gemini CLI、Pi、ZCode 以及可选的 CodeBuddy、WorkBuddy、CodeWiz、Cursor Agent、OpenCode、Hermes、OpenClaw、PI-Desktop、WSL、SSH 等来源；支持按轮次查看轨迹与上下文曲线、全文与 AI 检索、Resume、跨 Agent 迁移、导出和 Supabase 云端恢复。
 - **本地模型网关**：可选内置本机网关（默认 `127.0.0.1:4325`，默认关闭），支持 OpenAI Chat / Responses 与 Anthropic Messages 协议互转、多上游 Fallback、实时请求记录，以及为常见编码 Agent 一键接入与无损还原。
 - **顶部灵动岛提醒**：支持桌面与终端 Agent 的实时状态提醒与一键直达轨迹（默认关闭，可在 **设置 → 外观** 中开启）。
 - **Skills 与指令**：统一管理本机已启用、托管 Skill 库和团队 / 云端 Skills，支持一键分发到各 Agent 并检测冲突；只读预览本机与项目级 `AGENTS.md` / `CLAUDE.md` 等指令文件。
@@ -66,7 +66,7 @@ AgentRecall 提供独立的[团队空间](docs/v2/team-workspace.md)，按团队
 - 会话索引与元数据保存在本机，不经过 AgentRecall 提供的第三方服务。
 - 各 Agent 的原始会话文件只作为读取来源；恢复和迁移会创建新副本。
 - 跨设备同步完全可选，使用你自己的 Supabase 项目。
-- AI 摘要、AI 搜索和自动记忆会把相关内容交给你选择的 Provider；是否启用由你决定。
+- AI 搜索、迁移压缩和自动记忆会把相关内容交给你选择的 Provider；是否启用由你决定。
 - AgentRecall 不收集遥测或使用数据，项目代码公开在本仓库。
 
 ## 参与贡献
