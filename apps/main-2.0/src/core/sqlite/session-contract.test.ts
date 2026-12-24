@@ -712,6 +712,32 @@ describe("SQLite core session/search/stats/family contract", () => {
     }
   });
 
+  it("ranks turns by clause coverage and counts each matching turn and message once across pages", async () => {
+    for (let i = 0; i < 31; i++) {
+      const rawId = String(i).padStart(2, "0");
+      await h.sessions.upsertIndexedSession(makeSession({
+        sessionKey: `codex:${rawId}`, rawId, filePath: `/fixtures/${rawId}.jsonl`,
+      }), [
+        { ...baseMessages[0], content: "检查日志" },
+        { ...baseMessages[1], content: "查询 timeout" },
+        { ...baseMessages[2], content: "查询" },
+      ]);
+    }
+    const query = "查询 AND timeout";
+    const first = await h.search.searchSessionPage({ query, limit: 30 });
+    expect(first).toMatchObject({ totalCount: 31, hasMore: true });
+    expect(first.sessions).toHaveLength(30);
+    expect(await h.search.searchSessions({ query, limit: 8 })).toEqual(first.sessions.slice(0, 8));
+    const last = await h.search.searchSessionPage({ query, limit: 30, offset: 30 });
+    expect(last).toMatchObject({
+      totalCount: 31, hasMore: false,
+      sessions: [{
+        rawId: "30", turnMatchCount: 2, messageMatchCount: 2, bestTurn: { turnIndex: 0 },
+        matchHits: [{ messageIndex: 1, snippet: "查询 timeout" }, { messageIndex: 2, snippet: "查询" }],
+      }],
+    });
+  });
+
   it("omits empty Codex sessions before source deduplication and pagination without removing their records", async () => {
     const originalTitle = "Codex search fixture";
     const shared = makeSession({ originalTitle, rawId: "shared" });
@@ -872,6 +898,12 @@ describe("SQLite core session/search/stats/family contract", () => {
     await h.invocations.finish("inv-created", "completed", Date.parse("2026-07-20T08:00:02.000Z"));
 
     const ordinary = await h.search.searchSessionPage({ origin: "ordinary", excludeSubagents: true });
+    expect(await h.search.searchSessionPage({
+      query: "登录", origin: "agentrecall", invocationSurface: "evaluation", offset: 1, excludeSubagents: true,
+    })).toMatchObject({
+      sessions: [], totalCount: 1, hasMore: false, originCounts: { all: 2, ordinary: 1, agentRecall: 1 },
+      invocationSurfaceCounts: { evaluation: 1 },
+    });
     expect(ordinary.originCounts).toEqual({ ordinary: 2, automatic: 0, agentRecall: 1, all: 3 });
     expect(ordinary.invocationSurfaceCounts).toEqual({
       workflow: 0, evaluation: 1, team_chat: 0, agent: 0, skill: 0, system: 0, all: 1,
@@ -1107,6 +1139,9 @@ describe("SQLite core session/search/stats/family contract", () => {
     await h.markTeamSnapshot("team");
     const candidates = await h.search.listSyncCandidates("unknown", "fixtures/./session-a.jsonl");
     expect(candidates.map((row) => row.sessionKey)).toEqual(["app"]);
+    expect(await h.search.searchSessionPage({
+      query: "login", environmentId: "work", projectPath: "/projects/agent-recall", source: "codex",
+    })).toMatchObject({ totalCount: 1, sessions: [{ sessionKey: "ssh", availableSources: ["codex-cli"] }] });
     await h.sessions.setHidden("app", true);
     expect(await h.search.listSyncCandidates("session-a", "/fixtures/cli.jsonl")).toEqual([]);
     expect((await h.search.listSyncCandidates()).map((row) => row.sessionKey).sort()).toEqual(["other", "ssh"]);
