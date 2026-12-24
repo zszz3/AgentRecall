@@ -330,7 +330,7 @@ export function* loadKimiSessionsIterator(
     const stat = safeStat(filePath);
     const statePath = legacyKimiStatePath(filePath);
     const dependencyMtimeMs = Math.max(projectMetadata.dependencyMtimeMs, statePath ? safeStat(statePath).mtimeMs : 0);
-    if (shouldSkipFile(options, filePath, stat, dependencyMtimeMs)) continue;
+    if (shouldSkipFile(options, filePath, stat, dependencyMtimeMs, "kimi-cli")) continue;
     const loaded = loadLegacyKimiSessionFile(filePath, legacyRoot, projectMetadata.paths, stat);
     if (loaded) yield loaded;
   }
@@ -382,7 +382,7 @@ export function* loadKimiSessionsIterator(
       });
     for (const [agentId, filePath] of agentWires) {
       const stat = safeStat(filePath);
-      if (shouldSkipFile(options, filePath, stat, dependencyMtimeMs)) continue;
+      if (shouldSkipFile(options, filePath, stat, dependencyMtimeMs, "kimi-cli")) continue;
       const identity = kimiCodeWireIdentity(filePath, codeRoot);
       if (!identity) continue;
       const loaded = loadKimiCodeSessionFile(

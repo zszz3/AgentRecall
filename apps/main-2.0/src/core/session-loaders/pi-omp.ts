@@ -286,7 +286,7 @@ export function* loadPiSessionsIterator(
 ): Generator<LoadedSession> {
   for (const filePath of walkJsonlFiles(piSessionsDir)) {
     const stat = safeStat(filePath);
-    if (shouldSkipFile(options, filePath, stat)) continue;
+    if (shouldSkipFile(options, filePath, stat, 0, PI_VARIANT.source)) continue;
     const loaded = loadPiFamilySessionRows(filePath, readJsonl(filePath), PI_VARIANT, stat, null);
     if (loaded) yield loaded;
   }
@@ -335,7 +335,7 @@ export function* loadOmpSessionsIterator(
   };
   for (const filePath of walkJsonlFiles(ompSessionsDir)) {
     const stat = safeStat(filePath);
-    if (shouldSkipFile(options, filePath, stat)) continue;
+    if (shouldSkipFile(options, filePath, stat, 0, OMP_VARIANT.source)) continue;
     const parentFile = `${path.dirname(filePath)}.jsonl`;
     const parentSessionId = fs.existsSync(parentFile) ? sessionIdFor(parentFile) : null;
     const loaded = loadPiFamilySessionRows(filePath, readJsonl(filePath), OMP_VARIANT, stat, parentSessionId);

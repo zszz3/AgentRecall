@@ -96,7 +96,7 @@ export function* loadDeepSeekCliSessionsIterator(
       if (!logName) continue;
       const filePath = path.join(sessionDir, logName);
       const stat = safeStat(filePath);
-      if (shouldSkipFile(options, filePath, stat)) continue;
+      if (shouldSkipFile(options, filePath, stat, 0, "deepseek-cli")) continue;
       const loaded = loadDeepSeekCliSessionFile(filePath, stat);
       if (loaded) yield loaded;
     }

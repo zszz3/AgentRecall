@@ -46,8 +46,9 @@ export interface SessionLoadOptions {
   shouldSkipFile?: (
     filePath: string,
     stat: VirtualSessionFileStat,
-    dependencyMtimeMs?: number,
-    source?: SessionSource,
+    dependencyMtimeMs: number,
+    /** Snapshots are scoped by source; it must equal the source of the sessions the file yields. */
+    source: SessionSource,
   ) => boolean;
   /** SQLite revisions are scoped by session identity, because one file contains many threads. */
   shouldSkipCodexSqliteSession?: (session: IndexedSession) => boolean;
@@ -95,9 +96,9 @@ export async function safeStatAsync(filePath: string): Promise<VirtualSessionFil
 export function shouldSkipFile(
   options: SessionLoadOptions,
   filePath: string,
-  stat = safeStat(filePath),
-  dependencyMtimeMs = 0,
-  source?: SessionSource,
+  stat: VirtualSessionFileStat,
+  dependencyMtimeMs: number,
+  source: SessionSource,
 ): boolean {
   if (!options.shouldSkipFile?.(filePath, stat, dependencyMtimeMs, source)) return false;
   options.onSkippedFile?.(filePath, stat);

@@ -215,7 +215,7 @@ export class SqliteSessionRepository {
       && row.file_path === session.filePath
       && row.original_title === session.originalTitle
       && row.first_question === session.firstQuestion
-      && timeValue(row.started_at) === session.timestamp
+      && timeValue(row.started_at) === Math.max(0, Math.trunc(session.timestamp)) // Stored as whole milliseconds.
       && Math.abs(numberValue(row.file_mtime_ms) - session.fileMtimeMs) < 0.001
       && numberValue(row.file_size) === session.fileSize
       && Math.abs(numberValue(row.content_indexed_mtime_ms) - session.fileMtimeMs) < 0.001

@@ -65,7 +65,7 @@ export function* loadOpenClawSessionsIterator(
     if (filePath.endsWith(".trajectory.jsonl")) continue;
     if (!filePath.includes(`${path.sep}sessions${path.sep}`)) continue;
     const stat = safeStat(filePath);
-    if (shouldSkipFile(options, filePath, stat)) continue;
+    if (shouldSkipFile(options, filePath, stat, 0, "openclaw")) continue;
     const loaded = loadOpenClawSessionFile(filePath, stat);
     if (loaded) yield loaded;
   }
