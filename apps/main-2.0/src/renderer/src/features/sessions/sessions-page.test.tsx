@@ -7,6 +7,7 @@ import type { SavedSearch } from "../../../../core/storage/types";
 import type { ProjectSummary, SearchOptions, SessionEnvironment } from "../../../../core/types";
 import { customDateRangeFromInputs, naturalDateRange } from "./date-presets";
 import { SessionContextMenu } from "./session-context-menu";
+import { buildSessionScopeFilters } from "./session-scope-filters";
 import { SessionsPage, type SessionsPageActions, type SessionsPageModel } from "./sessions-page";
 
 describe("SessionsPage Codex 2-pane workspace & popover", () => {
@@ -32,6 +33,22 @@ describe("SessionsPage Codex 2-pane workspace & popover", () => {
     container.remove();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it("shows the workbench model and period as a removable filter outside the keyword box", async () => {
+    const model = createModel();
+    const clearModelUsage = vi.fn();
+    model.activeScopeFilters = buildSessionScopeFilters({
+      language: "en", environment: null, project: null, tag: undefined,
+      modelUsage: { model: "gpt-5", range: { period: "sevenDay", since: 0, until: 604800000 } },
+      clearModelUsage, clearEnvironment: vi.fn(), clearProject: vi.fn(), clearTag: vi.fn(),
+    });
+    await act(async () => root.render(<SessionsPage model={model} actions={createActions()} />));
+    const chip = container.querySelector<HTMLButtonElement>(".sessions-filter-chip")!;
+    expect(chip.textContent).toContain("gpt-5 · 7D");
+    expect(container.querySelector<HTMLInputElement>(".searchbox input")?.value).toBe("");
+    await act(async () => chip.click());
+    expect(clearModelUsage).toHaveBeenCalledOnce();
   });
 
   it("resizes the session sidebar and persists its independent width", async () => {
@@ -160,6 +177,43 @@ describe("SessionsPage Codex 2-pane workspace & popover", () => {
     await act(async () => container.querySelector<HTMLButtonElement>(".search-match-hit")!.click());
     expect(actions.openMatch).toHaveBeenCalledExactlyOnceWith(result, hit);
     expect(actions.openSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("only searches for similar local sessions on demand and opens the suggested turn separately", async () => {
+    const model = { ...createModel(), query: "download", projectPath: "app", tag: "important" };
+    const actions = createActions();
+    const hit = { messageIndex: 6, turnIndex: 3, snippet: "resume transfer", matchedTerms: [] };
+    const suggestion = session("nearby", false);
+    const similarSessions = vi.fn(async () => ({ matches: [{ session: suggestion, hit }], semantic: false }));
+    const semanticIndex = vi.fn(async () => ({ phase: "indexing", done: 3, total: 9, installed: true }));
+    Object.assign(window.sessionSearch, { similarSessions, semanticIndex, onSemanticIndexStatus: () => vi.fn() });
+    await act(async () => root.render(<SessionsPage model={model} actions={actions} />));
+    expect(similarSessions).not.toHaveBeenCalled();
+    await act(async () => container.querySelector<HTMLButtonElement>(".similar-sessions > button")!.click());
+    expect(similarSessions).toHaveBeenCalledWith(expect.objectContaining({
+      query: "download", projectPath: "app", tag: "important", exclude: ["ordinary", "agentrecall"],
+    }));
+    expect(container.querySelector(".similar-controls")?.textContent).toContain("3/9");
+    await act(async () => container.querySelector<HTMLButtonElement>(".similar-match")!.click());
+    expect(actions.openMatch).toHaveBeenCalledWith(suggestion, hit);
+    expect(container.querySelectorAll(".session-row")).toHaveLength(2);
+    await act(async () => root.render(<SessionsPage model={{ ...model, environmentId: "ssh" }} actions={actions} />));
+    expect(container.querySelector(".similar-sessions")).toBeNull();
+  });
+
+  it("ignores a late suggestion reply after the scope changes", async () => {
+    const model = { ...createModel(), query: "first" };
+    const actions = createActions();
+    let finish!: () => void;
+    Object.assign(window.sessionSearch, {
+      semanticIndex: async () => ({ phase: "off", done: 0, total: 0, installed: false }), onSemanticIndexStatus: () => vi.fn(),
+      similarSessions: () => new Promise(resolve => { finish = () => resolve({ matches: [], semantic: false }); }),
+    });
+    await act(async () => root.render(<SessionsPage model={model} actions={actions} />));
+    await act(async () => container.querySelector<HTMLButtonElement>(".similar-sessions > button")!.click());
+    await act(async () => root.render(<SessionsPage model={{ ...model, query: "second" }} actions={actions} />));
+    await act(async () => finish());
+    expect(container.querySelector(".similar-sessions button")?.getAttribute("aria-expanded")).toBe("false");
   });
 
   it("drives Group By, Sort By, Active Only switch, Filters, Saved Searches, Multi-select, and Cleanups from the popover", async () => {
@@ -324,6 +378,16 @@ describe("SessionsPage Codex 2-pane workspace & popover", () => {
     ));
     await act(async () => buttonByLabel(container, "视图与筛选选项").click());
     await act(async () => popoverSubrow(container, "会话来源").click());
+    const originMenu = container.querySelector('[role="menu"][aria-label="会话来源"]')!;
+    expect([...originMenu.querySelectorAll("button > span")].map((s) => s.textContent)).toEqual([
+      "普通会话 (3)",
+      "AgentRecall 调用 (2)",
+      "自动任务 (1)",
+      "全部 (6)",
+    ]);
+    const autoOriginBtn = [...originMenu.querySelectorAll("button")].find((b) => b.textContent?.includes("自动任务"))!;
+    await act(async () => autoOriginBtn.click());
+    expect(actions.setOrigin).toHaveBeenCalledWith("automatic");
     const surfaceMenu = container.querySelector('[role="menu"][aria-label="AgentRecall 调用类型"]')!;
     expect([...surfaceMenu.querySelectorAll("button > span")].map((s) => s.textContent)).toEqual([
       "全部",
@@ -416,7 +480,7 @@ describe("SessionsPage Codex 2-pane workspace & popover", () => {
     let model: SessionsPageModel = {
       ...createModel(),
       origin: "ordinary",
-      originCounts: { ordinary: 28, agentRecall: 0, all: 28 },
+      originCounts: { ordinary: 28, agentRecall: 0, automatic: 0, all: 28 },
       sessionTotalCount: 28,
       expandedTreeProjects: expanded,
       sidebarTree: [{
@@ -627,11 +691,12 @@ describe("SessionsPage Codex 2-pane workspace & popover", () => {
 
 function createModel(): SessionsPageModel {
   return {
+    active: true,
     language: "en",
     indexStatus: null,
     sessionTotalCount: 2,
     origin: "all",
-    originCounts: { ordinary: 3, agentRecall: 2, all: 5 },
+    originCounts: { ordinary: 3, agentRecall: 2, automatic: 1, all: 6 },
     invocationSurface: "all",
     invocationSurfaceCounts: {
       workflow: 1,

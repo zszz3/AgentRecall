@@ -12,8 +12,15 @@ import type {
   SessionStatsOptions,
   TagListOptions,
 } from "../../core/types";
+import { parseIpcRequest } from "../../shared/ipc/contract";
+import { modelUsageFilterSchema, SESSION_CATALOG_IPC } from "../../shared/ipc/session-catalog";
 import { AGENT_RECALL_INVOCATION_SURFACES } from "../../shared/runtime-invocation";
 import type { SessionCatalogService } from "../services/session-catalog-service";
+
+function validateModelFilter(options: SearchOptions): SearchOptions {
+  if (options?.modelUsage === undefined) return options;
+  return { ...options, modelUsage: modelUsageFilterSchema.parse(options.modelUsage) };
+}
 
 /**
  * Adapts Electron's transport to the Session catalog interface. Session
@@ -23,8 +30,10 @@ export function registerSessionCatalogIpc(
   ipc: Pick<IpcMain, "handle">,
   service: SessionCatalogService,
 ): void {
-  ipc.handle("search:sessions", (_event, options: SearchOptions) => service.search(options));
-  ipc.handle("search:session-page", (_event, options: SearchOptions) => service.searchPage(options));
+  ipc.handle("search:sessions", (_event, options: SearchOptions) => service.search(validateModelFilter(options)));
+  ipc.handle("search:session-page", (_event, options: SearchOptions) => service.searchPage(validateModelFilter(options)));
+  ipc.handle(SESSION_CATALOG_IPC.listDetectedSources.channel, (_event, ...input: unknown[]) =>
+    service.listDetectedSources(...parseIpcRequest(SESSION_CATALOG_IPC.listDetectedSources, input)));
   ipc.handle("session:get", (_event, sessionKey: string) => service.get(sessionKey));
   ipc.handle("session:find-by-raw-id", (_event, rawId: string) => service.findByRawId(rawId));
   ipc.handle("session:resolve-runtime-owner", (_event, lookup: unknown) =>

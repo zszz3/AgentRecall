@@ -26,6 +26,7 @@ import type {
   SessionDailyTokenUsage,
   SessionEnvironment,
   SessionMatchHit,
+  SessionSearchPage,
   SessionSearchResult,
   SessionSortBy,
 } from "../../../../core/types";
@@ -41,6 +42,7 @@ import { ResizableSplit } from "../../components/resizable-split";
 import type { SidebarSectionId, SidebarSectionsState } from "../../sidebar-sections";
 import type { LanguageMode } from "../../language";
 import { SearchBox } from "../search/search-box";
+import { SimilarSessions } from "../search/similar-sessions";
 import { GroupedResults } from "../search/grouped-results";
 import type { GroupMode } from "../search/group-logic";
 import {
@@ -66,6 +68,7 @@ export interface SessionScopeFilter {
 }
 
 export interface SessionsPageModel {
+  active: boolean;
   language: LanguageMode;
   indexStatus: IndexStatus | null;
   sessionTotalCount: number;
@@ -81,7 +84,7 @@ export interface SessionsPageModel {
   expandedTreeProjects: ReadonlySet<string>;
   source: SearchOptions["source"];
   origin: NonNullable<SearchOptions["origin"]>;
-  originCounts: { ordinary: number; agentRecall: number; all: number };
+  originCounts: SessionSearchPage["originCounts"];
   invocationSurface: NonNullable<SearchOptions["invocationSurface"]>;
   invocationSurfaceCounts: Record<NonNullable<SearchOptions["invocationSurface"]>, number>;
   sourceFilters: Array<{ label: string; value: SearchOptions["source"] }>;
@@ -538,7 +541,9 @@ export function SessionsPage({
                   <span>
                     {model.origin === "agentrecall"
                       ? l("AgentRecall calls", "AgentRecall 调用")
-                      : l("All origins", "全部来源")}
+                      : model.origin === "automatic"
+                        ? l("Automated tasks", "自动任务")
+                        : l("All origins", "全部来源")}
                   </span>
                   <span aria-hidden="true">×</span>
                 </button>
@@ -633,6 +638,9 @@ export function SessionsPage({
               />
             ) : (
               <>
+                {model.active && model.query.trim() && !model.bulkSelectionActive ? (
+                  <SimilarSessions model={model} openMatch={actions.openMatch} />
+                ) : null}
                 <GroupedResults
                   sessions={model.sessions}
                   groupMode={groupMode}

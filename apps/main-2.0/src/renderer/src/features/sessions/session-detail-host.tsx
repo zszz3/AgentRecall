@@ -61,6 +61,7 @@ export function SessionDetailHost(props: SessionDetailHostProps): ReactElement {
       remoteDetail={sessionDetail.remoteDetail}
       turns={sessionDetail.turns}
       turnsLoading={sessionDetail.turnsLoading}
+      diagnosticSpanIds={sessionDetail.diagnosticSpanIds}
       matchedTurnId={sessionDetail.matchedTurnId}
       matchedMessageIndex={sessionDetail.matchedMessageIndex}
       actionStatus={sessionActions.actionStatus}

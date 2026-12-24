@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { UnsupportedSqliteSearchError } from "./services/sqlite-storage";
 import { createSessionBackend } from "./session-backend-core";
 import { startSessionBackendHost } from "./session-backend-host";
 import { redactConnectionText } from "../core/sqlite/database";
@@ -35,5 +36,8 @@ async function main(): Promise<void> {
 
 void main().catch((error: unknown) => {
   console.error(redactConnectionText(error instanceof Error ? error.message : String(error)));
+  if (error instanceof UnsupportedSqliteSearchError && process.connected) {
+    process.send?.({ code: "UNSUPPORTED_SQLITE_SEARCH", message: error.message });
+  }
   process.exitCode = 1;
 });

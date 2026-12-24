@@ -10,7 +10,7 @@ export function quickSearchOptions(query: string): SearchOptions {
 
 export function QuickSearch(): ReactElement {
   const [query, setQuery] = useState("");
-  const [results, setResults] = useState<SessionSearchResult[]>([]);
+  const [results, setResults] = useState<SessionSearchResult[] | null>(null);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const trimmedQuery = useMemo(() => query.trim(), [query]);
@@ -39,7 +39,7 @@ export function QuickSearch(): ReactElement {
   }, [trimmedQuery]);
 
   const openSelected = (): void => {
-    const selected = results[selectedIndex];
+    const selected = results?.[selectedIndex];
     if (selected) void window.sessionSearch.openQuickSearchSession(selected.sessionKey);
   };
 
@@ -47,9 +47,10 @@ export function QuickSearch(): ReactElement {
     <main
       className="quick-search-shell"
       onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing) return;
         if (event.key === "ArrowDown") {
           event.preventDefault();
-          setSelectedIndex((index) => Math.min(results.length - 1, index + 1));
+          if (results?.length) setSelectedIndex((index) => Math.min(results.length - 1, index + 1));
         } else if (event.key === "ArrowUp") {
           event.preventDefault();
           setSelectedIndex((index) => Math.max(0, index - 1));
@@ -66,13 +67,17 @@ export function QuickSearch(): ReactElement {
         <input
           ref={inputRef}
           value={query}
-          onChange={(event) => setQuery(event.currentTarget.value)}
+          onChange={(event) => {
+            const value = event.currentTarget.value;
+            if (value.trim() !== trimmedQuery) setResults(null);
+            setQuery(value);
+          }}
           placeholder="搜索会话…"
           aria-label="搜索会话"
         />
       </div>
       <div className="quick-search-results">
-        {results.map((session, index) => (
+        {results?.map((session, index) => (
           <button
             type="button"
             key={session.sessionKey}
@@ -86,7 +91,8 @@ export function QuickSearch(): ReactElement {
             </span>
           </button>
         ))}
-        {results.length === 0 ? <p>{trimmedQuery ? "没有匹配的会话" : "输入关键词快速查找会话"}</p> : null}
+        {results === null && <p>搜索中…</p>}
+        {results?.length === 0 ? <p>{trimmedQuery ? "没有匹配的会话" : "输入关键词快速查找会话"}</p> : null}
       </div>
     </main>
   );

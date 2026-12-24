@@ -27,7 +27,6 @@ it("opens the workbench without scheduling a Skills scan that can outlive the wi
     vi.useRealTimers();
   }
 });
-
 it("reuses recently loaded static feeds across rapid tab switches back to Workbench", async () => {
   const listMcpServers = vi.fn(async () => []);
   const listSavedProviders = vi.fn(async () => []);

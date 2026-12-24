@@ -1,54 +1,10 @@
-import { useState } from "react";
 import type { ReactElement } from "react";
 import { CheckCircle2, ChevronRight, Download, Info, RefreshCw, Sparkles, Wrench } from "lucide-react";
 
 import appIconUrl from "../../../../../assets/app-icon.png";
 import type { AppUpdateProgress, AppUpdateStatus } from "../../../../core/app-update-types";
 import type { AppSettings, AppSettingsUpdate } from "../../../../core/platform";
-import type { V1ImportResult } from "../../../../core/v1-import";
 import { localize, type LanguageMode } from "../../language";
-
-interface V1ImportState {
-  running: boolean;
-  kind: "success" | "error" | null;
-  message: string | null;
-}
-
-export interface V1Import extends V1ImportState {
-  run: () => Promise<void>;
-}
-
-/**
- * Imports V1 data. The Settings dialog holds this state instead of the About section so an import in flight
- * keeps its disabled button and result message when the user switches sections and returns.
- */
-export function useV1Import(language: LanguageMode, onImportV1: () => Promise<V1ImportResult>): V1Import {
-  const [v1ImportState, setV1ImportState] = useState<V1ImportState>({ running: false, kind: null, message: null });
-  const l = (en: string, zh: string) => localize(language, en, zh);
-
-  async function run(): Promise<void> {
-    setV1ImportState({ running: true, kind: null, message: l("Importing V1 data...", "正在导入 V1 数据...") });
-    try {
-      const result = await onImportV1();
-      const imported = l(
-        `Imported ${result.importedSessions} cached sessions; kept ${result.skippedSessions} existing V2 sessions.`,
-        `已导入 ${result.importedSessions} 个缓存会话，保留 ${result.skippedSessions} 个已有 V2 会话。`,
-      );
-      const extras = l(
-        ` Session settings, ${result.importedEnvironments} connections, and ${result.importedSyncBindings} cloud bindings were migrated.`,
-        ` 同时迁移了会话设置、${result.importedEnvironments} 个连接和 ${result.importedSyncBindings} 个云端同步关系。`,
-      );
-      const failures = result.failedSessions > 0
-        ? l(` ${result.failedSessions} sessions failed.`, ` ${result.failedSessions} 个会话导入失败。`)
-        : "";
-      setV1ImportState({ running: false, kind: result.failedSessions > 0 ? "error" : "success", message: imported + extras + failures });
-    } catch (error) {
-      setV1ImportState({ running: false, kind: "error", message: error instanceof Error ? error.message : String(error) });
-    }
-  }
-
-  return { ...v1ImportState, run };
-}
 
 function UpdateReleaseSection({
   kind,
@@ -102,7 +58,6 @@ export function AboutSettings({
   appUpdateBusy,
   appUpdateError,
   shouldSignalAppUpdate,
-  v1Import,
   onSettingsChange,
   onCheckAppUpdate,
   onInstallAppUpdate,
@@ -116,7 +71,6 @@ export function AboutSettings({
   appUpdateError: string | null;
   /** True while an update is available and the user has neither skipped nor snoozed it. */
   shouldSignalAppUpdate: boolean;
-  v1Import: V1Import;
   onSettingsChange: (settings: AppSettingsUpdate) => void;
   onCheckAppUpdate: () => void;
   onInstallAppUpdate: () => void;
@@ -255,31 +209,6 @@ export function AboutSettings({
           />
         </label>
       ) : null}
-      <div className="update-v1-import">
-        <div className="v1-import-card">
-          <div className="v1-import-copy">
-            <strong>{l("V1 data migration", "V1 数据迁移")}</strong>
-            <span>{l(
-              "Import V1 session settings, connections, cached conversations, user labels, and cloud bindings. Existing V2 conversations are kept, and saved passwords are not copied.",
-              "导入 V1 的会话设置、连接、缓存对话、用户标记和云端同步关系；已有 V2 会话会被保留，已保存的密码不会复制。",
-            )}</span>
-          </div>
-          <button
-            type="button"
-            className="settings-action-button v1-import-button"
-            disabled={v1Import.running}
-            onClick={() => void v1Import.run()}
-          >
-            {v1Import.running ? <RefreshCw size={14} className="spin" /> : <Download size={14} />}
-            {v1Import.running ? l("Importing...", "正在导入...") : l("Import V1 data", "一键导入 V1 数据")}
-          </button>
-        </div>
-        {v1Import.message ? (
-          <div className={`v1-import-result ${v1Import.kind ?? ""}`} role="status" aria-live="polite">
-            {v1Import.message}
-          </div>
-        ) : null}
-      </div>
     </section>
   );
 }

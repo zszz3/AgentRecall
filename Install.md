@@ -19,7 +19,7 @@ npm install -g https://github.com/zszz3/AgentRecall/releases/latest/download/age
 agent-recall
 ```
 
-应用使用 Node.js / Electron 内置的本地 SQLite（`node:sqlite` + WAL + FTS5），不需要另外安装数据库。安装命令默认指定 npm 官方源（`--registry=https://registry.npmjs.org/`）以避免部分镜像元数据同步延迟导致安装异常。
+本地搜索后台会自动创建 SQLite 数据库。npm 桌面端和本机会话检索要求运行后台的 Node.js 内置 SQLite 支持 FTS5 和 trigram 分词器。若启动时提示缺少支持，请切换 Node.js 构建，运行 `node -v` 确认版本，再运行 `agent-recall backend start` 验证。无需删除索引。Windows 上经 fnm 安装的 22.22.3 和 24.24.0 已通过验证，23.11.1 缺少 FTS5。其他构建以实际检测结果为准。
 
 `--registry` 只影响依赖下载，不会加速 GitHub Release 安装包。GitHub 连接超时时，可先通过浏览器或代理下载 `agent-recall.tgz`，再使用上面的 npm 官方源从本地文件安装。
 
@@ -35,12 +35,30 @@ Windows PowerShell 用：
 $env:ELECTRON_MIRROR = "https://npmmirror.com/mirrors/electron/"
 ```
 
-装好后，在任意终端运行 `agent-recall` 即可启动。应用常驻菜单栏或系统托盘，macOS 默认按 **⌥ Option + Space**、Windows 默认按 **Ctrl + Alt + Space** 唤起快速搜索，可在设置中修改或关闭。
+装好后，在任意终端运行 `agent-recall` 即可启动。应用常驻菜单栏或系统托盘，macOS 默认按 **⌥ Option + Space**、Windows 和 Ubuntu 默认按 **Ctrl + Alt + Space** 唤起快速搜索，可在设置中修改或关闭。
 
-### 从 V1 或旧版 V2 预览版升级
+### Ubuntu x86_64 桌面
 
-- **旧版 V1 用户**：安装 `agent-recall` 2.0 不会修改或覆盖 V1 原有的 SQLite 数据库；启动后可在 **设置 → 关于 → V1 数据迁移** 中一键导入历史会话、标签、收藏和设置。
-- **旧版 `agent-recall-v2` 预览版用户**：可直接安装新包 `agent-recall`（并按需执行 `npm uninstall -g agent-recall-v2`），原有的本地数据库、托管 Skill 库与设置会自动沿用，无需重新导入。
+Ubuntu x86_64 桌面当前为实验性支持。在已登录的图形会话中运行 `agent-recall`。托盘可见性和全局快捷键取决于桌面环境；如果托盘不可见或快捷键无响应，再次运行 `agent-recall` 可唤起主窗口。
+
+当前已实测的环境区分如下（桌面启动始终保留 Electron 沙箱）：
+
+- **已验证可用环境**：Ubuntu 26.04.1 x86_64 + KDE Plasma 6（`kernel.apparmor_restrict_unprivileged_userns=0`），原生 Wayland 和 XWayland 均可首次打开主窗口并再次运行命令唤起原窗口，XWayland 也可从托盘选「Open AgentRecall」。
+- **默认 AppArmor 策略下已知受限**：Ubuntu 26.04.1 默认 AppArmor 策略（`kernel.apparmor_restrict_unprivileged_userns=1`）下，通过 npm 安装的包已实测会被沙箱阻止、无法打开窗口。此时 `agent-recall` 会在终端输出失败原因与排障入口，并以非零退出码退出。原生 X11 尚未验证。
+
+若启动失败或需要核对完整诊断信息，可先退出已有实例，在图形会话终端中确认 Electron 路径并前台运行：
+
+```bash
+package_dir="$(npm root -g)/agent-recall"
+electron_bin="$(node -p 'require(process.argv[1])' "$package_dir/node_modules/electron" | tail -n 1)"
+"$electron_bin" "$package_dir"
+```
+
+若输出涉及沙箱或用户命名空间，请向管理员提供 Electron 的实际路径（`echo "$electron_bin"`）和对应的 AppArmor 拒绝记录，以便核对或配置本机策略，不要全局放宽 AppArmor 策略、关闭沙箱或修改用户目录权限。[Ubuntu 官方说明](https://documentation.ubuntu.com/release-notes/24.04/)
+
+### 从旧版 `agent-recall-v2` 预览版升级
+
+可直接安装新包 `agent-recall`（并按需执行 `npm uninstall -g agent-recall-v2`），原有的本地数据库、托管 Skill 库与设置会自动沿用，无需重新导入。
 
 ### 常见问题排查
 

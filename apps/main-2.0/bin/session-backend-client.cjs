@@ -267,10 +267,17 @@ async function requestSessionBackend(action, body = {}, options = {}) {
         if (Number.isSafeInteger(options.desktopPid) && options.desktopPid > 0) env.AGENT_RECALL_SESSION_DESKTOP_PID = String(options.desktopPid);
         let child;
         try {
-          child = spawn(nodePath, [entryPath], { cwd: packagePath, env, detached: true, stdio: ["ignore", logFd, logFd], windowsHide: true });
+          child = spawn(nodePath, [entryPath], { cwd: packagePath, env, detached: true, stdio: ["ignore", logFd, logFd, "ipc"], windowsHide: true });
         } finally {
           fs.closeSync(logFd);
         }
+        // Only forward the backend's runtime diagnostic. Its log can contain unrelated private data.
+        let startupError;
+        child.once("message", (detail) => {
+          if (detail?.code === "UNSUPPORTED_SQLITE_SEARCH" && typeof detail.message === "string") {
+            startupError = Object.assign(new Error(detail.message), { code: detail.code });
+          }
+        });
         let exited = false;
         let childError;
         child.once("exit", () => { exited = true; });
@@ -279,6 +286,7 @@ async function requestSessionBackend(action, body = {}, options = {}) {
         try {
           while (!discovery) {
             if (childError || exited) {
+              if (startupError) throw startupError;
               throw new Error(`Session backend exited before becoming ready. See ${logPath}.`, { cause: childError });
             }
             if (Date.now() >= deadline) throw new Error(`Session backend did not become ready within 120 seconds. See ${logPath}.`);
@@ -288,6 +296,8 @@ async function requestSessionBackend(action, body = {}, options = {}) {
         } catch (error) {
           if (!exited && child.pid) child.kill("SIGTERM");
           throw error;
+        } finally {
+          if (child.connected) child.disconnect();
         }
       }
     } finally {

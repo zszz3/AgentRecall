@@ -186,6 +186,11 @@ export class SqliteDatabase implements SqliteQueryable {
     return this.prepare(sql).all(...params) as Row[];
   }
 
+  iterate<Row extends Record<string, unknown>>(sql: string, ...params: SQLInputValue[]): Iterable<Row> {
+    this.assertOpen();
+    return this.prepare(sql).iterate(...params) as Iterable<Row>;
+  }
+
   get<Row extends Record<string, unknown> = Record<string, unknown>>(
     sql: string,
     ...params: SQLInputValue[]

@@ -9,9 +9,11 @@
 }
 
 .gateway-page-inner {
-  max-width: 920px;
+  width: 100%;
+  max-width: 1000px;
+  container-type: inline-size;
   margin: 0 auto;
-  padding: 20px 28px 40px;
+  padding: 22px clamp(16px, 3vw, 40px) 40px;
 }
 
 .gateway-flow {
@@ -27,24 +29,18 @@
   align-items: center;
   justify-content: space-between;
   gap: 14px;
-  padding: 16px 20px;
-  border-radius: var(--corner-card);
-  background: var(--surface);
-  box-shadow: var(--card-shadow);
 }
 
-.gateway-section-banner {
-  padding: 0;
-  background: transparent;
-  box-shadow: none;
+.gateway-status-banner {
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--border);
 }
 
-.gateway-status-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-  flex: 1 1 280px;
+.gateway-status-title-row code {
+  font-family: var(--font-mono);
+  font-size: var(--type-xs);
+  color: var(--ink-muted);
+  overflow-wrap: anywhere;
 }
 
 .gateway-status-title-row {
@@ -90,48 +86,35 @@
   display: inline-flex;
   align-items: center;
   gap: 10px;
+  color: var(--ink-2);
+  font-size: var(--type-sm);
 }
 
 .gateway-card {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding: 18px 20px;
-  border: 0;
-  border-radius: var(--corner-card);
-  background: var(--surface);
-  box-shadow: var(--card-shadow);
+  gap: 10px;
+}
+
+.gateway-card + .gateway-card {
+  padding-top: 20px;
+  border-top: 1px solid var(--border);
 }
 
 .gateway-card-head {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 6px 12px;
 }
 
-.gateway-step-title {
-  display: flex;
-  align-items: flex-start;
-  gap: 11px;
-  min-width: 0;
-  flex: 1 1 240px;
-}
-
-.gateway-step-badge {
-  display: inline-grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  flex: 0 0 auto;
-  margin-top: 1px;
-  border-radius: 999px;
-  background: var(--primary);
-  color: var(--primary-foreground);
+.gateway-card-head h4 span {
+  margin-left: 4px;
+  color: var(--ink-muted);
   font-family: var(--font-mono);
-  font-size: var(--type-xs);
-  font-weight: 600;
+  font-size: var(--type-sm);
+  font-weight: 400;
 }
 
 .gateway-card-head h4 {
@@ -150,12 +133,9 @@
 
 .gateway-discovery {
   display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 11px 13px;
-  border: 1px solid color-mix(in oklab, var(--accent-indigo) 16%, transparent);
-  border-radius: var(--corner-md);
-  background: color-mix(in oklab, var(--accent-indigo) 5%, var(--surface));
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
 }
 
 .gateway-discovery-head {
@@ -179,10 +159,11 @@
   gap: 6px;
   min-height: 28px;
   padding: 0 10px;
-  border: 0;
-  border-radius: 999px;
+  border: 1px solid var(--border);
+  border-radius: var(--corner-sm);
+  max-width: 100%;
+  overflow-wrap: anywhere;
   background: var(--surface);
-  box-shadow: var(--card-shadow);
   color: var(--ink);
   font-size: var(--type-xs);
   cursor: pointer;
@@ -204,12 +185,11 @@
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
-  padding: 10px 12px;
-  border-radius: var(--corner);
-  background: var(--inset);
+  padding-top: 6px;
 }
 
 .gateway-route-field {
+  min-width: 0;
   display: flex;
   flex: 1 1 200px;
   align-items: center;
@@ -225,6 +205,7 @@
 }
 
 .gateway-route-field select {
+  min-width: 0;
   flex: 1 1 auto;
   min-width: 0;
   height: 30px;
@@ -300,16 +281,6 @@
   color: var(--ink);
   font-family: var(--font-mono);
   font-size: var(--type-sm);
-}
-
-.gateway-endpoint-code {
-  margin-left: auto;
-  padding: 3px 8px;
-  border-radius: var(--corner-sm);
-  background: var(--inset);
-  color: var(--ink-2);
-  font-family: var(--font-mono);
-  font-size: var(--type-xs);
 }
 
 .gateway-agent-list,
@@ -410,6 +381,7 @@
 }
 
 .gateway-agent-title-row {
+  overflow-wrap: anywhere;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -426,6 +398,7 @@
 }
 
 .gateway-agent-summary {
+  max-width: 100%;
   font-size: var(--type-xs);
   color: var(--ink-muted);
   overflow: hidden;
@@ -434,6 +407,7 @@
 }
 
 .gateway-agent-controls {
+  max-width: 100%;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -509,10 +483,7 @@
 }
 
 .gateway-advanced {
-  border-radius: var(--corner-card);
-  background: var(--surface);
-  box-shadow: var(--card-shadow);
-  overflow: hidden;
+  border-top: 1px solid var(--border);
 }
 
 .gateway-advanced-toggle {
@@ -520,7 +491,7 @@
   width: 100%;
   align-items: center;
   gap: 6px;
-  padding: 11px 16px;
+  padding: 14px 0;
   border: 0;
   background: transparent;
   color: var(--ink-muted);
@@ -602,7 +573,21 @@
   overflow-wrap: anywhere;
 }
 
-@media (max-width: 700px) {
+@container (max-width: 540px) {
+  .gateway-agent-controls {
+    width: 100%;
+  }
+
+  .gateway-route-select {
+    flex: 1;
+    min-width: 100px;
+    max-width: 100%;
+  }
+
+  .gateway-route-field {
+    flex-basis: 100%;
+  }
+
   .gateway-form-grid {
     grid-template-columns: minmax(0, 1fr);
   }

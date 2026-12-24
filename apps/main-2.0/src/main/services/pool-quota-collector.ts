@@ -20,7 +20,7 @@ export interface PoolQuotaCollectorDependencies {
 
 let cachedKeySalt: string | null = null;
 
-async function resolvePersistedKeySalt(userDataPath?: string): Promise<string> {
+export async function resolvePersistedKeySalt(userDataPath?: string): Promise<string> {
   if (cachedKeySalt) return cachedKeySalt;
   if (!userDataPath) {
     cachedKeySalt = randomBytes(24).toString("hex");
@@ -43,7 +43,7 @@ async function resolvePersistedKeySalt(userDataPath?: string): Promise<string> {
   return created;
 }
 
-function hashAccountKey(salt: string, apiKey: string): string {
+export function hashAccountKey(salt: string, apiKey: string): string {
   const normalized = apiKey.trim();
   if (!normalized) return "";
   return createHash("sha256").update(salt).update("\0").update(normalized).digest("hex").slice(0, 16);

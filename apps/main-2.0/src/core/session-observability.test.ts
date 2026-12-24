@@ -4,6 +4,8 @@ import {
   analyzeCacheBustEvents,
   analyzeContextAttribution,
   analyzeSessionAnomalies,
+  diagnoseTurns,
+  diagnosticImpact,
   buildTrajectoryWaterfall,
 } from "./session-observability";
 import type { SessionContextSample, SessionTraceSpan, SessionTurnDetail } from "./types";
@@ -72,6 +74,35 @@ function makeTurn(overrides: Partial<SessionTurnDetail> & { id: string; turnInde
 }
 
 describe("session-observability", () => {
+  it("distinguishes progress from repeats and counts overlapping time and output only once", () => {
+    const calls = [1, 2, 3].map((n) => makeSpan({
+      id: String(n), name: "Bash", input: { command: "test" }, output: { text: "x".repeat(19000) },
+    }));
+    const diagnose = (spans: SessionTraceSpan[]) => diagnoseTurns([makeTurn({ id: "t", turnIndex: 0, spans })]).diagnostics;
+    const findings = diagnose(calls);
+    expect(findings.map((item) => item.rule)).toEqual(["repeat"]);
+    const impact = diagnosticImpact(findings);
+    expect(impact.duration).toBe(1000);
+    expect(impact.tokens).toBeGreaterThanOrEqual(15000);
+    expect(diagnosticImpact([...findings, ...findings])).toEqual(impact);
+    const edit = makeSpan({ id: "edit", name: "Edit", input: { file_path: "app.ts" } });
+    expect(diagnose([calls[0]!, edit, ...calls.slice(1)]).some((item) => item.rule === "repeat")).toBe(false);
+    expect(diagnose(calls.map((span) => ({ ...span, output: { text: span.id } })))).toEqual([]);
+    expect(diagnose(calls.flatMap((span) => [{ ...edit, id: "edit-" + span.id },
+      { ...span, status: "failed" as const, output: null, error: "error " + span.id }]))).toEqual([]);
+  });
+
+  it("does not penalize reading 26 distinct files in a single turn, even with a large output", () => {
+    const turn = makeTurn({ id: "review", turnIndex: 0, inputTokens: 90_000,
+      spans: Array.from({ length: 26 }, (_, index) => makeSpan({
+        id: String(index), name: "Read", input: { file_path: "src/" + index + ".ts" },
+        output: { text: "x".repeat(index === 0 ? 52_000 : 3000) },
+      })),
+    });
+    expect(analyzeSessionAnomalies([turn])).toMatchObject({ anomalies: [], healthScore: 100 });
+    expect(diagnoseTurns([turn])).toMatchObject({ diagnostics: [], largeOutputs: [{ spanId: "0" }] });
+  });
+
   it("detects edit-test thrashing doom loops while allowing paginated file reads", () => {
     const paginatedReads: SessionTraceSpan[] = [
       makeSpan({ id: "r1", spanIndex: 0, name: "Read", input: { file_path: "/repo/src/huge.ts", offset: 1, limit: 200 } }),
@@ -111,7 +142,32 @@ describe("session-observability", () => {
     expect(report.healthScore).toBeLessThan(90);
   });
 
-  it("detects MCP/tool error storms and oversized single-span context pollution", () => {
+  it("attributes every failure once when a repeat, burst and high failure rate overlap", () => {
+    const spans = ["same", "same", "same", "a", "b", "c", "", "d", "", "e"].map((error, index) =>
+      makeSpan({ id: String(index), name: "Bash", input: { command: "test" },
+        status: error ? "failed" : "completed", error: error || null }));
+    const turn = makeTurn({ id: "t", turnIndex: 0, spans });
+    const { bySpanId } = analyzeSessionAnomalies([turn]);
+    expect([...bySpanId.values()].every((items) => items.length === 1)).toBe(true);
+    const { diagnostics } = diagnoseTurns([turn]);
+    const byFirstCall = diagnostics.sort((a, b) => a.evidence[0]!.spanId.localeCompare(b.evidence[0]!.spanId));
+    expect(byFirstCall.map((item) => [item.rule, item.evidence.map((span) => span.spanId)])).toEqual([
+      ["repeat", ["0", "1", "2"]],
+      ["errors", ["3", "4", "5"]],
+      ["errors", ["7"]],
+      ["errors", ["9"]],
+    ]);
+  });
+
+  it("does not report a tool-wide failure rate as a second occurrence for each burst", () => {
+    const spans = Array.from({ length: 14 }, (_, n) => [0, 1, 2, 3].map((i) =>
+      makeSpan({ id: n + "-" + i, name: "Read", status: i === 3 ? "completed" : "failed" }))).flat();
+    const { diagnostics } = diagnoseTurns([makeTurn({ id: "t", turnIndex: 0, spans })]);
+    expect(diagnostics).toHaveLength(14);
+    expect(new Set(diagnostics.flatMap((d) => d.evidence.map((item) => item.spanId))).size).toBe(42);
+  });
+
+  it("keeps real tool failures separate from large outputs", () => {
     const giantLog = "x".repeat(52_000);
     const turn = makeTurn({
       id: "t1",
@@ -150,10 +206,8 @@ describe("session-observability", () => {
 
     const report = analyzeSessionAnomalies([turn]);
     expect(report.anomalies.some((a) => a.kind === "error_storm" && a.count === 3)).toBe(true);
-    const pollution = report.anomalies.find((a) => a.kind === "context_pollution");
-    expect(pollution).toBeDefined();
-    expect(pollution!.severity).toBe("critical");
-    expect(pollution!.estimatedTokens).toBeGreaterThan(10_000);
+    expect(report.anomalies).toHaveLength(1);
+    expect(report.bySpanId.has("dump-1")).toBe(false);
   });
 
   it("classifies cache bust root causes: 5m TTL expiry, model switch, prefix mutation, and compaction", () => {

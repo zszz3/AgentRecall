@@ -611,7 +611,6 @@ describe("probePoolAccountQuotas", () => {
       const snapshot = await loadUsageQuotaSnapshot({
         homeDir: tempHome,
         env: {},
-        hideCodexQuota: true,
         now: new Date("2026-12-07T12:00:00Z"),
         claudeFetcher: async (token) => {
           expect(token).toBe("sk-ant-oat01-temp-fixture");
@@ -622,6 +621,11 @@ describe("probePoolAccountQuotas", () => {
         },
       });
 
+      expect(snapshot.providers.map((item) => [item.provider, item.status])).toEqual([
+        ["codex", "not_configured"],
+        ["claude-code", "supported"],
+        ["antigravity", "not_configured"],
+      ]);
       const claudeCard = snapshot.providers.find((item) => item.provider === "claude-code");
       expect(claudeCard).toMatchObject({
         status: "supported",
@@ -646,8 +650,6 @@ describe("probePoolAccountQuotas", () => {
       const snapshot = await loadUsageQuotaSnapshot({
         homeDir: tempHome,
         env: {},
-        hideCodexQuota: true,
-        hideClaudeQuota: true,
         now: new Date("2026-12-13T06:00:00Z"),
         antigravityFetcher: async (hub, method) => {
           expect(hub).toEqual({ pid: process.pid, httpPort: 50372, csrfToken: "csrf-fixture" });
@@ -691,8 +693,6 @@ describe("probePoolAccountQuotas", () => {
       const closed = await loadUsageQuotaSnapshot({
         homeDir: tempHome,
         env: {},
-        hideCodexQuota: true,
-        hideClaudeQuota: true,
         antigravityFetcher: async () => {
           throw new Error("must not call a language server that is not running");
         },

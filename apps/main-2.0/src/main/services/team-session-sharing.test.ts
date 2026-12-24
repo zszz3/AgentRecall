@@ -30,7 +30,7 @@ async function fixture() {
   const messages: SessionMessage[] = [{ index: 0, role: "user", content: "完整会话", timestamp: "2026-09-26", attachments: [{ id: "missing", fileName: "lost.png", status: "missing", previewKind: "image", mimeType: "image/png" }] }];
   const traceEvents: SessionTraceEvent[] = [{ index: 0, kind: "tool_call", source: "codex", title: "read", detail: "full details", timestamp: "2026-09-26", attributes: { large: "x".repeat(300_000) } }];
   const store = {
-    getSession: vi.fn(async (key: string) => key === session.sessionKey ? session : child), searchSessions: vi.fn(async () => [session, child]),
+    getSession: vi.fn(async (key: string) => key === session.sessionKey ? session : child), listDescendantSessions: vi.fn(async () => [child]),
     getAllMessages: vi.fn(async () => messages), getTraceEvents: vi.fn(async () => traceEvents),
     getSessionTurn: vi.fn(), getSessionSourceArtifacts: vi.fn(async () => [{ kind: "session-file" as const, mimeType: "application/json", fileName: "synthetic.jsonl", bytes: Buffer.from('{"raw":"完整源文件"}\n') }]),
     getAttachmentFile: vi.fn<import("../../core/session-store").SessionStore["getAttachmentFile"]>().mockResolvedValue(null),
@@ -48,13 +48,26 @@ async function fixture() {
   return { service, remote, upload, confirm, save, store, context, session, messages, traceEvents, signal: new AbortController().signal };
 }
 describe("complete team session snapshots", () => {
+  it("keeps breadth-first order and counts the root toward the complete snapshot limit", async () => {
+    const f = await fixture();
+    const children = Array.from({ length: 128 }, (_, i) => ({
+      ...f.session, isSubagent: true, sessionKey: String(i), rawId: String(i), parentSessionId: i === 0 ? "1" : "main",
+    }));
+    f.store.getSession.mockImplementation(async key => key === f.session.sessionKey ? f.session : children[Number(key)]!);
+    f.store.getTraceEvents.mockResolvedValue([]);
+    f.store.listDescendantSessions.mockResolvedValueOnce(children.slice(0, 127)).mockResolvedValueOnce(children);
+    const preview = await f.service.prepare(1, f.context, f.session.sessionKey, f.signal);
+    expect(preview.children.map(item => item.session.sessionKey)).toEqual([...children.slice(1, 127), children[0]!].map(item => item.sessionKey));
+    await expect(f.service.prepare(1, f.context, f.session.sessionKey, f.signal)).rejects.toMatchObject({ code: "TEAM_SESSION_TOO_LARGE" });
+  });
+
   it("sizes Codex SQLite sharing by the selected snapshot and still rejects oversized snapshots", async () => {
     const f = await fixture();
     f.session.source = "codex-app";
     f.session.filePath = path.join(root, "thread_history_1.sqlite");
     await fs.writeFile(f.session.filePath, "synthetic shared history");
     await fs.truncate(f.session.filePath, 17 * 1024 * 1024);
-    f.store.searchSessions.mockResolvedValue([f.session]);
+    f.store.listDescendantSessions.mockResolvedValue([]);
     const selectedBytes = Buffer.byteLength('{"raw":"完整源文件"}\n');
     expect(await f.service.inspectSession(f.session.sessionKey, f.signal)).toMatchObject({ sourceBytes: selectedBytes });
     const preview = await f.service.prepare(1, f.context, f.session.sessionKey, f.signal);
@@ -101,7 +114,7 @@ describe("complete team session snapshots", () => {
     await expect(f.service.prepare(1, f.context, f.session.sessionKey, abort.signal)).rejects.toMatchObject({ code: "CANCELLED" });
   });
   it("bounds complete packets including multibyte text and metadata without truncation", async () => {
-    const f = await fixture(); f.store.searchSessions.mockResolvedValue([f.session]);
+    const f = await fixture(); f.store.listDescendantSessions.mockResolvedValue([]);
     f.messages[0]!.content = "汉".repeat(Math.floor(MAX_TEAM_SESSION_BYTES / 3));
     await expect(f.service.prepare(1, f.context, f.session.sessionKey, f.signal)).rejects.toMatchObject({ code: "TEAM_SESSION_TOO_LARGE" });
     expect(f.upload).not.toHaveBeenCalled();
@@ -167,7 +180,7 @@ it("exports only selected turns in source order, preserving tool payloads and on
   expect(preview.selectedTurns?.map((turn) => turn.id)).toEqual(["first", "last"]);
   expect(preview.files[0]?.attachmentId).toBe("selected-attachment");
   expect(preview.children).toEqual([]); expect(preview.root.messages).toEqual([]);
-  expect(f.store.searchSessions).not.toHaveBeenCalled(); expect(f.store.getAllMessages).not.toHaveBeenCalled(); expect(f.store.getTraceEvents).not.toHaveBeenCalled(); expect(f.store.getSessionSourceArtifacts).not.toHaveBeenCalled();
+  expect(f.store.listDescendantSessions).not.toHaveBeenCalled(); expect(f.store.getAllMessages).not.toHaveBeenCalled(); expect(f.store.getTraceEvents).not.toHaveBeenCalled(); expect(f.store.getSessionSourceArtifacts).not.toHaveBeenCalled();
   expect(f.store.getAttachmentFile).toHaveBeenCalledExactlyOnceWith(f.session.sessionKey, "selected-attachment");
   first.messages[0]!.content = "CHANGED_AFTER_PREVIEW";
   await f.service.publish(1, f.context, preview.token, f.signal, async () => undefined);

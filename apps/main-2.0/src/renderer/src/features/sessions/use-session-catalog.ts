@@ -12,6 +12,7 @@ import type {
   SearchOptions,
   SessionDailyTokenUsage,
   SessionEnvironment,
+  SessionModelFilter,
   SessionSearchResult,
   SessionSortBy,
 } from "../../../../core/types";
@@ -26,6 +27,7 @@ import { resolveSearchScope } from "../search/search-scope";
 export type SessionVisibility = "default" | "favorites" | "hidden";
 
 const SESSION_PAGE_SIZE = 30;
+const EMPTY_ORIGIN_COUNTS = { ordinary: 0, agentRecall: 0, automatic: 0, all: 0 };
 const EMPTY_INVOCATION_SURFACE_COUNTS = {
   workflow: 0,
   evaluation: 0,
@@ -49,7 +51,9 @@ export function useSessionCatalog({
   environments: SessionEnvironment[];
   tags: string[];
 }) {
-  const [query, setQuery] = useState("");
+  const [search, setSearch] = useState<string | SessionModelFilter>("");
+  const query = typeof search === "string" ? search : "";
+  const modelUsage = typeof search === "string" ? undefined : search;
   const [source, setSource] = useState<SearchOptions["source"]>("all");
   const [origin, setOrigin] = useState<NonNullable<SearchOptions["origin"]>>("ordinary");
   const [invocationSurface, setInvocationSurface] = useState<NonNullable<SearchOptions["invocationSurface"]>>("all");
@@ -69,7 +73,7 @@ export function useSessionCatalog({
     page: 1,
   });
   const [sessionTotalCount, setSessionTotalCount] = useState(0);
-  const [originCounts, setOriginCounts] = useState({ ordinary: 0, agentRecall: 0, all: 0 });
+  const [originCounts, setOriginCounts] = useState(EMPTY_ORIGIN_COUNTS);
   const [invocationSurfaceCounts, setInvocationSurfaceCounts] = useState(EMPTY_INVOCATION_SURFACE_COUNTS);
   const [results, setResults] = useState<SessionSearchResult[]>([]);
   const [resultsScopeKey, setResultsScopeKey] = useState<string | null>(null);
@@ -93,7 +97,7 @@ export function useSessionCatalog({
   const searchScopeKey = useMemo(
     () =>
       JSON.stringify([
-        query,
+        search,
         source,
         origin,
         invocationSurface,
@@ -109,7 +113,7 @@ export function useSessionCatalog({
         liveStatus,
       ]),
     [
-      query,
+      search,
       source,
       origin,
       invocationSurface,
@@ -148,6 +152,7 @@ export function useSessionCatalog({
       : SESSION_PAGE_SIZE;
     const options: SearchOptions = {
       query,
+      modelUsage,
       source,
       origin,
       invocationSurface,
@@ -172,7 +177,7 @@ export function useSessionCatalog({
             sessions: [],
             totalCount: 0,
             hasMore: false,
-            originCounts: { ordinary: 0, agentRecall: 0, all: 0 },
+            originCounts: EMPTY_ORIGIN_COUNTS,
             invocationSurfaceCounts: EMPTY_INVOCATION_SURFACE_COUNTS,
           }
         : await window.sessionSearch.searchSessionPage(options);
@@ -190,7 +195,7 @@ export function useSessionCatalog({
         setResults(page.sessions);
         setResultsScopeKey(requestScopeKey);
         setSessionTotalCount(page.totalCount);
-        setOriginCounts(page.originCounts ?? { ordinary: page.totalCount, agentRecall: 0, all: page.totalCount });
+        setOriginCounts(page.originCounts ?? { ...EMPTY_ORIGIN_COUNTS, ordinary: page.totalCount, all: page.totalCount });
         setInvocationSurfaceCounts(page.invocationSurfaceCounts ?? EMPTY_INVOCATION_SURFACE_COUNTS);
         setSelectedKey((current) =>
           current &&
@@ -203,6 +208,7 @@ export function useSessionCatalog({
   }, [
     searchQueue,
     query,
+    modelUsage,
     source,
     origin,
     invocationSurface,
@@ -231,6 +237,7 @@ export function useSessionCatalog({
         : resolveDateRange(dateRange);
     const page = await window.sessionSearch.searchSessionPage({
       query,
+      modelUsage,
       source,
       origin,
       invocationSurface,
@@ -247,7 +254,7 @@ export function useSessionCatalog({
     });
     if (page.hasMore) throw new Error("More than 100,000 sessions match. Narrow the filters first.");
     return page.sessions;
-  }, [environmentId, projectPath, projectEnvironmentId, customDateRange, dateRange, query, source, origin, invocationSurface, tag, visibility, sortBy, liveStatus, liveDetectionFailed, liveSearchKeys]);
+  }, [environmentId, projectPath, projectEnvironmentId, customDateRange, dateRange, query, modelUsage, source, origin, invocationSurface, tag, visibility, sortBy, liveStatus, liveDetectionFailed, liveSearchKeys]);
 
   const clearProjectFilter = useCallback((): void => {
     setProjectPath(undefined);
@@ -271,6 +278,14 @@ export function useSessionCatalog({
     clearProjectFilter();
     setTag(undefined);
   }, [clearProjectFilter, selectEnvironment]);
+
+  const showModelSessions = useCallback((filter: SessionModelFilter): void => {
+    // The workbench period applies to calls, not last session activity.
+    setDateRange("all");
+    setCustomDateRange(null);
+    setLiveStatus("all");
+    setSearch(filter);
+  }, []);
 
   const selectProject = useCallback((project: ProjectSummary): void => {
     setEnvironmentId((current) => current === "all" ? current : project.environmentId);
@@ -462,7 +477,10 @@ export function useSessionCatalog({
 
   return {
     query,
-    setQuery,
+    setQuery: setSearch,
+    modelUsage,
+    showModelSessions,
+    clearModelUsage: () => { if (modelUsage) setSearch(""); },
     source,
     setSource,
     origin,

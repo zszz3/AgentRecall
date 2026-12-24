@@ -16,7 +16,6 @@ import type {
 import type { SshConfigHost } from "../core/ssh-config";
 import type { SessionContextComponents } from "../core/session-context-components";
 import type { SessionMarkdownExportOptions } from "../core/format-session";
-import type { V1ImportResult } from "../core/v1-import";
 import type {
   EnvironmentUpsertInput,
   LiveSessionSnapshot,
@@ -31,8 +30,10 @@ import type {
   SessionMigrationProgress,
   SessionMigrationRequest,
   SessionMigrationResult,
+  SessionOriginFilter,
   SessionSearchPage,
   SessionSearchResult,
+  SessionSourceFilter,
   SessionStats,
   SessionStatsOptions,
   SessionStatsTrend,
@@ -43,6 +44,7 @@ import type {
   SessionTurnSummary,
   TagListOptions,
 } from "../core/types";
+import { SESSION_CATALOG_IPC } from "../shared/ipc/session-catalog";
 import { createAppUpdateApi } from "./app-update";
 import { createAutomationApi } from "./automation";
 import { createQuotaApi } from "./quota";
@@ -54,10 +56,12 @@ import { createInstructionsApi } from "./instructions";
 import { createAgentMcpApi } from "./agent-mcp";
 import { createExperienceCardsApi } from "./experience-cards";
 import { createDiscoveryApi } from "./discovery";
+import { SIMILAR, type SemanticIndexStatus, type SimilarRequest, type SimilarResult } from "../shared/ipc/similar-sessions";
 import { createTeamWorkspaceApi } from "./team-workspace";
 import { createSkillsApi } from "./skills";
 import { createIslandApi } from "./island";
 import { createModelGatewayApi } from "./model-gateway";
+import { createModelDiagnosticsApi } from "./model-diagnostics";
 
 export interface AiAssistantReply {
   reply: string;
@@ -72,6 +76,14 @@ const api = {
   askAiAssistant: (messages: AiChatMessage[]): Promise<AiAssistantReply> => ipcRenderer.invoke("ai:assistant-chat", messages),
   searchSessions: (options: SearchOptions): Promise<SessionSearchResult[]> => ipcRenderer.invoke("search:sessions", options),
   searchSessionPage: (options: SearchOptions): Promise<SessionSearchPage> => ipcRenderer.invoke("search:session-page", options),
+  similarSessions: (request: SimilarRequest): Promise<SimilarResult> => ipcRenderer.invoke(SIMILAR.search.channel, request),
+  semanticIndex: (action: "status" | "retry" | "remove"): Promise<SemanticIndexStatus> =>
+    ipcRenderer.invoke(SIMILAR.index.channel, action),
+  onSemanticIndexStatus: (callback: (status: SemanticIndexStatus) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, status: SemanticIndexStatus) => callback(status);
+    ipcRenderer.on(SIMILAR.status, listener);
+    return () => ipcRenderer.removeListener(SIMILAR.status, listener);
+  },
   getSession: (sessionKey: string): Promise<SessionSearchResult | null> => ipcRenderer.invoke("session:get", sessionKey),
   findSessionByRawId: (rawId: string): Promise<SessionSearchResult | null> => ipcRenderer.invoke("session:find-by-raw-id", rawId),
   /** Resolves the Session associated with an exact AgentRecall invocation owner. */
@@ -100,11 +112,14 @@ const api = {
   getSessionContext: (sessionKey: string): Promise<SessionContextSample[]> =>
     ipcRenderer.invoke("session:context", sessionKey),
   getLiveSessions: (fresh = false): Promise<LiveSessionSnapshot> => ipcRenderer.invoke("sessions:live", fresh),
+
   getStats: (options?: SessionStatsOptions, fresh = false): Promise<SessionStats> => ipcRenderer.invoke("stats:get", options, fresh),
   getStatsTrend: (options?: SessionStatsOptions): Promise<SessionStatsTrend> => ipcRenderer.invoke("stats:trend", options),
   getRecentAgentObservability: (fresh = false): Promise<RecentAgentObservability> => ipcRenderer.invoke("stats:recent-agents", fresh),
   ...createQuotaApi(ipcRenderer),
   listTags: (options?: TagListOptions): Promise<string[]> => ipcRenderer.invoke("tags:list", options),
+  listDetectedSources: (origin: SessionOriginFilter): Promise<SessionSourceFilter[]> =>
+    ipcRenderer.invoke(SESSION_CATALOG_IPC.listDetectedSources.channel, origin),
   listProjects: (options?: ProjectQueryOptions): Promise<ProjectSummary[]> => ipcRenderer.invoke("projects:list", options),
   listTagsByProject: (): Promise<ProjectTagEntry[]> => ipcRenderer.invoke("tags:by-project"),
   listEnvironments: (): Promise<SessionEnvironment[]> => ipcRenderer.invoke("environments:list"),
@@ -141,13 +156,13 @@ const api = {
   setSettings: (settings: AppSettingsUpdate): Promise<AppSettings> => ipcRenderer.invoke("settings:set", settings),
   setInterfaceZoomFactor: (factor: number): Promise<number> => ipcRenderer.invoke("interface-zoom:set", factor),
   setThemeSource: (source: ThemeSource): Promise<void> => ipcRenderer.invoke(APPEARANCE_IPC.setThemeSource.channel, source),
-  importV1Data: (): Promise<V1ImportResult> => ipcRenderer.invoke("v1-import:run"),
   ...createProvidersApi(ipcRenderer),
   ...createSkillsApi(ipcRenderer),
   ...createDiscoveryApi(ipcRenderer),
   ...createRemoteSessionsApi(ipcRenderer),
   ...createIslandApi(ipcRenderer),
   ...createModelGatewayApi(ipcRenderer),
+  ...createModelDiagnosticsApi(ipcRenderer),
   copyCombinedSyncSetupSql: (): Promise<void> => ipcRenderer.invoke("supabase:copy-combined-setup-sql"),
   openSupabaseSqlEditor: (target: "sessions" | "skills"): Promise<void> => ipcRenderer.invoke("supabase:open-sql-editor", target),
   copyResumeCommand: (sessionKey: string): Promise<void> => ipcRenderer.invoke("command:copy-resume", sessionKey),

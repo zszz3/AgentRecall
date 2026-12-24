@@ -29,15 +29,8 @@ export interface QuotaCacheRecord {
   snapshot: UsageQuotaSnapshot;
 }
 
-export interface QuotaVisibilitySettings {
-  hideCodexQuota: boolean;
-  hideClaudeQuota: boolean;
-  hideAntigravityQuota: boolean;
-}
-
 export interface QuotaServiceDependencies {
-  load(options: QuotaVisibilitySettings): Promise<UsageQuotaSnapshot>;
-  getSettings(): QuotaVisibilitySettings;
+  load(): Promise<UsageQuotaSnapshot>;
   authPath(): string | null;
   identity(path: string | null): Promise<string | null>;
   readCache(): Promise<QuotaCacheRecord | null>;
@@ -66,10 +59,19 @@ export class QuotaService {
   private active: Promise<UsageQuotaSnapshot> | null = null;
   private activePool: Promise<PoolAccountQuotaSnapshot> | null = null;
   private cachedPool: { savedAt: number; snapshot: PoolAccountQuotaSnapshot } | null = null;
+  private latestUsage: UsageQuotaSnapshot | null = null;
   private stopWatching: (() => void) | null = null;
   private authChangeTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(private readonly dependencies: QuotaServiceDependencies) {}
+
+  currentBalances() {
+    const now = this.dependencies.now();
+    return {
+      pool: this.cachedPool && now - this.cachedPool.savedAt < POOL_FRESH_TTL_MS ? this.cachedPool.snapshot : null,
+      usage: this.latestUsage && now - Date.parse(this.latestUsage.generatedAt) < POOL_FRESH_TTL_MS ? this.latestUsage : null,
+    };
+  }
 
   getSnapshot(force = false): Promise<UsageQuotaSnapshot> {
     if (this.active) return this.active;
@@ -161,7 +163,7 @@ export class QuotaService {
     for (const delayMs of RETRY_DELAYS_MS) {
       if (delayMs) await this.dependencies.delay(delayMs);
       try {
-        const loaded = await this.dependencies.load(this.dependencies.getSettings());
+        const loaded = await this.dependencies.load();
         const codexFailure = loaded.providers.find(
           (card) => card.provider === "codex" && card.status === "error",
         );
@@ -180,6 +182,7 @@ export class QuotaService {
               snapshot: next,
             }).catch(() => undefined);
           }
+          this.latestUsage = next;
           this.dependencies.publish(next);
           return next;
         }
@@ -228,7 +231,6 @@ export class QuotaService {
     return {
       generatedAt,
       providers: failure?.snapshot?.providers ?? [],
-      hiddenProviders: failure?.snapshot?.hiddenProviders,
       freshness: failure?.kind === "auth" ? "auth-required" : "unavailable",
       error: failure?.message,
     };

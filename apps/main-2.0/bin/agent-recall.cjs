@@ -5,11 +5,22 @@
 // Node (rather than a double-clicked .app bundle) means macOS Gatekeeper does
 // not require code signing or notarization.
 const { spawn } = require("node:child_process");
+const crypto = require("node:crypto");
+const { constants: fsConstants } = require("node:fs");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
 const readline = require("node:readline/promises");
 const { pathToFileURL } = require("node:url");
+
+const DESKTOP_LAUNCH_OBSERVE_MS = 1500;
+const DESKTOP_LAUNCH_LOG_PREFIX = "agent-recall-launch-";
+const DESKTOP_LAUNCH_LOG_MAX_AGE_MS = 60 * 60 * 1000;
+const DESKTOP_LAUNCH_MAX_LOG_BYTES = 16 * 1024;
+const DESKTOP_LAUNCH_MAX_DISPLAY_CHARS = 1500;
+const DESKTOP_LAUNCH_MAX_DISPLAY_LINES = 12;
+const INSTALL_TROUBLESHOOTING_URL_LINUX = "https://github.com/zszz3/AgentRecall/blob/main/Install.md#ubuntu-x86_64-桌面";
+const INSTALL_TROUBLESHOOTING_URL_DEFAULT = "https://github.com/zszz3/AgentRecall/blob/main/Install.md#常见问题排查";
 
 const CLI_SUBCOMMANDS = new Set([
   "init",
@@ -103,7 +114,105 @@ async function scheduleUpdate(manifest, { stopApp }) {
   if (exitCode !== 0) throw new Error("更新未完成，请查看上方错误信息。");
 }
 
-function launchApp() {
+function resolveNonZeroExitCode(code, signal) {
+  if (signal) {
+    const signalNumber = os.constants.signals?.[signal];
+    if (Number.isInteger(signalNumber) && signalNumber > 0) {
+      return 128 + signalNumber;
+    }
+    return 1;
+  }
+  if (Number.isInteger(code) && code > 0 && code <= 255) {
+    return code;
+  }
+  return 1;
+}
+
+async function cleanupStaleLaunchLogs() {
+  const tmpDir = os.tmpdir();
+  let entries;
+  try {
+    entries = await fs.readdir(tmpDir);
+  } catch {
+    // 临时目录不可枚举时跳过历史日志清理，不影响本次启动。
+    return;
+  }
+  const cutoff = Date.now() - DESKTOP_LAUNCH_LOG_MAX_AGE_MS;
+  await Promise.all(entries.map(async (name) => {
+    if (!name.startsWith(DESKTOP_LAUNCH_LOG_PREFIX) || !name.endsWith(".log")) return;
+    const filePath = path.join(tmpDir, name);
+    try {
+      const stat = await fs.stat(filePath);
+      if (stat.mtimeMs < cutoff) {
+        await fs.rm(filePath, { force: true });
+      }
+    } catch {
+      // 文件可能已被其他实例清理或正被运行中的 Windows 进程占用，忽略该预期失败。
+    }
+  }));
+}
+
+async function readLaunchStderrSummary(logPath) {
+  let handle = null;
+  try {
+    handle = await fs.open(logPath, "r");
+    const stat = await handle.stat();
+    const length = Math.min(stat.size, DESKTOP_LAUNCH_MAX_LOG_BYTES);
+    if (length <= 0) return "";
+    // 优先读取末尾内容，避免启动前期的无关警告挤掉真正的致命报错。
+    const offset = Math.max(0, stat.size - length);
+    const buffer = Buffer.alloc(length);
+    const { bytesRead } = await handle.read(buffer, 0, length, offset);
+    const raw = buffer.subarray(0, bytesRead).toString("utf8").replace(/\r\n/g, "\n").trim();
+    if (!raw) return "";
+    const lines = raw.split("\n").map((line) => line.trimEnd()).filter((line) => line.trim().length > 0);
+    const tailLines = lines.slice(-DESKTOP_LAUNCH_MAX_DISPLAY_LINES);
+    let summary = tailLines.join("\n");
+    if (summary.length > DESKTOP_LAUNCH_MAX_DISPLAY_CHARS) {
+      summary = `...${summary.slice(-(DESKTOP_LAUNCH_MAX_DISPLAY_CHARS - 3))}`;
+    } else if (lines.length > tailLines.length || offset > 0) {
+      summary = `...\n${summary}`;
+    }
+    return summary;
+  } catch {
+    // 日志文件不存在或尚未写入任何输出时按空输出处理。
+    return "";
+  } finally {
+    if (handle) await handle.close().catch(() => undefined);
+  }
+}
+
+function formatLaunchFailure({ code, signal, spawnError, stderrText, electronPath, platform = process.platform }) {
+  const exitCode = spawnError ? 1 : resolveNonZeroExitCode(code, signal);
+  const lines = [];
+  if (spawnError) {
+    lines.push(`AgentRecall 桌面端启动失败：${spawnError.message}`);
+  } else if (signal) {
+    lines.push(`AgentRecall 桌面端启动失败：进程被信号 ${signal} 中止（退出码 ${exitCode}）。`);
+  } else {
+    lines.push(`AgentRecall 桌面端启动失败：进程异常退出（退出码 ${exitCode}）。`);
+  }
+
+  if (platform === "linux" && stderrText) {
+    if (/suid sandbox|chrome-sandbox|setuid_sandbox_host|no usable sandbox|user namespace|apparmor/i.test(stderrText)) {
+      lines.push("原因：当前 Linux 环境的沙箱或 AppArmor 策略阻止了未注册路径下的 Electron 启动（AgentRecall 保留 Electron 沙箱，不通过关闭沙箱绕过）。");
+      lines.push(`建议：请向管理员提供 Electron 路径（${electronPath}）与对应的 AppArmor 拒绝记录核对本机策略，不要全局放宽 AppArmor 或修改用户目录权限。`);
+    } else if (/missing x server|\$display|wayland display|ozoneplatform|cannot open display/i.test(stderrText)) {
+      lines.push("原因：未检测到可用的图形桌面会话（DISPLAY / WAYLAND_DISPLAY）。请在已登录的桌面终端中运行 agent-recall。");
+    }
+  }
+
+  if (stderrText) {
+    lines.push("进程输出：");
+    lines.push(stderrText);
+  }
+
+  const guideUrl = platform === "linux" ? INSTALL_TROUBLESHOOTING_URL_LINUX : INSTALL_TROUBLESHOOTING_URL_DEFAULT;
+  lines.push(`排障文档：${guideUrl}`);
+  return `${lines.join("\n")}\n`;
+}
+
+async function launchApp() {
   // The `electron` dependency resolves to the path of the Electron executable.
   const electronPath = require("electron");
   const appPath = path.join(__dirname, "..");
@@ -115,12 +224,108 @@ function launchApp() {
     delete environment.AGENT_RECALL_RELEASE_BUILD;
   }
   delete environment.ELECTRON_RUN_AS_NODE;
-  const child = spawn(electronPath, [appPath], { detached: true, stdio: "ignore", env: environment });
-  child.on("error", (error) => {
-    console.error("Failed to launch AgentRecall:", error.message);
-    process.exitCode = 1;
+
+  await cleanupStaleLaunchLogs();
+
+  // 将子进程 stderr 接入独占临时文件而非 pipe，既可在启动期捕获沙箱等崩溃输出，
+  // 又能在父进程退出交还终端后避免子进程因断开管道收到 EPIPE / SIGPIPE。
+  const stderrLogPath = path.join(
+    os.tmpdir(),
+    `${DESKTOP_LAUNCH_LOG_PREFIX}${process.pid}-${crypto.randomBytes(6).toString("hex")}.log`,
+  );
+  const stderrHandle = await fs.open(
+    stderrLogPath,
+    fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_RDWR,
+    0o600,
+  );
+
+  let child;
+  try {
+    child = spawn(electronPath, [appPath], {
+      detached: true,
+      stdio: ["ignore", "ignore", stderrHandle.fd],
+      env: environment,
+    });
+  } catch (error) {
+    await stderrHandle.close().catch(() => undefined);
+    await fs.rm(stderrLogPath, { force: true }).catch(() => undefined);
+    process.stderr.write(formatLaunchFailure({
+      spawnError: error instanceof Error ? error : new Error(String(error)),
+      stderrText: "",
+      electronPath,
+    }));
+    return 1;
+  }
+  const launchResult = new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+
+    const cleanupListeners = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      child.off("error", onError);
+      child.off("exit", onExit);
+    };
+
+    const removeLogBestEffort = async () => {
+      try {
+        await fs.rm(stderrLogPath, { force: true });
+      } catch {
+        // Windows 上运行中子进程仍持有文件句柄时会返回 EBUSY/EPERM，留待后续清理。
+      }
+    };
+
+    const onError = async (error) => {
+      if (settled) return;
+      settled = true;
+      cleanupListeners();
+      const stderrText = await readLaunchStderrSummary(stderrLogPath);
+      await removeLogBestEffort();
+      process.stderr.write(formatLaunchFailure({
+        spawnError: error,
+        stderrText,
+        electronPath,
+      }));
+      resolve(1);
+    };
+
+    const onExit = async (code, signal) => {
+      if (settled) return;
+      settled = true;
+      cleanupListeners();
+      if (code === 0 && !signal) {
+        // 再次运行命令唤起已有窗口时，第二个实例会因单实例锁以 0 正常退出，不视为失败。
+        await removeLogBestEffort();
+        resolve(0);
+        return;
+      }
+      const stderrText = await readLaunchStderrSummary(stderrLogPath);
+      await removeLogBestEffort();
+      process.stderr.write(formatLaunchFailure({
+        code,
+        signal,
+        stderrText,
+        electronPath,
+      }));
+      resolve(resolveNonZeroExitCode(code, signal));
+    };
+
+    child.once("error", onError);
+    child.once("exit", onExit);
+
+    timer = setTimeout(async () => {
+      if (settled) return;
+      settled = true;
+      cleanupListeners();
+      child.unref();
+      await removeLogBestEffort();
+      resolve(0);
+    }, DESKTOP_LAUNCH_OBSERVE_MS);
   });
-  child.unref();
+  await stderrHandle.close();
+  return launchResult;
 }
 
 async function main() {
@@ -267,7 +472,10 @@ async function main() {
       process.stdout.write("提示：运行 `agent-recall install-app` 后，可以像普通 App 一样从 Launchpad / Spotlight 打开。\n");
     }
   }
-  launchApp();
+  const launchExitCode = await launchApp();
+  if (launchExitCode !== 0) {
+    process.exitCode = launchExitCode;
+  }
 }
 
 main().catch((error) => {

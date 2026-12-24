@@ -178,6 +178,24 @@
 .app[data-platform="darwin"] .nav-rail :is(button, a) { -webkit-app-region: no-drag; }
 .app:not([data-platform="darwin"]) .nav-rail { padding-top: 10px; }
 
+.nav-rail-logo {
+  display: flex;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: var(--space-2);
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--corner);
+  background: var(--card);
+  box-shadow: var(--control-shadow);
+  cursor: pointer;
+}
+
+.nav-rail-logo svg { display: block; width: 26px; height: 26px; }
 .nav-rail-list {
   display: flex;
   width: 100%;

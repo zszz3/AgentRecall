@@ -3,7 +3,6 @@ import type { ReactElement } from "react";
 import {
   Cloud,
   Folder,
-  Gauge,
   Info,
   Keyboard,
   PackageSearch,
@@ -18,17 +17,17 @@ import type { AppUpdateProgress, AppUpdateStatus } from "../../../../core/app-up
 import type { AppSettings, AppSettingsUpdate } from "../../../../core/platform";
 import type { RemoteHealthReport } from "../../../../core/remote-health";
 import type { SessionSyncHookStatus } from "../../../../core/session-sync-queue";
-import type { V1ImportResult } from "../../../../core/v1-import";
 import type { EnvironmentUpsertInput, SessionEnvironment } from "../../../../core/types";
 import type { SettingsFeedback } from "../../app-types";
 import { localize, type LanguageMode } from "../../language";
 import type { MessageFontSizeScale } from "../../message-font-size";
 import type { ThemeMode } from "../../theme";
-import { AboutSettings, useV1Import } from "./about-settings";
+import { AboutSettings } from "./about-settings";
 import { MigrationSettings } from "./migration-settings";
 import { AppearanceSettings } from "./appearance-settings";
 import { ConnectionsSettings } from "./connections-settings";
 import { LegacyMemoryDataSettings } from "./legacy-memory-data-settings";
+import { SemanticIndexSettings } from "./semantic-index-settings";
 import { settlePendingSettings } from "./pending-settings";
 import { RemoteSyncSettings } from "./remote-sync-settings";
 import { ShortcutSettings } from "./shortcut-settings";
@@ -36,7 +35,6 @@ import { SkillsSettings } from "./skills-settings";
 import { SourcesSettings } from "./sources-settings";
 import { TeamSettings } from "./team-settings";
 import { TerminalSettings } from "./terminal-settings";
-import { UsageSettings } from "./usage-settings";
 
 export type SettingsSection =
   | "team"
@@ -44,7 +42,6 @@ export type SettingsSection =
   | "shortcut"
   | "connections"
   | "sources"
-  | "usage"
   | "ai"
   | "remote"
   | "skills"
@@ -82,7 +79,6 @@ export function SettingsDialog({
   onSaveEnvironment,
   onAddSsh,
   onAddWsl,
-  onImportV1,
   onOpenApiConfig,
   onOpenAgentModel,
   gatewayModelLabel,
@@ -119,7 +115,6 @@ export function SettingsDialog({
   onSaveEnvironment: (input: EnvironmentUpsertInput) => Promise<void>;
   onAddSsh: () => void;
   onAddWsl?: () => void;
-  onImportV1: () => Promise<V1ImportResult>;
   onOpenApiConfig: () => void;
   /** Leaves Settings for Gateway model setup. */
   onOpenAgentModel: () => void;
@@ -142,7 +137,6 @@ export function SettingsDialog({
   const onSettingsChange = (next: AppSettingsUpdate): void => {
     void saveSettings(next);
   };
-  const v1Import = useV1Import(language, onImportV1);
   const l = (en: string, zh: string) => localize(language, en, zh);
   const shouldSignalAppUpdate = Boolean(appUpdateStatus?.updateAvailable && !appUpdateStatus.updateSkipped && !appUpdateStatus.promptSnoozed);
   const [activeSection, setActiveSection] = useState<SettingsSection>(initialSection);
@@ -187,10 +181,6 @@ export function SettingsDialog({
             <button className={activeSection === "sources" ? "active" : ""} onClick={() => setActiveSection("sources")}>
               <Folder size={15} />
               <span>{l("Optional sources", "可选来源")}</span>
-            </button>
-            <button className={activeSection === "usage" ? "active" : ""} onClick={() => setActiveSection("usage")}>
-              <Gauge size={15} />
-              <span>{l("Usage limits", "剩余额度")}</span>
             </button>
             <button className={activeSection === "ai" ? "active" : ""} onClick={() => setActiveSection("ai")}>
               <Sparkles size={15} />
@@ -252,9 +242,6 @@ export function SettingsDialog({
             {activeSection === "sources" ? (
               <SourcesSettings language={language} settings={settings} onSettingsChange={onSettingsChange} />
             ) : null}
-            {activeSection === "usage" ? (
-              <UsageSettings language={language} settings={settings} onSettingsChange={onSettingsChange} />
-            ) : null}
             {activeSection === "ai" ? (
               <MigrationSettings
                 language={language}
@@ -262,6 +249,9 @@ export function SettingsDialog({
                 onSettingsChange={onSettingsChange}
                 onOpenApiConfig={onOpenApiConfig}
               />
+            ) : null}
+            {activeSection === "ai" ? (
+              <SemanticIndexSettings language={language} settings={settings} onSettingsChange={onSettingsChange} />
             ) : null}
             {activeSection === "ai" ? <LegacyMemoryDataSettings language={language} /> : null}
             {activeSection === "remote" ? (
@@ -308,7 +298,6 @@ export function SettingsDialog({
                 appUpdateBusy={appUpdateBusy}
                 appUpdateError={appUpdateError}
                 shouldSignalAppUpdate={shouldSignalAppUpdate}
-                v1Import={v1Import}
                 onSettingsChange={onSettingsChange}
                 onCheckAppUpdate={onCheckAppUpdate}
                 onInstallAppUpdate={onInstallAppUpdate}

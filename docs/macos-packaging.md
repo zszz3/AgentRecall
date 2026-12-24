@@ -1,6 +1,6 @@
 # macOS application packaging
 
-AgentRecall V2 can build a standalone App and guided drag-install DMG from already installed dependencies. This is an offline local release-candidate workflow: it creates a new temporary output directory and never installs, publishes, or changes the source Electron runtime.
+AgentRecall can build a standalone App and guided drag-install DMG from already installed dependencies. This is an offline local release-candidate workflow: it creates a new temporary output directory and never installs, publishes, or changes the source Electron runtime.
 
 From `apps/main-2.0`, run:
 
@@ -14,7 +14,7 @@ The command builds the current checkout, stages the installed production depende
 
 The visible App, Dock, and menu name is `AgentRecall`. Before settings or database services start, the application pins its default data directory to `appData/agent-recall-v2`; an explicit `AGENT_RECALL_USER_DATA_DIR` still takes precedence. Changing the display name must not select a new database or migrate existing data.
 
-The npm-generated launcher retains the filename `agent-recall-v2.app` and bundle ID `com.agent-recall-v2.launcher`, so refresh and uninstall continue to identify their own wrapper. These are distinct from the standalone App.
+The npm-generated launcher is `AgentRecall.app` with bundle ID `com.agent-recall.launcher`; refresh and uninstall also recognize an older `agent-recall-v2.app` wrapper (`com.agent-recall-v2.launcher`) as their own. These are distinct from the standalone App.
 
 The standalone preview uses `dev.zszz3.agent-recall-v2.local-review`. A production bundle ID, real-keychain acceptance, and native-app update policy remain separate from this preview. The npm update mechanism does not update the standalone App.
 

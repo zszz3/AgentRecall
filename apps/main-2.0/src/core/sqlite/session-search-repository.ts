@@ -1,24 +1,28 @@
+import path from "node:path";
 import type { SQLInputValue } from "node:sqlite";
 import type {
   SearchOptions,
   SessionMatchHit,
+  SessionModelFilter,
   SessionMessage,
   SessionSearchPage,
   SessionSearchResult,
+  SessionSourceFilter,
 } from "../types";
 import { AGENT_RECALL_INVOCATION_SURFACES } from "../../shared/runtime-invocation";
 import { LIVE_SESSION_INACTIVITY_TIMEOUT_MS } from "../refresh-policy";
 import { escapeLike, parseSearchClauses } from "../session-search-query";
+import { isSessionSource } from "../session-sources";
+import { canonicalModelName } from "../model-pricing";
+import { rankedModelEvents } from "./model-events";
 import type { SqliteDatabase } from "./database";
 import {
   SQLITE_AGENTRECALL_CREATED_SESSION_SQL,
   SQLITE_RUNTIME_SESSION_BINDING_MATCH_SQL,
   SQLITE_SESSION_ACTIVITY_SQL,
-  SQLITE_SESSION_FAST_SELECT_SQL,
   SQLITE_SESSION_SELECT_SQL,
   canUseFts5Trigram,
   fts5TrigramQuery,
-  hasAgentRecallRuntimeInvocations,
   hydrateSqliteSession,
   isoValue,
   normalizedProjectPathSql,
@@ -27,6 +31,7 @@ import {
   searchSnippet,
   searchTerms,
   sqliteAvailableSourcesSql,
+  sqliteSessionOriginPredicate,
   type SqliteSessionRow,
 } from "./session-records";
 
@@ -62,131 +67,221 @@ function agentRecallCreatedSurfaceSql(): string {
   `;
 }
 
-function buildBestTurnsCte(clauses: readonly string[]): { sql: string; params: SQLInputValue[] } {
+// Keep one entry per (clause, turn). Repeated IDs give the best-turn score on the
+// requested page, while distinct clauses can cover a session across several turns.
+function buildTurnMatchesCte(clauses: readonly string[]): { sql: string; params: SQLInputValue[] } {
   if (clauses.length === 0) return { sql: "", params: [] };
   const params: SQLInputValue[] = [];
-  const termCtes = clauses.map((clause, index) => {
+  const matches = clauses.map((clause, index) => {
+    const columns = `turns.session_key, turns.id, ${index} as term`;
     if (canUseFts5Trigram(clause)) {
       params.push(fts5TrigramQuery(clause));
-      return `term_${index}_turns as materialized (
-        select turns.id
+      return `select ${columns}
         from session_turns_fts
         join session_turns turns on turns.rowid = session_turns_fts.rowid
-        where session_turns_fts match ?
-      )`;
+        where session_turns_fts match ?`;
     }
     params.push(`%${escapeLike(clause)}%`);
-    return `term_${index}_turns as materialized (
-      select turns.id
-      from session_turns turns
-      where turns.search_text like ? escape '\\'
-    )`;
+    return `select ${columns} from session_turns turns where turns.search_text like ? escape '\\'`;
   });
-  params.push(`%${escapeLike(clauses[0])}%`);
-  const sql = `
-    with ${termCtes.join(",\n    ")},
-    matched_turns as (
-      select
-        turns.session_key,
-        turns.id,
-        turns.turn_index,
-        turns.source_message_index,
-        turns.started_at,
-        case when turns.user_text like ? escape '\\' then 1 else 0 end as user_matched,
-        ${clauses.map((_, index) => `case when turns.id in (select id from term_${index}_turns) then 1 else 0 end as term_${index}`).join(",\n        ")}
-      from session_turns turns
-      where turns.id in (${clauses.map((_, index) => `select id from term_${index}_turns`).join(" union ")})
-    ),
-    scored_turns as (
-      select
-        matched_turns.*,
-        (${clauses.map((_, index) => `term_${index}`).join(" + ")}) as matched_terms,
-        (${clauses.map((_, index) => `max(term_${index}) over sessions_window = 1`).join(" and ")}) as covers_all,
-        count(*) over sessions_window as match_count
-      from matched_turns
-      window sessions_window as (partition by matched_turns.session_key)
-    ),
-    ranked_turns as (
-      select
-        scored_turns.*,
-        row_number() over (
-          partition by scored_turns.session_key
-          order by
-            scored_turns.matched_terms desc,
-            case when scored_turns.user_matched = 1 then 0 else 1 end,
-            scored_turns.turn_index desc
-        ) as turn_rank
-      from scored_turns
-      where scored_turns.covers_all
-    ),
-    best_turns as materialized (
-      select
-        ranked_turns.session_key,
-        ranked_turns.id,
-        ranked_turns.turn_index,
-        ranked_turns.source_message_index,
-        ranked_turns.started_at,
-        ranked_turns.match_count
-      from ranked_turns
-      where ranked_turns.turn_rank = 1
-    )
+  return {
+    sql: `turn_matches as materialized (
+      select session_key, json_group_array(id) as turn_ids
+      from (${matches.join(" union all ")})
+      group by session_key
+      ${clauses.length > 1 ? `having count(distinct term) = ${clauses.length}` : ""}
+    ),`,
+    params,
+  };
+}
+
+/** The `source` filter value a row answers to: app and CLI copies of Claude Code or Codex share one value. */
+function sourceFilterValueSql(column: string): string {
+  return `
+    case
+      when ${column} in ('claude-cli', 'claude-app') then 'claude'
+      when ${column} in ('codex-cli', 'codex-app') then 'codex'
+      else ${column}
+    end
   `;
-  return { sql, params };
+}
+
+/**
+ * Local (non team-cache) Session rows joined to their environment. Related copies of one Session within a
+ * source family are ranked so that only one of them has `source_rank = 1`; the list reads that row only.
+ */
+function rankedSessionRowsSql(
+  excludeEmptyCodexSessions: boolean | undefined,
+  includeAvailableSources: boolean,
+  scope = "",
+): string {
+  return `
+    from (
+      select
+        base_sessions.rowid as session_rowid,
+        ${includeAvailableSources ? `${sqliteAvailableSourcesSql("base_sessions")} as base_available_sources,` : ""}
+        row_number() over (
+          partition by
+            base_sessions.environment_id,
+            base_sessions.raw_id,
+            ${normalizedProjectPathSql("base_sessions.project_path")},
+            base_sessions.is_subagent,
+            base_sessions.parent_session_id,
+            ${sourceFilterValueSql("base_sessions.source")}
+          order by base_sessions.session_key
+        ) as source_rank
+      from sessions base_sessions
+      where base_sessions.team_snapshot_key is null
+      ${scope}
+      ${excludeEmptyCodexSessions
+        ? "and (base_sessions.message_count > 0 or base_sessions.source not in ('codex-cli', 'codex-app', 'tcodex-cli'))"
+        : ""}
+    ) ranked
+    join sessions on sessions.rowid = ranked.session_rowid
+    join environments on environments.id = sessions.environment_id
+  `;
+}
+
+function sessionVisibilityFilters(options: Pick<SearchOptions, "visibility" | "excludeSubagents">): string[] {
+  const filters = [
+    options.visibility === "hidden"
+      ? "sessions.hidden = 1"
+      : options.visibility === "favorites"
+        ? "sessions.hidden = 0 and sessions.favorited = 1"
+        : "sessions.hidden = 0",
+  ];
+  if (options.excludeSubagents) filters.push("sessions.is_subagent = 0");
+  return filters;
 }
 
 export class SqliteSessionSearchRepository {
   constructor(private readonly database: SqliteDatabase) {}
 
-  async searchSessions(options: SearchOptions = {}): Promise<SessionSearchResult[]> {
-    return (await this.searchSessionPage(options)).sessions;
+  /** The overview includes every environment. Hook lookups only need local source families. */
+  async listSyncCandidates(rawId?: string, transcriptPath?: string | null): Promise<SessionSearchResult[]> {
+    const params: SQLInputValue[] = [];
+    let scope = "";
+    if (rawId !== undefined) {
+      // Rank the whole family even when the transcript belongs to a non-representative copy.
+      const ids = transcriptPath
+        ? "select ? union select raw_id from local_sessions where file_path in (?, ?)"
+        : "?";
+      scope = `and base_sessions.environment_id = 'local' and base_sessions.raw_id in (${ids})`;
+      params.push(rawId);
+      if (transcriptPath) params.push(transcriptPath, path.resolve(transcriptPath));
+    }
+    const rows = this.database.all<SqliteSessionRow>(`
+      select ${SQLITE_SESSION_SELECT_SQL}
+      ${rankedSessionRowsSql(false, false, scope)}
+      where ranked.source_rank = 1 and sessions.hidden = 0
+      order by sessions.favorited desc, last_activity_at desc, sessions.session_key
+    `, ...params);
+    return rows.map((row) => hydrateSqliteSession(row));
   }
 
-  async searchSessionPage(options: SearchOptions = {}): Promise<SessionSearchPage> {
+  async searchSessions(options: SearchOptions = {}): Promise<SessionSearchResult[]> {
+    return this.searchRows(options, "list").sessions;
+  }
+
+  /**
+   * Lists the `source` filter values for which the default Sessions list returns at least one Session. It
+   * reads the same ranked rows and visibility predicates as {@link searchSessionPage}, so a listed value
+   * never filters to an empty list and a value with Sessions is never left out. Project, environment, tag,
+   * date and query filters are not applied: the result describes what the index holds, not the current view.
+   */
+  async listDetectedSources(
+    options: Pick<SearchOptions, "origin" | "excludeSubagents" | "excludeEmptyCodexSessions"> = {},
+  ): Promise<SessionSourceFilter[]> {
+    const filters = sessionVisibilityFilters(options);
+    const originFilter = sqliteSessionOriginPredicate(options.origin);
+    if (originFilter) filters.push(originFilter);
+    const rows = this.database.all<{ source_filter: string }>(`
+      select distinct ${sourceFilterValueSql("sessions.source")} as source_filter
+      ${rankedSessionRowsSql(options.excludeEmptyCodexSessions, false)}
+      where ranked.source_rank = 1
+        and ${filters.join(" and ")}
+    `);
+    // Rows of a source this build no longer recognizes cannot be chosen as a filter value.
+    return [
+      ...new Set(
+        rows.flatMap(({ source_filter: value }): SessionSourceFilter[] =>
+          value === "qoder-ide"
+            ? ["qoder"]
+            : value === "claude" || value === "codex" || isSessionSource(value)
+              ? [value]
+              : []),
+      ),
+    ];
+  }
+
+  private modelSessionKeys({ model, range }: SessionModelFilter): string[] {
+    const { sql, params } = rankedModelEvents(range, "sessions");
+    const rows = this.database.all<{ session_key: string; model: string }>(
+      `select distinct session_key, model from (${sql}) where row_rank = 1`, ...params,
+    );
+    const keys = new Set<string>();
+    for (const row of rows) {
+      if (canonicalModelName(row.model) === model) keys.add(row.session_key);
+    }
+    return [...keys];
+  }
+
+  private searchPlan(options: SearchOptions) {
     const query = options.query?.trim() || "";
     const clauses = parseSearchClauses(query);
     const terms = searchTerms(clauses);
     const nowMs = Date.now();
 
-    const baseFilters: string[] = [];
+    const baseFilters = sessionVisibilityFilters(options);
     const baseFilterParams: SQLInputValue[] = [];
-    const innerBaseFilters: string[] = [];
-    const innerBaseFilterParams: SQLInputValue[] = [];
 
-    if (options.visibility === "hidden") baseFilters.push("sessions.hidden = 1");
-    else if (options.visibility === "favorites") baseFilters.push("sessions.hidden = 0 and sessions.favorited = 1");
-    else baseFilters.push("sessions.hidden = 0");
+    // Environment partitions source families, so restrict the window input before ranking.
+    let scope = "";
+    if (options.environmentId && options.environmentId !== "all") {
+      scope = "and base_sessions.environment_id = ?";
+      baseFilterParams.push(options.environmentId);
+    }
 
-    if (options.excludeSubagents) {
-      innerBaseFilters.push("base_sessions.is_subagent = 0");
-      baseFilters.push("sessions.is_subagent = 0");
+    if (options.modelUsage) {
+      // The desktop lists main sessions only. UNION folds shared ancestors and stops parent cycles.
+      const matches = options.excludeSubagents ? `
+        with recursive owners(session_key) as (
+          select value from json_each(?)
+          union
+          select parent.session_key
+          from owners
+          join local_sessions child on child.session_key = owners.session_key
+          join local_sessions parent on parent.environment_id = child.environment_id
+            and parent.source = child.source and parent.raw_id = child.parent_session_id
+          where child.is_subagent = 1 and child.hidden = 0
+        )
+        select session_key from owners
+      ` : "select value from json_each(?)";
+      baseFilters.push(`sessions.session_key in (${matches})`);
+      baseFilterParams.push(JSON.stringify(this.modelSessionKeys(options.modelUsage)));
     }
 
     if (options.projectPath) {
       const variants = projectPathMatchVariants(options.projectPath);
       if (variants.length === 1) {
-        innerBaseFilters.push("base_sessions.project_path = ?");
-        innerBaseFilterParams.push(variants[0]);
+        baseFilters.push("sessions.project_path = ?");
+        baseFilterParams.push(variants[0]);
       } else {
-        innerBaseFilters.push("base_sessions.project_path in (select value from json_each(?))");
-        innerBaseFilterParams.push(JSON.stringify(variants));
+        baseFilters.push("sessions.project_path in (select value from json_each(?))");
+        baseFilterParams.push(JSON.stringify(variants));
       }
-    }
-
-    if (options.environmentId && options.environmentId !== "all") {
-      innerBaseFilters.push("base_sessions.environment_id = ?");
-      innerBaseFilterParams.push(options.environmentId);
     }
 
     if (options.source && options.source !== "all") {
       if (options.source === "claude") {
-        baseFilters.push("exists (select 1 from json_each(sessions.base_available_sources) where value in ('claude-cli', 'claude-app'))");
+        baseFilters.push("exists (select 1 from json_each(ranked.base_available_sources) where value in ('claude-cli', 'claude-app'))");
       } else if (options.source === "codex") {
-        baseFilters.push("exists (select 1 from json_each(sessions.base_available_sources) where value in ('codex-cli', 'codex-app'))");
+        baseFilters.push("exists (select 1 from json_each(ranked.base_available_sources) where value in ('codex-cli', 'codex-app'))");
       } else if (options.source === "qoder") {
         // The Qoder filter also covers sessions from the legacy Qoder IDE layout.
-        baseFilters.push("exists (select 1 from json_each(sessions.base_available_sources) where value in ('qoder', 'qoder-ide'))");
+        baseFilters.push("exists (select 1 from json_each(ranked.base_available_sources) where value in ('qoder', 'qoder-ide'))");
       } else {
-        baseFilters.push("exists (select 1 from json_each(sessions.base_available_sources) where value = ?)");
+        baseFilters.push("exists (select 1 from json_each(ranked.base_available_sources) where value = ?)");
         baseFilterParams.push(options.source);
       }
     }
@@ -229,9 +324,9 @@ export class SqliteSessionSearchRepository {
       }
     }
 
-    const bestTurnsCte = buildBestTurnsCte(clauses);
-    const bestTurnJoin = clauses.length > 0
-      ? `left join best_turns best_turn on best_turn.session_key = sessions.session_key
+    const turnMatchesCte = buildTurnMatchesCte(clauses);
+    const turnMatchesJoin = clauses.length > 0
+      ? `left join turn_matches on turn_matches.session_key = sessions.session_key
           and (sessions.ssh_search_digest is null or (sessions.content_indexed_mtime_ms = sessions.file_mtime_ms
             and sessions.content_indexed_size = sessions.file_size))`
       : "";
@@ -252,7 +347,7 @@ export class SqliteSessionSearchRepository {
         if (canUseFts5Trigram(clause)) {
           baseFilterParams.push(fts5TrigramQuery(clause));
           baseFilterParams.push(fts5TrigramQuery(clause));
-          return `(sessions.session_rowid in (select rowid from sessions_fts where sessions_fts match ?)
+          return `(ranked.session_rowid in (select rowid from sessions_fts where sessions_fts match ?)
             or sessions.session_key in (select body.session_key from ssh_search_fts
               join ssh_search_messages body on body.rowid = ssh_search_fts.rowid where ssh_search_fts match ?))`;
         }
@@ -261,30 +356,20 @@ export class SqliteSessionSearchRepository {
         return `(${metadataText} like ? escape '\\' or sessions.session_key in
           (select session_key from ssh_search_messages where content like ? escape '\\'))`;
       });
-      baseFilters.push(`(best_turn.id is not null or (${metadataPredicates.join(" and ")}))`);
+      baseFilters.push(`(turn_matches.turn_ids is not null or (${metadataPredicates.join(" and ")}))`);
     }
 
-    const hasAgentRecallSessions = hasAgentRecallRuntimeInvocations(this.database);
-    const surfaceFilter = options.invocationSurface && options.invocationSurface !== "all"
-      ? options.invocationSurface
-      : undefined;
-    const hasSurfaceFilter = Boolean(surfaceFilter);
-    if (surfaceFilter && !(AGENT_RECALL_INVOCATION_SURFACES as readonly string[]).includes(surfaceFilter)) {
-      throw new Error(`Unsupported Runtime invocation surface: ${surfaceFilter}`);
-    }
-
-    const pageFilters = [...baseFilters];
-    const pageFilterParams = [...baseFilterParams];
-    if (hasAgentRecallSessions) {
-      if (surfaceFilter) {
-        pageFilters.push(agentRecallCreatedSurfaceSql());
-        pageFilterParams.push(surfaceFilter);
+    const pageFilters: string[] = [];
+    const pageParams: SQLInputValue[] = [];
+    if (options.invocationSurface && options.invocationSurface !== "all") {
+      if (!AGENT_RECALL_INVOCATION_SURFACES.includes(options.invocationSurface)) {
+        throw new Error(`Unsupported Runtime invocation surface: ${options.invocationSurface}`);
       }
-      if (options.origin === "ordinary") pageFilters.push(`not (${SQLITE_AGENTRECALL_CREATED_SESSION_SQL})`);
-      else if (options.origin === "agentrecall") pageFilters.push(SQLITE_AGENTRECALL_CREATED_SESSION_SQL);
-    } else if (options.origin === "agentrecall" || Boolean(surfaceFilter)) {
-      pageFilters.push("0");
+      pageFilters.push(agentRecallCreatedSurfaceSql());
+      pageParams.push(options.invocationSurface);
     }
+    const originFilter = sqliteSessionOriginPredicate(options.origin);
+    if (originFilter) pageFilters.push(originFilter);
 
     const sortBy = options.sortBy ?? "smart";
     let rankingColumns = "";
@@ -303,7 +388,7 @@ export class SqliteSessionSearchRepository {
           else 0
         end
         + case when lower(sessions.first_question) like ? escape '\\' then 300 else 0 end
-        + case when best_turn.id is not null then 120 else 0 end
+        + case when candidates.turn_ids is not null then 120 else 0 end
         + case when (
             lower(sessions.project_path) like ? escape '\\'
             or lower(sessions.raw_id) like ? escape '\\'
@@ -318,10 +403,8 @@ export class SqliteSessionSearchRepository {
         containsQuery,
         containsQuery,
       ];
-      rankingColumns = `(${relevanceSql}) as relevance_score,`;
-      rankingParams.push(...relevanceValues);
       if (sortBy === "smart") {
-        rankingColumns += `
+        rankingColumns = `
           (
             (${relevanceSql})
             * (
@@ -338,6 +421,9 @@ export class SqliteSessionSearchRepository {
           ) as smart_score,
         `;
         rankingParams.push(...relevanceValues, nowMs);
+      } else {
+        rankingColumns = `(${relevanceSql}) as relevance_score,`;
+        rankingParams.push(...relevanceValues);
       }
     }
 
@@ -367,202 +453,145 @@ export class SqliteSessionSearchRepository {
           ? "smart_score desc, last_activity_at desc"
           : "last_activity_at desc";
 
-    const bestTurnColumns = clauses.length > 0
-      ? `
-        best_turn.id as best_turn_id,
-        best_turn.turn_index as best_turn_index,
-        best_turn.source_message_index as best_source_message_index,
-        best_turn.started_at as best_turn_started_at,
-        best_turn.match_count as turn_match_count,
-      `
-      : `
-        null as best_turn_id,
-        null as best_turn_index,
-        null as best_source_message_index,
-        null as best_turn_started_at,
-        null as turn_match_count,
-      `;
-
-    const buildFilteredSessionsSql = (
-      activeFilters: readonly string[],
-      includeAvailableSources: boolean,
-      joinEnvironments = false,
-    ): string => `
-      from (
-        select
-          base_sessions.rowid as session_rowid,
-          base_sessions.*,
-          ${includeAvailableSources ? `${sqliteAvailableSourcesSql("base_sessions")} as base_available_sources,` : ""}
-          row_number() over (
-            partition by
-              base_sessions.environment_id,
-              base_sessions.raw_id,
-              ${normalizedProjectPathSql("base_sessions.project_path")},
-              base_sessions.is_subagent,
-              base_sessions.parent_session_id,
-              case
-                when base_sessions.source in ('claude-cli', 'claude-app') then 'claude'
-                when base_sessions.source in ('codex-cli', 'codex-app') then 'codex'
-                else base_sessions.source
-              end
-            order by base_sessions.session_key
-          ) as source_rank
-        from sessions base_sessions
-        where base_sessions.team_snapshot_key is null
-        ${innerBaseFilters.length > 0 ? `and ${innerBaseFilters.join(" and ")}` : ""}
-        ${options.excludeEmptyCodexSessions
-          ? "and (base_sessions.message_count > 0 or base_sessions.source not in ('codex-cli', 'codex-app', 'tcodex-cli'))"
-          : ""}
-      ) sessions
-      ${joinEnvironments ? "join environments on environments.id = sessions.environment_id" : ""}
-      ${bestTurnJoin}
-      where sessions.source_rank = 1
-        and ${activeFilters.join(" and ")}
+    const needsAvailableSources = Boolean(options.source && options.source !== "all");
+    const baseSql = `
+      ${rankedSessionRowsSql(options.excludeEmptyCodexSessions, needsAvailableSources, scope)}
+      ${turnMatchesJoin}
+      where ranked.source_rank = 1
+        and ${baseFilters.join(" and ")}
     `;
 
-    const needsAvailableSources = Boolean(options.source && options.source !== "all");
-    const filteredSessionsSql = buildFilteredSessionsSql(pageFilters, needsAvailableSources);
-    const countsFilteredSessionsSql = buildFilteredSessionsSql(baseFilters, needsAvailableSources);
-    const sessionProjectionSql = hasAgentRecallSessions
-      ? SQLITE_SESSION_SELECT_SQL
-      : SQLITE_SESSION_FAST_SELECT_SQL;
-    const requestedEmptyAgentRecallSlice = !hasAgentRecallSessions
-      && (options.origin === "agentrecall" || hasSurfaceFilter);
-    const pagedCtePrefix = bestTurnsCte.sql
-      ? `${bestTurnsCte.sql},\n            `
-      : "with ";
+    return { baseSql, baseFilterParams, pageFilter: pageFilters.join(" and "), pageParams, turnMatchesCte,
+      rankingColumns, liveOrder, favoriteOrder, primarySort, rankingParams, liveOrderParams,
+      limit, offset, terms, clauses, query };
+  }
 
-    const rows = requestedEmptyAgentRecallSlice
-      ? []
-      : this.database.all<SqliteSessionRow>(
-          `
-            ${pagedCtePrefix}paged_sessions as materialized (
-              select
-                sessions.session_key,
-                ${bestTurnColumns}
-                ${rankingColumns}
-                count(*) over () as total_count
-              ${filteredSessionsSql}
-              order by ${liveOrder} ${favoriteOrder} ${primarySort}, sessions.session_key
-              limit ?
-              offset ?
-            )
-            select
-              paged.best_turn_id,
-              paged.best_turn_index,
-              paged.best_source_message_index,
-              paged.best_turn_started_at,
-              ${clauses.length > 0
-                ? "(select turns.search_text from session_turns turns where turns.id = paged.best_turn_id)"
-                : "null"} as best_turn_search_text,
-              paged.turn_match_count,
-              ${sessionProjectionSql},
-              paged.total_count
-            from paged_sessions paged
-            cross join sessions on sessions.session_key = paged.session_key
-            cross join environments on environments.id = sessions.environment_id
-          `,
-          ...bestTurnsCte.params,
-          ...rankingParams,
-          ...innerBaseFilterParams,
-          ...pageFilterParams,
-          ...liveOrderParams,
-          limit,
-          offset,
-        );
+  localQuestionScope(options: SearchOptions) {
+    const { baseSql, baseFilterParams, pageFilter, pageParams } = this.searchPlan({
+      ...options, query: "", environmentId: "local", excludeSubagents: true, excludeEmptyCodexSessions: true,
+    });
+    return { sql: pageFilter ? `${baseSql} and ${pageFilter}` : baseSql, params: [...baseFilterParams, ...pageParams] };
+  }
 
-    let countsRow: Record<string, number | string> | undefined;
-    if (hasAgentRecallSessions) {
-      const surfaceSelectParams: SQLInputValue[] = [...AGENT_RECALL_INVOCATION_SURFACES];
-      countsRow = this.database.get<Record<string, number | string>>(
-        `
-          ${bestTurnsCte.sql}
-          select
-            count(*) filter (where not (${SQLITE_AGENTRECALL_CREATED_SESSION_SQL})) as ordinary_count,
-            count(*) filter (where ${SQLITE_AGENTRECALL_CREATED_SESSION_SQL}) as agentrecall_count,
-            count(*) as all_count,
-            ${AGENT_RECALL_INVOCATION_SURFACES.map((surface) =>
-              `count(*) filter (where ${agentRecallCreatedSurfaceSql()}) as ${surface}_count`).join(",\n          ")}
-          ${countsFilteredSessionsSql}
-        `,
-        ...bestTurnsCte.params,
-        ...surfaceSelectParams,
-        ...innerBaseFilterParams,
-        ...baseFilterParams,
-      );
-    } else if (rows.length > 0) {
-      const fastTotal = numberValue(rows[0].total_count);
-      countsRow = { ordinary_count: fastTotal, agentrecall_count: 0, all_count: fastTotal };
-    } else {
-      const fastTotal = numberValue(this.database.get<{ total_count: number | string }>(
-        `${bestTurnsCte.sql} select count(*) as total_count ${countsFilteredSessionsSql}`,
-        ...bestTurnsCte.params,
-        ...innerBaseFilterParams,
-        ...baseFilterParams,
-      )?.total_count);
-      countsRow = { ordinary_count: fastTotal, agentrecall_count: 0, all_count: fastTotal };
+  private searchRows(options: SearchOptions, mode: "list" | "page") {
+    const { baseSql, baseFilterParams, pageFilter, pageParams, turnMatchesCte,
+      rankingColumns, liveOrder, favoriteOrder, primarySort, rankingParams, liveOrderParams,
+      limit, offset, terms, clauses, query } = this.searchPlan(options);
+
+    const withTurns = clauses.length > 0;
+    const candidateJoin = "from candidates join sessions on sessions.rowid = candidates.session_rowid";
+    const counts = mode === "page" ? `
+      counts as (
+        select
+          count(*) ${pageFilter ? `filter (where ${pageFilter})` : ""} as total_count,
+          count(*) filter (where ${sqliteSessionOriginPredicate("automatic")}) as automatic_count,
+          count(*) filter (where ${SQLITE_AGENTRECALL_CREATED_SESSION_SQL}) as agentrecall_count,
+          count(*) as all_count,
+          ${AGENT_RECALL_INVOCATION_SURFACES.map((surface) =>
+            `count(*) filter (where ${agentRecallCreatedSurfaceSql()}) as ${surface}_count`).join(",\n          ")}
+        ${candidateJoin}
+      ),` : "";
+    // Limit before loading turn bodies, tags and invocation history. The counts
+    // row survives an empty page, including offsets beyond the last match.
+    const rows = this.database.all<SqliteSessionRow & { turn_ids?: string | null }>(
+      `
+        with ${turnMatchesCte.sql}
+        candidates as ${mode === "page" ? "materialized" : ""} (
+          select ranked.session_rowid ${withTurns ? ", turn_matches.turn_ids" : ""}
+          ${baseSql}
+        ),
+        ${counts}
+        selected as (
+          select candidates.*,
+            ${rankingColumns}
+            ${SQLITE_SESSION_ACTIVITY_SQL} as last_activity_at
+          ${candidateJoin}
+          ${pageFilter ? `where ${pageFilter}` : ""}
+          order by ${liveOrder} ${favoriteOrder} ${primarySort}, sessions.session_key
+          limit ? offset ?
+        ),
+        page as (
+          select selected.*, row_number() over () as position from selected
+        )
+        select
+          ${mode === "page" ? "counts.*," : ""}
+          ${withTurns ? `
+            page.turn_ids,
+            best_turn.id as best_turn_id,
+            best_turn.turn_index as best_turn_index,
+            best_turn.source_message_index as best_source_message_index,
+            best_turn.started_at as best_turn_started_at,
+            best_turn.search_text as best_turn_search_text,
+            (select count(distinct value) from json_each(page.turn_ids)) as turn_match_count,` : ""}
+          ${SQLITE_SESSION_SELECT_SQL}
+        from ${mode === "page" ? "counts left join page on true left join" : "page join"}
+          sessions on sessions.rowid = page.session_rowid
+        left join environments on environments.id = sessions.environment_id
+        ${withTurns ? `left join session_turns best_turn on best_turn.id = (
+          select turns.id
+          from (select value, count(*) as score from json_each(page.turn_ids) group by value) hits
+          join session_turns turns on turns.id = hits.value
+          order by hits.score desc, (turns.user_text like ? escape '\\') desc, turns.turn_index desc
+          limit 1
+        )` : ""}
+        order by page.position
+      `,
+      ...turnMatchesCte.params,
+      ...baseFilterParams,
+      ...(mode === "page" ? [...pageParams, ...AGENT_RECALL_INVOCATION_SURFACES] : []),
+      ...rankingParams,
+      ...pageParams,
+      ...liveOrderParams,
+      limit,
+      offset,
+      ...(withTurns ? [`%${escapeLike(clauses[0])}%`] : []),
+    );
+
+    const pageRows = rows.filter((row) => row.session_key !== null);
+    const sessions = pageRows.map((row) => hydrateSqliteSession(row, terms));
+    if (withTurns) {
+      const turnIds = pageRows.flatMap((row) => row.turn_ids ? JSON.parse(row.turn_ids) as string[] : []);
+      this.attachMessageHits(sessions, turnIds, clauses, terms, query);
     }
+    return { sessions, offset, countsRow: rows[0] };
+  }
 
-    const sessions = rows.map((row) => hydrateSqliteSession(row, terms));
-    if (clauses.length > 0) this.attachMessageHits(sessions, clauses, terms, query);
-
-    const totalCount = rows.length > 0
-      ? numberValue(rows[0].total_count)
-      : requestedEmptyAgentRecallSlice
-        ? 0
-        : !hasSurfaceFilter
-          ? options.origin === "ordinary"
-            ? numberValue(countsRow?.ordinary_count)
-            : options.origin === "agentrecall"
-              ? numberValue(countsRow?.agentrecall_count)
-              : numberValue(countsRow?.all_count)
-          : numberValue(this.database.get<{ total_count: number | string }>(
-              `${bestTurnsCte.sql} select count(*) as total_count ${buildFilteredSessionsSql(pageFilters, needsAvailableSources)}`,
-              ...bestTurnsCte.params,
-              ...innerBaseFilterParams,
-              ...pageFilterParams,
-            )?.total_count);
+  async searchSessionPage(options: SearchOptions = {}): Promise<SessionSearchPage> {
+    const { sessions, offset, countsRow } = this.searchRows(options, "page");
+    const all = numberValue(countsRow.all_count);
+    const agentRecall = numberValue(countsRow.agentrecall_count);
+    const automatic = numberValue(countsRow.automatic_count);
+    const originCounts = { all, agentRecall, automatic, ordinary: all - agentRecall - automatic };
+    const totalCount = numberValue(countsRow.total_count);
 
     return {
       sessions,
       totalCount,
       hasMore: offset + sessions.length < totalCount,
-      originCounts: {
-        ordinary: numberValue(countsRow?.ordinary_count),
-        agentRecall: numberValue(countsRow?.agentrecall_count),
-        all: numberValue(countsRow?.all_count),
-      },
+      originCounts,
       invocationSurfaceCounts: {
-        workflow: numberValue(countsRow?.workflow_count),
-        evaluation: numberValue(countsRow?.evaluation_count),
-        team_chat: numberValue(countsRow?.team_chat_count),
-        agent: numberValue(countsRow?.agent_count),
-        skill: numberValue(countsRow?.skill_count),
-        system: numberValue(countsRow?.system_count),
-        all: numberValue(countsRow?.agentrecall_count),
+        workflow: numberValue(countsRow.workflow_count),
+        evaluation: numberValue(countsRow.evaluation_count),
+        team_chat: numberValue(countsRow.team_chat_count),
+        agent: numberValue(countsRow.agent_count),
+        skill: numberValue(countsRow.skill_count),
+        system: numberValue(countsRow.system_count),
+        all: numberValue(countsRow.agentrecall_count),
       },
     };
   }
 
   private attachMessageHits(
     sessions: SessionSearchResult[],
+    turnIds: readonly string[],
     clauses: readonly string[],
     terms: readonly string[],
     query: string,
   ): void {
-    const turnMatched = sessions.filter((session) => session.bestTurn);
     const sshSessions = sessions.filter((session) => session.environmentKind === "ssh" && !session.bestTurn);
-    if (turnMatched.length === 0 && sshSessions.length === 0) return;
+    if (turnIds.length === 0 && sshSessions.length === 0) return;
 
-    const params: SQLInputValue[] = [JSON.stringify(turnMatched.map((session) => session.sessionKey))];
-    const matchingTurnQueries = clauses.map((clause) => {
-      if (canUseFts5Trigram(clause)) {
-        params.push(fts5TrigramQuery(clause));
-        return `select turns.id from session_turns_fts join session_turns turns on turns.rowid = session_turns_fts.rowid where session_turns_fts match ?`;
-      }
-      params.push(`%${escapeLike(clause)}%`);
-      return "select id from session_turns where search_text like ? escape '\\'";
-    });
+    const params: SQLInputValue[] = [JSON.stringify(turnIds)];
     const messagePredicates = clauses.map((clause) => {
       params.push(`%${escapeLike(clause)}%`);
       return "messages.content like ? escape '\\'";
@@ -578,23 +607,18 @@ export class SqliteSessionSearchRepository {
       occurred_at: number | string | null;
     }>(
       `
-        with candidate_turns as materialized (
-          select turns.id, turns.session_key, turns.turn_index
-          from session_turns turns
-          where turns.session_key in (select value from json_each(?))
-            and turns.id in (${matchingTurnQueries.join(" union ")})
-        )
         select
           turns.session_key,
           turns.id as turn_id,
           turns.turn_index,
-          messages.source_message_index,
+          messages.source_message_index as source_message_index,
           messages.role,
           messages.content,
           messages.occurred_at
-        from candidate_turns turns
+        from session_turns turns
         join turn_messages messages on messages.turn_id = turns.id
-        where messages.role in ('user', 'assistant')
+        where turns.id in (select value from json_each(?))
+          and messages.role in ('user', 'assistant')
           and (${messagePredicates.join(" or ")})
         union all
         select messages.session_key, null, null, messages.message_index, messages.role, messages.content, events.occurred_at
@@ -620,7 +644,6 @@ export class SqliteSessionSearchRepository {
       Array<(typeof rows)[number] & {
         matchedTerms: string[];
         rank: number;
-        snippet: string;
       }>
     >();
     for (const row of rows) {
@@ -634,7 +657,6 @@ export class SqliteSessionSearchRepository {
           ? [phrase, ...matchedTerms.filter((term) => term !== phrase)]
           : matchedTerms,
         rank: phraseMatched ? 3 : matchedTerms.length === terms.length ? 2 : 1,
-        snippet: searchSnippet(row.content, [phrase, ...matchedTerms].filter(Boolean)),
       };
       const group = rowsBySession.get(row.session_key);
       if (group) group.push(ranked);
@@ -664,7 +686,7 @@ export class SqliteSessionSearchRepository {
           messageIndex: numberValue(row.source_message_index),
           role: row.role,
           timestamp: isoValue(row.occurred_at),
-          snippet: row.snippet,
+          snippet: searchSnippet(row.content, [phrase, ...row.matchedTerms].filter(Boolean)),
           matchedTerms: row.matchedTerms,
           ...(row.turn_id ? { turnId: row.turn_id, turnIndex: numberValue(row.turn_index) } : {}),
         };

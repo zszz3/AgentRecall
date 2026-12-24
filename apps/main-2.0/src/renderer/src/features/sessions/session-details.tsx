@@ -61,6 +61,7 @@ export function SessionDetails({
   remoteDetail,
   turns,
   turnsLoading,
+  diagnosticSpanIds,
   matchedTurnId,
   matchedMessageIndex,
   actionStatus,
@@ -78,6 +79,7 @@ export function SessionDetails({
   remoteDetail: { snapshot: RemoteSessionDetailSnapshot; query: string } | null;
   turns: SessionTurnSummary[];
   turnsLoading: boolean;
+  diagnosticSpanIds?: readonly string[];
   matchedTurnId: string | null;
   matchedMessageIndex: number | null;
   actionStatus: ActionStatus | null;
@@ -162,6 +164,7 @@ export function SessionDetails({
         sessionFamily={sessionFamily}
         turns={turns}
         turnsLoading={turnsLoading}
+        diagnosticSpanIds={diagnosticSpanIds}
         matchedTurnId={matchedTurnId}
         onLoadTurn={(turnId) => actions.loadTurn(effectiveDetail, turnId)}
         onMigrateTurn={canMigrate ? (turn) => actions.migrate(effectiveDetail, turn) : undefined}

@@ -410,6 +410,7 @@
 
 .workbench-pool-row {
   display: grid;
+  min-width: 416px;
   grid-template-columns: minmax(132px, 1.5fr) 50px minmax(114px, 1.15fr) 82px;
   align-items: center;
   gap: 10px;
@@ -424,13 +425,18 @@
   min-width: 0;
 }
 
-.workbench-pool-scroll > .workbench-pool-row:first-child {
+.workbench-pool-row.is-head + .workbench-pool-row {
   border-top: 0;
 }
 
-.workbench-pool-row.is-head {
+.workbench-pool-row.is-head,
+.workbench-model-row.is-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface);
   min-height: 24px;
-  padding: 0 8px 4px 4px;
+  padding: 0 4px 4px;
   border-top: 0;
   border-bottom: 1px solid var(--line-subtle);
   color: var(--ink-faint);
@@ -725,7 +731,7 @@
 /* Model spend fills whatever height the activity card sets for the row; extra models scroll. */
 .workbench-model-scroll {
   flex: 1 1 auto;
-  min-height: 132px;
+  min-height: 156px;
   contain: size;
   overflow-y: auto;
   padding-right: 4px;
@@ -736,6 +742,7 @@
 
 .workbench-model-row {
   display: grid;
+  min-width: 522px;
   width: 100%;
   grid-template-columns: minmax(136px, 1.5fr) minmax(84px, 0.95fr) minmax(88px, 1fr) minmax(92px, 1fr) 74px;
   align-items: center;
@@ -751,7 +758,7 @@
   white-space: nowrap;
 }
 
-.workbench-model-scroll > .workbench-model-row:first-child {
+.workbench-model-row.is-head + .workbench-model-row {
   border-top: 0;
 }
 
@@ -763,15 +770,6 @@
 
 .workbench-model-row.is-interactive:hover {
   background: var(--hover);
-}
-
-.workbench-model-row.is-head {
-  min-height: 24px;
-  padding: 0 8px 4px 4px;
-  border-top: 0;
-  border-bottom: 1px solid var(--line-subtle);
-  color: var(--ink-faint);
-  font-weight: 500;
 }
 
 .workbench-model-row .is-end {
@@ -1363,6 +1361,7 @@
   }
 
   .workbench-pool-row {
+    min-width: 344px;
     grid-template-columns: minmax(112px, 1.3fr) 46px minmax(88px, 1fr) 72px;
     gap: 6px;
   }

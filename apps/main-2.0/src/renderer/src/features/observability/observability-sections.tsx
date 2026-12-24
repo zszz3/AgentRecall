@@ -47,7 +47,7 @@ export function formatRate(numerator: number, denominator: number): string {
   return rate > 0 && rate < 1 ? `${rate.toFixed(1)}%` : `${Math.round(rate)}%`;
 }
 
-function formatDuration(ms: number | null): string {
+export function formatDuration(ms: number | null): string {
   if (ms === null) return "—";
   return ms < 1_000 ? `${ms}ms` : `${(ms / 1_000).toFixed(1)}s`;
 }
@@ -56,8 +56,6 @@ function dimensionLabel(key: HealthDimensionKey, language: LanguageMode): string
   switch (key) {
     case "stability":
       return localize(language, "Stability", "稳定");
-    case "context":
-      return localize(language, "Context", "上下文");
     case "redundancy":
       return localize(language, "Redundancy", "冗余");
     case "cache":
@@ -123,8 +121,6 @@ function dimensionHint(key: HealthDimensionKey, language: LanguageMode): string 
   switch (key) {
     case "stability":
       return localize(language, "Turns failed or were interrupted, or tools errored often", "有轮次失败或被中断，或工具经常报错");
-    case "context":
-      return localize(language, "Context often nears the window or keeps getting compacted", "上下文经常逼近窗口上限，或反复被压缩");
     case "redundancy":
       return localize(language, "The agent repeats identical tool calls", "反复发起完全相同的工具调用");
     case "cache":
@@ -144,47 +140,51 @@ export function agentTopIssue(
   return { label: dimensionLabel(worst.key, language), hint: dimensionHint(worst.key, language), dimension: worst.key };
 }
 
-export function AgentTabs({
-  agents,
-  agentOrder,
-  value,
-  language,
-  onChange,
-}: {
-  agents: readonly AgentSummary[];
-  agentOrder: readonly string[];
-  value: string;
-  language: LanguageMode;
-  onChange: (harnessId: string) => void;
-}): ReactElement {
+export function KpiGrid({ report, language }: { report: ObservabilityReport; language: LanguageMode }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
+  const { totals } = report;
+  const items: Array<{ label: string; value: string; sub: string; tone?: "warn" | "danger" }> = [
+    {
+      label: l("Estimated spend", "估算花费"),
+      value: formatUsd(totals.costUsd),
+      sub: l(`Subagents ${formatUsd(totals.subagentCostUsd)}`, `其中子代理 ${formatUsd(totals.subagentCostUsd)}`),
+    },
+    {
+      label: l("Cache hit", "缓存命中率"),
+      value: totals.cacheHitPercent === null ? "—" : formatPercent(totals.cacheHitPercent),
+      sub: totals.cacheHitPercent === null
+        ? l("No cache data reported", "来源没有缓存数据")
+        : l("Cached share of prompt tokens", "缓存读取占输入"),
+      tone: totals.cacheHitPercent !== null && totals.cacheHitPercent < 60 ? "warn" : undefined,
+    },
+    {
+      label: l("Turn failure rate", "轮次失败率"),
+      value: formatRate(totals.errorTurnCount, totals.turnCount),
+      sub: l(`${totals.errorTurnCount} / ${totals.turnCount} turns`, `${totals.errorTurnCount} / ${totals.turnCount} 轮`),
+      tone: totals.turnCount > 0 && totals.errorTurnCount / totals.turnCount >= 0.05 ? "danger" : undefined,
+    },
+    {
+      label: l("Near context limit", "接近上下文上限"),
+      value: formatRate(totals.nearWindowCount, totals.sessionCount),
+      sub: l(
+        `${totals.nearWindowCount} / ${totals.sessionCount} peaked ≥ 80%`,
+        `${totals.nearWindowCount} / ${totals.sessionCount} 个会话峰值 ≥ 80%`,
+      ),
+    },
+    {
+      label: l("Subagent spend share", "子代理费用占比"),
+      value: formatRate(totals.subagentCostUsd, totals.costUsd),
+      sub: l(`${totals.subagentCount} subagents`, `${totals.subagentCount} 个子代理`),
+    },
+  ];
   return (
-    <div className="obs-agent-tabs" role="tablist" aria-label={l("Agent", "Agent")}>
-      <button
-        type="button"
-        role="tab"
-        aria-selected={value === "all"}
-        className={value === "all" ? "is-active" : undefined}
-        onClick={() => onChange("all")}
-      >
-        <span className="obs-agent-name">{l("All agents", "全部 Agent")}</span>
-        <span className="obs-muted">{agents.length}</span>
-      </button>
-      {agents.map((agent) => (
-        <button
-          key={agent.harnessId}
-          type="button"
-          role="tab"
-          aria-selected={value === agent.harnessId}
-          className={value === agent.harnessId ? "is-active" : undefined}
-          onClick={() => onChange(agent.harnessId)}
-        >
-          <span className="obs-agent-name">
-            <i className="obs-dot" style={{ background: agentColor(agent.harnessId, agentOrder) }} />
-            {agent.label}
-          </span>
-          <ScoreValue health={agent.health} language={language} />
-        </button>
+    <div className="obs-kpis">
+      {items.map((item) => (
+        <div key={item.label} className="obs-kpi">
+          <span className="obs-kpi-label">{item.label}</span>
+          <strong data-tone={item.tone}>{item.value}</strong>
+          <span className="obs-kpi-sub" title={item.sub}>{item.sub}</span>
+        </div>
       ))}
     </div>
   );
@@ -193,14 +193,6 @@ export function AgentTabs({
 export function findingText(finding: Finding, language: LanguageMode): { category: string; text: ReactNode } {
   const l = (en: string, zh: string) => localize(language, en, zh);
   switch (finding.kind) {
-    case "near-window":
-      return {
-        category: l("Context", "上下文"),
-        text: l(
-          `${finding.count} of ${finding.total} sessions peaked above 80% of the context window`,
-          `${finding.count} / ${finding.total} 个会话的峰值超过窗口 80%`,
-        ),
-      };
     case "tool-errors":
       return {
         category: l("Reliability", "可靠性"),
@@ -265,7 +257,6 @@ export function findingText(finding: Finding, language: LanguageMode): { categor
 function findingActionLabel(action: FindingAction, language: LanguageMode): string {
   const l = (en: string, zh: string) => localize(language, en, zh);
   switch (action.kind) {
-    case "filter-near-window":
     case "filter-dimension":
       return l("View sessions", "查看会话");
     case "show-tools":
@@ -289,7 +280,7 @@ export function FindingsCard({
   const l = (en: string, zh: string) => localize(language, en, zh);
   const severityLabel = { high: l("High", "高"), medium: l("Medium", "中"), low: l("Low", "低") } as const;
   return (
-    <Card index={3} title={<>{l("Needs attention", "需要处理")}<span className="obs-count">{findings.length}</span></>}>
+    <Card index={3} title={<>{l("Findings", "异常与建议")}<span className="obs-count">{findings.length}</span></>}>
       {findings.length === 0 ? (
         <p className="obs-empty-line">{l("Nothing stands out in this period.", "这段时间没有明显问题。")}</p>
       ) : (
@@ -319,19 +310,19 @@ function healthRulesTitle(language: LanguageMode): string {
     language,
     [
       `Rules ${HEALTH_RULE_VERSION}. Each main session with ≥ ${HEALTH_MIN_TURNS} turns is judged good / tolerable / problem per dimension.`,
-      "Dimension score = (good + tolerable ÷ 2) ÷ judged × 100; total = weighted average (stability 30, context 25, redundancy 25, cache 20).",
+      "Dimension score = (good + tolerable ÷ 2) ÷ judged × 100; total = weighted average (stability 30, redundancy 25, cache 20).",
       "Stability: no failed or interrupted turns and tool errors < 5% is good; ≤ 1 failed turn and tool errors < 15% is tolerable.",
-      "Context: peak < 60% of the window is good; ≤ 85% with fewer than 2 compactions is tolerable.",
-      "Redundancy: repeated identical tool calls < 5% is good; < 15% is tolerable.",
+      "Context use, compactions and output size do not affect the score.",
+      "Redundancy: consecutive duplicate calls with matching results < 5% is good; < 15% is tolerable.",
       "Cache: cache hit after the first call ≥ 85% is good; ≥ 60% is tolerable.",
       "Dimensions the source cannot measure are skipped.",
     ].join("\n"),
     [
       `规则 ${HEALTH_RULE_VERSION}：每个 ≥${HEALTH_MIN_TURNS} 轮的主会话在每个维度上判为 良好 / 可接受 / 有问题。`,
-      "维度分 =（良好 + 可接受 ÷ 2）÷ 判定数 × 100；总分 = 加权平均（稳定 30、上下文 25、冗余 25、缓存 20）。",
+      "维度分 =（良好 + 可接受 ÷ 2）÷ 判定数 × 100；总分 = 加权平均（稳定 30、冗余 25、缓存 20）。",
       "稳定：无失败或中断轮次且工具报错 <5% 为良好；失败 ≤1 轮且工具报错 <15% 为可接受。",
-      "上下文：峰值 <60% 窗口为良好；≤85% 且压缩少于 2 次为可接受。",
-      "冗余：完全相同的重复工具调用 <5% 为良好，<15% 为可接受。",
+      "上下文占用、压缩次数和输出大小不影响评分。",
+      "冗余：参数和结果特征相同的连续重复调用 <5% 为良好，<15% 为可接受。",
       "缓存：首轮之后的缓存命中 ≥85% 为良好，≥60% 为可接受。",
       "来源测不到的维度不计入。",
     ].join("\n"),

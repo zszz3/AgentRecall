@@ -45,6 +45,7 @@ export interface ModelGatewayServiceDependencies {
   scanImports?: () => Promise<ScannedAgentModelImports>;
   onIslandEvent?: (event: IslandSignalEvent) => void;
   onSnapshotChanged?: (snapshot: GatewaySnapshot) => void;
+  onSuccessfulRoute?: (route: ResolvedGatewayRoute) => void;
   fetchImpl?: typeof fetch;
   logError?: (message: string) => void;
 }
@@ -421,6 +422,7 @@ export class ModelGatewayService {
       localToken: this.localToken(),
       resolveRoutes: ({ agentId, requestedModel }) => this.resolveRoutes(agentId, requestedModel),
       listModels: async () => this.listExposedModels(),
+      onSuccessfulRoute: this.deps.onSuccessfulRoute,
       onRequestRecord: (record) => {
         this.requests = [record, ...this.requests].slice(0, MAX_REQUEST_LOG);
         if (this.closing) return;
@@ -624,7 +626,7 @@ export class ModelGatewayService {
     return generated;
   }
 
-  private readConfig(): GatewayConfig {
+  readConfig(): GatewayConfig {
     const raw = this.deps.settings.get("modelGatewayConfig");
     if (!raw || typeof raw !== "object") return defaultGatewayConfig();
     const record = raw as Partial<GatewayConfig>;

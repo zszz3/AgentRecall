@@ -1,6 +1,6 @@
 # Runtime、Agent 与 Eval 的移除
 
-范围：V2 桌面端。Runtime 页（含 Agent 子页）、Eval 页、评估服务和 `agent-recall-eval-mcp` 命令已移除，决策见 [ADR 0034](../adr/0034-remove-runtime-agent-eval.md)。本文描述移除后仍然成立的行为与兼容边界。
+范围：桌面端。Runtime 页（含 Agent 子页）、Eval 页、评估服务和 `agent-recall-eval-mcp` 命令已移除，决策见 [ADR 0034](../adr/0034-remove-runtime-agent-eval.md)。本文描述移除后仍然成立的行为与兼容边界。
 
 ## 不再提供
 

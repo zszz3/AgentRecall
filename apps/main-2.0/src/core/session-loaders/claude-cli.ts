@@ -202,8 +202,7 @@ export function loadClaudeCliSessionRows(
   const source = options.source ?? "claude-cli";
   return {
     session: createIndexedSession({
-      keyPrefix: options.keyPrefix
-        ?? (source === "tclaude-cli" ? "tclaude" : "claude"),
+      keyPrefix: options.keyPrefix ?? (source === "tclaude-cli" ? "tclaude" : "claude"),
       rawId,
       source,
       projectPath: options.cwd || embeddedCwd || "",

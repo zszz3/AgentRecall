@@ -78,6 +78,7 @@ import type {
   SessionSearchPage,
   SessionSearchResult,
   SessionSource,
+  SessionSourceFilter,
   SessionSourceMetadata,
   SessionStats,
   SessionStatsOptions,
@@ -496,9 +497,9 @@ export class SessionStore {
     return this.sessions.findSessionsByRawId(rawId, environmentId);
   }
 
-  async listDescendantSessions(sessionKey: string): Promise<SessionSearchResult[]> {
+  async listDescendantSessions(sessionKey: string, options?: { sessionListLimit: number }): Promise<SessionSearchResult[]> {
     await this.ready;
-    return this.sessions.listDescendantSessions(sessionKey);
+    return this.sessions.listDescendantSessions(sessionKey, options);
   }
 
   /** Resolves a Runtime invocation owner and preserves binding diagnostics. */
@@ -733,6 +734,11 @@ export class SessionStore {
     return this.stats.getRecentAgentObservability(options, now);
   }
 
+  async listSyncCandidates(rawId?: string, transcriptPath?: string | null): Promise<SessionSearchResult[]> {
+    await this.ready;
+    return this.search.listSyncCandidates(rawId, transcriptPath);
+  }
+
   async searchSessions(options: SearchOptions = {}): Promise<SessionSearchResult[]> {
     await this.ready;
     return this.search.searchSessions(options);
@@ -741,6 +747,13 @@ export class SessionStore {
   async searchSessionPage(options: SearchOptions = {}): Promise<SessionSearchPage> {
     await this.ready;
     return this.search.searchSessionPage(options);
+  }
+
+  async listDetectedSources(
+    options: Pick<SearchOptions, "origin" | "excludeSubagents" | "excludeEmptyCodexSessions"> = {},
+  ): Promise<SessionSourceFilter[]> {
+    await this.ready;
+    return this.search.listDetectedSources(options);
   }
 
   async clearSearchIndex(): Promise<void> {

@@ -128,7 +128,7 @@ process.stdin.on("end", () => {
   }
 
   write({ type: "system", session_id: "claude-summary-1" });
-  write({ type: "result", subtype: "success", session_id: "claude-summary-1", result: "Replied with current Claude Code settings." });
+  write({ type: "result", subtype: "success", modelUsage: { "claude-sonnet-4-6": { outputTokens: 18 } }, session_id: "claude-summary-1", result: "Replied with current Claude Code settings." });
 });
 `;
   await writeFile(scriptPath, script, "utf8");
@@ -372,6 +372,7 @@ describe("requestSummaryCompletion", () => {
   it("uses Claude Code print mode with the current Claude Code settings and records the temporary session", async () => {
     const fake = await writeClaudeExecFake();
     const temporarySessions: string[] = [];
+    const models: string[] = [];
 
     const reply = await requestSummaryCompletion(
       {
@@ -383,6 +384,7 @@ describe("requestSummaryCompletion", () => {
         cwd: path.dirname(fake.executable),
         cliArgs: ["--settings", '{"env":{"ANTHROPIC_BASE_URL":""}}'],
         onTemporarySession: (sessionKey) => temporarySessions.push(sessionKey),
+        onClaudeModel: (model) => models.push(model),
       },
       longPromptMessages("request using official claude"),
     );
@@ -393,6 +395,7 @@ describe("requestSummaryCompletion", () => {
       .map((line) => JSON.parse(line) as { args: string[]; input: string });
     expect(reply).toBe("Replied with current Claude Code settings.");
     expect(temporarySessions).toEqual(["claude:claude-summary-1"]);
+    expect(models).toEqual(["claude-sonnet-4-6"]);
     expect(calls[0].args).toEqual(expect.arrayContaining([
       "--print",
       "--output-format",

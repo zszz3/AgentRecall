@@ -818,7 +818,6 @@ export function buildQuotaPoolRows(options: {
   const allClaudeTs = maxSessionActivity(["claude-cli", "claude-app", "tclaude-cli"]);
   const allCodexTs = maxSessionActivity(["codex-cli", "codex-app", "tcodex-cli"]);
   for (const provider of ["claude-code", "codex", "antigravity"] as const) {
-    if (quotas.hiddenProviders?.includes(provider)) continue;
     const card = quotas.providers.find((item) => item.provider === provider);
     if (!card) continue;
     const subLastUsed = provider === "claude-code"

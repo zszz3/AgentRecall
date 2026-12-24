@@ -20,6 +20,25 @@ test("workbench reads and refreshes use background statistics with desktop visib
   expect(stats.getRecentAgentObservability).toHaveBeenCalledWith(true);
 });
 
+test("passes the displayed usage window through search and rejects invalid model filters", () => {
+  const handlers = new Map<string, (...args: unknown[]) => unknown>();
+  const searchSessionPage = vi.fn();
+  const service = new SessionCatalogService({
+    store: { searchSessionPage },
+    visibleSearchOptions: (options: object) => ({ ...options, excludeSubagents: true }),
+  } as unknown as SessionCatalogServiceDependencies);
+  registerSessionCatalogIpc({ handle: (key, listener) => {
+    handlers.set(key, listener as (...args: unknown[]) => unknown);
+  } }, service);
+  const search = handlers.get("search:session-page")!;
+  const modelUsage = { model: "gpt-5", range: { period: "today", since: 100, until: 200 } };
+  search({}, { modelUsage });
+  expect(searchSessionPage).toHaveBeenCalledWith({ modelUsage, excludeSubagents: true });
+  expect(() => search({}, { modelUsage: { ...modelUsage, model: " " } })).toThrow();
+  expect(() => search({}, { modelUsage: { ...modelUsage, range: { ...modelUsage.range, since: null } } })).toThrow();
+  expect(searchSessionPage).toHaveBeenCalledTimes(1);
+});
+
 describe("Session catalog IPC Runtime owner boundary", () => {
   test("accepts an exact bounded lookup and rejects malformed owner references", async () => {
     const handlers = new Map<string, (...args: unknown[]) => unknown>();
@@ -53,5 +72,24 @@ describe("Session catalog IPC Runtime owner boundary", () => {
     expect(() => handler?.({}, { ownerReference: { workflowId: 1 } })).toThrow(/invalid field/i);
     expect(() => handler?.({}, { ownerReference: {} })).toThrow(/between 1 and 32 fields/i);
     expect(() => handler?.({}, { surface: "unknown", ownerReference: { runId: "1" } })).toThrow(/invalid surface/i);
+  });
+
+  test("forwards a known origin to detected-source listing and rejects anything else", async () => {
+    const handlers = new Map<string, (...args: unknown[]) => unknown>();
+    const listDetectedSources = vi.fn(async () => ["claude", "gemini-cli"]);
+    registerSessionCatalogIpc({
+      handle: (channel, listener) => {
+        handlers.set(channel, listener as (...args: unknown[]) => unknown);
+        return undefined as never;
+      },
+    }, { listDetectedSources } as unknown as SessionCatalogService);
+    const handler = handlers.get("sources:detected");
+
+    await expect(handler?.({}, "ordinary")).resolves.toEqual(["claude", "gemini-cli"]);
+    expect(listDetectedSources).toHaveBeenCalledWith("ordinary");
+    await handler?.({}, "automatic");
+    expect(listDetectedSources).toHaveBeenCalledWith("automatic");
+    expect(() => handler?.({}, "remote")).toThrow(/Invalid input for IPC channel "sources:detected"/);
+    expect(listDetectedSources).toHaveBeenCalledTimes(2);
   });
 });

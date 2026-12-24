@@ -30,7 +30,7 @@ ADR 记录重要边界的背景、取舍和后果，当前行为由 [功能规�
 | 0024 | [AgentRecall 自己的 AI 任务直接调用用户设置的模型 API](0024-agentrecall-model.md) | 已采用 |
 | 0025 | [V2 个人指令写入本机 Agent 的用户级文件](0025-v2-personal-library.md) | 已废弃，被 0026 取代 |
 | 0026 | [V2 资源页只查找和展示，不替用户编辑或同步](0026-v2-resource-catalogs.md) | 已采用（Skills 页已由 0028 升级为控制中心） |
-| 0027 | [退役 V1 并合并为统一的 AgentRecall 2.0](0027-unified-v2-product.md) | 已采用 |
+| 0027 | [退役 V1 并合并为统一的 AgentRecall 2.0](0027-unified-v2-product.md) | 已采用；显式 V1 导入已被 0036 替代 |
 | 0028 | [精简团队空间并重构 Skills 控制中心](0028-streamlined-team-space-and-skills.md) | 已采用 |
 | 0029 | [将独立 CLI 合并入统一的 `agent-recall` 发布包](0029-unified-cli-in-main-package.md) | 已采用 |
 | 0030 | [桌面端模块化分层架构与自动化边界守卫](0030-modular-desktop-architecture-and-guardrails.md) | 已采用（Phase 1/3 与 Phase 2 拆分 `alternative-sources` 已落地，其余演进规划中） |
@@ -38,5 +38,8 @@ ADR 记录重要边界的背景、取舍和后果，当前行为由 [功能规�
 | 0032 | [标准 Streamable HTTP MCP Hub、双暴露模式与多客户端接入](0032-streamable-http-mcp-hub-and-exposure-modes.md) | 已采用 |
 | 0033 | [统一使用单引擎本地 SQLite 存储并移除内置 PostgreSQL](0033-single-engine-sqlite-storage.md) | 已采用 |
 | 0034 | [移除 Runtime、Agent 与 Eval，保留历史数据](0034-remove-runtime-agent-eval.md) | 已采用 |
+| 0035 | [本机相似会话按需检索](0035-local-similar-sessions.md) | 已采用 |
+| 0036 | [移除 V1 数据导入，遗留 V1 文件保持原样](0036-remove-v1-data-import.md) | 已采用 |
+| 0037 | [模型检测由桌面主进程按本机账号执行](0037-local-model-diagnostics.md) | 已采用 |
 
 新增记录包含：状态、背景、决策、影响、考虑的替代方案、关联规格和实现。编号不复用；废弃决策保留并指向替代记录。只在进程边界、数据归属、持久化兼容或团队冲突策略发生重要变化时新增或修订，不为每次修复创建 ADR。维护规则见 [文档约定](../AGENTS.md)。

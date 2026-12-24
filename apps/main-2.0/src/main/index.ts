@@ -45,6 +45,7 @@ import { GATEWAY_SNAPSHOT_CHANNEL } from "../shared/ipc/model-gateway";
 import { registerDesktopIpc } from "./ipc/register-all-ipc";
 import { IslandService } from "./services/island-service";
 import { ModelGatewayService } from "./services/model-gateway-service";
+import { ModelDiagnosticsService } from "./services/model-diagnostics-service";
 import type { TeamWorkspaceService } from "./services/team-workspace-service";
 import {
   AppUpdateService,
@@ -59,16 +60,18 @@ import { completeWithAgentModel, type AgentModelReply } from "../core/agent-mode
 import { AGENT_MODEL_CUSTOM_PROVIDER } from "../core/agent-model-config";
 import { InstructionCatalogService } from "./services/instruction-catalog-service";
 import { AgentMcpCatalogService } from "./services/agent-mcp-catalog-service";
-import { scanAgentModelImports } from "../core/agent-model-imports";
+import { createCachedAgentModelImportsScanner } from "../core/agent-model-imports";
 import { ExperienceCardService } from "./services/experience-card-service";
 import type { NativeAutomationService } from "./services/automation-service";
 import { createConfiguredAutomationService, createMcpClientManager, type McpSetup } from "./services/automation-bootstrap";
 import { createSessionAiService } from "./services/session-ai-service";
 import { createSessionIndexingRuntime, enabledRemoteOptionalSources } from "./services/session-indexing-runtime";
 import { SessionStatsService } from "./services/session-stats-service";
+import { SimilarSessionService } from "./services/similar-session-service";
+import { SIMILAR } from "../shared/ipc/similar-sessions";
 import { createSessionMigrationCoordinator } from "./services/remote-session-migration";
 import { ProviderService } from "./services/provider-service";
-import { collectAndProbePoolQuotas } from "./services/pool-quota-collector";
+import { collectAndProbePoolQuotas, resolvePersistedKeySalt } from "./services/pool-quota-collector";
 import {
   codexAuthPath,
   createPoolQuotaCache,
@@ -139,6 +142,7 @@ bootstrapApplicationPaths({
 
 let islandService: IslandService | null = null;
 let modelGatewayService: ModelGatewayService | null = null;
+let modelDiagnostics: ModelDiagnosticsService;
 let lastGatewayRunning = false;
 let automationService: NativeAutomationService | null = null;
 let experienceCardService: ExperienceCardService | null = null;
@@ -150,6 +154,7 @@ let databaseRuntime: SessionDatabaseRuntime | null = null;
 let databaseRuntimeStartup: Promise<SessionDatabaseRuntime> | null = null;
 let appDatabase: SqliteDatabase | null = null;
 let sessionStats: SessionStatsService | null = null;
+let similarSessions: SimilarSessionService | null = null;
 let sessionBackend: DesktopSessionBackend | null = null;
 let store: SessionStore;
 let quotaService: QuotaService;
@@ -229,6 +234,7 @@ const indexingRuntime = createSessionIndexingRuntime({
   onIndexCompleted: () => {
     // The service owns this run and aborts it on quit; it never rejects.
     void experienceCardService?.afterIndexRun();
+    similarSessions?.indexPending();
   },
 });
 
@@ -257,6 +263,7 @@ async function applySettingsUpdate(settings: AppSettingsUpdate): Promise<AppSett
     trayController.refreshMenu();
   }
   experienceCardService?.settingsChanged();
+  if ("semanticIndexEnabled" in settings) similarSessions?.settingsChanged();
   return providerService.addStoredKeys(next);
 }
 
@@ -326,30 +333,11 @@ const providerService = new ProviderService({
   logError: (message) => console.error(message),
 });
 
-const MODEL_IMPORTS_CACHE_TTL_MS = 15_000;
-let cachedModelImports: { scannedAt: number; result: Awaited<ReturnType<typeof scanAgentModelImports>> } | null = null;
-let inflightModelImports: Promise<Awaited<ReturnType<typeof scanAgentModelImports>>> | null = null;
-
-function scanCachedAgentModelImports(force = false): Promise<Awaited<ReturnType<typeof scanAgentModelImports>>> {
-  const now = Date.now();
-  if (!force && cachedModelImports && now - cachedModelImports.scannedAt < MODEL_IMPORTS_CACHE_TTL_MS) {
-    return Promise.resolve(cachedModelImports.result);
-  }
-  if (!force && inflightModelImports) return inflightModelImports;
-  const request = scanAgentModelImports(app.getPath("home"), process.env)
-    .then((result) => {
-      cachedModelImports = { scannedAt: Date.now(), result };
-      return result;
-    })
-    .finally(() => {
-      if (inflightModelImports === request) inflightModelImports = null;
-    });
-  inflightModelImports = request;
-  return request;
-}
+const scanCachedAgentModelImports = createCachedAgentModelImportsScanner(() => app.getPath("home"), process.env);
 
 const agentModelService = new AgentModelService({
   config: () => getSettings().agentModel,
+  onCompletion: (config, apiKey) => modelDiagnostics.recordAgentModel(config, apiKey),
   keys: {
     get: (providerId) => store.getApiProviderKey("agent", providerId),
     set: (providerId, apiKey) => store.setApiProviderKey("agent", providerId, apiKey),
@@ -366,12 +354,14 @@ async function completeForAgentRecall(prompt: string, signal?: AbortSignal): Pro
         ? "openai-responses"
         : "openai-completions";
     const timeout = AbortSignal.timeout(5 * 60_000);
-    return completeWithAgentModel(
+    const reply = await completeWithAgentModel(
       { provider: AGENT_MODEL_CUSTOM_PROVIDER, api, baseUrl: gatewayRoute.baseUrl, model: gatewayRoute.model },
       gatewayRoute.apiKey,
       prompt,
       signal ? AbortSignal.any([signal, timeout]) : timeout,
     );
+    modelDiagnostics.recordRelay(gatewayRoute);
+    return reply;
   }
   return agentModelService.complete(prompt, signal);
 }
@@ -387,7 +377,7 @@ const codexDesktopHome = (): string => process.env.CODEX_HOME?.trim() || path.jo
 
 async function listVisibleProjects(options: ProjectQueryOptions = {}): Promise<ProjectSummary[]> {
   const indexed = await store.listProjects(options);
-  if (options.origin === "agentrecall") return indexed;
+  if (options.origin === "agentrecall" || options.origin === "automatic") return indexed;
   if (options.environmentId && options.environmentId !== "all" && options.environmentId !== "local") return indexed;
   return mergeCodexDesktopProjects(indexed, await readCodexDesktopProjects(codexDesktopHome()));
 }
@@ -444,6 +434,7 @@ const remoteSessionAccess = new RemoteSessionAccess({
 const sessionAiService = createSessionAiService({
   getStore: () => store,
   getGatewayService: () => modelGatewayService,
+  trackSummary: (endpoint) => modelDiagnostics.trackSummary(endpoint),
   providerService,
   remoteSessionAccess,
   visibleSearchOptions,
@@ -487,15 +478,7 @@ function createQuotaService(): QuotaService {
   const cache = createQuotaCache(path.join(userDataDir, "quota-cache.json"));
   const poolCache = createPoolQuotaCache(path.join(userDataDir, "pool-quota-cache.json"));
   return new QuotaService({
-    load: (settings) => loadUsageQuotaSnapshot(settings),
-    getSettings: () => {
-      const settings = getSettings();
-      return {
-        hideCodexQuota: settings.hideCodexQuota,
-        hideClaudeQuota: settings.hideClaudeQuota,
-        hideAntigravityQuota: settings.hideAntigravityQuota,
-      };
-    },
+    load: () => loadUsageQuotaSnapshot(),
     authPath: () => authFile,
     identity: readCodexAuthIdentity,
     ...cache,
@@ -557,6 +540,17 @@ app.whenReady().then(async () => {
   // Desktop services retain their own connection for UI and automation queries.
   appDatabase = connectSqliteDatabase(databaseRuntime.connectionUrl);
   sessionStats = new SessionStatsService(__dirname, databaseRuntime.connectionUrl);
+  similarSessions = new SimilarSessionService({
+    mainDir: __dirname,
+    userDataPath: app.getPath("userData"),
+    connectionUrl: databaseRuntime.connectionUrl,
+    appDatabase,
+    isEnabled: () => getSettings().semanticIndexEnabled,
+    publish: (status) => mainWindow.send(SIMILAR.status, status),
+    fetchModel: (url, init) => net.fetch(url, init),
+  });
+  // Catches up on questions added while the app was closed; a no-op when the index is off.
+  similarSessions.indexPending();
   store = new SessionStore(
     appDatabase,
     Promise.resolve(),
@@ -650,6 +644,7 @@ app.whenReady().then(async () => {
       set: (providerId, apiKey) => store.setApiProviderKey("gateway", providerId, apiKey),
     },
     scanImports: () => scanCachedAgentModelImports(),
+    onSuccessfulRoute: (route) => modelDiagnostics.recordRelay(route),
     onIslandEvent: (event) => {
       void islandService?.ingestEvent(event);
     },
@@ -663,10 +658,22 @@ app.whenReady().then(async () => {
     logError: (message) => console.error(message),
   });
 
+  const diagnosticStore = new Store<Record<string, unknown>>({ name: "model-diagnostics" });
+  modelDiagnostics = new ModelDiagnosticsService({
+    home: app.getPath("home"),
+    env: process.env,
+    salt: await resolvePersistedKeySalt(app.getPath("userData")),
+    storage: diagnosticStore,
+    gateway: () => modelGatewayService!.readConfig(),
+    gatewayKey: (id) => store.getApiProviderKey("gateway", id),
+    saved: async () => settingsStore.has("providerLibrary" as never)
+      ? Promise.all((await providerService.listSavedProviders()).map(({ id }) => providerService.readSavedProvider(id)))
+      : [],
+    balances: () => quotaService.currentBalances(),
+  });
   const registeredIpc = registerDesktopIpc({
     mainDir: __dirname,
     homePath: app.getPath("home"),
-    appDataPath: app.getPath("appData"),
     userDataPath: app.getPath("userData"),
     connectionUrl: databaseRuntime.connectionUrl,
     appDatabase,
@@ -675,6 +682,7 @@ app.whenReady().then(async () => {
     experienceCardService,
     islandService,
     modelGatewayService,
+    modelDiagnostics,
     appUpdateService,
     quotaService,
     providerService,
@@ -698,6 +706,7 @@ app.whenReady().then(async () => {
     visibleSearchOptions,
     visibleStatsOptions,
     sessionStats,
+    similarSessions,
     visibleProjectOptions,
     runSshSessionCommand,
     runSshHealthCommand,
@@ -755,6 +764,7 @@ app.whenReady().then(async () => {
   });
   startupTasks.whenSettled(initialIndexSettled, () => appUpdateService.scheduleInitialCheck());
 }).catch(async (error) => {
+  if (error?.code === "UNSUPPORTED_SQLITE_SEARCH") dialog.showErrorBox("AgentRecall 启动失败", error.message);
   console.error(`Failed to start AgentRecall: ${error instanceof Error ? error.message : String(error)}`);
   await sessionStats?.stop();
   await appDatabase?.close().catch(() => undefined);
@@ -798,11 +808,13 @@ app.on("before-quit", async (event) => {
   disposeRegisteredIpc = null;
   void Promise.allSettled([
     sessionStats?.stop(),
+    similarSessions?.stop(),
     teamWorkspaceService?.close() ?? Promise.resolve(),
     appUpdateService.clearRunningProcess(),
     // Extraction calls a Runtime, so it stops before the automation service shuts down.
     (experienceCardService?.stop() ?? Promise.resolve()).then(() => automationService?.shutdown()),
     modelGatewayService?.shutdown() ?? Promise.resolve(),
+    modelDiagnostics?.cancel(),
     providerService.shutdown(),
   ]).then(async () => {
     // Quit can land during backend startup. Adopt the pending desktop lease

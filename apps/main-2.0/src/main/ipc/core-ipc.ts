@@ -18,7 +18,6 @@ import type { ProviderService } from "../services/provider-service";
 import type { RemoteSessionAccess } from "../services/remote-session-access";
 import type { SessionMigrationCoordinator } from "../services/remote-session-migration";
 import type { SessionAiService } from "../services/session-ai-service";
-import { V1SessionImportService } from "../services/v1-session-import-service";
 import { APPEARANCE_IPC } from "../../shared/ipc/appearance";
 import { combineIpcDisposers, registerIpcHandler, type IpcMainRegistrar } from "./register-ipc-handler";
 
@@ -44,9 +43,6 @@ export interface CoreIpcDependencies {
   setInterfaceZoom: (factor: unknown) => number;
   refreshApplicationMenuZoom: () => void;
   openQuickSearchSession: (sessionKey: string) => Promise<void>;
-  appDataPath: string;
-  userDataPath: string;
-  emitEnvironmentsUpdated: () => void;
 }
 
 export function registerCoreIpc(
@@ -126,19 +122,6 @@ export function registerCoreIpc(
 
     registerIpcHandler(ipc, APPEARANCE_IPC.setThemeSource, (_event, source) => {
       nativeTheme.themeSource = source;
-    }),
-
-    registerRawChannel(ipc, "v1-import:run", async () => {
-      const result = await new V1SessionImportService({
-        store: deps.store,
-        appDataPath: deps.appDataPath,
-        v2UserDataPath: deps.userDataPath,
-        applySettings: async (update) => {
-          await deps.applySettingsUpdate(update);
-        },
-      }).importData();
-      deps.emitEnvironmentsUpdated();
-      return result;
     }),
 
     registerRawChannel(ipc, "supabase:copy-combined-setup-sql", () => {

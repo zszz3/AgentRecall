@@ -21,6 +21,7 @@ export interface NativeDialogs {
     options: Electron.SaveDialogOptions,
   ): Promise<boolean>;
   confirmTeamOperation(owner: number, message: string): Promise<boolean>;
+  confirmModelRemoval(owner: number): Promise<boolean>;
   chooseFolderFromOwnerWindow(
     owner: number,
     options: Electron.OpenDialogOptions,
@@ -154,6 +155,20 @@ export function createNativeDialogs(options: {
         await fs.rm(temporary, { force: true });
       }
       return true;
+    },
+
+    async confirmModelRemoval(owner: number): Promise<boolean> {
+      const parent = resolveOwnerWindow(owner);
+      if (!parent) return false;
+      const zh = app.getLocale().startsWith("zh");
+      const result = await dialog.showMessageBox(parent, {
+        type: "question",
+        message: zh ? "删除本机 BGE-small 模型和所有提问向量？" : "Delete the local BGE-small model and all question vectors?",
+        detail: zh ? "原会话和关键词索引会保留。" : "Sessions and the keyword index will be kept.",
+        buttons: zh ? ["取消", "删除"] : ["Cancel", "Delete"],
+        defaultId: 0, cancelId: 0, noLink: true,
+      });
+      return result.response === 1 && !parent.isDestroyed();
     },
 
     async confirmTeamOperation(owner: number, message: string): Promise<boolean> {

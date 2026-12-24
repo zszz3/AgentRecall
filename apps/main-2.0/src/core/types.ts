@@ -332,6 +332,8 @@ export interface SessionContextSample {
   outputTokens: number;
   model?: string | null;
   estimatedCostUsd?: number | null;
+  /** Context window the agent reported for this call's Turn; absent when the agent does not report one. */
+  reportedWindow?: number;
 }
 
 export interface SessionTraceSpan {
@@ -344,6 +346,13 @@ export interface SessionTraceSpan {
   startedAt: string | null;
   endedAt: string | null;
   callId: string | null;
+  /** Compact comparisons for trajectory previews, independent of display truncation. */
+  diagnostics?: {
+    inputKey: string | null;
+    resultKey: string | null;
+    path: string | null;
+    outputChars: number;
+  };
   input: Record<string, unknown> | null;
   output: Record<string, unknown> | null;
   error: string | null;
@@ -441,9 +450,16 @@ export interface LoadedSession {
 }
 
 export type SessionSourceFilter = SessionSource | "claude" | "codex" | "all";
-/** Selects ordinary Sessions, AgentRecall-created Sessions, or both. */
-export type SessionOriginFilter = "ordinary" | "agentrecall" | "all";
+/** Automated tasks are kept separate from confirmed AgentRecall invocations. */
+export type SessionOriginFilter = "ordinary" | "agentrecall" | "automatic" | "all";
+/** Model spend row and the exact time window displayed by the workbench. */
+export interface SessionModelFilter {
+  model: string;
+  range: SessionStats["range"];
+}
+
 export interface SearchOptions {
+  modelUsage?: SessionModelFilter;
   query?: string;
   tag?: string;
   projectPath?: string;
@@ -612,6 +628,7 @@ export interface SessionSearchPage {
   originCounts: {
     ordinary: number;
     agentRecall: number;
+    automatic: number;
     all: number;
   };
   /** AgentRecall-created Session counts under active non-origin and non-surface filters. */
@@ -779,6 +796,25 @@ export interface ObservabilityCacheBreak {
   extraCostUsd: number;
 }
 
+export interface DiagnosticEvidence {
+  spanId: string;
+  turnId: string;
+  turnIndex: number;
+  tool: string;
+  failed: boolean;
+  startedAt: number | null;
+  endedAt: number | null;
+  outputChars: number;
+}
+
+export interface AgentDiagnostic {
+  rule: "repeat" | "editRetry" | "errors";
+  severity: "critical" | "warning";
+  occurredAt: number;
+  count: number;
+  evidence: DiagnosticEvidence[];
+}
+
 /** One main session active in the observed period; its subagents are merged into it. */
 export interface ObservabilitySessionRow {
   sessionKey: string;
@@ -817,7 +853,9 @@ export interface ObservabilitySessionRow {
   interruptedTurnCount: number;
   toolCallCount: number;
   toolErrorCount: number;
-  /** Tool calls repeating an earlier call with the same tool and input in the same session. */
+  largeOutputs?: DiagnosticEvidence[];
+  diagnostics?: AgentDiagnostic[];
+  /** Calls after the first in diagnosed consecutive repeat runs. */
   repeatedToolCallCount: number;
   subagentCount: number;
   subagentTotalTokens: number;
@@ -910,7 +948,6 @@ export interface UsageQuotaCard {
 export interface UsageQuotaSnapshot {
   generatedAt: string;
   providers: UsageQuotaCard[];
-  hiddenProviders?: UsageQuotaProvider[];
   freshness?: UsageQuotaFreshness;
   lastSuccessfulAt?: string;
   error?: string;

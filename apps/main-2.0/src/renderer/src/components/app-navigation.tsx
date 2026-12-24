@@ -27,6 +27,7 @@ export type AppPage =
   | "providers"
   | "team-space";
 
+const BRAND_LOGO_URL = new URL("../../../../assets/logo.png", import.meta.url).href;
 const RAIL_ICON = { size: 18, strokeWidth: 1.8, "aria-hidden": true } as const;
 
 /**
@@ -74,6 +75,11 @@ export const AppNavigation = memo(function AppNavigation({
 
   return (
     <aside className="app-navigation nav-rail">
+      <button type="button" className="nav-rail-logo" onClick={() => onNavigate("workbench")} aria-label="AgentRecall" title="AgentRecall">
+        <svg viewBox="105 287 216 216" aria-hidden="true">
+          <image href={BRAND_LOGO_URL} width="1800" height="796" />
+        </svg>
+      </button>
       {onOpenCommandPalette ? (
         <RailButton
           label={l("Search", "搜索")}

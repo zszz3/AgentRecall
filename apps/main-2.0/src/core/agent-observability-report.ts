@@ -11,19 +11,18 @@ import type {
  * filtered session rows so totals agree across KPIs, tables and charts.
  */
 
-export const HEALTH_RULE_VERSION = "v1";
+export const HEALTH_RULE_VERSION = "v3";
 /** Sessions with fewer turns say too little about how an agent runs. */
 export const HEALTH_MIN_TURNS = 3;
 /** How many of its latest qualifying sessions each recently used agent is judged on. */
 export const HEALTH_SAMPLE_SESSIONS = 10;
 export const NEAR_WINDOW_FILL_PERCENT = 80;
 
-export type HealthDimensionKey = "stability" | "context" | "redundancy" | "cache";
+export type HealthDimensionKey = "stability" | "redundancy" | "cache";
 export type HealthVerdict = "good" | "tolerable" | "problem";
 
 export const HEALTH_DIMENSIONS: ReadonlyArray<{ key: HealthDimensionKey; weight: number }> = [
   { key: "stability", weight: 30 },
-  { key: "context", weight: 25 },
   { key: "redundancy", weight: 25 },
   { key: "cache", weight: 20 },
 ];
@@ -40,9 +39,6 @@ export function judgeSessionDimension(
       if (row.errorTurnCount <= 1 && toolErrorRate < 0.15) return "tolerable";
       return "problem";
     }
-    case "context":
-      if (row.compactionCount >= 2 || row.peakFillPercent > 85) return "problem";
-      return row.peakFillPercent < 60 ? "good" : "tolerable";
     case "redundancy": {
       if (row.toolCallCount === 0) return null;
       const share = row.repeatedToolCallCount / row.toolCallCount;
@@ -206,7 +202,6 @@ export interface McpServerSummary {
 
 export type FindingSeverity = "high" | "medium" | "low";
 export type FindingAction =
-  | { kind: "filter-near-window" }
   | { kind: "show-tools"; tab: "tools" | "mcp" }
   | { kind: "open-session"; sessionKey: string }
   | { kind: "show-cache-breaks" }
@@ -214,7 +209,6 @@ export type FindingAction =
   | { kind: "filter-dimension"; harnessId: string | null; dimension: HealthDimensionKey };
 
 export type Finding =
-  | { id: string; severity: FindingSeverity; kind: "near-window"; count: number; total: number; action: FindingAction }
   | { id: string; severity: FindingSeverity; kind: "tool-errors"; toolName: string; errorCount: number; callCount: number; action: FindingAction }
   | { id: string; severity: FindingSeverity; kind: "mcp-slow"; server: string; p95Ms: number; callCount: number; action: FindingAction }
   | { id: string; severity: FindingSeverity; kind: "subagent-heavy"; title: string; subagentCount: number; sharePercent: number; action: FindingAction }
@@ -380,7 +374,7 @@ export function buildObservabilityReport(
     attribution: { model: sortAttribution(byModel), project: sortAttribution(byProject), agent: sortAttribution(byAgent) },
     mcpServers,
     cacheBreaks,
-    findings: buildFindings(sessions, tools, mcpServers, agents, totals, cacheBreaks),
+    findings: buildFindings(sessions, tools, mcpServers, agents, cacheBreaks),
   };
 }
 
@@ -389,7 +383,6 @@ function buildFindings(
   tools: readonly ObservabilityToolStat[],
   mcpServers: readonly McpServerSummary[],
   agents: readonly AgentSummary[],
-  totals: ObservabilityReport["totals"],
   cacheBreaks: readonly ReportCacheBreak[],
 ): Finding[] {
   const findings: Finding[] = [];
@@ -402,17 +395,6 @@ function buildFindings(
       count: cacheBreaks.length,
       extraCostUsd: cacheBreakExtraUsd,
       action: { kind: "show-cache-breaks" },
-    });
-  }
-  if (totals.nearWindowCount > 0) {
-    const share = totals.nearWindowCount / Math.max(1, totals.sessionCount);
-    findings.push({
-      id: "near-window",
-      severity: share >= 0.2 ? "medium" : "low",
-      kind: "near-window",
-      count: totals.nearWindowCount,
-      total: totals.sessionCount,
-      action: { kind: "filter-near-window" },
     });
   }
   for (const tool of tools) {

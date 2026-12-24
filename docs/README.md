@@ -13,7 +13,6 @@
 | 编写团队资产清单，了解安装和恢复规则 | [团队资产参考](v2/team-assets.md) |
 | 让 Agent 查找处理经验、规范和 Skill | [Agent 检索指南](v2/agent-search.md) |
 | 处理 Electron 安装失败 | [安装排障](troubleshooting-electron-installation.md) |
-| 查阅已退役 V1 历史文档 | [V1 历史指南](v1/guide.md) · [English](v1/guide.en.md)（只读保留） |
 
 ## 开发与维护
 
@@ -23,7 +22,7 @@
 | --- | --- |
 | 进程、数据归属与模块边界 | [架构总览](spec/architecture.md) · [模块化架构 ADR](adr/0030-modular-desktop-architecture-and-guardrails.md) |
 | 会话解析、增量索引与查询 | [会话索引](spec/session-indexing.md) |
-| 启动、刷新或长会话卡顿 | [性能检查](v2/performance.md) · [桌面生命周期](spec/desktop-lifecycle.md) |
+| 启动、刷新或长会话卡顿 | [索引性能约束](spec/session-indexing.md#性能约束) · [桌面生命周期](spec/desktop-lifecycle.md) |
 | 团队资产、本地视图与同步冲突 | [团队资产规格](spec/team-assets.md) |
 | 已移除的 Runtime、Agent 与 Eval | [移除规格](spec/runtime.md) · [ADR 0034](adr/0034-remove-runtime-agent-eval.md) |
 | MCP、Skills、Memory 或服务商配置 | [全部功能规格](spec/README.md) |
@@ -36,7 +35,7 @@
 
 | 位置 | 保存什么 |
 | --- | --- |
-| `v2/`（`v1/` 历史冻结） | 面向用户的使用指南、CLI 文档与专题参考 |
+| `v2/` | 面向用户的使用指南、CLI 文档与专题参考 |
 | `spec/` | 当前代码的行为、接口、数据、失败与兼容边界 |
 | `adr/` | 架构决策、边界守卫与替代关系；编号不复用，被替代决策保留原文并互链 |
 | `designs/` | 有明确状态标记与适用范围的专项设计蓝图及分阶段演进路线 |

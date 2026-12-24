@@ -49,9 +49,6 @@ export interface AppSettings {
   includeAntigravity: boolean;
   includeAntigravityCli: boolean;
   includeOmp: boolean;
-  hideCodexQuota: boolean;
-  hideClaudeQuota: boolean;
-  hideAntigravityQuota: boolean;
   autoCheckUpdates: boolean;
   showInDock: boolean;
   islandEnabled: boolean;
@@ -84,6 +81,8 @@ export interface AppSettings {
    * Written by the main process when the switch turns on, never by renderer updates.
    */
   experienceCardsEnabledAt: string;
+  /** Local BGE-small question vectors for similar sessions; downloads a model and indexes in the background. */
+  semanticIndexEnabled: boolean;
   skillSyncEnabled: boolean;
   skillSyncSupabaseUrl: string;
   skillSyncSupabaseAnonKey: string;
@@ -125,30 +124,27 @@ export const defaultSettings: AppSettings = {
   deepseekBinary: "dsh",
   antigravityCliBinary: "agy",
   ompBinary: "omp",
-  includeTclaude: false,
-  includeTcodex: false,
-  includeCodeBuddyCli: false,
-  includeWorkBuddy: false,
-  includeCodeWizCli: false,
-  includeOpenClaw: false,
-  includeHermes: false,
-  includeOpenCode: false,
+  includeTclaude: true,
+  includeTcodex: true,
+  includeCodeBuddyCli: true,
+  includeWorkBuddy: true,
+  includeCodeWizCli: true,
+  includeOpenClaw: true,
+  includeHermes: true,
+  includeOpenCode: true,
   includeZcode: true,
-  includeCursorAgent: false,
-  includeTrae: false,
-  includeQoder: false,
+  includeCursorAgent: true,
+  includeTrae: true,
+  includeQoder: true,
   includePi: true,
-  includePiDesktop: false,
-  includeKimiCli: false,
-  includeQwenCode: false,
+  includePiDesktop: true,
+  includeKimiCli: true,
+  includeQwenCode: true,
   includeGeminiCli: true,
   includeDeepSeekCli: true,
-  includeAntigravity: false,
-  includeAntigravityCli: false,
-  includeOmp: false,
-  hideCodexQuota: false,
-  hideClaudeQuota: false,
-  hideAntigravityQuota: false,
+  includeAntigravity: true,
+  includeAntigravityCli: true,
+  includeOmp: true,
   autoCheckUpdates: true,
   showInDock: true,
   islandEnabled: false,
@@ -169,6 +165,7 @@ export const defaultSettings: AppSettings = {
   agentModel: defaultAgentModelConfig,
   experienceCardsEnabled: false,
   experienceCardsEnabledAt: "",
+  semanticIndexEnabled: false,
   skillSyncEnabled: false,
   skillSyncSupabaseUrl: "",
   skillSyncSupabaseAnonKey: "",
@@ -207,6 +204,10 @@ export function mergeAppSettings(previous: AppSettings, updates: AppSettingsUpda
     evalEnabled: _legacyEvalEnabled,
     evalMcpEnabled: _legacyEvalMcpEnabled,
     evalScriptCommandsEnabled: _legacyEvalScriptCommandsEnabled,
+    // Quota-card visibility toggles, kept by settings files written before cards were always loaded.
+    hideCodexQuota: _legacyHideCodexQuota,
+    hideClaudeQuota: _legacyHideClaudeQuota,
+    hideAntigravityQuota: _legacyHideAntigravityQuota,
     // Source settings kept by files written before StepCode was removed and Qoder IDE joined Qoder.
     includeStepcode: _legacyIncludeStepcode,
     stepcodeBinary: _legacyStepcodeBinary,
@@ -220,6 +221,9 @@ export function mergeAppSettings(previous: AppSettings, updates: AppSettingsUpda
     evalEnabled?: unknown;
     evalMcpEnabled?: unknown;
     evalScriptCommandsEnabled?: unknown;
+    hideCodexQuota?: unknown;
+    hideClaudeQuota?: unknown;
+    hideAntigravityQuota?: unknown;
     includeStepcode?: unknown;
     stepcodeBinary?: unknown;
     includeQoderIde?: unknown;
@@ -258,6 +262,7 @@ export function mergeAppSettings(previous: AppSettings, updates: AppSettingsUpda
     agentModel: normalizeAgentModelConfig(merged.agentModel),
     experienceCardsEnabled: Boolean(merged.experienceCardsEnabled),
     experienceCardsEnabledAt: String(merged.experienceCardsEnabledAt ?? ""),
+    semanticIndexEnabled: Boolean(merged.semanticIndexEnabled),
     skillSyncEnabled: Boolean(merged.skillSyncEnabled),
     skillSyncSupabaseUrl: normalizeSupabaseSettingUrl(merged.skillSyncSupabaseUrl),
     skillSyncSupabaseAnonKey: String(merged.skillSyncSupabaseAnonKey ?? "").trim(),

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { zstdCompressSync } from "node:zlib";
 import type { DatabaseSync as Database } from "node:sqlite";
 import { loadCodexSessionRows, loadCodexSessions, loadCodexSessionsIterator, loadCodexSessionsAsyncIterator } from "./session-loader";
 import { canDeleteSessionLocally, isSharedSessionSourceDatabase } from "./session-environment";
@@ -9,7 +10,7 @@ import { sessionSourceDeletionPaths } from "./session-source-delete";
 import { readSessionSourceArtifacts } from "./session-source-archive";
 import type { LoadedSession, SessionSearchResult } from "./types";
 import { createInMemoryStore } from "./sqlite/test-session-store";
-import { syncDefaultSessionsInBatches } from "./indexer";
+import { syncDefaultSessionsInBatches, syncLoadedSessionsInBatches } from "./indexer";
 import { extractSessionContextComponents } from "./session-context-components";
 import { resolveCodexResponsesRequest } from "./codex-request-export";
 import { defaultSettings, getResumeCommand } from "./platform";
@@ -49,7 +50,7 @@ function fixture() {
     + "CREATE TABLE thread_history_projection_state (thread_id TEXT PRIMARY KEY, next_rollout_byte_offset INTEGER, next_rollout_ordinal INTEGER)");
   function thread(id: string, archived = 0) {
     const rollout = path.join(root, "sessions", id + ".jsonl");
-    state.prepare("INSERT INTO threads VALUES (?,?,100,110,'appServer',?,?,'paginated',?,'Codex Desktop','feature')")
+    state.prepare("INSERT INTO threads(id,rollout_path,created_at,updated_at,source,cwd,title,history_mode,archived,originator,git_branch) VALUES (?,?,100,110,'appServer',?,?,'paginated',?,'Codex Desktop','feature')")
       .run(id, rollout, path.join(home, "project"), "Title " + id, archived);
     db.prepare("INSERT INTO thread_turns VALUES (?, 'turn-1', 1, 'completed', 100, 110, 10000, NULL)").run(id);
     db.prepare("INSERT INTO thread_history_projection_state VALUES (?,0,1)").run(id);
@@ -73,6 +74,40 @@ function localSession(loaded: LoadedSession): SessionSearchResult {
 }
 
 describe("Codex SQLite paginated history", () => {
+  it("indexes unanchored lifecycle records before a projected turn without duplicating preambles", async () => {
+    const f = fixture();
+    const rollout = f.thread("preamble");
+    fs.mkdirSync(path.dirname(rollout), { recursive: true });
+    const rows = [
+      { type: "session_meta", payload: { id: "preamble", cwd: f.home, history_mode: "paginated" } },
+      { type: "event_msg", timestamp: "1970-01-01T00:01:35Z", payload: { type: "task_complete" } },
+      { type: "event_msg", timestamp: "1970-01-01T00:01:36Z", payload: { type: "turn_aborted" } },
+    ];
+    fs.writeFileSync(rollout, rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
+    f.db.prepare("UPDATE thread_history_projection_state SET next_rollout_byte_offset = ? WHERE thread_id = ?")
+      .run(fs.statSync(rollout).size, "preamble");
+    f.item("preamble", 2, { type: "userMessage", id: "question", content: [{ type: "text", text: "question" }] });
+    f.item("preamble", 3, { type: "agentMessage", id: "answer", text: "answer" });
+    const store = createInMemoryStore();
+    cleanup.push(() => store.close());
+    const index = async () => {
+      const result = await syncLoadedSessionsInBatches(store, loadCodexSessionsAsyncIterator(f.root), {
+        forceReindex: () => true,
+      });
+      expect(result).toMatchObject({ indexed: 1, error: null });
+      return store.listSessionTurns("codex:preamble");
+    };
+    const turns = await index();
+    expect(turns).toMatchObject([
+      { synthetic: true, sourceMessageIndex: null },
+      { synthetic: false, sourceTurnId: "turn-1", userPreview: "question", assistantPreview: "answer" },
+    ]);
+    expect((await index()).map((turn) => turn.id)).toEqual(turns.map((turn) => turn.id));
+    expect((await store.getTraceEvents("codex:preamble")).map((event) => event.eventType)).toEqual([
+      "codex.turn.completed", "codex.turn.aborted", "codex.turn.started", "codex.turn.completed",
+    ]);
+  });
+
   it.each(["sync", "async"])("discovers database-only threads with ordered messages and tools (%s)", async (mode) => {
     const f = fixture();
     f.thread("history");
@@ -301,6 +336,41 @@ describe("Codex SQLite paginated history", () => {
     expect(() => f.db.exec("DROP TABLE thread_items")).not.toThrow();
   });
 
+  it("repairs projected review and fork relations from compressed headers without replaying parent history", async () => {
+    const f = fixture();
+    const parent = f.thread("parent");
+    const review = f.thread("review");
+    const fork = f.thread("fork");
+    for (const id of ["parent", "review", "fork"]) {
+      f.item(id, 2, { type: "userMessage", id, content: [{ type: "text", text: id }] });
+    }
+    const store = createInMemoryStore();
+    cleanup.push(() => store.close());
+    const options = { loadOptions: { homeDir: f.home } };
+    await syncDefaultSessionsInBatches(store, options);
+    await store.setFavorited("codex:review", true);
+    fs.mkdirSync(path.dirname(parent), { recursive: true });
+    const header = (id: string, fields: object) => JSON.stringify({ type: "session_meta", payload: { id, ...fields } }) + "\n";
+    fs.writeFileSync(review + ".zst", zstdCompressSync(header("review", {
+      source: { subagent: "review" }, thread_source: "subagent", parent_thread_id: "parent",
+    })));
+    fs.writeFileSync(fork + ".zst", zstdCompressSync(header("fork", {
+      forked_from_id: "parent", forked_from_ordinal_exclusive: 0,
+    }) + header("parent", { thread_source: "subagent", parent_thread_id: "ancestor" })
+      + JSON.stringify({ text: "x".repeat(2 * 1024 * 1024) }) + "\n"));
+    await syncDefaultSessionsInBatches(store, options);
+    expect(await store.getSession("codex:review")).toMatchObject({
+      isSubagent: true, parentSessionId: "parent", favorited: true, messageCount: 1,
+    });
+    expect(await store.getSession("codex:fork")).toMatchObject({
+      isSubagent: false, forkedFromId: "parent", forkedFromOrdinalExclusive: 0, messageCount: 1,
+    });
+    expect((await store.searchSessions({ excludeSubagents: true })).map(s => s.rawId).sort()).toEqual(["fork", "parent"]);
+    expect(await syncDefaultSessionsInBatches(store, options)).toMatchObject({ indexed: 0, skipped: 3 });
+    fs.writeFileSync(review + ".zst", zstdCompressSync(header("wrong-thread", {})));
+    expect(() => loadCodexSessions(f.root)).toThrow(/different thread/);
+  });
+
   it("excludes Codex Guardian review sessions across SQLite and JSONL while preserving thread_spawn subagents and pruning stale rows", async () => {
     const f = fixture();
     f.thread("parent");
@@ -328,6 +398,21 @@ describe("Codex SQLite paginated history", () => {
       JSON.stringify({ internal: "guardian" }),
     );
     f.item("guardian-internal", 2, { type: "agentMessage", id: "internal-answer", text: "internal variant" });
+
+    f.thread("guardian-marker");
+    f.item("guardian-marker", 2, { type: "agentMessage", id: "marker-answer", text: "review" });
+    f.state.exec("ALTER TABLE threads ADD COLUMN thread_source TEXT");
+    f.state.exec("UPDATE threads SET thread_source = 'guardian_review' WHERE id = 'guardian-marker'");
+
+    for (const suffix of ["plain", "compressed"]) {
+      const id = "guardian-header-" + suffix;
+      // The state database can omit both source markers while the rollout still has one.
+      const file = f.thread(id);
+      f.item(id, 2, { type: "agentMessage", id, text: "review" });
+      const header = JSON.stringify({ type: "session_meta", payload: { id, thread_source: "guardian_review" } }) + "\n";
+      if (suffix === "plain") fs.writeFileSync(file, header);
+      else fs.writeFileSync(file + ".zst", zstdCompressSync(header));
+    }
 
     const jsonlGuardianRollout = path.join(f.root, "sessions", "guardian-jsonl.jsonl");
     fs.writeFileSync(jsonlGuardianRollout, JSON.stringify({

@@ -42,6 +42,12 @@ function createManagedSkillFixture() {
   };
 }
 
+function writeBundledSkill(root: string, name: string, version: string) {
+  const directory = path.join(root, name);
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(path.join(directory, "SKILL.md"), `---\nname: ${name}\nmetadata:\n  version: "${version}"\n---\n# ${name}\n`, "utf8");
+}
+
 function aliasCodexAndSharedSkillParents(fixture: ReturnType<typeof createManagedSkillFixture>) {
   const codexSkillsParent = path.join(fixture.homeDir, ".codex", "skills");
   const sharedSkillsParent = path.join(fixture.homeDir, ".agents", "skills");
@@ -274,7 +280,9 @@ describe("AgentRecall bundled Skills", () => {
     temporaryDirectories.push(fixtureRoot);
     const libraryRoot = path.join(fixtureRoot, "skills");
     const homeDir = path.join(fixtureRoot, "home");
-    const bundledRoot = fileURLToPath(new URL("../../assets/bundled-skills", import.meta.url));
+    const bundledRoot = path.join(fixtureRoot, "bundled");
+    writeBundledSkill(bundledRoot, "aihot", "1.0.0");
+    writeBundledSkill(bundledRoot, "brainstorming", "1.0.0");
     const library = new ManagedSkillLibrary({ libraryRoot, homeDir });
     library.ensureBuiltinSkills(bundledRoot);
 
@@ -285,6 +293,8 @@ describe("AgentRecall bundled Skills", () => {
       "utf8",
     )) as { schemaVersion: number; skillIds: string[] };
     expect(state).toEqual({ schemaVersion: 1, skillIds: ["aihot"] });
+
+    writeBundledSkill(bundledRoot, "aihot", "2.0.0");
     const restartedLibrary = new ManagedSkillLibrary({ libraryRoot, homeDir });
     restartedLibrary.ensureBuiltinSkills(bundledRoot);
     expect(restartedLibrary.list().skills.some((skill) => skill.managedId === "aihot")).toBe(false);
@@ -299,7 +309,8 @@ describe("AgentRecall bundled Skills", () => {
       libraryRoot,
       homeDir: path.join(fixtureRoot, "home"),
     });
-    const bundledRoot = fileURLToPath(new URL("../../assets/bundled-skills", import.meta.url));
+    const bundledRoot = path.join(fixtureRoot, "bundled");
+    writeBundledSkill(bundledRoot, "aihot", "1.0.0");
 
     library.ensureBuiltinSkills(bundledRoot);
     const metadataPath = path.join(libraryRoot, ".metadata", "aihot.json");

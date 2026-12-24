@@ -11,18 +11,21 @@ import {
   type ObservabilityReport,
 } from "../../../../core/agent-observability-report";
 import { formatRelativeTime } from "../../../../core/format-session";
+import type { IndexStatus } from "../../../../core/indexer";
 import type { ObservabilitySessionRow, SessionStats, SessionStatsPeriod, SessionTurnSummary } from "../../../../core/types";
 import { localize, type LanguageMode } from "../../language";
 import { statsPeriodLabel } from "../../session-ui";
 import { formatUsd } from "../workbench/workbench-economics";
+import { AgentDiagnostics, groupDiagnostics } from "./agent-diagnostics";
+import { ModelDiagnostics } from "./model-diagnostics";
 import {
   AgentTable,
-  AgentTabs,
   AttributionCard,
   CacheBreaksCard,
   Card,
   FindingsCard,
   HealthCard,
+  KpiGrid,
   PressureCard,
   SubagentCard,
   ToolsCard,
@@ -37,17 +40,15 @@ const SECTION_TOOLS = 8;
 const SECTION_CACHE_BREAKS = 11;
 
 export interface AgentObservabilityPageProps {
+  active?: boolean;
   language: LanguageMode;
-  refreshTrigger?: string | number;
-  /** Opens a session, focused on `turn` when a finding points at one. */
-  onOpenSessionByKey: (sessionKey: string, turn?: SessionTurnSummary) => void;
+  indexStatus?: IndexStatus | null;
+  /** Opens a session, focused on `focus` (span IDs or a specific turn) when a finding points at one. */
+  onOpenSessionByKey: (sessionKey: string, focus?: readonly string[] | SessionTurnSummary) => void;
+  /** Opens the Session focused on its first failed Turn. */
+  onOpenFailedTurn: (sessionKey: string) => void;
   loadStats?: (period: SessionStatsPeriod) => Promise<SessionStats>;
   loadSessionTurns?: (sessionKey: string) => Promise<SessionTurnSummary[]>;
-  /**
-   * Agent and period to show, such as a row clicked on the workbench overview ("all" for every agent),
-   * so the page repeats the numbers the user clicked. A new requestId re-applies them after the user
-   * switched tabs, because the page stays mounted.
-   */
   focusRequest?: { harnessId: string; requestId: number };
 }
 
@@ -89,8 +90,6 @@ function dimensionName(key: HealthDimensionKey, language: LanguageMode): string 
   switch (key) {
     case "stability":
       return localize(language, "stability", "稳定");
-    case "context":
-      return localize(language, "context", "上下文");
     case "redundancy":
       return localize(language, "redundancy", "冗余");
     case "cache":
@@ -113,15 +112,18 @@ function coverageWarnings(stats: SessionStats, report: ObservabilityReport, lang
 }
 
 export function AgentObservabilityPage({
+  active = true,
   language,
-  refreshTrigger,
+  indexStatus,
   onOpenSessionByKey,
+  onOpenFailedTurn,
   loadStats,
   loadSessionTurns = (sessionKey) => window.sessionSearch.listSessionTurns(sessionKey),
   focusRequest,
 }: AgentObservabilityPageProps): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
   const [period, setPeriod] = useState<SessionStatsPeriod>("sevenDay");
+  const [view, setView] = useState<"overview" | "issues" | "models">("overview");
   const [harnessFilter, setHarnessFilter] = useState(focusRequest?.harnessId ?? "all");
   const [stats, setStats] = useState<SessionStats | null>(null);
   const [loadState, setLoadState] = useState<LoadState>({ status: "loading" });
@@ -158,9 +160,10 @@ export function AgentObservabilityPage({
     [loadStats],
   );
 
+  const lastIndexedAt = indexStatus?.lastIndexedAt ?? null;
   useEffect(() => {
     void fetchStats(period);
-  }, [fetchStats, period, refreshTrigger]);
+  }, [fetchStats, period, lastIndexedAt]);
 
   useEffect(() => () => {
     // Results of a request that outlives the page are ignored.
@@ -197,6 +200,7 @@ export function AgentObservabilityPage({
 
   useEffect(() => {
     if (!focusRequest) return;
+    setView("overview");
     setHarnessFilter(focusRequest.harnessId);
     setDimensionFilter(null);
     setNearWindowOnly(false);
@@ -229,16 +233,11 @@ export function AgentObservabilityPage({
   }, [dimensionFilter, nearWindowOnly, query, report, sort]);
 
   const scrollToSection = (section: number) => {
-    pageRef.current?.querySelector(`[data-section="${section}"]`)?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+    pageRef.current?.querySelector(`[data-section="${section}"]`)?.scrollIntoView?.({ block: "start" });
   };
 
   const handleFindingAction = (action: FindingAction) => {
     switch (action.kind) {
-      case "filter-near-window":
-        setDimensionFilter(null);
-        setNearWindowOnly(true);
-        scrollToSection(SECTION_SESSIONS);
-        return;
       case "filter-dimension":
         setNearWindowOnly(false);
         setDimensionFilter({ harnessId: action.harnessId, dimension: action.dimension });
@@ -255,11 +254,6 @@ export function AgentObservabilityPage({
         scrollToSection(SECTION_CACHE_BREAKS);
         return;
     }
-  };
-
-  const changeAgent = (harnessId: string) => {
-    setHarnessFilter(harnessId);
-    setDimensionFilter(null);
   };
 
   const toggleSort = (key: SortKey) => {
@@ -305,7 +299,10 @@ export function AgentObservabilityPage({
     </th>
   );
 
-  const renderBody = (): ReactElement => {
+  const groups = useMemo(() => groupDiagnostics(report?.sessions ?? []), [report]);
+  const issueCount = groups.length;
+  const occurrenceCount = groups.reduce((sum, group) => sum + group.episodes.length, 0);
+  const renderBody = (): ReactElement | null => {
     if (!stats || !report) {
       if (loadState.status === "error") {
         return (
@@ -322,6 +319,7 @@ export function AgentObservabilityPage({
         </div>
       );
     }
+    if (report.sessions.length === 0 && indexStatus?.running) return null;
     if (report.sessions.length === 0) {
       return (
         <div className="obs-state">
@@ -366,15 +364,14 @@ export function AgentObservabilityPage({
           ) : null}
         </div>
 
-        {allReport && allReport.agents.length > 1 ? (
-          <AgentTabs
-            agents={allReport.agents}
-            agentOrder={agentOrder}
-            value={activeFilter}
-            language={language}
-            onChange={changeAgent}
-          />
-        ) : null}
+        {view === "issues" ? (
+          <AgentDiagnostics key={activeFilter} range={stats.range} groups={groups} sessions={report.sessions} language={language} onOpen={onOpenSessionByKey} />
+        ) : <>
+        {issueCount > 0 && <button type="button" className="diag-summary" onClick={() => setView("issues")}>
+          {l("Review " + issueCount + " problems · " + occurrenceCount + " occurrences →", "发现 " + issueCount + " 个问题，发生 " + occurrenceCount + " 次，查看诊断 →")}
+        </button>}
+        <KpiGrid report={report} language={language} />
+        <FindingsCard findings={report.findings} language={language} onAction={handleFindingAction} />
         <HealthCard
           agents={report.agents}
           agentOrder={agentOrder}
@@ -385,7 +382,6 @@ export function AgentObservabilityPage({
             scrollToSection(SECTION_SESSIONS);
           }}
         />
-        <FindingsCard findings={report.findings} language={language} onAction={handleFindingAction} />
         <CacheBreaksCard report={report} language={language} onOpenSession={onOpenSessionByKey} loadSessionTurns={loadSessionTurns} />
         {report.agents.length > 1 ? <AgentTable report={report} agentOrder={agentOrder} language={language} /> : null}
         <div className="obs-grid-2">
@@ -453,11 +449,13 @@ export function AgentObservabilityPage({
                     const fillTone = row.peakFillPercent >= NEAR_WINDOW_FILL_PERCENT ? "danger" : row.peakFillPercent >= 60 ? "warn" : undefined;
                     return (
                       <tr key={row.sessionKey}>
-                        <td className="obs-session-cell">
-                          <button type="button" className="obs-session-title" onClick={() => onOpenSessionByKey(row.sessionKey)} title={row.title}>
-                            {row.title}
-                          </button>
-                          <span className="obs-muted">{projectName(row.projectPath)}</span>
+                        <td>
+                          <div className="obs-session-cell">
+                            <button type="button" className="obs-session-title" onClick={() => onOpenSessionByKey(row.sessionKey)} title={row.title}>
+                              {row.title}
+                            </button>
+                            <span className="obs-muted">{projectName(row.projectPath)}</span>
+                          </div>
                         </td>
                         <td>
                           <span className="obs-agent-name is-plain" title={row.harnessLabel}>
@@ -473,7 +471,14 @@ export function AgentObservabilityPage({
                           </span>
                         </td>
                         <td>{row.compactionCount}</td>
-                        <td data-tone={row.errorTurnCount > 0 ? "danger" : undefined}>{row.errorTurnCount}</td>
+                        <td data-tone={row.errorTurnCount > 0 ? "danger" : undefined}>
+                          {row.errorTurnCount > 0 ? (
+                            <button type="button" className="obs-failed-turns" onClick={() => onOpenFailedTurn(row.sessionKey)}
+                              title={l("Open the first failed turn", "打开第一个失败轮次")}>
+                              {row.errorTurnCount}
+                            </button>
+                          ) : row.errorTurnCount}
+                        </td>
                         <td>{row.subagentCount > 0 ? row.subagentCount : <span className="obs-muted">—</span>}</td>
                         <td>{formatUsd(row.estimatedCostUsd + row.subagentCostUsd)}</td>
                         <td>{formatRelativeTime(row.lastActivityAt, language === "zh" ? "zh" : "en")}</td>
@@ -495,6 +500,7 @@ export function AgentObservabilityPage({
             </div>
           ) : null}
         </Card>
+      </>}
       </>
     );
   };
@@ -502,8 +508,19 @@ export function AgentObservabilityPage({
   return (
     <div className="obs-page" ref={pageRef}>
       <header className="app-page-head obs-page-head">
-        <h2>{l("Agent Observability", "Agent 观测")}</h2>
-        <div className="obs-head-controls">
+        <section className="obs-head-controls">
+          <h2>{l("Observability", "观测")}</h2>
+          <div className="workbench-period-segmented" role="group" aria-label={l("Observability view", "观测视图")}>
+            {(["overview", "issues", "models"] as const).map((tab) => (
+              <button key={tab} type="button" className={view === tab ? "workbench-period-option is-active" : "workbench-period-option"}
+                aria-pressed={view === tab} onClick={() => setView(tab)}>
+                {tab === "overview" ? l("Agent overview", "Agent 概览") : tab === "models" ? l("Model checks", "模型检测") :
+                  l("Diagnostics", "智能诊断") + (issueCount ? " · " + issueCount : "")}
+              </button>
+            ))}
+          </div>
+        </section>
+        {view !== "models" && <div className="obs-head-controls">
           <div className="workbench-period-segmented" role="group" aria-label={l("Period", "时间范围")}>
             {PERIODS.map((value) => (
               <button
@@ -517,7 +534,22 @@ export function AgentObservabilityPage({
               </button>
             ))}
           </div>
-          <button
+          <select
+            className="obs-select"
+            value={activeFilter}
+            aria-label={l("Agent", "Agent")}
+            disabled={agentOptions.length === 0}
+            onChange={(event) => {
+              setHarnessFilter(event.target.value);
+              setDimensionFilter(null);
+            }}
+          >
+            <option value="all">{l(`All agents (${agentOptions.length})`, `全部 Agent（${agentOptions.length}）`)}</option>
+            {agentOptions.map((option) => (
+              <option key={option.harnessId} value={option.harnessId}>{option.label}</option>
+            ))}
+          </select>
+          {view === "overview" && <button
             type="button"
             className="obs-button"
             disabled={tableRows.length === 0}
@@ -526,7 +558,7 @@ export function AgentObservabilityPage({
           >
             <Download size={13} aria-hidden="true" />
             {l("Export CSV", "导出 CSV")}
-          </button>
+          </button>}
           <button
             type="button"
             className="workbench-icon-button"
@@ -537,10 +569,35 @@ export function AgentObservabilityPage({
           >
             <RefreshCw size={14} className={loading ? "obs-spin" : undefined} />
           </button>
-        </div>
+        </div>}
       </header>
 
-      <div className="obs-page-content">
+      {view === "overview" && report && report.sessions.length > 0 && (
+        <nav className="obs-jumps" aria-label={l("Report sections", "报告分区")}>
+          <button type="button" onClick={() => scrollToSection(1)}>{l("Overview", "概览")}</button>
+          <button type="button" onClick={() => scrollToSection(4)}>{l("Health", "运行健康")}</button>
+          <button type="button" onClick={() => scrollToSection(5)}>{l("Agents", "Agent 对比")}</button>
+          <button type="button" onClick={() => scrollToSection(6)}>{l("Context", "上下文")}</button>
+          <button type="button" onClick={() => scrollToSection(7)}>{l("Spend", "花费归因")}</button>
+          <button type="button" onClick={() => scrollToSection(SECTION_TOOLS)}>{l("Tools & MCP", "工具与 MCP")}</button>
+          <button type="button" onClick={() => scrollToSection(SECTION_SESSIONS)}>{l("Sessions", "会话明细")}</button>
+        </nav>
+      )}
+      {view === "models" ? active && <ModelDiagnostics language={language} /> : <div className="obs-page-content">
+        {indexStatus?.running ? (
+          <div role="status" className="diag-index">
+            <RefreshCw className="obs-spin" size={14} aria-hidden="true" />
+            {l("Indexing sessions", "正在索引会话")}
+            {indexStatus.total > 0 && l(" · " + indexStatus.total + " processed", " · 已处理 " + indexStatus.total + " 条")}
+            {l(". Counts are provisional and will refresh when indexing finishes.", "，当前统计尚不完整，索引完成后自动更新。")}
+          </div>
+        ) : indexStatus?.error || indexStatus?.failedSessions ? (
+          <div role="status" className="diag-index">
+            {l("Indexing was incomplete. Retry indexing from Sessions.", "索引未完整更新，统计可能不全。请在会话页重新索引。")}
+          </div>
+        ) : stats && loading && <div role="status" className="diag-index">
+          {l("Updating statistics…", "正在更新统计…")}
+        </div>}
         {stats && loadState.status === "error" ? (
           <div className="obs-banner" role="alert">
             <span>{l(`Refresh failed: ${loadState.message}`, `刷新失败：${loadState.message}`)}</span>
@@ -548,7 +605,7 @@ export function AgentObservabilityPage({
           </div>
         ) : null}
         {renderBody()}
-      </div>
+      </div>}
     </div>
   );
 }

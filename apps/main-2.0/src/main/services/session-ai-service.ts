@@ -30,6 +30,7 @@ export interface SessionAiService {
 export function createSessionAiService(deps: {
   getStore: () => SessionStore;
   getGatewayService: () => ModelGatewayService | null;
+  trackSummary?: (endpoint: SummaryEndpoint) => Promise<(() => Promise<void>) | undefined>;
   providerService: ProviderService;
   remoteSessionAccess: RemoteSessionAccess;
   visibleSearchOptions: (options?: SearchOptions) => SearchOptions;
@@ -67,6 +68,7 @@ export function createSessionAiService(deps: {
     return resolveSummaryEndpointFromSettingsShared(settings, { onTemporarySession: deleteTemporarySession });
   };
 
+
   return {
     buildCodexExecEndpoint,
     resolveSummaryEndpoint,
@@ -95,7 +97,9 @@ export function createSessionAiService(deps: {
             summary: session.aiSummary ?? session.firstQuestion ?? null,
           }));
         };
+        const record = await deps.trackSummary?.(endpoint);
         const { reply, sessionKeys } = await runAiAssistantFallback(endpoint, messages, search);
+        await record?.();
         const sessions = (await Promise.all(sessionKeys.map((key) => store.getSession(key))))
           .filter((session): session is SessionSearchResult => session !== null);
         return { reply, sessions };
@@ -169,7 +173,9 @@ export function createSessionAiService(deps: {
         }
       };
 
+      const record = await deps.trackSummary?.(endpoint);
       const { reply, sessionKeys } = await runAiAssistantTurn(endpoint, messages, executeTool);
+      await record?.();
       const sessions = (await Promise.all(sessionKeys.map((key) => store.getSession(key))))
         .filter((session): session is SessionSearchResult => session !== null);
       return { reply, sessions };

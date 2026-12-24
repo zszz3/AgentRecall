@@ -34,7 +34,13 @@ import type { SettingsSection } from "./features/settings/settings-dialog";
 import { useWorkbenchOverview } from "./features/workbench/use-workbench-overview";
 import { useSessionTreeState } from "./features/sessions/use-session-tree-state";
 import { buildSessionScopeFilters } from "./features/sessions/session-scope-filters";
-import { displayTagName, resumeActionLabel, resumeRouteMessage } from "./session-ui";
+import {
+  detectedSourceFilters,
+  displayTagName,
+  resumeActionLabel,
+  resumeRouteMessage,
+  type DetectedSourcesState,
+} from "./session-ui";
 
 const RUNTIME_PLATFORM: NodeJS.Platform = window.sessionSearch.platform;
 const IS_MAC = RUNTIME_PLATFORM === "darwin";
@@ -76,6 +82,7 @@ export function App(): ReactElement {
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [projectTags, setProjectTags] = useState<ProjectTagEntry[]>([]);
   const [environments, setEnvironments] = useState<SessionEnvironment[]>([]);
+  const [detectedSources, setDetectedSources] = useState<DetectedSourcesState>({ status: "loading" });
   const catalog = useSessionCatalog({
     active: activePage === "sessions",
     liveSessions: workbench.liveSessions,
@@ -101,11 +108,16 @@ export function App(): ReactElement {
   const loadSidebarMetadata = useCallback(async () => {
     const requestId = ++metadataLoadSeqRef.current;
     const targetOrigin = catalog.origin;
-    const [nextTags, nextProjects, nextEnvironments, nextProjectTags] = await Promise.all([
+    const [nextTags, nextProjects, nextEnvironments, nextProjectTags, nextDetectedSources] = await Promise.all([
       window.sessionSearch.listTags(),
       window.sessionSearch.listProjects({ origin: targetOrigin }),
       window.sessionSearch.listEnvironments(),
       window.sessionSearch.listTagsByProject(),
+      // A failed detection only widens the source list to every enabled source; the next refresh retries it.
+      window.sessionSearch.listDetectedSources(targetOrigin).then(
+        (sources): DetectedSourcesState => ({ status: "ready", sources }),
+        (): DetectedSourcesState => ({ status: "failed" }),
+      ),
     ]);
     if (requestId !== metadataLoadSeqRef.current) return;
     metadataLoadedOriginRef.current = targetOrigin;
@@ -113,7 +125,10 @@ export function App(): ReactElement {
     setProjects(nextProjects);
     setEnvironments(nextEnvironments);
     setProjectTags(nextProjectTags);
+    setDetectedSources(nextDetectedSources);
   }, [catalog.origin]);
+  // Unmounting invalidates the generation so a metadata request still in flight cannot set state afterwards.
+  useEffect(() => () => { metadataLoadSeqRef.current += 1; }, []);
 
   const {
     settings: appSettings,
@@ -121,16 +136,13 @@ export function App(): ReactElement {
     setFeedback: setSettingsFeedback,
     visibleSourceFilters,
     update: updateSettings,
-    importV1Data,
   } = useAppSettings({
     api: window.sessionSearch,
     reloadSessions: async () => {
       await Promise.all([catalog.load(), loadSidebarMetadata(), workbench.loadStats(true)]);
     },
-    setEnvironments,
     invalidateRemoteSessions: () => remoteSessions.invalidate(),
     refreshSessionHookStatus: () => refreshSessionHookRef.current(),
-    loadQuotas: () => workbench.loadQuotas(),
     t,
   });
 
@@ -156,12 +168,15 @@ export function App(): ReactElement {
     setLocalDetailOverlayOpen(false);
   }, [activePage]);
 
-  const openOverlaySession = useCallback((session: SessionSearchResult, focus?: SessionMatchHit): void => {
-    if (activePage !== "sessions") {
-      setLocalDetailOverlayOpen(true);
-    }
-    void sessionDetail.openLocal(session, focus);
-  }, [activePage, sessionDetail.openLocal]);
+  const openOverlaySession = useCallback(
+    (session: SessionSearchResult, focus?: SessionMatchHit, spanIds?: readonly string[]): void => {
+      if (activePage !== "sessions") {
+        setLocalDetailOverlayOpen(true);
+      }
+      void sessionDetail.openLocal(session, focus, spanIds);
+    },
+    [activePage, sessionDetail.openLocal],
+  );
 
   const closeOverlaySession = useCallback((): void => {
     setLocalDetailOverlayOpen(false);
@@ -307,6 +322,7 @@ export function App(): ReactElement {
     catalog.visibility,
     catalog.dateRange,
     catalog.customDateRange,
+    catalog.modelUsage,
     catalog.sortBy,
     catalog.liveStatus,
   ]);
@@ -449,11 +465,17 @@ export function App(): ReactElement {
     () => buildSidebarTree(projects, environments, projectTags, catalog.projectPath, catalog.projectEnvironmentId),
     [projects, environments, projectTags, catalog.projectPath, catalog.projectEnvironmentId],
   );
+  const sessionSourceFilters = useMemo(
+    () => detectedSourceFilters(visibleSourceFilters, detectedSources, catalog.source),
+    [visibleSourceFilters, detectedSources, catalog.source],
+  );
   const activeScopeFilters = buildSessionScopeFilters({
     language,
     environment: environments.find((environment) => environment.id === catalog.environmentId) ?? null,
     project: selectedProject,
     tag: catalog.tag,
+    modelUsage: catalog.modelUsage,
+    clearModelUsage: catalog.clearModelUsage,
     clearEnvironment: catalog.clearEnvironmentScopeFilter,
     clearProject: catalog.clearProjectScopeFilter,
     clearTag: () => catalog.setTag(undefined),
@@ -537,7 +559,7 @@ export function App(): ReactElement {
           tags={tags}
           sidebarTree={sidebarTree}
           activeScopeFilters={activeScopeFilters}
-          visibleSourceFilters={visibleSourceFilters}
+          visibleSourceFilters={sessionSourceFilters}
           searchPlaceholder={searchPlaceholder}
           workbench={workbench}
           catalog={catalog}
@@ -607,7 +629,7 @@ export function App(): ReactElement {
         remoteSessions={remoteSessions} appUpdate={appUpdate} environmentActions={environmentActions}
         settingsOpen={settingsOpen} setSettingsOpen={setSettingsOpen}
         settingsInitialSection={settingsInitialSection} setSettingsInitialSection={setSettingsInitialSection}
-        settingsFeedback={settingsFeedback} updateSettings={updateSettings} importV1Data={importV1Data}
+        settingsFeedback={settingsFeedback} updateSettings={updateSettings}
         theme={theme} setTheme={setTheme} setLanguage={setLanguage}
         messageFontSize={messageFontSize} setMessageFontSize={setMessageFontSize}
         sessionHookStatus={sessionSyncHook.status} sessionHookBusy={sessionSyncHook.busy}

@@ -6,6 +6,7 @@ import type {
   SessionSearchResult,
   SessionSortBy,
   SessionSource,
+  SessionSourceFilter,
   SessionSourceStats,
   SessionStatsPeriod,
   SessionStatsSummary,
@@ -23,7 +24,7 @@ import {
 import type { AppSettings } from "../../core/platform";
 import type { ResumeRouteResult } from "../../core/resume-router";
 import { localize, type LanguageMode } from "./language";
-import { liveStateLabel, type LiveSessionState, type LiveStatusFilter } from "./live-filter";
+import { getLiveSessionState, liveStateLabel, type LiveSessionState, type LiveStatusFilter } from "./live-filter";
 import { isLocalSessionEnvironment } from "../../core/session-environment";
 
 export const SOURCE_LABEL = Object.fromEntries(
@@ -127,13 +128,30 @@ export function usageCacheRate(
 
 export const WORKBENCH_SESSION_LIMIT = 30;
 
-const BASE_SOURCE_FILTERS: Array<{ label: string; value: SearchOptions["source"] }> = [
+export function selectWorkbenchSessions<
+  T extends Pick<SessionSearchResult, "sessionKey" | "source" | "rawId" | "lastActivityAt">,
+>(sessions: readonly T[], liveSessionKeys: Set<string>, liveDetectionFailed: boolean): T[] {
+  const ordered = [...sessions].sort((a, b) => b.lastActivityAt - a.lastActivityAt);
+  const liveKeys = new Set(
+    ordered
+      .filter((session) => getLiveSessionState(session, liveSessionKeys, liveDetectionFailed) === "open")
+      .map((session) => session.sessionKey),
+  );
+  return [
+    ...ordered.filter((session) => liveKeys.has(session.sessionKey)),
+    ...ordered.filter((session) => !liveKeys.has(session.sessionKey)),
+  ].slice(0, WORKBENCH_SESSION_LIMIT);
+}
+
+type SourceFilterOption = { label: string; value: SearchOptions["source"] };
+
+const BASE_SOURCE_FILTERS: SourceFilterOption[] = [
   { label: "All", value: "all" },
   { label: "Claude Code", value: "claude" },
   { label: "Codex", value: "codex" },
 ];
 
-export function sourceFilters(settings: AppSettings | null): Array<{ label: string; value: SearchOptions["source"] }> {
+export function sourceFilters(settings: AppSettings | null): SourceFilterOption[] {
   return [
     ...BASE_SOURCE_FILTERS,
     ...OPTIONAL_SESSION_SOURCE_DESCRIPTORS.flatMap((descriptor) => {
@@ -141,6 +159,36 @@ export function sourceFilters(settings: AppSettings | null): Array<{ label: stri
       return [{ label: descriptor.label, value: descriptor.id }];
     }),
   ];
+}
+
+/** Latest answer to which sources the index holds; `loading` lasts only until the first answer arrives. */
+export type DetectedSourcesState =
+  | { status: "loading" }
+  | { status: "failed" }
+  | { status: "ready"; sources: readonly SessionSourceFilter[] };
+
+/**
+ * Narrows the enabled source filters to sources that have Sessions in the index. All, Claude Code and Codex
+ * always stay, and so does the active selection: a Workbench card or saved search can select a source that
+ * is not detected, and the user must still see and clear it. Until the first answer only those entries show,
+ * so the list does not flash long and then shrink. A failed detection shows every enabled source so
+ * filtering keeps working until the next refresh retries.
+ */
+export function detectedSourceFilters(
+  enabled: readonly SourceFilterOption[],
+  detected: DetectedSourcesState,
+  active: SearchOptions["source"],
+): SourceFilterOption[] {
+  const detectedValues = new Set<SearchOptions["source"]>(detected.status === "ready" ? detected.sources : []);
+  const visible = enabled.filter((item) =>
+    item.value === active
+    || BASE_SOURCE_FILTERS.some((base) => base.value === item.value)
+    || detected.status === "failed"
+    || detectedValues.has(item.value));
+  if (isSessionSource(active) && !visible.some((item) => item.value === active)) {
+    visible.push({ label: sessionSourceDescriptor(active).label, value: active });
+  }
+  return visible;
 }
 
 export function isBranchTag(tagName: string): boolean {

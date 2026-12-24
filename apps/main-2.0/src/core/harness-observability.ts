@@ -92,6 +92,7 @@ export function lookupModelContextWindow(rawModel: string | null | undefined): n
 }
 
 export interface RawHarnessCallRecord {
+  reportedWindow?: number | null;
   source: SessionSource;
   sessionKey: string;
   occurredAtMs: number;
@@ -136,7 +137,21 @@ function roundNearestStep(value: number, step: number): number {
   return Math.round(value / step) * step;
 }
 
+type PromptPeak = Pick<StreamCall, "prompt" | "reportedWindow">;
+
+function isReportedWindow(value: number | null | undefined): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+// A paginated session can start with a cumulative usage event larger than
+// the actual window. Keep the reported capacity and cap the fill percentage.
+function peakWindow(peak: PromptPeak | null, model: string | null): number {
+  if (isReportedWindow(peak?.reportedWindow)) return peak.reportedWindow;
+  return Math.max(lookupModelContextWindow(model), roundUpStep(peak?.prompt ?? 0, 50_000));
+}
+
 interface StreamCall {
+  reportedWindow?: number | null;
   occurredAtMs: number;
   prompt: number;
   cached: number;
@@ -442,6 +457,7 @@ export function analyzeHarnessObservability(
     info: HarnessFamilyInfo;
     mainBySession: Map<string, StreamCall[]>;
     allPrompts: number[];
+    peak: PromptPeak | null;
     modelCounts: Map<string, number>;
     cachedTokensSum: number;
     countedPromptSum: number;
@@ -461,6 +477,7 @@ export function analyzeHarnessObservability(
         info,
         mainBySession: new Map(),
         allPrompts: [],
+        peak: null,
         modelCounts: new Map(),
         cachedTokensSum: 0,
         countedPromptSum: 0,
@@ -498,6 +515,7 @@ export function analyzeHarnessObservability(
       const list = bucket.mainBySession.get(call.sessionKey) ?? [];
       list.push({
         occurredAtMs: call.occurredAtMs,
+        reportedWindow: call.reportedWindow,
         prompt,
         cached: Math.max(0, call.cachedInputTokens),
         wrote: Math.max(0, call.cacheCreationInputTokens),
@@ -507,6 +525,9 @@ export function analyzeHarnessObservability(
       bucket.mainBySession.set(call.sessionKey, list);
     } else {
       bucket.allPrompts.push(prompt);
+      if (!bucket.peak || prompt > bucket.peak.prompt) {
+        bucket.peak = { prompt, reportedWindow: call.reportedWindow };
+      }
     }
   }
 
@@ -519,7 +540,6 @@ export function analyzeHarnessObservability(
     const compactionPeaks: number[] = [];
     const postCompactions: number[] = [];
     let compactions = 0;
-    let peakPromptTokens = 0;
     let quickGaps = 0;
     let pause5mTo1hGaps = 0;
     let awayGaps = 0;
@@ -538,7 +558,7 @@ export function analyzeHarnessObservability(
       for (let i = 0; i < stream.length; i += 1) {
         const curr = stream[i]!;
         bucket.allPrompts.push(curr.prompt);
-        if (curr.prompt > peakPromptTokens) peakPromptTokens = curr.prompt;
+        if (!bucket.peak || curr.prompt > bucket.peak.prompt) bucket.peak = curr;
         if (i === 0) continue;
         const prev = stream[i - 1]!;
         const gap = curr.occurredAtMs - prev.occurredAtMs;
@@ -557,18 +577,15 @@ export function analyzeHarnessObservability(
       }
     }
 
-    if (bucket.allPrompts.length === 0) continue;
-    for (const p of bucket.allPrompts) {
-      if (p > peakPromptTokens) peakPromptTokens = p;
-    }
+    if (!bucket.peak) continue;
+    const peakPromptTokens = bucket.peak.prompt;
 
     const topModels = [...bucket.modelCounts.entries()]
       .sort((a, b) => b[1] - a[1])
       .map(([m]) => m)
       .slice(0, 3);
     const primaryModel = topModels[0] ?? null;
-    const nominalWindow = lookupModelContextWindow(primaryModel);
-    const windowTokens = Math.max(nominalWindow, roundUpStep(peakPromptTokens, 50_000));
+    const windowTokens = peakWindow(bucket.peak, primaryModel);
 
     const baselineTokens = baselines.length > 0 ? medianInt(baselines) : medianInt(bucket.allPrompts);
     const medianPromptTokens = medianInt(bucket.allPrompts);
@@ -797,6 +814,7 @@ export function summarizeSessionPromptCalls(
     if (prompt <= 0) continue;
     rawStream.push({
       occurredAtMs: call.occurredAtMs,
+      reportedWindow: call.reportedWindow,
       prompt,
       cached,
       wrote: Math.max(0, call.cacheCreationInputTokens),
@@ -807,7 +825,7 @@ export function summarizeSessionPromptCalls(
   }
 
   const stream = filterMainConversationCalls(rawStream);
-  let peakPromptTokens = 0;
+  let peak: StreamCall | null = null;
   let compactionCount = 0;
   const growths: number[] = [];
   let steadyPrompt = 0;
@@ -820,7 +838,7 @@ export function summarizeSessionPromptCalls(
   }
   for (let i = 0; i < stream.length; i += 1) {
     const curr = stream[i]!;
-    if (curr.prompt > peakPromptTokens) peakPromptTokens = curr.prompt;
+    if (!peak || curr.prompt > peak.prompt) peak = curr;
     if (i === 0) continue;
     steadyPrompt += curr.prompt;
     steadyCached += Math.min(curr.prompt, curr.cached);
@@ -831,10 +849,10 @@ export function summarizeSessionPromptCalls(
       growths.push(curr.prompt - prev.prompt);
     }
   }
+  const peakPromptTokens = peak?.prompt ?? 0;
   const latestPromptTokens = stream.at(-1)?.prompt ?? 0;
   const primaryModel = [...modelCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
-  const nominalWindow = lookupModelContextWindow(primaryModel);
-  const windowTokens = Math.max(nominalWindow, roundUpStep(peakPromptTokens, 50_000));
+  const windowTokens = peakWindow(peak, primaryModel);
   const peakFillPercent = Math.min(100, Math.round((peakPromptTokens / Math.max(1, windowTokens)) * 100));
   const steadyCacheHitPercent = reportsCacheReads && steadyPrompt > 0
     ? Math.round((steadyCached / steadyPrompt) * 100)
@@ -938,6 +956,8 @@ export function buildSessionContextWaffle({
   let peakPrompt = 0;
   const growths: number[] = [];
   let resolvedModel = primaryModel ?? null;
+  // The waffle shows the current context, so the latest reported window wins over the session peak's.
+  let reportedWindow: number | null = null;
 
   for (let i = 0; i < samples.length; i += 1) {
     const s = samples[i]!;
@@ -945,6 +965,7 @@ export function buildSessionContextWaffle({
     latestPrompt = total;
     if (total > peakPrompt) peakPrompt = total;
     if (s.model) resolvedModel = s.model;
+    if (isReportedWindow(s.reportedWindow)) reportedWindow = s.reportedWindow;
     if (i > 0) {
       const prev = samples[i - 1]!;
       const prevTotal = Math.max(0, prev.inputTokens + prev.cachedInputTokens + prev.cacheCreationInputTokens);
@@ -955,8 +976,7 @@ export function buildSessionContextWaffle({
   }
 
   const usedTokens = latestPrompt > 0 ? latestPrompt : attribution.referencePromptTokens;
-  const nominalWindow = lookupModelContextWindow(resolvedModel);
-  const windowTokens = Math.max(nominalWindow, usedTokens, 1);
+  const windowTokens = Math.max(reportedWindow ?? lookupModelContextWindow(resolvedModel), usedTokens, 1);
   const freeTokens = Math.max(0, windowTokens - usedTokens);
   const usedRatio = clamp01(usedTokens / windowTokens);
   const usedPercent = Math.round(usedRatio * 100);

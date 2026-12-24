@@ -16,6 +16,7 @@ import type {
   SessionDailyTokenUsage,
   SessionPeriodModelStats,
   SessionSource,
+  SessionTraceSpan,
   SessionStats,
   SessionStatsOptions,
   SessionStatsPeriod,
@@ -24,25 +25,18 @@ import type {
   SessionStatsTrendBucket,
   SessionStatsTrendGranularity,
 } from "../types";
+import { diagnoseTurns, type DiagnosticTurn } from "../session-observability";
+import { diagnosticColumns, diagnosticFeatures, type DiagnosticColumns } from "./diagnostic-features";
 import type { SqliteDatabase } from "./database";
+import { TOKEN_DEDUPE_ORDER_SQL } from "./model-events";
 import {
+  nullableIsoValue,
   normalizedTokenUsage,
   numberValue,
+  sqliteReportedContextWindowSql,
   sqliteSessionOriginPredicate,
   timeValue,
 } from "./session-records";
-
-const TOKEN_DEDUPE_ORDER_SQL = `
-  events.total_tokens desc,
-  case sessions.source
-    when 'codex-cli' then 1
-    when 'claude-cli' then 1
-    when 'codex-app' then 2
-    when 'claude-app' then 2
-    else 9
-  end,
-  events.occurred_at
-`;
 
 /** The observability page reads far more calls than the Workbench cards; the page reports when this cap is hit. */
 const MAX_OBSERVABILITY_PAGE_EVENTS = 250_000;
@@ -398,7 +392,7 @@ export class SqliteSessionStatsRepository {
 
     const agents: RecentAgentObservability["agents"] = [];
     for (const [harnessId, entry] of byHarness) {
-      // Resolve subagent session_keys upfront via sessions_family_parent_idx so downstream
+      // Resolve subagent session_keys upfront via sessions_subagent_parent_idx so downstream
       // token_events, session_turns, and trace_spans queries drive from a single indexed
       // `session_key IN (...)` list instead of an OR predicate that forces multi-month scans.
       const list = (values: Iterable<string>) => [...values].map(sqlStringLiteral).join(", ");
@@ -1442,6 +1436,7 @@ export class SqliteSessionStatsRepository {
 
     const rawRows = this.database.all<{
       source: SessionSource;
+      reported_window: number | null;
       session_key: string;
       dedupe_key: string | null;
       occurred_at: number | string;
@@ -1460,6 +1455,7 @@ export class SqliteSessionStatsRepository {
           events.dedupe_key as dedupe_key,
           events.occurred_at as occurred_at,
           events.model as model,
+          ${sqliteReportedContextWindowSql("events")} as reported_window,
           events.input_tokens as input_tokens,
           events.cached_input_tokens as cached_input_tokens,
           max(events.cache_creation_input_tokens, 0) as cache_creation_input_tokens,
@@ -1506,6 +1502,7 @@ export class SqliteSessionStatsRepository {
           sessionKey: row.session_key,
           occurredAtMs,
           model: row.model,
+          reportedWindow: row.reported_window,
           inputTokens: numberValue(row.input_tokens),
           cachedInputTokens: numberValue(row.cached_input_tokens),
           cacheCreationInputTokens: numberValue(row.cache_creation_input_tokens),
@@ -1644,32 +1641,6 @@ export class SqliteSessionStatsRepository {
       );
       const turnAggBySession = new Map(turnAggRows.map((row) => [row.session_key, row]));
 
-      const repeatRows = this.database.all<{ session_key: string; repeated: number | string }>(
-        `
-          select session_key, sum(occurrences - 1) as repeated
-          from (
-            select turns.session_key as session_key, count(*) as occurrences
-            from session_turns turns
-            join local_sessions sessions on sessions.session_key = turns.session_key
-            join trace_spans spans on spans.turn_id = turns.id
-            where ${[
-              "+turns.synthetic = 0",
-              sessionKeyInSql("turns.session_key"),
-              "spans.kind = 'tool'",
-              "spans.input is not null",
-              "length(spans.input) > 2",
-              ...turnTimePredicates,
-            ].join(" and ")}
-            group by turns.session_key, spans.name, spans.input
-            having count(*) > 1
-          )
-          group by session_key
-        `,
-        ...keyParams,
-        ...params,
-      );
-      const repeatsBySession = new Map(repeatRows.map((row) => [row.session_key, numberValue(row.repeated)]));
-
       const parentRawIds = metaRows.map((row) => row.raw_id);
       const subRows = parentRawIds.length === 0
         ? []
@@ -1770,7 +1741,7 @@ export class SqliteSessionStatsRepository {
           interruptedTurnCount: numberValue(turnAgg?.aborted_turns ?? 0),
           toolCallCount: 0,
           toolErrorCount: 0,
-          repeatedToolCallCount: repeatsBySession.get(meta.session_key) ?? 0,
+          repeatedToolCallCount: 0,
           subagentCount,
           subagentTotalTokens,
           subagentCostUsd: roundUsd(subagentCostUsd),
@@ -1785,13 +1756,22 @@ export class SqliteSessionStatsRepository {
     const scopedSpanTurnsSql = scopedSessionKeys && scopedSessionKeys.length > 0
       ? `turns.session_key in (${scopedSessionKeys.map(sqlStringLiteral).join(", ")})`
       : null;
-    const spanRows = this.database.all<{
+    const spanRows = this.database.iterate<DiagnosticColumns & {
       session_key: string;
       source: SessionSource;
       tool_name: string;
       failed: number | string;
       duration_ms: number | string | null;
-      output_chars: number | string;
+      turn_id: string;
+      turn_index: number;
+      turn_start: number | null;
+      id: string;
+      span_index: number;
+      status: SessionTraceSpan["status"];
+      started_at: number | null;
+      ended_at: number | null;
+      event_type: string | null;
+      execution: string | null;
     }>(
       `
         select
@@ -1804,7 +1784,12 @@ export class SqliteSessionStatsRepository {
               then spans.ended_at - spans.started_at
             else null
           end as duration_ms,
-          coalesce(length(spans.output), 0) as output_chars
+          turns.id as turn_id, turns.turn_index,
+          coalesce(turns.started_at, turns.ended_at, sessions.started_at) as turn_start,
+          spans.id, spans.span_index, spans.status, spans.started_at, spans.ended_at,
+          spans.attributes ->> '$.eventType' as event_type,
+          spans.attributes ->> '$.tool.executionEvidence' as execution,
+          ${diagnosticColumns}
         from session_turns turns
         join local_sessions sessions on sessions.session_key = turns.session_key
         join trace_spans spans on spans.turn_id = turns.id
@@ -1816,6 +1801,7 @@ export class SqliteSessionStatsRepository {
           ...turnTimePredicates,
           ...tokenPredicates,
         ].join(" and ")}
+        order by turns.session_key, turns.turn_index, spans.span_index
       `,
       ...params,
     );
@@ -1841,6 +1827,19 @@ export class SqliteSessionStatsRepository {
       if (duration !== null) bucket.durations.push(duration);
       bucket.outputChars += outputChars;
     };
+    // Stream in trajectory order and retain comparison features for only one session.
+    let current: ObservabilitySessionRow | undefined;
+    let turns: DiagnosticTurn[] = [];
+    const finishSession = () => {
+      if (!current) return;
+      const { diagnostics, largeOutputs } = diagnoseTurns(turns);
+      current.diagnostics = diagnostics;
+      current.largeOutputs = largeOutputs;
+      current.repeatedToolCallCount = current.diagnostics.reduce(
+        (total, finding) => total + (finding.rule === "repeat" ? finding.count - 1 : 0), 0,
+      );
+      turns = [];
+    };
     for (const row of spanRows) {
       const failed = numberValue(row.failed) > 0;
       const rawDuration = row.duration_ms === null ? null : numberValue(row.duration_ms);
@@ -1851,11 +1850,31 @@ export class SqliteSessionStatsRepository {
       addToBucket(normalizeHarnessFamily(row.source).id, row.tool_name, failed, duration, outputChars);
       const sessionRow = mainKeySet.has(row.session_key) ? sessionByKey.get(row.session_key) : undefined;
       if (sessionRow) {
+        if (current !== sessionRow) {
+          finishSession();
+          current = sessionRow;
+        }
+        let turn = turns.at(-1);
+        if (!turn || turn.id !== row.turn_id) {
+          turn = {
+            id: row.turn_id, turnIndex: row.turn_index, startedAt: nullableIsoValue(row.turn_start),
+            spans: [],
+          };
+          turns.push(turn);
+        }
+        turn.spans.push({
+          id: row.id, kind: "tool", name: row.tool_name, spanIndex: row.span_index, status: row.status,
+          startedAt: nullableIsoValue(row.started_at), endedAt: nullableIsoValue(row.ended_at),
+          attributes: { eventType: row.event_type, tool: { executionEvidence: row.execution } },
+          input: null, output: null, error: row.error, callId: null, parentSpanId: null,
+          diagnostics: diagnosticFeatures(row),
+        });
         sessionRow.toolCallCount += 1;
         if (failed) sessionRow.toolErrorCount += 1;
       }
     }
 
+    finishSession();
     const quantileMs = (sorted: readonly number[], q: number): number | null =>
       sorted.length === 0
         ? null

@@ -25,6 +25,8 @@ export interface IndexStatus {
   running: boolean;
   indexed: number;
   skipped: number;
+  /** Session failures (including deferred retries) are a subset of skipped. */
+  failedSessions?: number;
   total: number;
   lastIndexedAt: number | null;
   error: string | null;
@@ -163,25 +165,16 @@ export async function syncLoadedSessionsInBatches(
           cursorSessionKeysByIdentity.set(identityKey, new Set([item.session.sessionKey]));
         }
         const resumableFamily =
-          item.session.source === "claude-cli"
-          || item.session.source === "claude-app"
+          item.session.source === "claude-cli" || item.session.source === "claude-app"
             ? "claude"
-            : item.session.source === "codex-cli"
-              || item.session.source === "codex-app"
+            : item.session.source === "codex-cli" || item.session.source === "codex-app"
               ? "codex"
               : null;
         if (resumableFamily) {
           if (!resumableSessionKeysByIdentity) {
             resumableSessionKeysByIdentity = new Map();
-            for (const source of [
-              "claude-cli",
-              "claude-app",
-              "codex-cli",
-              "codex-app",
-            ] as const) {
-              const family = source === "claude-cli" || source === "claude-app"
-                ? "claude"
-                : "codex";
+            for (const source of ["claude-cli", "claude-app", "codex-cli", "codex-app"] as const) {
+              const family = source === "claude-cli" || source === "claude-app" ? "claude" : "codex";
               for (const identity of await store.listSessionIdentitiesBySource(source)) {
                 const key = `${family}\u0000${identity.storageEnvironmentId}\u0000${identity.rawId}`;
                 const sessionKeys = resumableSessionKeysByIdentity.get(key) ?? new Set<string>();
@@ -285,6 +278,7 @@ export async function syncLoadedSessionsInBatches(
     skipped,
     total,
     lastIndexedAt: Date.now(),
+    ...(failures.length ? { failedSessions: failures.length } : {}),
     error: indexFailureMessage(failures, options.indexFailureLogPath, diagnosticLogFailed),
   };
 }

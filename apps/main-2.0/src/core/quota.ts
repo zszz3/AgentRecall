@@ -8,7 +8,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import tls from "node:tls";
 import { fileURLToPath } from "node:url";
-import type { UsageQuota, UsageQuotaCard, UsageQuotaFailureKind, UsageQuotaProvider, UsageQuotaSnapshot } from "./types";
+import type { UsageQuota, UsageQuotaCard, UsageQuotaFailureKind, UsageQuotaSnapshot } from "./types";
 
 const CODEX_USAGE_PRIMARY_URL = "https://chatgpt.com/backend-api/wham/usage";
 const CODEX_USAGE_FALLBACK_URL = "https://chatgpt.com/api/codex/usage";
@@ -38,9 +38,6 @@ export interface UsageQuotaLoadOptions extends QuotaLoadOptions {
   codexFetcher?: CodexUsageFetcher;
   claudeFetcher?: ClaudeOAuthUsageFetcher;
   antigravityFetcher?: AntigravityRpcFetcher;
-  hideCodexQuota?: boolean;
-  hideClaudeQuota?: boolean;
-  hideAntigravityQuota?: boolean;
 }
 
 export type CodexUsageFetcher = (accessToken: string, accountId: string) => Promise<CodexUsageResponse>;
@@ -151,22 +148,12 @@ interface ClaudeStatuslineQuota {
 
 export async function loadUsageQuotaSnapshot(options: UsageQuotaLoadOptions = {}): Promise<UsageQuotaSnapshot> {
   const now = options.now ?? new Date();
-  // Hidden providers are skipped at the source: no HTTP/file load and no card. They are still
-  // reported in hiddenProviders so the UI can distinguish "user hid everything" from a real failure.
   const [codex, claudeCode, antigravity] = await Promise.all([
-    options.hideCodexQuota ? Promise.resolve(null) : loadCodexQuotaCard({ ...options, now }),
-    options.hideClaudeQuota ? Promise.resolve(null) : resolveClaudeQuotaCard({ ...options, now }),
-    options.hideAntigravityQuota ? Promise.resolve(null) : loadAntigravityQuotaCard({ ...options, now }),
+    loadCodexQuotaCard({ ...options, now }),
+    resolveClaudeQuotaCard({ ...options, now }),
+    loadAntigravityQuotaCard({ ...options, now }),
   ]);
-  const hiddenProviders: UsageQuotaProvider[] = [];
-  if (options.hideCodexQuota) hiddenProviders.push("codex");
-  if (options.hideClaudeQuota) hiddenProviders.push("claude-code");
-  if (options.hideAntigravityQuota) hiddenProviders.push("antigravity");
-  return {
-    generatedAt: now.toISOString(),
-    providers: [codex, claudeCode, antigravity].filter((card): card is UsageQuotaCard => card !== null),
-    hiddenProviders,
-  };
+  return { generatedAt: now.toISOString(), providers: [codex, claudeCode, antigravity] };
 }
 
 export async function loadCodexQuotaCard(options: UsageQuotaLoadOptions = {}): Promise<UsageQuotaCard> {

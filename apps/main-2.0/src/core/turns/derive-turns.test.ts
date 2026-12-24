@@ -787,6 +787,74 @@ describe("deriveSessionTimeline", () => {
     ]);
   });
 
+  it.each([
+    { when: "before completion", abortedAt: "10:00:03", completed: true },
+    { when: "after completion", abortedAt: "10:00:09", completed: true },
+    { when: "while running", abortedAt: "10:00:09", completed: false },
+  ])("retains an orphan abort $when without changing the identified turn", ({ abortedAt, completed }) => {
+    const startedAt = "2026-07-30T10:00:01.000Z";
+    const endedAt = "2026-07-30T10:00:05.000Z";
+    const start: SessionTraceEvent = {
+      index: 0, kind: "event", source: "codex", title: "Turn started", detail: "",
+      timestamp: startedAt, eventType: "codex.turn.started", status: "running", sourceTurnId: "turn-a",
+    };
+    const abort: SessionTraceEvent = {
+      index: 1, kind: "event", source: "codex", title: "Turn aborted", detail: "interrupted",
+      timestamp: `2026-07-30T${abortedAt}.000Z`, eventType: "codex.turn.aborted", status: "aborted",
+      attributes: { abortReason: "interrupted" },
+    };
+    const traceEvents = [start, abort];
+    if (completed) {
+      traceEvents.push({
+        index: 2, kind: "event", source: "codex", title: "Turn completed", detail: "",
+        timestamp: endedAt, eventType: "codex.turn.completed", status: "completed", sourceTurnId: "turn-a",
+      });
+    }
+
+    const timeline = deriveSessionTimeline({
+      sessionKey: "codex:orphan-abort",
+      messages: [{ role: "user", content: "work", timestamp: startedAt, index: 0, sourceTurnId: "turn-a" }],
+      traceEvents,
+    });
+
+    expect(timeline.turns).toMatchObject([{
+      sourceTurnId: "turn-a",
+      status: completed ? "completed" : "running",
+      startedAt,
+      endedAt: completed ? endedAt : startedAt,
+      abortReason: null,
+    }]);
+    expect(timeline.rawEvents).toContainEqual(expect.objectContaining({
+      kind: "trace", occurredAt: abort.timestamp,
+      payload: expect.objectContaining({ eventType: "codex.turn.aborted", sourceTurnId: null }),
+    }));
+  });
+
+  it.each(["turn-a", undefined])("uses ID-less lifecycle timing only on ID-less turns (ID: %s)", (sourceTurnId) => {
+    const messageAt = "2026-07-30T10:00:01.000Z";
+    const startedAt = "2026-07-30T10:00:02.000Z";
+    const endedAt = "2026-07-30T10:00:05.000Z";
+    const { turns } = deriveSessionTimeline({
+      sessionKey: "codex:legacy-timing",
+      messages: [{ role: "user", content: "work", timestamp: messageAt, index: 0, sourceTurnId }],
+      traceEvents: [
+        {
+          index: 0, kind: "event", source: "codex", title: "Turn started", detail: "",
+          timestamp: startedAt, eventType: "codex.turn.started", status: "running",
+        },
+        {
+          index: 1, kind: "event", source: "codex", title: "Turn completed", detail: "",
+          timestamp: endedAt, eventType: "codex.turn.completed", status: "completed",
+          attributes: { durationMs: 3000 },
+        },
+      ],
+    });
+
+    expect(turns).toMatchObject([sourceTurnId
+      ? { startedAt: messageAt, endedAt: messageAt, durationMs: null }
+      : { startedAt, endedAt, durationMs: 3000 }]);
+  });
+
   it("keeps a started Codex Turn running until a lifecycle terminal arrives", () => {
     const timeline = deriveSessionTimeline({
       sessionKey: "codex:active-turn",

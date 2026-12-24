@@ -1192,28 +1192,46 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
   },
   {
     version: 16,
-    name: "Re-derive Qoder model names from tier ids",
+    name: "Index reported Codex context windows by session and turn",
     statements: [
-      // Earlier indexing folded tiers such as `qmodel_latest` into `qmodel`, which now names a different model.
-      `UPDATE sessions SET content_indexed_mtime_ms = 0
-        WHERE storage_environment_id = 'local' AND team_snapshot_key IS NULL
-          AND source IN ('qoder', 'qoder-ide') AND model_usage_json IS NOT NULL`,
+      `CREATE INDEX codex_turn_window_idx ON session_raw_events (
+        session_key, json_extract(payload, '$.sourceTurnId'), event_index DESC
+      ) WHERE kind = 'trace' AND instr(payload, '"modelContextWindow"') > 0
+        AND json_extract(payload, '$.eventType') = 'codex.turn.started'`,
     ],
   },
   {
     version: 17,
-    name: "Drop indexed sessions of the removed StepCode source",
+    name: "Cache optional local question embeddings",
     statements: [
-      // Same cleanup as disabling an optional source: only derived index rows go; the session
-      // files stay. Claude files StepCode had claimed are indexed again as Claude Code sessions.
-      `DELETE FROM sessions
-        WHERE team_snapshot_key IS NULL AND source IN ('stepcode-claude', 'stepcode-codex')`,
-      `DELETE FROM tags
-        WHERE NOT EXISTS (SELECT 1 FROM session_tags WHERE session_tags.tag_id = tags.id)`,
+      `CREATE TABLE question_embeddings (
+        turn_id TEXT PRIMARY KEY REFERENCES session_turns(id) ON DELETE CASCADE,
+        encoder TEXT NOT NULL,
+        vector BLOB NOT NULL CHECK (length(vector) = 512),
+        norm REAL NOT NULL CHECK (norm > 0)
+      )`,
+      `CREATE TRIGGER invalidate_question_embedding AFTER UPDATE OF user_text, synthetic ON session_turns
+        WHEN NEW.user_text <> OLD.user_text OR NEW.synthetic <> OLD.synthetic BEGIN
+          DELETE FROM question_embeddings WHERE turn_id = OLD.id;
+        END`,
     ],
   },
   {
     version: 18,
+    name: "Return StepCode-labelled sessions to their native Claude Code and Codex sources",
+    statements: [
+      // StepCode rows hold Claude Code and Codex transcripts under another label, and no current code
+      // reads either StepCode source. The forced re-read lets the next scan move them, with favorites,
+      // tags and titles, to their native keys; rows whose transcript lived only under ~/.stepcode are
+      // pruned with other local files that the scan no longer visits. Team cache rows stay as shared.
+      `UPDATE sessions
+        SET source = CASE source WHEN 'stepcode-claude' THEN 'claude-cli' ELSE 'codex-cli' END,
+          content_indexed_mtime_ms = 0
+        WHERE team_snapshot_key IS NULL AND source IN ('stepcode-claude', 'stepcode-codex')`,
+    ],
+  },
+  {
+    version: 19,
     name: "Precompute session activity timestamps, turn summary flags, and catalog indexes",
     statements: [
       "ALTER TABLE sessions ADD COLUMN last_activity_at INTEGER NOT NULL DEFAULT 0",
@@ -1224,6 +1242,10 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
       "DROP VIEW IF EXISTS local_sessions",
       `CREATE VIEW local_sessions AS
         SELECT * FROM sessions WHERE team_snapshot_key IS NULL`,
+      // Earlier Qoder indexing folded tiers such as `qmodel_latest` into `qmodel`.
+      `UPDATE sessions SET content_indexed_mtime_ms = 0
+        WHERE storage_environment_id = 'local' AND team_snapshot_key IS NULL
+          AND source IN ('qoder', 'qoder-ide') AND model_usage_json IS NOT NULL`,
       `UPDATE sessions
         SET last_activity_at = coalesce(
           (
@@ -1502,9 +1524,27 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
     ],
   },
   {
-    version: 19,
-    name: "Add covering indexes for workbench model turn health and recent agent observability",
+    version: 20,
+    name: "Reconcile preview workbench schema and add stats covering indexes",
     statements: [
+      `CREATE INDEX IF NOT EXISTS codex_turn_window_idx ON session_raw_events (
+        session_key, json_extract(payload, '$.sourceTurnId'), event_index DESC
+      ) WHERE kind = 'trace' AND instr(payload, '"modelContextWindow"') > 0
+        AND json_extract(payload, '$.eventType') = 'codex.turn.started'`,
+      `CREATE TABLE IF NOT EXISTS question_embeddings (
+        turn_id TEXT PRIMARY KEY REFERENCES session_turns(id) ON DELETE CASCADE,
+        encoder TEXT NOT NULL,
+        vector BLOB NOT NULL CHECK (length(vector) = 512),
+        norm REAL NOT NULL CHECK (norm > 0)
+      )`,
+      `CREATE TRIGGER IF NOT EXISTS invalidate_question_embedding AFTER UPDATE OF user_text, synthetic ON session_turns
+        WHEN NEW.user_text <> OLD.user_text OR NEW.synthetic <> OLD.synthetic BEGIN
+          DELETE FROM question_embeddings WHERE turn_id = OLD.id;
+        END`,
+      `UPDATE sessions
+        SET source = CASE source WHEN 'stepcode-claude' THEN 'claude-cli' ELSE 'codex-cli' END,
+          content_indexed_mtime_ms = 0
+        WHERE team_snapshot_key IS NULL AND source IN ('stepcode-claude', 'stepcode-codex')`,
       `CREATE INDEX IF NOT EXISTS session_turns_model_health_idx
         ON session_turns (synthetic, started_at, ended_at, session_key, duration_ms, status, error_count, span_count, models)
         WHERE synthetic = 0 AND models IS NOT NULL`,

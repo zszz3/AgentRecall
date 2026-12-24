@@ -187,7 +187,7 @@ export function createSessionIndexingRuntime(deps: {
       retryIndexFailures = false;
       await pruneDisabledOptionalSources(deps.getSettings());
       if (deps.isQuitting()) return indexStatus;
-      indexStatus = { ...indexStatus, running: true, error: null };
+      indexStatus = { running: true, indexed: 0, skipped: 0, total: 0, lastIndexedAt: indexStatus.lastIndexedAt, error: null };
       indexProgressPublisher.publish(indexStatus, true);
       const backend = deps.getSessionBackend();
       if (!backend) throw new Error("Session search backend is not ready.");

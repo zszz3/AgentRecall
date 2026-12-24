@@ -34,6 +34,7 @@ import type { InstructionCatalogService } from "../services/instruction-catalog-
 import type { IslandService } from "../services/island-service";
 import { LegacyMemoryDataService } from "../services/legacy-memory-data-service";
 import type { ModelGatewayService } from "../services/model-gateway-service";
+import type { ModelDiagnosticsService } from "../services/model-diagnostics-service";
 import type { ProviderService } from "../services/provider-service";
 import type { QuotaService } from "../services/quota-service";
 import type { RemoteSessionAccess } from "../services/remote-session-access";
@@ -42,6 +43,7 @@ import type { RemoteSessionService } from "../services/remote-session-service";
 import type { SessionAiService } from "../services/session-ai-service";
 import { SessionCatalogService } from "../services/session-catalog-service";
 import type { SessionStatsService } from "../services/session-stats-service";
+import type { SimilarSessionService } from "../services/similar-session-service";
 import { SessionCommandService } from "../services/session-command-service";
 import type { SessionIndexingRuntime } from "../services/session-indexing-runtime";
 import type { SkillService } from "../services/skill-service";
@@ -61,11 +63,13 @@ import { registerInstructionsIpc } from "./instructions";
 import { registerIslandIpc } from "./island";
 import { registerLegacyMemoryDataIpc } from "./legacy-memory-data";
 import { registerModelGatewayIpc } from "./model-gateway";
+import { registerModelDiagnosticsIpc } from "./model-diagnostics";
 import { registerProvidersIpc } from "./providers";
 import { registerQuotaIpc } from "./quota";
 import { combineIpcDisposers } from "./register-ipc-handler";
 import { registerRemoteSessionsIpc } from "./remote-sessions";
 import { registerSessionCatalogIpc } from "./session-catalog";
+import { registerSimilarSessions } from "./similar-sessions";
 import { registerSessionCommandIpc } from "./session-commands";
 import { registerSkillsIpc } from "./skills";
 import { registerTeamWorkspaceIpc } from "./team-workspace";
@@ -73,7 +77,6 @@ import { registerTeamWorkspaceIpc } from "./team-workspace";
 export interface RegisterDesktopIpcDependencies {
   mainDir: string;
   homePath: string;
-  appDataPath: string;
   userDataPath: string;
   connectionUrl: string;
   appDatabase: SqliteDatabase;
@@ -82,6 +85,7 @@ export interface RegisterDesktopIpcDependencies {
   experienceCardService: ExperienceCardService;
   islandService: IslandService;
   modelGatewayService: ModelGatewayService;
+  modelDiagnostics: ModelDiagnosticsService;
   appUpdateService: AppUpdateService;
   quotaService: QuotaService;
   providerService: ProviderService;
@@ -105,6 +109,7 @@ export interface RegisterDesktopIpcDependencies {
   visibleSearchOptions(options?: SearchOptions): SearchOptions;
   visibleStatsOptions(options?: SessionStatsOptions): SessionStatsOptions;
   sessionStats: SessionStatsService;
+  similarSessions: SimilarSessionService;
   visibleProjectOptions(): { excludeSubagents: boolean };
   runSshSessionCommand(environment: SessionEnvironment, remoteCommand: string, options?: SshCommandOptions): Promise<string>;
   runSshHealthCommand(environment: SessionEnvironment, remoteCommand: string): Promise<string>;
@@ -149,7 +154,6 @@ export function registerDesktopIpc(deps: RegisterDesktopIpcDependencies): Regist
   const {
     mainDir,
     homePath,
-    appDataPath,
     userDataPath,
     connectionUrl,
     appDatabase,
@@ -158,6 +162,7 @@ export function registerDesktopIpc(deps: RegisterDesktopIpcDependencies): Regist
     experienceCardService,
     islandService,
     modelGatewayService,
+    modelDiagnostics,
     appUpdateService,
     quotaService,
     providerService,
@@ -324,9 +329,6 @@ export function registerDesktopIpc(deps: RegisterDesktopIpcDependencies): Regist
         mainWindow.show();
         mainWindow.send("open-session", sessionKey);
       },
-      appDataPath,
-      userDataPath,
-      emitEnvironmentsUpdated: () => indexingRuntime.emitEnvironmentsUpdated(),
     }),
     registerLegacyMemoryDataIpc(ipcMain, new LegacyMemoryDataService({
       dataDir: path.join(userDataPath, "openviking"),
@@ -338,7 +340,9 @@ export function registerDesktopIpc(deps: RegisterDesktopIpcDependencies): Regist
     registerAgentMcpIpc(ipcMain, agentMcpCatalogService),
     registerIslandIpc(ipcMain, islandService),
     registerModelGatewayIpc(ipcMain, modelGatewayService),
+    registerModelDiagnosticsIpc(ipcMain, modelDiagnostics, () => mainWindow.getWindow()?.webContents),
     registerTeamWorkspaceIpc(ipcMain, teamWorkspaceService),
+    registerSimilarSessions(ipcMain, deps),
   ]);
 
   return { teamWorkspaceService, dispose };

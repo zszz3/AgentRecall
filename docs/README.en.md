@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows-555555" alt="platform">
+  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Ubuntu%20x86__64-555555" alt="platform">
   <img src="https://img.shields.io/badge/Electron-42-47848F?logo=electron&logoColor=white" alt="Electron">
   <img src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=white" alt="React">
   <img src="https://img.shields.io/badge/Node-%E2%89%A5%2022.13-339933?logo=nodedotjs&logoColor=white" alt="Node">
@@ -23,82 +23,57 @@
   <img src="../assets/show.png" alt="AgentRecall preview" width="860">
 </p>
 
-AgentRecall brings together sessions scattered across different AI coding agents. You can search past conversations, view their full context, organize important records, and resume, migrate, or restore sessions across devices.
+AgentRecall brings together sessions scattered across different AI coding agents and provides, in one local workbench, session trajectory and context analysis, a local model gateway, Dynamic Island alerts, a Skills library, an MCP Gateway, Memory experience cards, and team collaboration.
 
-This repository maintains both v1 and v2. They use separate commands, app data, and databases, so they can run side by side but do not automatically share or import data.
+## Features
 
-## Choose a Version
-
-| Version | Best for | Launch command |
-| --- | --- | --- |
-| AgentRecall v1 | Managing local and remote agent sessions immediately after installation | `agent-recall` |
-| AgentRecall v2 (preview) | Using Workbench, MCP, Skills, and directory memory on top of session management | `agent-recall-v2` |
-
-## AgentRecall v1
-
-### Features
-
-- **Search and organize sessions**: Index Claude Code, Codex, and enabled optional sources in one place. Filter by keyword, environment, project, source, tag, favorite, hidden state, or time range, and save frequently used searches.
+- **Search and organize sessions**: Index Claude Code, Codex, DeepSeek Harness, Gemini CLI, Pi, and enabled optional sources in one place. Filter by keyword, environment, project, source, tag, favorite, hidden state, or time range, and save frequently used searches.
 - **View full context**: Read messages, Markdown, code blocks, tool events, and attachments on the detail page. Search within a session and narrow matches to user or assistant messages.
 - **Resume, migrate, and export**: Resume the original session from a search result, migrate between supported local agents, or export as Markdown, plain text, or JSON in common model-request formats.
 - **Add more session sources**: Claude Code and Codex are enabled by default. Enable CodeBuddy, WorkBuddy, CodeWiz, TClaude, TCodex, OpenClaw, Hermes, OpenCode, ZCode, Cursor Agent, Trae, Qoder, Antigravity, Antigravity CLI, and other optional adapters under **Settings → Optional Sources**. WorkBuddy and both Antigravity sources support read-only search, viewing, and export, but not live tracking, sync, or opening the source app. Antigravity CLI sessions can be resumed with `agy --resume`; WorkBuddy and Antigravity desktop sessions cannot. Both Antigravity sources also support outbound local migration. Enable Antigravity CLI to continue another session in `agy` using a handoff document. Windows WSL and SSH environments can be added separately.
 - **AI-assisted retrieval**: Generate session summaries or describe what you want to find in natural language. Summaries and AI session search use the Codex, Claude Code, or custom endpoint selected under Provider.
 - **Sync across devices**: Use your own Supabase project to upload sessions manually, or install sync Hooks for Claude Code and Codex. Search, view, and restore cloud sessions on another device.
-- **Skills and digital assets**: View and manage local Skills, then sync Skills, Rules, and Memories across devices. Cloud versions can be previewed, installed, or restored.
-- **MCP, usage, and quota**: Let Claude Code, Codex, CodeBuddy, and other agents search and organize session history through MCP. Workbench also tracks token usage and displays Claude Code and Codex quota status.
+- **Skills, instructions, and digital assets**: View and manage local Skills, the managed Skill library, and team / cloud Skills together, distribute them to coding agents with conflict detection, and preview local and project-level instruction files such as `AGENTS.md` / `CLAUDE.md` read-only. Sync Skills, Rules, and Memories across devices; cloud versions can be previewed, installed, or restored.
+- **Skill performance and experience cards**: Measure how each Skill is triggered and how it performs across indexed sessions, and, once enabled, distill project experience cards from sessions automatically.
+- **MCP, usage, quota, and local gateway**: Let Claude Code, Codex, CodeBuddy, and other agents search and organize session history through MCP. The optional local model gateway converts between OpenAI Chat / Responses and Anthropic Messages protocols, falls back across upstreams, records requests live, and connects or restores common coding agents. Workbench also tracks token usage and displays Claude Code and Codex quota status.
+- **Dynamic Island alerts**: Live status alerts for desktop and terminal agents with one-click access to the trajectory (off by default; turn it on under **Settings → Appearance**).
+- **Team workspace and unified CLI**: Manage shared sessions, Skills, and documents per team, with manifest Diff review on Push and conflict protection on Pull. The package ships the `agent-recall` / `agentrecall` CLI, which configures teams, diagnoses the environment, and searches local sessions without opening a window.
 
-### Install and Launch
+## Install and Launch
 
-Install Node.js 22.13 or later, then install the latest Release:
+Install Node.js 22.13 or later, then install the unified AgentRecall package from GitHub Latest:
 
 ```bash
-npm install -g https://github.com/zszz3/AgentRecall/releases/latest/download/agent-recall.tgz
+npm install -g https://github.com/zszz3/AgentRecall/releases/latest/download/agent-recall.tgz --registry=https://registry.npmjs.org/
 agent-recall
 ```
-
-You can also paste the following paragraph into an AI agent such as Claude Code or Codex and let it install AgentRecall for you:
-
-> Please install AgentRecall for me. First confirm that Node.js 22.13 or later is available, then run `npm install -g https://github.com/zszz3/AgentRecall/releases/latest/download/agent-recall.tgz`. If npm or Electron downloads are slow, retry with `--registry=https://registry.npmmirror.com` and set `ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/`. After installation, run `agent-recall` to confirm that it starts correctly. If anything fails, see https://github.com/zszz3/AgentRecall/blob/main/Install.md for troubleshooting.
 
 | System | Launch command | Default shortcut |
 | --- | --- | --- |
 | macOS | `agent-recall` | `⌥ Option + Space` |
 | Windows | `agent-recall` | `Ctrl + Alt + Space` |
+| Ubuntu x86_64 (experimental) | `agent-recall` | `Ctrl + Alt + Space` |
 
-After launch, the app stays in the menu bar or system tray. Settings, theme, language, and shortcuts can all be changed in the app. On macOS, run `agent-recall install-app` to create a local `AgentRecall.app`, which you can then open from Launchpad, Spotlight, or the Dock. Run `agent-recall --update` to update. See [Install.md](../Install.md) for complete installation, update, rollback, uninstall, and mirror instructions.
+After launch, the app stays in the menu bar or system tray and prepares its local SQLite storage automatically (no separate database to install). On macOS, run `agent-recall install-app` to create a local `AgentRecall.app` that opens from Launchpad, Spotlight, or the Dock. Run `agent-recall --update` to update, or check for updates from **Settings → About** inside the app.
 
-> For more detailed usage instructions, see the [AgentRecall v1 Guide](./v1/guide.en.md).
+Ubuntu x86_64 desktop support is experimental. In verified desktop environments, run `agent-recall` again to reopen the window; tray and global shortcut availability depend on the desktop environment. Under the default Ubuntu 26.04.1 AppArmor user-namespace policy, global npm installs have been verified to be blocked by the Electron sandbox (the launcher prints the error with troubleshooting links and exits non-zero). See the [Ubuntu installation notes](../Install.md#ubuntu-x86_64-桌面) for details.
 
-## AgentRecall v2 (Preview)
+Updating keeps your existing local data. See [Install.md](../Install.md) for complete installation, update, rollback, uninstall, and troubleshooting instructions, and the [user guide](./v2/guide.md) (Chinese) for detailed usage.
 
-In addition to session management, remote sync, and usage statistics, v2 adds MCP, directory memory, and a Skill library.
-
-### Features
+## Workbench, MCP, Memory, and Skills
 
 - **Workbench and Sessions**: View usage, model quotas, daily Token trends over the last 7, 30, or 90 days, and recent activity. Search, filter, and organize sessions from different sources. The detail page supports in-session search, Resume, migration, export, AI summaries, and remote restore.
 - **MCP**: Register and test STDIO or HTTP MCP Servers, inspect their tool lists, and expose them to Codex and Claude Code through the AgentRecall Gateway.
 - **Directory Memory**: Create isolated long-term memory for each project directory you select. Import past sessions, maintain manual memories, and enable automatic recall for Codex, Claude Code, or OpenCode.
 - **Skills and Provider**: View local Skills or discover Skills from public repositories, add them to the Skill library, and install them for coding agents such as Codex and Claude Code. The Provider page separately manages the services used by local Codex, Claude Code, and session AI features.
 
-### Install and Launch
+## Local and Team
 
-Install Node.js 22.13 or later, then install the latest v2 Release:
+AgentRecall provides a separate [team workspace](./v2/team-workspace.md) that manages shared sessions, Skills, and documents per team, and lets you choose clients and on/off state for each working directory. Team features are off by default; connections and switches are managed in Settings and share configuration with the CLI.
 
-```bash
-npm install -g https://github.com/zszz3/AgentRecall/releases/download/v2-latest/agent-recall-v2.tgz
-agent-recall-v2
-```
+## Unified CLI
 
-| System | Launch command | Default shortcut |
-| --- | --- | --- |
-| macOS | `agent-recall-v2` | `⌥ Option + Space` |
-| Windows | `agent-recall-v2` | `Ctrl + Alt + Space` |
-
-After launch, the app stays in the menu bar or system tray and prepares its local data service automatically, so you do not need to install PostgreSQL separately. On macOS, run `agent-recall-v2 install-app` to create a local `agent-recall-v2.app` that opens from Launchpad, Spotlight, or the Dock. Run `agent-recall-v2 --update` to update, or check for updates from **Settings → About** inside the app.
-
-v2 uses separate commands, app data, a database, MCP identifiers, and an update cache from v1. It does not read v1 data automatically; use **Settings → About → V1 data migration** when you want to import it manually. Both versions can be installed and run at the same time. See [Install.md](../Install.md) for complete installation, update, rollback, and uninstall instructions.
-
-> For more detailed usage instructions, see the [AgentRecall v2 Guide](./v2/guide.md).
+Installing `agent-recall` provides two equivalent commands, `agent-recall` and `agentrecall`. Besides launching and updating the desktop app, they support windowless local session search, environment diagnostics (`doctor`), team asset repository initialization, and working-directory sync. See the [CLI guide](./v2/cli.md) for commands and configuration, and the [team Skill guide](./v2/team-assets.md) for the team asset workflow.
 
 ## Privacy and Security
 
@@ -115,11 +90,11 @@ Issues and PRs are welcome. For local development:
 ```bash
 git clone https://github.com/zszz3/AgentRecall.git
 cd AgentRecall
-npm run setup:v1
-npm run dev:v1
+npm run setup
+npm run dev
 ```
 
-When developing `agent-recall-v2`, use `npm run setup:v2` and `npm run dev:v2` instead. On Windows, run both commands from a normal terminal, not as an administrator: the bundled PostgreSQL refuses to start with administrator rights, and `npm run dev` checks the terminal and checkout permissions first and prints a fix command when they would block startup. The two apps live under `apps/main-1.0` and `apps/main-2.0`, while root-level commands run shared tests, type checks, and builds.
+On Windows, run `npm run setup` and `npm run dev` from a normal terminal, not a low-integrity (sandboxed) one: `npm run dev` checks the integrity level of the terminal and the checkout first and prints a fix command when the check fails. The desktop app lives in `apps/main-2.0`; root-level commands handle installation, tests, type checks, and builds.
 
 Before submitting, read [CONTRIBUTING.md](../CONTRIBUTING.md) and make sure `npm test`, `npm run typecheck`, and `npm run release-note:check` pass.
 
@@ -199,3 +174,7 @@ This project is open source under the [MIT License](../LICENSE).
 > AgentRecall is an independent open-source project and is not affiliated with Anthropic, OpenAI, Cursor, or any other company. Claude, Codex, and other names and trademarks belong to their respective owners.
 
 If you have any questions, please open an Issue. If the project helps you, a Star is appreciated.
+
+## Developer Docs
+
+[Documentation index](README.md) · [Specs](spec/README.md) · [Architecture decisions](adr/README.md) · [Contributing](../CONTRIBUTING.md)

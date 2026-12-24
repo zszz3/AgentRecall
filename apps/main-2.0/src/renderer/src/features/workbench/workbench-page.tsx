@@ -10,6 +10,7 @@ import type { AgentModelImport } from "../../../../core/agent-model-config";
 import type {
   RecentAgentObservability,
   SessionDailyTokenUsage,
+  SessionModelFilter,
   SessionSearchResult,
   SessionStats,
   SessionStatsPeriod,
@@ -78,8 +79,7 @@ export interface WorkbenchPageProps {
   onStatsPeriodChange: (period: SessionStatsPeriod) => void;
   onRefreshStats: () => void;
   onRefreshQuotas: () => void;
-  onOpenSettings: () => void;
-  onShowSessions: (query: string) => void;
+  onShowSessions: (filter: SessionModelFilter) => void;
   onSelectTrendDay: (day: SessionDailyTokenUsage) => void;
   savedProviders?: SavedProvider[] | null;
   modelImports?: AgentModelImport[] | null;
@@ -109,7 +109,6 @@ export const WorkbenchPage = memo(function WorkbenchPage({
   onStatsPeriodChange,
   onRefreshStats,
   onRefreshQuotas,
-  onOpenSettings,
   onShowSessions,
   onSelectTrendDay,
   savedProviders,
@@ -353,7 +352,6 @@ export const WorkbenchPage = memo(function WorkbenchPage({
             </div>
           </section>
         ) : null}
-
         {/* Activity and period totals beside per-model spend; the account pool follows. */}
         <section className="workbench-usage-grid" aria-label={l("Usage and quotas", "用量与额度")}>
           {trendView === "daily" ? (
@@ -405,22 +403,21 @@ export const WorkbenchPage = memo(function WorkbenchPage({
                 </div>
 
                 <div className="workbench-model-table">
-                  <div className="workbench-model-row is-head" aria-hidden="true">
-                    <span>{l("Model", "模型名称")}</span>
-                    <span>{l("Sess / Prompts", "会话 / 提问")}</span>
-                    <span>{l("Tokens (Cache)", "Token (缓存)")}</span>
-                    <span>{l("Share", "花费占比")}</span>
-                    <span className="is-end">{l("Est. Cost", "估算花费")}</span>
-                  </div>
-
                   <div className="workbench-model-scroll" role="list">
+                    <div className="workbench-model-row is-head" aria-hidden="true">
+                      <span>{l("Model", "模型名称")}</span>
+                      <span>{l("Sess / Prompts", "会话 / 提问")}</span>
+                      <span>{l("Tokens (Cache)", "Token (缓存)")}</span>
+                      <span>{l("Share", "花费占比")}</span>
+                      <span className="is-end">{l("Est. Cost", "估算花费")}</span>
+                    </div>
                     {modelSpendRows.map((row) => (
                       <button
                         key={row.model}
                         type="button"
                         className="workbench-model-row is-interactive"
                         role="listitem"
-                        onClick={() => onShowSessions(row.model)}
+                        onClick={() => onShowSessions({ model: row.model, range: usage.range })}
                         title={l(
                           `Filter sessions by ${row.model}`,
                           `查看使用 ${row.model} 的会话`,
@@ -523,14 +520,13 @@ export const WorkbenchPage = memo(function WorkbenchPage({
 
             {poolRows.length > 0 ? (
               <div className="workbench-pool-table">
-                <div className="workbench-pool-row is-head" aria-hidden="true">
-                  <span>{l("Account / Model", "账号 / 模型")}</span>
-                  <span>{l("Status", "状态")}</span>
-                  <span>{l("5h / Balance", "剩余 / 5h")}</span>
-                  <span className="is-end">{l("Used / 7d", "已用 / 7天")}</span>
-                </div>
-
-                <div className="workbench-pool-scroll" role="list" style={{ minHeight: Math.min(poolRows.length, 6) * 36 }}>
+                <div className="workbench-pool-scroll" role="list" style={{ minHeight: 24 + Math.min(poolRows.length, 6) * 36 }}>
+                  <div className="workbench-pool-row is-head" aria-hidden="true">
+                    <span>{l("Account / Model", "账号 / 模型")}</span>
+                    <span>{l("Status", "状态")}</span>
+                    <span>{l("5h / Balance", "剩余 / 5h")}</span>
+                    <span className="is-end">{l("Used / 7d", "已用 / 7天")}</span>
+                  </div>
                   {poolRows.map((row) => (
                     <div
                       key={row.id}
@@ -604,23 +600,17 @@ export const WorkbenchPage = memo(function WorkbenchPage({
                     ? l("Checking local subscriptions and model services…", "正在检测本机订阅额度与模型服务…")
                     : l("Sign in to Codex / Claude Code or add services in Gateway to view your pool.", "登录 Codex / Claude Code 或在模型网关中添加账号后，这里会汇总全部配额水位。")}
                 </span>
-                <div className="workbench-pool-empty-actions">
-                  {onShowGateway ? (
+                {onShowGateway ? (
+                  <div className="workbench-pool-empty-actions">
                     <button type="button" className="workbench-inline-btn" onClick={onShowGateway}>
                       {l("Open Gateway", "打开模型网关")}
                     </button>
-                  ) : null}
-                  <button type="button" className="workbench-inline-btn" onClick={onOpenSettings}>
-                    {l("Quota settings", "额度设置")}
-                  </button>
-                </div>
+                  </div>
+                ) : null}
               </div>
             )}
           </section>
         </section>
-
-
-
       </div>
     </div>
   );

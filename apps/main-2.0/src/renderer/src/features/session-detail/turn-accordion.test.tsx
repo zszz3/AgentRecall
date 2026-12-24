@@ -108,6 +108,21 @@ describe("TurnAccordion", () => {
     });
     expect(container.querySelector(".msg.match-target")).toBeNull();
 
+    const failed = [createTurn("f1", 0, { status: "failed" }), createTurn("ok", 1), createTurn("f2", 2, { status: "failed" })];
+    const onLoadFailed = vi.fn(async (id: string) => createTurnDetail(failed.find((item) => item.id === id)!));
+    await act(async () => {
+      root.render(<TurnAccordion sessionKey="codex:failed" turns={failed} loading={false} matchedTurnId="f1" matchedMessageIndex={null} showTools query="" language="en" onLoadTurn={onLoadFailed} />);
+    });
+    const failureNav = () => container.querySelector(".turn-failure-nav")!;
+    expect(failureNav().textContent).toContain("Failed turn 1 of 2");
+    await act(async () => failureNav().querySelector<HTMLButtonElement>('[aria-label="Next failed turn"]')!.click());
+    expect(onLoadFailed).toHaveBeenLastCalledWith("f2");
+    expect(failureNav().textContent).toContain("Failed turn 2 of 2");
+    expect([...container.querySelectorAll<HTMLElement>(".turn-card.match-target")].map((card) => card.dataset.turnId)).toEqual(["f2"]);
+    expect(container.querySelector('[data-turn-id="f2"] .turn-card-summary')?.getAttribute("aria-expanded")).toBe("true");
+    await act(async () => failureNav().querySelector<HTMLButtonElement>('[aria-label="Next failed turn"]')!.click());
+    expect(failureNav().textContent).toContain("Failed turn 1 of 2");
+
     const subagentTurns = [
       createTurn("p1", 0),
       createTurn("p2", 1),

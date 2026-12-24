@@ -52,6 +52,7 @@ import type {
   SessionSearchPage,
   SessionSearchResult,
   SessionSource,
+  SessionSourceFilter,
   SessionSourceMetadata,
   SessionStats,
   SessionStatsOptions,
@@ -177,7 +178,8 @@ export interface SessionRepository {
   getSession(sessionKey: string): Promise<SessionSearchResult | null>;
   findByRawId(rawId: string): Promise<SessionSearchResult | null>;
   findSessionsByRawId(rawId: string, environmentId?: string): Promise<SessionSearchResult[]>;
-  listDescendantSessions(sessionKey: string): Promise<SessionSearchResult[]>;
+  /** sessionListLimit applies list copy ranking and sort order to a bounded traversal. A full result may be incomplete. */
+  listDescendantSessions(sessionKey: string, options?: { sessionListLimit: number }): Promise<SessionSearchResult[]>;
   resolveRuntimeInvocationSession(
     lookup: RuntimeInvocationLookup,
   ): Promise<RuntimeInvocationSessionResolution>;
@@ -204,8 +206,12 @@ export interface SessionTurnRepository {
 }
 
 export interface SessionSearchRepository {
+  listSyncCandidates(rawId?: string, transcriptPath?: string | null): Promise<SessionSearchResult[]>;
   searchSessions(options?: SearchOptions): Promise<SessionSearchResult[]>;
   searchSessionPage(options?: SearchOptions): Promise<SessionSearchPage>;
+  listDetectedSources(
+    options?: Pick<SearchOptions, "origin" | "excludeSubagents" | "excludeEmptyCodexSessions">,
+  ): Promise<SessionSourceFilter[]>;
 }
 
 export interface SessionStatsRepository {
@@ -286,4 +292,3 @@ export interface TeamSessionRepository {
   turns(key: string, record: number, offset: number): Promise<TeamSessionTurnsPage>;
   turn(key: string, record: number, id: string): Promise<SessionTurnDetail | null>;
 }
-

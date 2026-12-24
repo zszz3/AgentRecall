@@ -228,7 +228,6 @@ describe("workbench economics and multi-account quota pool", () => {
           onStatsPeriodChange={vi.fn()}
           onRefreshStats={vi.fn()}
           onRefreshQuotas={vi.fn()}
-          onOpenSettings={vi.fn()}
           onShowSessions={vi.fn()}
           onSelectTrendDay={vi.fn()}
           gatewaySnapshot={gatewaySnapshot}
@@ -237,7 +236,8 @@ describe("workbench economics and multi-account quota pool", () => {
       );
     });
 
-    expect(host.querySelectorAll(".workbench-pool-scroll .workbench-pool-row")).toHaveLength(6);
+    expect(host.querySelector(".workbench-pool-scroll > .is-head")).toBeTruthy();
+    expect(host.querySelectorAll(".workbench-pool-scroll [role=listitem]")).toHaveLength(6);
 
     // The pool lists every account together; it is not split into per-agent tabs.
     expect(host.querySelector('[aria-label="筛选账号池"]')).toBeNull();
@@ -311,18 +311,18 @@ describe("workbench economics and multi-account quota pool", () => {
           onStatsPeriodChange={vi.fn()}
           onRefreshStats={vi.fn()}
           onRefreshQuotas={vi.fn()}
-          onOpenSettings={vi.fn()}
           onShowSessions={onShowSessions}
           onSelectTrendDay={vi.fn()}
         />,
       );
     });
+    expect(host.querySelector(".workbench-model-scroll > .is-head")).toBeTruthy();
     const modelRows = [...host.querySelectorAll<HTMLButtonElement>(".workbench-model-row.is-interactive")];
     expect(modelRows).toHaveLength(2);
     expect(modelRows[0]?.textContent).toContain("claude-opus-5-5");
     expect(modelRows[0]?.textContent).toContain("$32.00");
     await act(async () => modelRows[0]?.click());
-    expect(onShowSessions).toHaveBeenCalledWith("claude-opus-5-5");
+    expect(onShowSessions).toHaveBeenCalledWith({ model: "claude-opus-5-5", range: sampleStats.range });
 
     // Agent health lives in the overview card; the separate Harness panel is gone.
     expect(host.textContent).not.toContain("Harness 架构观测");
@@ -558,6 +558,20 @@ describe("workbench economics and multi-account quota pool", () => {
       language: "zh",
     });
     expect(closed).toMatchObject([{ name: "Antigravity", statusLabel: "未运行", tone: "standby" }]);
+  });
+
+  it("leaves out subscription cards without a usable login unless Claude Code is in use", () => {
+    const quotas: UsageQuotaSnapshot = {
+      generatedAt: new Date().toISOString(),
+      providers: [
+        { provider: "codex", displayName: "Codex", status: "unsupported_api_key", quotas: [] },
+        { provider: "claude-code", displayName: "Claude Code", status: "not_configured", quotas: [] },
+      ],
+    };
+    expect(buildQuotaPoolRows({ quotas, language: "zh" })).toEqual([]);
+
+    const usedClaude = buildQuotaPoolRows({ quotas, sessions: [{ source: "claude-cli", lastActivityAt: 5_000 }], language: "zh" });
+    expect(usedClaude.map((row) => [row.name, row.statusLabel, row.fiveHourLabel])).toEqual([["Claude Code", "待刷新", "5h —"]]);
   });
 
   it("orders pool rows by most recently used timestamp descending, keeping unused and disabled rows at the bottom", () => {

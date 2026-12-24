@@ -3,6 +3,7 @@ import type { SessionSearchResult } from "../../core/types";
 import { SessionCommandService, type SessionCommandServiceDependencies } from "./session-command-service";
 
 const platform = vi.hoisted(() => ({
+  openResumeInTerminal: vi.fn(async () => undefined),
   probeDeepSeekWeb: vi.fn(async () => true),
   openDeepSeekWebInTerminal: vi.fn(async () => undefined),
   waitForDeepSeekWeb: vi.fn(async () => true),
@@ -25,6 +26,7 @@ const session = {
 
 function createService(desktopRunning: boolean) {
   const dependencies = {
+    loadLiveSessions: vi.fn(),
     store: { getSession: vi.fn(async () => session), markResumed: vi.fn(async () => undefined) },
     remoteAccess: { requireSshArgs: vi.fn(async () => undefined) },
     getSettings: vi.fn(() => ({})),
@@ -58,4 +60,15 @@ describe("SessionCommandService DeepSeek Harness resume", () => {
     expect(platform.openDeepSeekWebInTerminal).toHaveBeenCalledWith("/work", {});
     expect(dependencies.openDeepSeekWebSession).toHaveBeenCalledWith("s1");
   });
+});
+
+it.runIf(process.platform === "linux")("retries a local terminal resume without scanning live processes or marking a failed launch", async () => {
+  const { service, dependencies } = createService(false);
+  dependencies.store.getSession.mockResolvedValue({ ...session, source: "claude-cli" });
+  platform.openResumeInTerminal.mockRejectedValueOnce(new Error("terminal missing"));
+  await expect(service.resume(session.sessionKey)).rejects.toThrow("terminal missing");
+  expect(dependencies.store.markResumed).not.toHaveBeenCalled();
+  await expect(service.resume(session.sessionKey)).resolves.toEqual({ route: "resume" });
+  expect(dependencies.store.markResumed).toHaveBeenCalledWith(session.sessionKey);
+  expect(dependencies.loadLiveSessions).not.toHaveBeenCalled();
 });

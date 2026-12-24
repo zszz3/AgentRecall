@@ -535,40 +535,41 @@ describe("SqliteDatabase & schema", () => {
     ]);
   });
 
-  it("drops indexed sessions and orphaned tags of the removed StepCode source on upgrade", async () => {
+  it("returns local StepCode rows to native sources for re-reading and keeps other and team rows", async () => {
     const dbPath = makeTempDbPath();
-    const legacy = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS.slice(0, 16) });
+    const legacy = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS.filter(({ version }) => version < 16) });
     openDbs.push(legacy);
     await legacy.initialize();
-    const insertSession = `INSERT INTO sessions (
-      session_key, raw_id, source, environment_id, project_path, file_path,
-      original_title, first_question, started_at, file_mtime_ms, file_size, indexed_at, content_indexed_mtime_ms
-    ) VALUES (?, ?, ?, 'local', '', '/example.jsonl', 'Title', '', 100, 100, 42, 100, 100)`;
-    legacy.run(insertSession, "claude:kept", "kept", "claude-cli");
-    legacy.run(insertSession, "stepcode-claude:a", "a", "stepcode-claude");
-    legacy.run(insertSession, "stepcode:b", "b", "stepcode-codex");
-    legacy.run("INSERT INTO tags (id, name) VALUES (1, 'shared'), (2, 'stepcode-only')");
     legacy.run(
-      `INSERT INTO session_tags (session_key, tag_id)
-       VALUES ('claude:kept', 1), ('stepcode-claude:a', 1), ('stepcode:b', 2)`,
+      `INSERT INTO team_session_snapshots (cache_key, repository, asset_id, digest, metadata, source)
+       VALUES ('team-cache', 'team/repo', 1, 'digest', '{}', 'stepcode-claude')`,
     );
+    const insertSession = `INSERT INTO sessions (
+      session_key, raw_id, source, environment_id, project_path, file_path, original_title,
+      first_question, started_at, file_mtime_ms, file_size, indexed_at, content_indexed_mtime_ms, team_snapshot_key
+    ) VALUES (?, 'example', ?, 'local', '', '/example.jsonl', 'Kept', '', 100, 100, 42, 100, 100, ?)`;
+    legacy.run(insertSession, "stepcode-claude:example", "stepcode-claude", null);
+    legacy.run(insertSession, "stepcode:example", "stepcode-codex", null);
+    legacy.run(insertSession, "claude:example", "claude-cli", null);
+    legacy.run(insertSession, "team:example", "stepcode-claude", "team-cache");
     await legacy.close();
 
     const upgraded = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS });
     openDbs.push(upgraded);
     await upgraded.initialize();
-    expect(upgraded.all("SELECT session_key, source FROM sessions")).toEqual([
-      { session_key: "claude:kept", source: "claude-cli" },
+    expect(upgraded.all(
+      "SELECT session_key, source, content_indexed_mtime_ms FROM sessions ORDER BY session_key",
+    )).toEqual([
+      { session_key: "claude:example", source: "claude-cli", content_indexed_mtime_ms: 100 },
+      { session_key: "stepcode-claude:example", source: "claude-cli", content_indexed_mtime_ms: 0 },
+      { session_key: "stepcode:example", source: "codex-cli", content_indexed_mtime_ms: 0 },
+      { session_key: "team:example", source: "stepcode-claude", content_indexed_mtime_ms: 100 },
     ]);
-    expect(upgraded.all("SELECT session_key, tag_id FROM session_tags")).toEqual([
-      { session_key: "claude:kept", tag_id: 1 },
-    ]);
-    expect(upgraded.all("SELECT name FROM tags")).toEqual([{ name: "shared" }]);
   });
 
-  it("backfills and maintains precomputed session activity and turn summary columns across v18 upgrade", async () => {
+  it("backfills and maintains precomputed session activity and turn summary columns across v19 upgrade", async () => {
     const dbPath = makeTempDbPath();
-    const legacy = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS.slice(0, 17) });
+    const legacy = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS.slice(0, 18) });
     openDbs.push(legacy);
     await legacy.initialize();
     legacy.run(
@@ -626,5 +627,35 @@ describe("SqliteDatabase & schema", () => {
     expect(upgraded.get("SELECT last_activity_at FROM local_sessions WHERE session_key = 'codex:s1'")).toEqual({
       last_activity_at: 1500,
     });
+  });
+
+  it("reconciles preview v19 databases onto v20 without duplicate column errors and creates missing embeddings/window objects", async () => {
+    const dbPath = makeTempDbPath("preview-v19.sqlite");
+    const migration19 = SQLITE_MIGRATIONS.find(({ version }) => version === 19)!;
+    const previewMigrations = [
+      ...SQLITE_MIGRATIONS.slice(0, 15),
+      { version: 16, name: "Re-derive Qoder model names from tier ids", statements: [] },
+      { version: 17, name: "Drop indexed sessions of the removed StepCode source", statements: [] },
+      { version: 18, name: migration19.name, statements: migration19.statements },
+      { version: 19, name: "Add covering indexes for workbench model turn health and recent agent observability", statements: [] },
+    ];
+    const preview = SqliteDatabase.open(dbPath, { migrations: previewMigrations });
+    openDbs.push(preview);
+    await preview.initialize();
+    await preview.close();
+
+    const upgraded = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS });
+    openDbs.push(upgraded);
+    await upgraded.initialize();
+
+    expect(upgraded.get<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'question_embeddings'",
+    )).toEqual({ name: "question_embeddings" });
+    expect(upgraded.get<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'codex_turn_window_idx'",
+    )).toEqual({ name: "codex_turn_window_idx" });
+    expect(upgraded.get<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'session_turns_model_health_idx'",
+    )).toEqual({ name: "session_turns_model_health_idx" });
   });
 });

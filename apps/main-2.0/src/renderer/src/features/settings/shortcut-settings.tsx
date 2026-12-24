@@ -2,7 +2,7 @@ import { Fragment } from "react";
 import type { ReactElement } from "react";
 
 import type { AppSettings, AppSettingsUpdate } from "../../../../core/platform";
-import { globalShortcutOptions } from "../../../../core/shortcuts";
+import { defaultGlobalShortcut, globalShortcutOptions } from "../../../../core/shortcuts";
 import { localize, type LanguageMode } from "../../language";
 
 export function ShortcutSettings({
@@ -19,7 +19,7 @@ export function ShortcutSettings({
   onSettingsChange: (settings: AppSettingsUpdate) => void;
 }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
-  const globalShortcut = settings?.globalShortcut ?? (platform === "win32" ? "Ctrl+Alt+Space" : "Alt+Space");
+  const globalShortcut = settings?.globalShortcut ?? defaultGlobalShortcut(platform);
   const appShortcutModifier = platform === "darwin" ? "⌘" : "Ctrl";
   const appShortcuts: Array<{ label: string; keyGroups: string[][]; accessibleLabel?: string }> = [
     { label: l("Focus search", "聚焦搜索"), keyGroups: [[appShortcutModifier, "F"]] },

@@ -3,7 +3,14 @@ import type { Dispatch, MouseEvent as ReactMouseEvent, ReactElement, ReactNode, 
 
 import type { IndexStatus } from "../../../../core/indexer";
 import type { AppSettings } from "../../../../core/platform";
-import type { SessionDailyTokenUsage, SessionEnvironment, SessionMatchHit, SessionSearchResult, SessionTurnSummary } from "../../../../core/types";
+import type {
+  SessionDailyTokenUsage,
+  SessionEnvironment,
+  SessionMatchHit,
+  SessionModelFilter,
+  SessionSearchResult,
+  SessionTurnSummary,
+} from "../../../../core/types";
 import type { TeamPushDraft } from "../../../../shared/team-push";
 import type { AppPage } from "../../components/app-navigation";
 import { localize, type LanguageMode } from "../../language";
@@ -68,7 +75,7 @@ export interface AppPageHostProps {
   feeds: ReturnType<typeof useWorkbenchFeeds>;
   skills: ReturnType<typeof useSkillsController>;
   sessionDetail: ReturnType<typeof useSessionDetail>;
-  onOpenOverlaySession?: (session: SessionSearchResult, focus?: SessionMatchHit) => void;
+  onOpenOverlaySession?: (session: SessionSearchResult, focus?: SessionMatchHit, spanIds?: readonly string[]) => void;
   sessionActions: ReturnType<typeof useSessionActions>;
   bulkDelete: ReturnType<typeof useBulkSessionDelete>;
   teamPushDrafts: TeamPushDraft[];
@@ -132,11 +139,6 @@ export function AppPageHost({
   onRowContextMenu,
 }: AppPageHostProps): ReactElement {
   const pageLoadingFallback = <div className="app-page-loading" role="status">{t("Loading feature...", "正在加载功能...")}</div>;
-  const showSessionsByQuery = useCallback((submittedQuery: string): void => {
-    catalog.setQuery(submittedQuery);
-    catalog.setLiveStatus("all");
-    navigateToPage("sessions");
-  }, [catalog.setLiveStatus, catalog.setQuery, navigateToPage]);
   const [observabilityFocus, setObservabilityFocus] = useState<{ harnessId: string; requestId: number }>();
   const handleWorkbenchRefreshStats = useCallback(() => {
     void workbench.refreshStats();
@@ -145,10 +147,10 @@ export function AppPageHost({
     void workbench.loadQuotas("manual");
     void feeds.refreshPoolQuotas();
   }, [feeds.refreshPoolQuotas, workbench.loadQuotas]);
-  const handleWorkbenchOpenSettings = useCallback(() => {
-    setSettingsInitialSection("usage");
-    setSettingsOpen(true);
-  }, [setSettingsInitialSection, setSettingsOpen]);
+  const handleShowModelSessions = useCallback((filter: SessionModelFilter) => {
+    catalog.showModelSessions(filter);
+    navigateToPage("sessions");
+  }, [catalog.showModelSessions, navigateToPage]);
   const handleSelectTrendDay = useCallback((day: SessionDailyTokenUsage) => {
     catalog.setQuery("");
     catalog.setSource("all");
@@ -191,20 +193,38 @@ export function AppPageHost({
   const handleShareIslandTaskToTeam = useCallback((taskId: string) => {
     void window.sessionSearch.shareIslandTaskToTeam?.(taskId).catch(() => undefined);
   }, []);
-  const openIndexedSessionByKey = (sessionKey: string, turn?: SessionTurnSummary): void => {
-    const focus = turn ? {
-      messageIndex: turn.sourceMessageIndex ?? 0,
-      role: "user" as const,
-      timestamp: turn.startedAt ?? "",
-      snippet: "",
-      matchedTerms: [],
-      turnId: turn.id,
-      turnIndex: turn.turnIndex,
-    } : undefined;
-    const openTarget = onOpenOverlaySession ?? ((session: SessionSearchResult, hit?: SessionMatchHit) => {
-      void sessionDetail.openLocal(session, hit);
-    });
-    void window.sessionSearch.getSession(sessionKey).then((s) => (s ? openTarget(s, focus) : undefined), reportSessionDetailError);
+  const turnHit = (turn: SessionTurnSummary): SessionMatchHit => ({
+    messageIndex: turn.sourceMessageIndex ?? 0,
+    role: "user",
+    timestamp: turn.startedAt ?? "",
+    snippet: "",
+    matchedTerms: [],
+    turnId: turn.id,
+    turnIndex: turn.turnIndex,
+  });
+  const openTargetSession = (session: SessionSearchResult, hit?: SessionMatchHit, spanIds?: readonly string[]): void => {
+    if (onOpenOverlaySession) {
+      onOpenOverlaySession(session, hit, spanIds);
+      return;
+    }
+    void sessionDetail.openLocal(session, hit, spanIds);
+  };
+  const openIndexedSessionByKey = (sessionKey: string, focus?: readonly string[] | SessionTurnSummary): void => {
+    void (async () => {
+      const session = await window.sessionSearch.getSession(sessionKey);
+      if (!session) throw new Error(localize(language, "This Session is no longer indexed. Refresh and try again.", "该会话已不在索引中，请刷新后重试。"));
+      const isSpanFocus = Array.isArray(focus);
+      const hit = focus && !isSpanFocus ? turnHit(focus as SessionTurnSummary) : undefined;
+      openTargetSession(session, hit, isSpanFocus ? focus : undefined);
+    })().catch(reportSessionDetailError);
+  };
+  const openFirstFailedTurn = (sessionKey: string): void => {
+    void (async () => {
+      const session = await window.sessionSearch.getSession(sessionKey);
+      if (!session) throw new Error(localize(language, "This Session is no longer indexed. Refresh and try again.", "该会话已不在索引中，请刷新后重试。"));
+      const turn = (await window.sessionSearch.listSessionTurns(sessionKey)).find((item) => item.status === "failed");
+      openTargetSession(session, turn ? turnHit(turn) : undefined);
+    })().catch(reportSessionDetailError);
   };
 
   return (
@@ -226,8 +246,7 @@ export function AppPageHost({
             onStatsPeriodChange={workbench.setStatsPeriod}
             onRefreshStats={handleWorkbenchRefreshStats}
             onRefreshQuotas={handleWorkbenchRefreshQuotas}
-            onOpenSettings={handleWorkbenchOpenSettings}
-            onShowSessions={showSessionsByQuery}
+            onShowSessions={handleShowModelSessions}
             onSelectTrendDay={handleSelectTrendDay}
             savedProviders={feeds.savedProviders}
             modelImports={feeds.modelImports}
@@ -249,6 +268,7 @@ export function AppPageHost({
           <SessionsPage
             detailPane={inlineSessionDetail}
             model={{
+              active: activePage === "sessions",
               language,
               indexStatus,
               sessionTotalCount: catalog.sessionTotalCount,
@@ -292,7 +312,10 @@ export function AppPageHost({
             actions={{
               refresh: () => void sessionActions.refreshNow(),
               toggleSidebarSection: sessionTree.toggleSection,
-              selectAllSessions: catalog.clearEnvironmentScopeFilter,
+              selectAllSessions: () => {
+                catalog.clearEnvironmentScopeFilter();
+                catalog.clearModelUsage();
+              },
               toggleEnvironment: sessionTree.toggleEnvironment,
               selectEnvironment: (nextEnvironmentId) => {
                 catalog.selectEnvironment(nextEnvironmentId);
@@ -351,9 +374,11 @@ export function AppPageHost({
       {visitedPages.has("observability") || activePage === "observability" ? (
         <KeepAlivePane active={activePage === "observability"} fallback={pageLoadingFallback}>
           <AgentObservabilityPage
+            active={activePage === "observability"}
             language={language}
-            refreshTrigger={indexStatus?.lastIndexedAt ?? 0}
+            indexStatus={indexStatus}
             onOpenSessionByKey={openIndexedSessionByKey}
+            onOpenFailedTurn={openFirstFailedTurn}
             focusRequest={observabilityFocus}
           />
         </KeepAlivePane>
@@ -416,15 +441,7 @@ export function AppPageHost({
                 if (!session) throw new Error(localize(language, "The source Session is no longer indexed.", "来源会话已不在索引中。"));
                 const turn = (await window.sessionSearch.listSessionTurns(sessionKey)).find((item) => item.turnIndex === turnIndex);
                 navigateToPage("sessions");
-                window.requestAnimationFrame(() => void sessionDetail.openLocal(session, turn ? {
-                  messageIndex: turn.sourceMessageIndex ?? 0,
-                  role: "user",
-                  timestamp: turn.startedAt ?? "",
-                  snippet: "",
-                  matchedTerms: [],
-                  turnId: turn.id,
-                  turnIndex,
-                } : undefined));
+                window.requestAnimationFrame(() => void sessionDetail.openLocal(session, turn ? turnHit(turn) : undefined));
               })().catch(reportSessionDetailError);
             }}
           />

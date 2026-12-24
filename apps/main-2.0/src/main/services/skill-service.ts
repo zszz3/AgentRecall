@@ -277,8 +277,8 @@ export class SkillService {
       skills: snapshot.skills.map((skill) => {
         // Local candidates are deduped by skill name, so a skill installed for
         // several agents collapses to one row. Count usage by name (total across
-        // agents) rather than per-agent — otherwise a Claude invocation
-        // of a skill whose surviving row is its Codex copy would read as zero.
+        // agents) rather than per-agent — otherwise a Claude invocation of a
+        // skill whose surviving row is its Codex copy would read as zero.
         const stat = this.operations.usageForSkill(usage, skill.name);
         return { ...skill, usageCount: stat?.count ?? 0, lastUsedAt: stat?.lastUsedAt ?? null };
       }),

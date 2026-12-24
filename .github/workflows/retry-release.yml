@@ -1,0 +1,42 @@
+name: Retry Daily Release
+
+on:
+  workflow_run:
+    workflows: [Publish Daily Release]
+    branches: [main]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  retry-macos-dmg:
+    if: >-
+      github.repository == 'zszz3/AgentRecall' &&
+      github.event.workflow_run.event == 'schedule' &&
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt == 1
+    runs-on: ubuntu-latest
+    steps:
+      - name: Retry a DMG job that never acquired a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          # GitHub reports runner exhaustion as a failed run with a cancelled, unstarted job.
+          job_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" \
+            --jq '.jobs[] | select(.name == "macos-dmg" and .conclusion == "cancelled" and .runner_id == 0 and .steps == []) | .id')"
+          if [ -z "$job_id" ]; then
+            echo "No unassigned macOS job to retry."
+            exit 0
+          fi
+
+          # A delayed event must not publish an older build or retry a manual rerun.
+          latest_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?branch=main&per_page=1" \
+            --jq '.workflow_runs[0] | select(.run_attempt == 1 and .conclusion == "failure") | .id')"
+          if [ "$latest_id" != "$RUN_ID" ]; then
+            echo "Release run $RUN_ID was superseded or already retried."
+            exit 0
+          fi
+
+          gh api --method POST "repos/$GITHUB_REPOSITORY/actions/jobs/$job_id/rerun"

@@ -1,3 +1,5 @@
+import path from "node:path";
+import { diagnoseTurns } from "../session-observability";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type {
@@ -9,11 +11,13 @@ import type {
   SessionStatsRepository,
   SessionTurnRepository,
 } from "../storage/repositories";
+import { OPTIONAL_SESSION_SOURCE_DESCRIPTORS } from "../session-sources";
 import { SESSION_TRAJECTORY_PREVIEW_LENGTH } from "../storage/types";
 import type {
   CodexIncrementalState,
   IndexedSession,
   SessionMessage,
+  SessionSourceFilter,
   SessionTraceEvent,
   TokenUsageEvent,
 } from "../types";
@@ -39,6 +43,7 @@ interface SessionContractHarness {
   findSessionFamily: SessionFamilyFinder;
   setSessionProjectPath(sessionKey: string, projectPath: string): Promise<void>;
   setSessionPinned(sessionKey: string, pinned: boolean): Promise<void>;
+  markTeamSnapshot(sessionKey: string): Promise<void>;
   getAiSummaryBasis(sessionKey: string): Promise<number>;
   countDerivedRows(): Promise<{ rawEvents: number; turns: number; messages: number; spans: number }>;
   setLegacyTraceStatusFailure(sessionKey: string, traceIndex: number): Promise<void>;
@@ -75,6 +80,17 @@ async function createHarness(): Promise<SessionContractHarness> {
         pinned ? 1 : 0,
         sessionKey,
       );
+    },
+    async markTeamSnapshot(sessionKey) {
+      const cacheKey = `team:${sessionKey}`;
+      db.run(
+        `
+          insert into team_session_snapshots (cache_key, repository, asset_id, digest, metadata, source)
+          values (?, 'team/repo', 1, 'digest', '{}', '{}')
+        `,
+        cacheKey,
+      );
+      db.run("update sessions set team_snapshot_key = ?, source_available = 0 where session_key = ?", cacheKey, sessionKey);
     },
     async getAiSummaryBasis(sessionKey) {
       const row = db.get<{ ai_summary_basis: number }>(
@@ -241,6 +257,95 @@ describe("SQLite core session/search/stats/family contract", () => {
     await h.close();
   });
 
+  it("diagnoses repeated calls using the same evidence as the trajectory without copying payloads", async () => {
+    const traces = Array.from({ length: 3 }, (_, n) => baseTraces.map((trace, offset) => ({
+      ...trace, index: 2 * n + offset, callId: "repeat-" + n,
+      timestamp: new Date(Date.parse(trace.timestamp) + n * 3000).toISOString(),
+    }))).flat();
+    await h.sessions.upsertIndexedSession(makeSession(), baseMessages, baseTokens, traces);
+    const stats = await h.stats.getStats({ period: "allTime", includeObservability: true }, Date.parse("2026-07-30T09:00:00Z"));
+    const row = stats.observability!.sessions[0]!;
+    const turns = await h.turns.listSessionTrajectory(row.sessionKey);
+    expect(row.repeatedToolCallCount).toBe(2);
+    expect(row.diagnostics).toEqual(diagnoseTurns(turns).diagnostics);
+    expect(row.diagnostics?.[0]?.evidence.map((item) => item.spanId)).toEqual(turns[0]!.spans.map((span) => span.id));
+    const nextDay = await h.stats.getStats({ period: "today", includeObservability: true }, Date.parse("2026-07-31T09:00:00Z"));
+    expect(nextDay.observability!.sessions).toHaveLength(0);
+    expect(JSON.stringify(row.diagnostics)).not.toMatch(/login test failed|npm test/);
+  });
+
+  it("keeps large outputs as resource insights even when trajectory previews are short", async () => {
+    await h.sessions.upsertIndexedSession(makeSession(), baseMessages, baseTokens, [
+      baseTraces[0]!, { ...baseTraces[1]!, status: "completed", detail: "x".repeat(50_000) },
+    ]);
+    const { observability } = await h.stats.getStats({ period: "allTime", includeObservability: true });
+    const session = observability!.sessions[0]!;
+    const turns = await h.turns.listSessionTrajectory(session.sessionKey);
+    expect(turns[0]!.spans[0]!.output?.text).toHaveLength(SESSION_TRAJECTORY_PREVIEW_LENGTH);
+    expect(session.diagnostics).toEqual([]);
+    expect(session.largeOutputs).toMatchObject([{ spanId: turns[0]!.spans[0]!.id }]);
+    expect(session.largeOutputs).toEqual(diagnoseTurns(turns).largeOutputs);
+  });
+
+  it("matches workbench model calls by event time, canonical name and winning usage before pagination", async () => {
+    const now = Date.parse("2026-07-21T12:00:00Z");
+    const start = now - 7 * 86_400_000;
+    const model = "claude-opus-5-5";
+    const call = (name: string, timestamp: number, dedupeKey: string, totalTokens = 175) =>
+      ({ ...baseTokens[0], model: name, timestamp, dedupeKey, totalTokens });
+    const add = (id: string, events: TokenUsageEvent[], text = "Fix login") =>
+      h.sessions.upsertIndexedSession(
+        makeSession({ rawId: id, sessionKey: `codex:${id}`, filePath: `/fixtures/${id}.jsonl` }),
+        [{ ...baseMessages[0], content: text }], events,
+      );
+    await add("mixed", [call("anthropic/claude-opus-5.5", start, "first"), call("gpt-5", now, "last")]);
+    await add("old", [call(model, start - 1, "old"), call("gpt-5", now, "recent")]);
+    await add("mention", [call("gpt-5", now, "shared", 350)], `Compare ${model}`);
+    await add("loser", [call(model, now, "shared")]);
+    await add("boundary", [call(model, now, "edge")]);
+    await add("future", [call("gpt-5", now + 1, "edge", 350)]);
+    const stats = await h.stats.getStats({ origin: "all", period: "sevenDay" }, now);
+    expect(stats.byModel?.find(row => row.model === model)?.sessionCount).toBe(2);
+    const modelUsage = { model, range: stats.range };
+    const first = await h.search.searchSessionPage({ modelUsage, limit: 1 });
+    const second = await h.search.searchSessionPage({ modelUsage, limit: 1, offset: 1 });
+    expect(first).toMatchObject({ totalCount: 2, hasMore: true, originCounts: { all: 2 } });
+    expect([...first.sessions, ...second.sessions].map(row => row.rawId).sort()).toEqual(["boundary", "mixed"]);
+    const allTime = await h.stats.getStats({ period: "allTime" }, now);
+    const all = await h.search.searchSessions({ modelUsage: { model, range: allTime.range } });
+    expect(all.map(row => row.rawId).sort()).toEqual(["mixed", "old"]);
+    expect((await h.search.searchSessions({ query: model })).map(row => row.rawId)).toEqual(["mention"]);
+  });
+
+  it("shows the owning session once for model calls made only by nested subagents", async () => {
+    const model = "gpt-5";
+    await h.sessions.upsertIndexedSession(makeSession(), baseMessages);
+    await h.environments.upsertEnvironment({ id: "ssh-work", kind: "ssh", label: "Work SSH", host: "work" });
+    await h.sessions.upsertIndexedSession(makeSession({
+      sessionKey: "ssh:work:codex:session-a", environmentId: "ssh-work", filePath: "/remote/session-a.jsonl",
+    }), baseMessages);
+    await h.sessions.upsertIndexedSession(makeSession({
+      sessionKey: "claude:session-a", source: "claude-cli", filePath: "/fixtures/claude.jsonl",
+    }), baseMessages);
+    await h.sessions.upsertIndexedSession(makeSession({
+      sessionKey: "codex:child", rawId: "child", filePath: "/fixtures/child.jsonl", isSubagent: true, parentSessionId: "session-a",
+    }), baseMessages);
+    for (const rawId of ["worker-1", "worker-2"]) {
+      await h.sessions.upsertIndexedSession(makeSession({
+        sessionKey: `codex:${rawId}`, rawId, filePath: `/fixtures/${rawId}.jsonl`, isSubagent: true, parentSessionId: "child",
+      }), baseMessages, [{ ...baseTokens[0], model, dedupeKey: rawId }]);
+    }
+    const { range } = await h.stats.getStats({ period: "allTime", excludeSubagents: true });
+    const modelUsage = { model, range };
+    const visible = { modelUsage, excludeSubagents: true, excludeEmptyCodexSessions: true, limit: 1 };
+    expect(await h.search.searchSessionPage(visible)).toMatchObject({
+      sessions: [{ sessionKey: "codex:session-a" }], totalCount: 1, hasMore: false,
+    });
+    expect((await h.search.searchSessions({ modelUsage })).map(row => row.rawId).sort()).toEqual(["worker-1", "worker-2"]);
+    await h.sessions.setHidden("codex:session-a", true);
+    expect(await h.search.searchSessions(visible)).toEqual([]);
+  });
+
   it("refreshes summaries for changed conversation text, not changed file metadata", async () => {
     const key = "codex:session-a";
     await h.sessions.upsertIndexedSession(makeSession({ fileMtimeMs: 200 }), baseMessages);
@@ -351,7 +456,7 @@ describe("SQLite core session/search/stats/family contract", () => {
       { role: "user", content: "keep working", timestamp: "2026-07-30T08:01:00.000Z", index: 1, sourceTurnId: "turn-2" },
     ];
     const lifecycleTraces: SessionTraceEvent[] = [
-      { index: 0, kind: "event", source: "codex", title: "Turn started", detail: "", timestamp: "2026-07-30T08:00:00.000Z", eventType: "codex.turn.started", status: "running", sourceTurnId: "turn-1", attributes: { startedAt: "2026-07-30T08:00:00.000Z" } },
+      { index: 0, kind: "event", source: "codex", title: "Turn started", detail: "", timestamp: "2026-07-30T08:00:00.000Z", eventType: "codex.turn.started", status: "running", sourceTurnId: "turn-1", attributes: { startedAt: "2026-07-30T08:00:00.000Z", modelContextWindow: 828_400 } },
       { index: 1, kind: "event", source: "codex", title: "Agent message", detail: "continue", timestamp: "2026-07-30T08:00:00.100Z", eventType: "codex.collaboration.message", status: "completed", sourceTurnId: "turn-1", attributes: { collaboration: { direction: "incoming", triggerTurn: true, messageType: "new_task" } } },
       { index: 2, kind: "event", source: "codex", title: "Turn completed", detail: "", timestamp: "2026-07-30T08:00:03.000Z", eventType: "codex.turn.completed", status: "completed", sourceTurnId: "turn-1", attributes: { endedAt: "2026-07-30T08:00:03.000Z", durationMs: 3_000, timeToFirstTokenMs: 200 } },
       { index: 3, kind: "event", source: "codex", title: "Turn started", detail: "", timestamp: "2026-07-30T08:01:00.000Z", eventType: "codex.turn.started", status: "running", sourceTurnId: "turn-2" },
@@ -390,6 +495,14 @@ describe("SQLite core session/search/stats/family contract", () => {
         toolCallState,
       },
     );
+
+    const stats = await h.stats.getStats(
+      { period: "allTime", includeObservability: true },
+      Date.parse("2026-07-30T09:00:00.000Z"),
+    );
+    expect(stats.byHarness?.[0]?.windowTokens).toBe(828_400);
+    expect(stats.observability?.sessions[0]?.windowTokens).toBe(828_400);
+    expect((await h.turns.listSessionContext("codex:lifecycle")).map((sample) => sample.reportedWindow)).toEqual([828_400]);
 
     const turns = await h.turns.listSessionTurns("codex:lifecycle");
     expect(turns).toMatchObject([
@@ -553,6 +666,73 @@ describe("SQLite core session/search/stats/family contract", () => {
     expect(await h.sessions.listTags()).not.toContain("only-on-parent");
   });
 
+  it("separates automatic Codex tasks while keeping mixed and handed-off conversations visible", async () => {
+    for (const [rawId, firstQuestion] of [
+      ["worker", "You are working inside Orca on a task"],
+      ["failed", "Call the herd_report tool now"],
+      ["mixed", "[Orca: started]"],
+      ["user", "[Conversation context carried over from an earlier agent]"],
+    ]) {
+      const messages = [{ ...baseMessages[0], content: firstQuestion }];
+      if (rawId === "mixed") messages.push(...baseMessages.slice(1));
+      await h.sessions.upsertIndexedSession(makeSession({ rawId, sessionKey: rawId, firstQuestion }), messages);
+    }
+    const ordinary = await h.search.searchSessionPage({ origin: "ordinary" });
+    expect(ordinary.sessions.map(s => s.rawId).sort()).toEqual(["mixed", "user"]);
+    expect(ordinary.originCounts).toEqual({ ordinary: 2, automatic: 2, agentRecall: 0, all: 4 });
+    expect(await h.search.searchSessionPage({ origin: "automatic", offset: 2 })).toMatchObject({ totalCount: 2, sessions: [] });
+    expect((await h.search.searchSessions({ origin: "automatic", query: "herd_report" })).map(s => s.rawId)).toEqual(["failed"]);
+    expect((await h.sessions.listProjects({ origin: "automatic" }))[0]?.sessionCount).toBe(2);
+    expect((await h.stats.getStats({ period: "allTime", origin: "automatic" })).total.sessionCount).toBe(2);
+    expect(await h.search.searchSessions({ origin: "all" })).toHaveLength(4);
+  });
+
+  it("returns the same cross-turn hits and ordering for list and page searches across visibility filters", async () => {
+    for (const id of ["a", "b", "c"]) {
+      await h.sessions.upsertIndexedSession(makeSession({
+        sessionKey: `codex:${id}`, rawId: id, filePath: `/fixtures/${id}.jsonl`,
+      }), baseMessages);
+    }
+    await h.sessions.setFavorited("codex:b", true);
+    await h.sessions.setHidden("codex:c", true);
+    const options = { query: "failure retry", limit: 1, sortBy: "smart" } as const;
+    for (const [visibility, offset, expected] of [
+      ["default", 1, "a"], ["favorites", 0, "b"], ["hidden", 0, "c"], ["default", 2, null],
+    ] as const) {
+      const filters = { ...options, visibility, offset };
+      const page = await h.search.searchSessionPage(filters);
+      expect(page.totalCount).toBe(visibility === "default" ? 2 : 1);
+      expect(page.sessions.map((row) => row.rawId)).toEqual(expected ? [expected] : []);
+      expect(await h.search.searchSessions(filters)).toEqual(page.sessions);
+    }
+  });
+
+  it("ranks turns by clause coverage and counts each matching turn and message once across pages", async () => {
+    for (let i = 0; i < 31; i++) {
+      const rawId = String(i).padStart(2, "0");
+      await h.sessions.upsertIndexedSession(makeSession({
+        sessionKey: `codex:${rawId}`, rawId, filePath: `/fixtures/${rawId}.jsonl`,
+      }), [
+        { ...baseMessages[0], content: "检查日志" },
+        { ...baseMessages[1], content: "查询 timeout" },
+        { ...baseMessages[2], content: "查询" },
+      ]);
+    }
+    const query = "查询 AND timeout";
+    const first = await h.search.searchSessionPage({ query, limit: 30 });
+    expect(first).toMatchObject({ totalCount: 31, hasMore: true });
+    expect(first.sessions).toHaveLength(30);
+    expect(await h.search.searchSessions({ query, limit: 8 })).toEqual(first.sessions.slice(0, 8));
+    const last = await h.search.searchSessionPage({ query, limit: 30, offset: 30 });
+    expect(last).toMatchObject({
+      totalCount: 31, hasMore: false,
+      sessions: [{
+        rawId: "30", turnMatchCount: 2, messageMatchCount: 2, bestTurn: { turnIndex: 0 },
+        matchHits: [{ messageIndex: 1, snippet: "查询 timeout" }, { messageIndex: 2, snippet: "查询" }],
+      }],
+    });
+  });
+
   it("omits empty Codex sessions before source deduplication and pagination without removing their records", async () => {
     const originalTitle = "Codex search fixture";
     const shared = makeSession({ originalTitle, rawId: "shared" });
@@ -574,6 +754,54 @@ describe("SQLite core session/search/stats/family contract", () => {
     expect(await h.sessions.getSession("codex:empty")).toMatchObject({ messageCount: 0 });
     expect((await h.search.searchSessions({ query: originalTitle })).map(({ sessionKey }) => sessionKey))
       .toContain("codex:empty");
+  });
+
+  it("detects exactly the source filter values that return visible local Sessions", async () => {
+    const add = (
+      sessionKey: string,
+      source: IndexedSession["source"],
+      overrides: Partial<IndexedSession> = {},
+      messages = baseMessages,
+    ) => h.sessions.upsertIndexedSession(makeSession({
+      sessionKey,
+      rawId: sessionKey.replace(":", "-"),
+      source,
+      filePath: `/fixtures/${sessionKey.replace(":", "-")}.jsonl`,
+      ...overrides,
+    }), messages);
+    await add("claude-app:visible", "claude-app");
+    await add("gemini:visible", "gemini-cli");
+    await add("kimi:hidden", "kimi-cli");
+    await h.sessions.setHidden("kimi:hidden", true);
+    await add("qwen:deleted", "qwen-code");
+    await h.sessions.deleteSessionRecord("qwen:deleted");
+    await add("pi:team", "pi-cli");
+    await h.markTeamSnapshot("pi:team");
+    await add("cursor:subagent", "cursor-agent", { isSubagent: true, parentSessionId: "claude-app-visible" });
+    await add("tcodex:empty", "tcodex-cli", {}, []);
+    await add("codex:created", "codex-cli");
+    await h.invocations.begin({
+      id: "inv-detected", initiator: "agentrecall", invocation: { surface: "workflow", ownerReference: { runId: "detected" } },
+      runtimeId: "codex", environmentId: "local", startedAt: 100,
+    });
+    await h.invocations.bind("inv-detected", {
+      runtimeId: "codex", environmentId: "local", sessionId: "codex-created", relation: "created", boundAt: 101,
+    });
+
+    const visible = { excludeSubagents: true, excludeEmptyCodexSessions: true };
+    const filterValues: SessionSourceFilter[] = ["claude", "codex", ...OPTIONAL_SESSION_SOURCE_DESCRIPTORS.map(({ id }) => id)];
+    const expected = { all: ["claude", "codex", "gemini-cli"], ordinary: ["claude", "gemini-cli"], agentrecall: ["codex"] };
+    for (const origin of ["all", "ordinary", "agentrecall"] as const) {
+      const returning: SessionSourceFilter[] = [];
+      for (const source of filterValues) {
+        if ((await h.search.searchSessionPage({ ...visible, origin, source, limit: 1 })).totalCount > 0) returning.push(source);
+      }
+      expect(returning.sort()).toEqual(expected[origin]);
+      expect((await h.search.listDetectedSources({ ...visible, origin })).sort()).toEqual(expected[origin]);
+    }
+    // Subagent and empty Codex-family rows answer their source filters only when the caller keeps them.
+    expect((await h.search.listDetectedSources()).sort())
+      .toEqual(["claude", "codex", "cursor-agent", "gemini-cli", "tcodex-cli"]);
   });
 
   it("matches search queries across FTS5 trigram, 2-char CJK, cross-turn AND, metadata, runtime origins, sorting, and Windows paths", async () => {
@@ -635,6 +863,7 @@ describe("SQLite core session/search/stats/family contract", () => {
     expect(crossTurn.sessions.map((s) => s.sessionKey)).toEqual(["codex:one"]);
     expect(crossTurn.sessions[0]).toMatchObject({ turnMatchCount: 2, metadataMatch: null });
     expect(crossTurn.sessions[0].matchHits?.map((hit) => [hit.turnIndex, hit.messageIndex])).toEqual([[0, 0], [1, 2]]);
+    expect(await h.search.searchSessions({ query: "登录 timeout", excludeSubagents: true })).toEqual(crossTurn.sessions);
 
     // 3. Chinese 5-char trigram + tool exclusion
     const cnPage = await h.search.searchSessionPage({ query: "中文关键词", excludeSubagents: true });
@@ -664,7 +893,13 @@ describe("SQLite core session/search/stats/family contract", () => {
     await h.invocations.finish("inv-created", "completed", Date.parse("2026-07-20T08:00:02.000Z"));
 
     const ordinary = await h.search.searchSessionPage({ origin: "ordinary", excludeSubagents: true });
-    expect(ordinary.originCounts).toEqual({ ordinary: 2, agentRecall: 1, all: 3 });
+    expect(await h.search.searchSessionPage({
+      query: "登录", origin: "agentrecall", invocationSurface: "evaluation", offset: 1, excludeSubagents: true,
+    })).toMatchObject({
+      sessions: [], totalCount: 1, hasMore: false, originCounts: { all: 2, ordinary: 1, agentRecall: 1 },
+      invocationSurfaceCounts: { evaluation: 1 },
+    });
+    expect(ordinary.originCounts).toEqual({ ordinary: 2, automatic: 0, agentRecall: 1, all: 3 });
     expect(ordinary.invocationSurfaceCounts).toEqual({
       workflow: 0, evaluation: 1, team_chat: 0, agent: 0, skill: 0, system: 0, all: 1,
     });
@@ -801,6 +1036,25 @@ describe("SQLite core session/search/stats/family contract", () => {
     await h.sessions.deleteSessionRecords(["claude:prev-night", "claude:next-morning"]);
   });
 
+  it("bounds descendant traversal and applies list copy ranking before following visible branches", async () => {
+    for (const [sessionKey, rawId, parentSessionId] of [
+      ["root", "root", "second"], ["first", "first", "root"], ["second", "second", "root"],
+      ["a", "duplicate", "root"], ["b", "duplicate", "root"], ["nested", "nested", "duplicate"],
+      ["hidden", "hidden", "root"], ["below-hidden", "below-hidden", "hidden"],
+    ] as const) {
+      await h.sessions.upsertIndexedSession(makeSession({
+        sessionKey, rawId, parentSessionId, isSubagent: true, filePath: sessionKey,
+        source: sessionKey === "a" ? "codex-app" : "codex-cli",
+      }), [], [], []);
+    }
+    await h.sessions.setHidden("hidden", true);
+    await h.sessions.setFavorited("second", true);
+    const descendants = (sessionListLimit: number) => h.sessions.listDescendantSessions("root", { sessionListLimit });
+    expect((await descendants(128)).map(row => row.sessionKey)).toEqual(["second", "first"]);
+    expect(await descendants(1)).toHaveLength(1);
+    expect((await h.sessions.listDescendantSessions("root")).map(row => row.sessionKey)).toContain("nested");
+  });
+
   it("resolves session families, spawn turns, unmatched-turn fallbacks, and nested descendants identically", async () => {
     const msgs: SessionMessage[] = [
       { index: 0, role: "user", content: "first", timestamp: "2026-08-12T09:00:00.000Z", sourceTurnId: "turn-1" },
@@ -866,6 +1120,26 @@ describe("SQLite core session/search/stats/family contract", () => {
       "codex:root",
       "ssh:work:codex:root",
     ]);
+  });
+
+  it("ranks sync copies before visibility and limits Hook lookups to local non-team families", async () => {
+    await h.environments.upsertEnvironment({ id: "work", kind: "ssh", label: "Work", host: "work" });
+    for (const session of [
+      makeSession({ sessionKey: "app", source: "codex-app", filePath: path.resolve("fixtures/session-a.jsonl") }),
+      makeSession({ sessionKey: "cli", filePath: "/fixtures/cli.jsonl" }),
+      makeSession({ sessionKey: "ssh", environmentId: "work" }),
+      makeSession({ sessionKey: "team", rawId: "team" }),
+      makeSession({ sessionKey: "other", rawId: "other", filePath: "/fixtures/other.jsonl" }),
+    ]) await h.sessions.upsertIndexedSession(session, []);
+    await h.markTeamSnapshot("team");
+    const candidates = await h.search.listSyncCandidates("unknown", "fixtures/./session-a.jsonl");
+    expect(candidates.map((row) => row.sessionKey)).toEqual(["app"]);
+    expect(await h.search.searchSessionPage({
+      query: "login", environmentId: "work", projectPath: "/projects/agent-recall", source: "codex",
+    })).toMatchObject({ totalCount: 1, sessions: [{ sessionKey: "ssh", availableSources: ["codex-cli"] }] });
+    await h.sessions.setHidden("app", true);
+    expect(await h.search.listSyncCandidates("session-a", "/fixtures/cli.jsonl")).toEqual([]);
+    expect((await h.search.listSyncCandidates()).map((row) => row.sessionKey).sort()).toEqual(["other", "ssh"]);
   });
 
   it("matches projects, tags, freshness, metadata refresh, live status, channel collision, and DST boundaries", async () => {

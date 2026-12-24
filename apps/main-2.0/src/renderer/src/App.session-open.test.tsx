@@ -7,6 +7,9 @@ import {
   SESSION_DELETE_CONFIRMATION_REQUIRED_MESSAGE,
   type SessionBulkDeletePreview,
 } from "../../core/session-bulk-delete";
+import type { IndexStatus } from "../../core/indexer";
+import { defaultSettings } from "../../core/platform/app-settings";
+import { OPTIONAL_SESSION_SOURCE_DESCRIPTORS } from "../../core/session-sources";
 import type {
   SessionMigrationProgress,
   SessionMigrationResult,
@@ -18,6 +21,8 @@ const harness = vi.hoisted(() => ({
   detail: null as SessionSearchResult | null,
   listener: null as ((sessionKey: string) => void) | null,
   migrationListener: null as ((progress: SessionMigrationProgress) => void) | null,
+  indexListener: null as ((status: IndexStatus) => void) | null,
+  listDetectedSources: vi.fn(async (): Promise<string[]> => []),
   getSession: vi.fn(),
   getLiveSessions: vi.fn(),
   previewBulkDelete: vi.fn(),
@@ -204,7 +209,12 @@ describe("external session opening", () => {
           if (harness.listener === listener) harness.listener = null;
         };
       },
-      onIndexStatus: () => vi.fn(),
+      onIndexStatus: (listener: (status: IndexStatus) => void) => {
+        harness.indexListener = listener;
+        return () => {
+          if (harness.indexListener === listener) harness.indexListener = null;
+        };
+      },
       onFocusSearch: () => vi.fn(),
       onOpenSettings: () => vi.fn(),
       onAppUpdateStatus: () => vi.fn(),
@@ -218,7 +228,7 @@ describe("external session opening", () => {
       },
       getIndexStatus: vi.fn(async () => ({ running: false, indexed: 0, skipped: 0, total: 0, lastIndexedAt: null, error: null })),
       getAppUpdateStatus: vi.fn(async () => null),
-      getSettings: vi.fn(async () => null),
+      getSettings: vi.fn(async () => defaultSettings),
       setInterfaceZoomFactor: vi.fn(async () => undefined),
       setThemeSource: vi.fn(async () => undefined),
       getSessionSyncHookStatus: vi.fn(async () => null),
@@ -227,6 +237,7 @@ describe("external session opening", () => {
       listProjects: vi.fn(async () => []),
       listEnvironments: vi.fn(async () => []),
       listTagsByProject: vi.fn(async () => []),
+      listDetectedSources: harness.listDetectedSources,
       listSkills: vi.fn(async () => ({ skills: [] })),
       getSession: harness.getSession,
       getLiveSessions: harness.getLiveSessions,
@@ -281,6 +292,25 @@ describe("external session opening", () => {
     expect(nonInlineCalls.length).toBeGreaterThan(0);
     expect(nonInlineCalls.every((props) => props.mode === "remote-only")).toBe(true);
     await act(async () => navProps.onNavigate("sessions"));
+  });
+
+  it("lists only detected optional sources and detects them again when indexing completes", async () => {
+    const sourceValues = () => (harness.sessionsPage.mock.lastCall?.[0] as {
+      model: { sourceFilters: Array<{ value: string }> };
+    }).model.sourceFilters.map(({ value }) => value);
+    const completeIndexing = () => act(async () => {
+      harness.indexListener?.({ running: false, indexed: 2, skipped: 0, total: 2, lastIndexedAt: 1, error: null });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(sourceValues()).toEqual(["all", "claude", "codex"]);
+
+    harness.listDetectedSources.mockResolvedValueOnce(["gemini-cli", "kimi-cli"]);
+    await completeIndexing();
+    expect(sourceValues()).toEqual(["all", "claude", "codex", "kimi-cli", "gemini-cli"]);
+
+    harness.listDetectedSources.mockRejectedValueOnce(new Error("database is locked"));
+    await completeIndexing();
+    expect(sourceValues()).toEqual(["all", "claude", "codex", ...OPTIONAL_SESSION_SOURCE_DESCRIPTORS.map(({ id }) => id)]);
   });
 
   it("rechecks the currently open session before final bulk deletion", async () => {

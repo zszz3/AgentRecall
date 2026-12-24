@@ -76,7 +76,7 @@ export interface SessionsViewPopoverProps {
   onTagChange: (tag: string | undefined) => void;
   onDeleteTag: (tagName: string) => void;
   origin: NonNullable<SearchOptions["origin"]>;
-  originCounts: { ordinary: number; agentRecall: number; all: number };
+  originCounts: { ordinary: number; agentRecall: number; automatic: number; all: number };
   invocationSurface: NonNullable<SearchOptions["invocationSurface"]>;
   invocationSurfaceCounts: Record<NonNullable<SearchOptions["invocationSurface"]>, number>;
   onOriginChange: (origin: NonNullable<SearchOptions["origin"]>) => void;
@@ -165,7 +165,7 @@ export function SessionsViewPopover(props: SessionsViewPopoverProps): ReactEleme
   const anchorRef = useRef<HTMLDivElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
 
-  const showOriginOption = originCounts.agentRecall > 0 || origin !== "ordinary";
+  const showOriginOption = originCounts.agentRecall > 0 || originCounts.automatic > 0 || origin !== "ordinary";
   const visibleTags = tags.filter((tagName) => !isBranchTag(tagName) || tagName === tag);
 
   const loadSavedSearches = useCallback(async (): Promise<void> => {
@@ -442,9 +442,11 @@ export function SessionsViewPopover(props: SessionsViewPopoverProps): ReactEleme
                       <span className="sessions-popover-subrow-end">
                         {origin === "agentrecall"
                           ? l(`AgentRecall (${originCounts.agentRecall})`, `调用 (${originCounts.agentRecall})`)
-                          : origin === "all"
-                            ? l("All", "全部")
-                            : l("Regular", "普通")}
+                          : origin === "automatic"
+                            ? l(`Automated (${originCounts.automatic})`, `自动 (${originCounts.automatic})`)
+                            : origin === "all"
+                              ? l("All", "全部")
+                              : l("Regular", "普通")}
                       </span>
                     </button>
                   ) : null}
@@ -789,6 +791,19 @@ export function SessionsViewPopover(props: SessionsViewPopoverProps): ReactEleme
                 >
                   <span>{l(`AgentRecall calls (${originCounts.agentRecall})`, `AgentRecall 调用 (${originCounts.agentRecall})`)}</span>
                   {origin === "agentrecall" ? <Check size={14} /> : null}
+                </button>
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={origin === "automatic"}
+                  className={`sessions-popover-option ${origin === "automatic" ? "is-selected" : ""}`}
+                  onClick={() => {
+                    onInvocationSurfaceChange("all");
+                    onOriginChange("automatic");
+                  }}
+                >
+                  <span>{l(`Automated tasks (${originCounts.automatic})`, `自动任务 (${originCounts.automatic})`)}</span>
+                  {origin === "automatic" ? <Check size={14} /> : null}
                 </button>
                 <button
                   type="button"

@@ -1,6 +1,5 @@
 import { cleanTitle } from "../format-adapters";
 import { mergeSessionModelUsages } from "../model-pricing";
-import type { SqliteQueryable } from "./database";
 import type {
   EnvironmentKind,
   RuntimeInvocationSummary,
@@ -169,14 +168,6 @@ export const SQLITE_SESSION_TURN_SUMMARY_SQL = `
 
 export const SQLITE_SESSION_ACTIVITY_SQL = "sessions.last_activity_at";
 
-export function hasAgentRecallRuntimeInvocations(database: Pick<SqliteQueryable, "get">): boolean {
-  return Boolean(
-    database.get<{ present: number }>(
-      "select 1 as present from runtime_invocations where initiator = 'agentrecall' limit 1",
-    ),
-  );
-}
-
 /**
  * SQL predicate matching a Runtime binding to its indexed Session family.
  *
@@ -222,10 +213,50 @@ export const SQLITE_AGENTRECALL_CREATED_SESSION_SQL = `
   )
 `;
 
+export const AUTOMATION_PREFIXES = [
+  "[Orca:", "You are working inside Orca", "──── From: ", "[AgentHerd]",
+  "[Your SOUL.md was updated", "[Wait interrupted by message", "<send_user_message_question_",
+  "Call the herd_report tool", "Complete assignment thoroughly",
+];
+
+function automationPrefixSql(column: string): string {
+  return AUTOMATION_PREFIXES.map(prefix =>
+    `substr(${column}, 1, ${prefix.length}) = '${prefix.replaceAll("'", "''")}'`).join(" or ");
+}
+
+// Only inspect messages for likely tasks. A later user request makes the conversation regular.
+const automaticTaskSql = `(
+  sessions.environment_id = 'local' and sessions.source in ('codex-cli', 'codex-app', 'tcodex-cli')
+  and sessions.is_subagent = 0 and (${automationPrefixSql("sessions.first_question")})
+  and not exists (
+    select 1 from session_turns t join turn_messages m on m.turn_id = t.id
+    where t.session_key = sessions.session_key and m.role = 'user'
+      and not (${automationPrefixSql("ltrim(m.content, char(32,9,10,13))")})
+  )
+)`;
+
 export function sqliteSessionOriginPredicate(origin: SessionOriginFilter | undefined): string | undefined {
   if (origin === "agentrecall") return SQLITE_AGENTRECALL_CREATED_SESSION_SQL;
-  if (origin === "ordinary") return `not (${SQLITE_AGENTRECALL_CREATED_SESSION_SQL})`;
+  if (origin === "ordinary") return `not (${SQLITE_AGENTRECALL_CREATED_SESSION_SQL}) and not ${automaticTaskSql}`;
+  if (origin === "automatic") return `${automaticTaskSql} and not (${SQLITE_AGENTRECALL_CREATED_SESSION_SQL})`;
   return undefined;
+}
+
+export function sqliteRelatedSessionSql(alias: string): string {
+  return `related.environment_id = ${alias}.environment_id
+    and related.raw_id = ${alias}.raw_id
+    and ${normalizedProjectPathSql("related.project_path")} = ${normalizedProjectPathSql(`${alias}.project_path`)}
+    and related.is_subagent = ${alias}.is_subagent
+    and related.parent_session_id is ${alias}.parent_session_id
+    and case
+      when related.source in ('claude-cli', 'claude-app') then 'claude'
+      when related.source in ('codex-cli', 'codex-app') then 'codex'
+      else related.source
+    end = case
+      when ${alias}.source in ('claude-cli', 'claude-app') then 'claude'
+      when ${alias}.source in ('codex-cli', 'codex-app') then 'codex'
+      else ${alias}.source
+    end`;
 }
 
 export function sqliteAvailableSourcesSql(alias: string): string {
@@ -235,25 +266,33 @@ export function sqliteAvailableSourcesSql(alias: string): string {
         (
           select json_group_array(distinct related.source order by related.source)
           from local_sessions related
-          where related.environment_id = ${alias}.environment_id
-            and related.raw_id = ${alias}.raw_id
-            and ${normalizedProjectPathSql("related.project_path")} = ${normalizedProjectPathSql(`${alias}.project_path`)}
-            and related.is_subagent = ${alias}.is_subagent
-            and related.parent_session_id is ${alias}.parent_session_id
-            and case
-              when related.source in ('claude-cli', 'claude-app') then 'claude'
-              when related.source in ('codex-cli', 'codex-app') then 'codex'
-              else related.source
-            end = case
-              when ${alias}.source in ('claude-cli', 'claude-app') then 'claude'
-              when ${alias}.source in ('codex-cli', 'codex-app') then 'codex'
-              else ${alias}.source
-            end
+          where ${sqliteRelatedSessionSql(alias)}
         ),
         '[]'
       ),
       json_array(${alias}.source)
     )
+  `;
+}
+
+/**
+ * Returns the window reported at the start of the token event's turn, or NULL.
+ * Keep the trace predicates aligned with the codex_turn_window_idx partial index.
+ * Unary + removes TEXT affinity so SQLite can seek the indexed sourceTurnId expression.
+ */
+export function sqliteReportedContextWindowSql(alias: string): string {
+  return `
+    case when ${alias}.source_turn_id is not null then (
+      select json_extract(trace.payload, '$.attributes.modelContextWindow')
+      from session_raw_events trace
+      where trace.session_key = ${alias}.session_key
+        and trace.kind = 'trace' and instr(trace.payload, '"modelContextWindow"') > 0
+        and json_extract(trace.payload, '$.eventType') = 'codex.turn.started'
+        and json_extract(trace.payload, '$.sourceTurnId') = +${alias}.source_turn_id
+        and json_type(trace.payload, '$.attributes.modelContextWindow') = 'integer'
+        and json_extract(trace.payload, '$.attributes.modelContextWindow') > 0
+      order by trace.event_index desc limit 1
+    ) end
   `;
 }
 

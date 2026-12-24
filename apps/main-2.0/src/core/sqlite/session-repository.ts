@@ -43,6 +43,7 @@ import {
 import { addTagWithTx, listProjects, listTags, listTagsByProject } from "./session-project-catalog";
 import {
   hydrateSqliteSession,
+  sqliteRelatedSessionSql,
   normalizeProjectPath,
   numberValue,
   sanitizeSessionJsonValue,
@@ -628,7 +629,7 @@ export class SqliteSessionRepository {
     return rows.map((row) => hydrateSqliteSession(row));
   }
 
-  async listDescendantSessions(sessionKey: string): Promise<SessionSearchResult[]> {
+  async listDescendantSessions(sessionKey: string, options?: { sessionListLimit: number }): Promise<SessionSearchResult[]> {
     const target = this.database.get<{
       session_key: string;
       raw_id: string;
@@ -643,6 +644,11 @@ export class SqliteSessionRepository {
       sessionKey,
     );
     if (!target) return [];
+    // Match list ranking before visibility and source filters, including hidden or other-source winners.
+    const rankFilter = options ? `and not exists (
+      select 1 from local_sessions related
+      where ${sqliteRelatedSessionSql("child")} and related.session_key < child.session_key
+    )` : "";
     const rows = this.database.all<SqliteSessionRow>(
       `
         with recursive descendants(session_key, raw_id) as (
@@ -654,6 +660,7 @@ export class SqliteSessionRepository {
             and child.is_subagent = 1
             and child.hidden = 0
             and child.session_key <> ?
+            ${rankFilter}
           union
           select child.session_key, child.raw_id
           from descendants ancestor
@@ -664,6 +671,8 @@ export class SqliteSessionRepository {
             and child.is_subagent = 1
             and child.hidden = 0
             and child.session_key <> ?
+            ${rankFilter}
+          ${options ? 'limit ?' : ''}
         ),
         descendant_keys as materialized (
           select session_key from descendants
@@ -673,7 +682,7 @@ export class SqliteSessionRepository {
         cross join local_sessions sessions
         join environments on environments.id = sessions.environment_id
         where sessions.session_key = descendant_keys.session_key
-        order by sessions.started_at asc, sessions.session_key asc
+        order by ${options ? 'sessions.favorited desc, last_activity_at desc' : 'sessions.started_at asc'}, sessions.session_key asc
       `,
       target.environment_id,
       target.source,
@@ -682,6 +691,7 @@ export class SqliteSessionRepository {
       target.environment_id,
       target.source,
       target.session_key,
+      ...(options ? [options.sessionListLimit] : []),
     );
     return rows.map((row) => hydrateSqliteSession(row));
   }

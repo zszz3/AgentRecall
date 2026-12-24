@@ -5,6 +5,11 @@ import { request as httpRequest } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startSessionBackendHost, type SessionBackend } from "./session-backend-host";
 import { AUTO_INDEX_REFRESH_INTERVAL_MS } from "../core/refresh-policy";
+import { SqliteDatabase } from "../core/sqlite/database";
+import { SessionStore } from "../core/session-store";
+import { createSessionBackend } from "./session-backend-core";
+import { LocalSessionIndexService } from "./services/local-session-index-service";
+import { openInitializedSqliteDatabase, resolveSqliteDatabasePath } from "./services/sqlite-storage";
 
 const directories: string[] = [];
 const hosts: Array<Awaited<ReturnType<typeof startSessionBackendHost>>> = [];
@@ -71,6 +76,56 @@ async function start(options: Parameters<typeof startSessionBackendHost>[0]) {
 }
 
 describe("session backend host", () => {
+  it.each(["no such module: fts5", "no such tokenizer: trigram", "disk I/O error"])("handles SQLite startup failure: %s", async message => {
+    const { options: { userDataPath } } = await fixture();
+    const probe = vi.spyOn(SqliteDatabase.prototype, "exec").mockImplementationOnce(() => { throw new Error(message); });
+    const startup = createSessionBackend({ userDataPath, homeDir: userDataPath, workerPath: "unused" });
+    await expect(startup).rejects.toThrow(message === "disk I/O error" ? message : /Node.js.*FTS5.*trigram/);
+    expect(probe).toHaveBeenCalledWith(expect.stringMatching(/temp\..*fts5.*trigram/i));
+  });
+
+  it("serves healthy sessions with a safe warning after partial indexing and fails closed on fatal errors", async () => {
+    const { options } = await fixture();
+    const { userDataPath } = options;
+    const database = await openInitializedSqliteDatabase(resolveSqliteDatabasePath(userDataPath));
+    const store = new SessionStore(database, Promise.resolve());
+    const sessionKey = "codex-cli:healthy";
+    try {
+      await store.upsertIndexedSession({
+        sessionKey, rawId: "healthy", source: "codex-cli", projectPath: "/repo", filePath: "/fixture/healthy.jsonl",
+        originalTitle: "Release checklist", firstQuestion: "Release checklist", timestamp: 1000,
+        fileMtimeMs: 1, fileSize: 1, prUrl: null, prNumber: null,
+      }, [{ role: "user", content: "Release checklist", timestamp: "2026-01-01T00:00:00Z", index: 0 }]);
+    } finally {
+      await store.close();
+    }
+
+    const ok = { running: false, indexed: 0, skipped: 2, total: 2, lastIndexedAt: 1000, error: null };
+    const partial = { ...ok, failedSessions: 1, error: "Diagnostic log: /private/fixture.log" };
+    const run = vi.spyOn(LocalSessionIndexService.prototype, "run").mockResolvedValue(partial);
+    const host = await start({ ...options, createBackend: () => createSessionBackend({
+      userDataPath, homeDir: userDataPath, workerPath: path.join(userDataPath, "unused.js"),
+    }) });
+    const search = () => host.call("search", { query: "checklist" });
+    const result = await search();
+    expect(result).toMatchObject({ status: 200, body: { sessions: [{ sessionKey }], warning: expect.stringContaining("1") } });
+    expect(JSON.stringify(result.body)).not.toContain("/private/");
+    expect((await host.call("status")).body.indexStatus).toMatchObject(partial);
+    expect(await host.call("get", { sessionKey })).toMatchObject({ status: 200, body: { sessionKey, warning: result.body.warning } });
+
+    run.mockResolvedValueOnce(ok);
+    const healthy = await search();
+    expect(healthy).toMatchObject({ status: 200, body: { sessions: [{ sessionKey }] } });
+    expect(healthy.body).not.toHaveProperty("warning");
+
+    run.mockResolvedValueOnce({ ...partial, total: 1, skipped: 1 });
+    expect((await search()).status).toBe(500);
+    run.mockResolvedValueOnce({ ...ok, error: "Unknown index failure" });
+    expect((await search()).status).toBe(500);
+    run.mockRejectedValueOnce(new Error("Worker unavailable"));
+    expect((await search()).status).toBe(500);
+  });
+
   it("holds one creator lock throughout startup and serving, then releases ownership", async () => {
     const { options, backend } = await fixture();
     const gate = deferred<SessionBackend>();

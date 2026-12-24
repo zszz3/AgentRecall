@@ -4,6 +4,7 @@ import type { GatewayProviderProtocol, GatewayWirePromptAttribution } from "../s
 import { buildChatCompletionRequest } from "./codex-chat-proxy";
 
 export interface GatewayTelemetry {
+  streamCompleted?: boolean;
   inputTokens: number;
   cachedInputTokens: number;
   cacheCreationInputTokens: number;
@@ -726,6 +727,7 @@ export async function pipeOpenAiChatSseAsAnthropic(
 
     const finish = readString(choice.finish_reason);
     if (finish) {
+      telemetry.streamCompleted = finish === "stop" || finish === "tool_calls";
       telemetry.stopReason = finish === "tool_calls" ? "tool_use" : finish === "length" ? "max_tokens" : "end_turn";
       if (telemetry.stopReason === "tool_use") telemetry.hasToolCall = true;
     }
@@ -848,6 +850,7 @@ export async function pipeAnthropicSseAsOpenAiChat(
       if (usage) telemetry.outputTokens = readNum(usage.output_tokens);
       const stopReason = readString(asRecord(payload.delta)?.stop_reason);
       if (stopReason) {
+        telemetry.streamCompleted = ["end_turn", "tool_use", "stop_sequence"].includes(stopReason);
         telemetry.stopReason = stopReason;
         if (stopReason === "tool_use") telemetry.hasToolCall = true;
       }
@@ -1139,6 +1142,7 @@ export async function pipeOpenAiChatSseAsResponses(
     }
     const finish = readString(choice.finish_reason);
     if (finish) {
+      telemetry.streamCompleted = finish === "stop" || finish === "tool_calls";
       telemetry.stopReason = finish;
       if (finish === "tool_calls") telemetry.hasToolCall = true;
     }
@@ -1229,6 +1233,7 @@ export async function pipeAnthropicSseAsResponses(
       if (usage) telemetry.outputTokens = readNum(usage.output_tokens);
       const stopReason = readString(asRecord(payload.delta)?.stop_reason);
       if (stopReason) {
+        telemetry.streamCompleted = ["end_turn", "tool_use", "stop_sequence"].includes(stopReason);
         telemetry.stopReason = stopReason;
         if (stopReason === "tool_use") telemetry.hasToolCall = true;
       }
@@ -1329,6 +1334,7 @@ export async function pipeResponsesSseAsOpenAiChat(
     } else if (type === "response.completed") {
       const response = asRecord(payload.response);
       if (response) {
+        telemetry.streamCompleted = !response.error && (!response.status || response.status === "completed");
         const extracted = extractOpenAiResponsesTelemetry(response);
         telemetry.inputTokens = extracted.inputTokens;
         telemetry.cachedInputTokens = extracted.cachedInputTokens;
@@ -1478,6 +1484,7 @@ export async function pipeResponsesSseAsAnthropic(
     } else if (type === "response.completed") {
       const response = asRecord(payload.response);
       if (response) {
+        telemetry.streamCompleted = !response.error && (!response.status || response.status === "completed");
         const extracted = extractOpenAiResponsesTelemetry(response);
         telemetry.inputTokens = extracted.inputTokens;
         telemetry.cachedInputTokens = extracted.cachedInputTokens;
@@ -1557,6 +1564,7 @@ function inspectSseLine(line: string, protocol: GatewayProviderProtocol, telemet
       if (usage) telemetry.outputTokens = readNum(usage.output_tokens);
       const stopReason = readString(asRecord(payload.delta)?.stop_reason);
       if (stopReason) {
+        telemetry.streamCompleted = ["end_turn", "tool_use", "stop_sequence"].includes(stopReason);
         telemetry.stopReason = stopReason;
         if (stopReason === "tool_use") telemetry.hasToolCall = true;
       }
@@ -1573,6 +1581,7 @@ function inspectSseLine(line: string, protocol: GatewayProviderProtocol, telemet
     } else if (type === "response.completed") {
       const response = asRecord(payload.response);
       if (response) {
+        telemetry.streamCompleted = !response.error && (!response.status || response.status === "completed");
         const extracted = extractOpenAiResponsesTelemetry(response);
         telemetry.inputTokens = extracted.inputTokens;
         telemetry.cachedInputTokens = extracted.cachedInputTokens;
@@ -1604,6 +1613,7 @@ function inspectSseLine(line: string, protocol: GatewayProviderProtocol, telemet
   }
   const finish = readString(choice?.finish_reason);
   if (finish) {
+    telemetry.streamCompleted = finish === "stop" || finish === "tool_calls";
     telemetry.stopReason = finish;
     if (finish === "tool_calls") telemetry.hasToolCall = true;
   }

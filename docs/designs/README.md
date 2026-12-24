@@ -12,3 +12,4 @@
 - [V2 灵动岛与本地模型网关](2026-11-24-v2-island-and-gateway-design.md)：面向桌面端（DSH Desktop 等）与 CLI 的实时任务感知灵动岛，以及将 Provider 页升级为支持协议互转与一键写入配置的本地模型网关（已实施）。
 - [桌面端模块化架构重构设计](2026-11-25-modular-desktop-architecture-design.md)：拆解 `platform.ts` / `main/index.ts` / `App.tsx`、自动化架构边界守卫及后续垂直域演进路线（Phase 1 已实施，见 [ADR 0030](../adr/0030-modular-desktop-architecture-and-guardrails.md)；Phase 2–5 规划中）。
 - [团队空间精简与 Skills 控制中心重塑设计](2026-11-25-team-space-and-skills-redesign.md)：团队空间收敛至 5 核心标签 + 顶栏工作目录弹窗，Skills 页重构为带无感纳管、去重与多文件预览的控制中心（已实施，见 [ADR 0028](../adr/0028-streamlined-team-space-and-skills.md)）。
+- [本机会话的轻量语义搜索](2026-12-13-lightweight-session-semantic-search.md)：容量预算、原型对照与按需混合检索的取舍。

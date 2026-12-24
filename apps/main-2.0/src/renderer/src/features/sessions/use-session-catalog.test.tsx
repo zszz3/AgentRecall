@@ -60,6 +60,39 @@ describe("useSessionCatalog pagination", () => {
     expect(catalog.displayedResults[0].sessionKey).toBe("queued");
   });
 
+  it("opens a model period independently of keywords and keeps it for paging and bulk selection", async () => {
+    const searchSessionPage = vi.fn(async (_options: SearchOptions) => ({
+      sessions: [], totalCount: 61, hasMore: false,
+    }));
+    Object.defineProperty(window, "sessionSearch", { configurable: true, value: { searchSessionPage } });
+    let catalog!: ReturnType<typeof useSessionCatalog>;
+    function Harness() {
+      catalog = useSessionCatalog({ active: true, liveSessions: emptyLiveSessions, projects: [], environments: [], tags: [] });
+      return null;
+    }
+    await act(async () => root.render(createElement(Harness)));
+    await act(async () => {
+      catalog.setQuery("old");
+      catalog.setSource("codex");
+      catalog.setTag("work");
+      catalog.setCustomDateRange({ dayStart: 100, dayEndExclusive: 200 });
+    });
+    await act(async () => catalog.goToPage(2));
+    const range = { period: "sevenDay" as const, since: 300, until: 604800300 };
+    const modelUsage = { model: "gpt-5", range };
+    await act(async () => catalog.showModelSessions(modelUsage));
+    expect(searchSessionPage).toHaveBeenLastCalledWith(expect.objectContaining({
+      query: "", modelUsage, offset: 0, source: "codex", tag: "work", origin: "ordinary", dateFrom: undefined, dateTo: undefined,
+    }));
+    await act(async () => catalog.goToPage(2));
+    expect(searchSessionPage).toHaveBeenLastCalledWith(expect.objectContaining({ modelUsage, offset: 30 }));
+    await catalog.searchAllMatching(true);
+    expect(searchSessionPage).toHaveBeenLastCalledWith(expect.objectContaining({ modelUsage, limit: 100_000 }));
+    await act(async () => catalog.setQuery("gpt-5"));
+    expect(searchSessionPage.mock.lastCall?.[0].query).toBe("gpt-5");
+    expect(searchSessionPage.mock.lastCall?.[0].modelUsage).toBeUndefined();
+  });
+
   it("returns to the last valid page when the result set shrinks", async () => {
     let shrinking = false;
     const searchSessionPage = vi.fn(async (options: SearchOptions) => {

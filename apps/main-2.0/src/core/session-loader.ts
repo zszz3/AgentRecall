@@ -1940,6 +1940,7 @@ function mergeCodexSqliteHistory(
   if (scanned && scanned.meta.id !== history.rawId) {
     throw new Error("Codex history metadata points to a rollout belonging to a different thread.");
   }
+  if (scanned?.meta.isGuardianReview) return null;
   const projectedTurnIds = new Set(history.rows.flatMap((row) => {
     const payload = isRecord(row) ? objectField(row, "payload") : null;
     return typeof payload?.turn_id === "string" ? [payload.turn_id] : [];
@@ -2339,12 +2340,9 @@ export function loadDefaultSessions(options: SessionLoadOptions = {}): LoadedSes
 
 export function* loadDefaultSessionsIterator(options: SessionLoadOptions = {}): Generator<LoadedSession> {
   const homeDir = options.homeDir ?? os.homedir();
-  yield* loadClaudeCliSessionsIterator(path.join(homeDir, ".claude"), "claude-cli", options);
-  yield* loadClaudeAppSessionsIterator(
-    resolveClaudeAppSessionsDirs(homeDir, options),
-    path.join(homeDir, ".claude"),
-    options,
-  );
+  const claudeDir = path.join(homeDir, ".claude");
+  yield* loadClaudeCliSessionsIterator(claudeDir, "claude-cli", options);
+  yield* loadClaudeAppSessionsIterator(resolveClaudeAppSessionsDirs(homeDir, options), claudeDir, options);
   yield* loadCodexSessionsIterator(path.join(homeDir, ".codex"), undefined, options);
   if (options.includeOpenClaw) {
     yield* loadOpenClawSessionsIterator(path.join(homeDir, ".openclaw"), options);
@@ -2403,12 +2401,9 @@ export function* loadDefaultSessionsIterator(options: SessionLoadOptions = {}): 
 
 export async function* loadDefaultSessionsAsyncIterator(options: SessionLoadOptions = {}): AsyncGenerator<LoadedSession> {
   const homeDir = options.homeDir ?? os.homedir();
-  yield* loadClaudeCliSessionsAsyncIterator(path.join(homeDir, ".claude"), "claude-cli", options);
-  yield* loadClaudeAppSessionsIterator(
-    resolveClaudeAppSessionsDirs(homeDir, options),
-    path.join(homeDir, ".claude"),
-    options,
-  );
+  const claudeDir = path.join(homeDir, ".claude");
+  yield* loadClaudeCliSessionsAsyncIterator(claudeDir, "claude-cli", options);
+  yield* loadClaudeAppSessionsIterator(resolveClaudeAppSessionsDirs(homeDir, options), claudeDir, options);
   yield* loadCodexSessionsAsyncIterator(path.join(homeDir, ".codex"), undefined, options);
   if (options.includeOpenClaw) {
     yield* loadOpenClawSessionsIterator(path.join(homeDir, ".openclaw"), options);

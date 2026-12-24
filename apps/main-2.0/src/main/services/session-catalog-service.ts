@@ -25,8 +25,10 @@ import type {
   SearchOptions,
   SessionEnvironment,
   SessionMessage,
+  SessionOriginFilter,
   SessionSearchPage,
   SessionSearchResult,
+  SessionSourceFilter,
   SessionStats,
   SessionStatsOptions,
   SessionStatsTrend,
@@ -82,6 +84,11 @@ export class SessionCatalogService {
 
   searchPage(options: SearchOptions): Promise<SessionSearchPage> {
     return this.dependencies.store.searchSessionPage(this.dependencies.visibleSearchOptions(options));
+  }
+
+  /** Source filter values that return Sessions in the Sessions list for this origin. */
+  listDetectedSources(origin: SessionOriginFilter): Promise<SessionSourceFilter[]> {
+    return this.dependencies.store.listDetectedSources(this.dependencies.visibleSearchOptions({ origin }));
   }
 
   async findByRawId(rawId: string): Promise<SessionSearchResult | null> {

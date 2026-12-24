@@ -1,6 +1,6 @@
-# V2 服务商配置
+# 服务商配置
 
-范围：V2 Provider 页面。V1 的单套配置界面保持原状；本模块不改变会话索引与 Resume。
+范围：Provider 页面。本模块不改变会话索引与 Resume。
 
 ## 使用流程
 
@@ -53,6 +53,20 @@ AI 摘要与搜索使用独立入口，保留原有来源选择。可复制已�
 
 旧版本设置中的「AI Skill 探索使用的 Runtime」和「经验卡提炼使用的 Runtime」在加载时忽略，下次保存时不再写出。Runtime 渠道不能对应到 API Key，所以不迁移，需要重新设置。
 
+## 观测中的模型检测
+
+**范围与证据。** 检测独立于 Agent 健康报告。只列出过去 7×24 小时内有本机成功证据、且当前仍能解析到对应账号的「渠道 + 模型」。按协议、地址和凭据区分中转账号，不按显示名合并。经 magpie 的调用按 magpie 自己的请求日志归到实际中转站和 Key，检测直连该中转站；其他本机代理（例如 CC Switch 代理）按代理本身作为一个渠道列出，结果反映代理当前的转发。AgentRecall 自己的网关 Key 不参加。相同账号和模型跨来源去重，优先显示网关名、已保存配置名，再用导入名。禁用项、已知无余额或鉴权失败的渠道不参加。余额只参考近期缓存，列表不发起网络请求。配置时间、默认模型、来源级用量和历史报告都不能证明活跃。
+
+- 本地网关记录实际成功的上游路由，包括备用命中；内置模型调用、摘要与 AI 助手记录可归属的成功调用。测试连接和本功能的检测不会刷新活跃时间。
+- [导入读取器](../../apps/main-2.0/src/core/agent-model-imports.ts)只读 CC Switch 的成功请求日志（包括其代理日志和从各 Agent 会话导入的记录）、ZCode 的已完成模型用量，以及 magpie `~/.config/magpie/usage.jsonl` 末尾 16 MiB 内的成功调用。按各自服务商编号及模型核对当前配置；magpie 记录还要求日志中的 Key 指纹与 `providers.json` 当前 Key 一致，换 Key 前的调用不计入。缺少关键列或服务商编号对不上当前配置时不回填。没有原始凭据版本的外部日志无法识别所有历史换号情况。
+- [订阅读取器](../../apps/main-2.0/src/main/services/diagnostic-subscriptions.ts)仅支持文件授权。Codex 最多读取近 8 个日期目录内最近 64 份本地 rollout 的前 256 KiB，要求创建账号匹配、官方渠道、首轮有输出用量且已完成。续聊、分叉和缺失归属的旧记录不推断。默认 CLI 的内置调用还要求调用前后身份一致，排除已知路由覆盖。Codex 需明确指定模型；Claude Code 需唯一成功返回的模型，OAuth 令牌更新后需重新建立证据。
+
+**操作与生命周期。** 只有主窗口的主框架能通过[检测接口](../../apps/main-2.0/src/shared/ipc/model-diagnostics.ts)提交已确认的目标编号，每批至多 32 个且不重复。主进程校验名单，逐个模型执行，切换目标时重新解析；不接受任意 URL、密钥、命令或试题。中转请求直连选中上游，支持 Chat Completions、Responses、Anthropic Messages，不跟随重定向、不换站，响应体上限 1 MiB。订阅使用临时目录、隔离环境和无会话持久化的本机 CLI。每个模型约 33 次请求，Anthropic 中转查出附加提示词时再加 1 次；同一模型内最多 4 个并发；身份题单次超时 120 秒，能力题 300 秒。429、5xx 和网络错误重试两次，等待可取消；401、402、403 后停止同账号剩余请求。离开、重载、关闭、取消和退出会中止运行，只有已完成的报告保留。
+
+**判定。** 检测采用 vendored 的 [ccfingerprint](../../apps/main-2.0/src/core/ccfingerprint/upstream-manifest.json)（MIT），由 [model-fingerprint.ts](../../apps/main-2.0/src/core/model-fingerprint.ts) 编排，题目和评分都在本地完成，不执行模型生成的代码。每个模型先跑身份快测（自报身份、按月份的知识事件、确定性能力题和 3 个 canary），再跑能力快测（12 道按种子生成的分级推理题，外加 1 次约 8k token 的首中尾召回）。同批共享能力题种子。身份结论综合知识截止与请求型号是否相符、编造答案、返回的 `model` 字段、相同请求的输入 token 数是否漂移、响应 id 格式和 `<think>` 标签，给出 0–100 可信度。能力结论按难度给出正确率和总分，并检查上下文丢失、附加提示词和推理 token。Anthropic 中转的每个请求都多计输入 token 时，再问一次模型收到的系统提示词；开头是官方 Claude Code 身份声明时，报告为请求带有官方 Claude Code 系统提示词（经 Claude Code 订阅转发），只作备注，不拉低能力结论。两者取较差者显示为未发现异常、存疑或疑似掉包或降智；请求大量失败时为无法判断。订阅 CLI 不提供用量数据，不做 token 类检查。没有官方基准，同系列降级和量化不一定能发现；型号未被数据集收录时知识截止判断较弱。
+
+**归属与验证。** [主进程服务](../../apps/main-2.0/src/main/services/model-diagnostics-service.ts)使用本机 `model-diagnostics.json`，活跃记录最多 512 组，按七天窗口过滤并在记录成功时清理，报告最多 128 份。仅保存带盐摘要标识、渠道显示信息、模型名、时间、种子、数据集版本、请求与失败计数、错误类别、等级、分数和检测结论文字，不保存提示、回答、凭据、地址或原始错误；返回的型号含有当前 Key 时丢弃。参见 [ADR 0037](../adr/0037-local-model-diagnostics.md)、[服务测试](../../apps/main-2.0/src/main/services/model-diagnostics-service.test.ts)、[订阅测试](../../apps/main-2.0/src/main/services/diagnostic-subscriptions.test.ts)、[窗口权限测试](../../apps/main-2.0/src/main/ipc/model-diagnostics.test.ts)与[观测交互测试](../../apps/main-2.0/src/renderer/src/features/observability/agent-observability-page.test.tsx)。
+
 ## 数据、接口与兼容
 
 主进程 [ProviderService](../../apps/main-2.0/src/main/services/provider-service.ts) 拥有配置库；renderer 只通过[类型化 IPC](../../apps/main-2.0/src/shared/ipc/providers.ts)列举、读取、保存、删除。列表不携带密钥；编辑或启用单条记录时读取该条凭据。
@@ -67,4 +81,4 @@ AgentRecall 模型由主进程 [AgentModelService](../../apps/main-2.0/src/main/
 
 保存失败保留编辑草稿；启用失败保留错误和重试入口，不提前展示成功。客户端文件写入与应用设置保存仍属两个步骤；后一步失败不表示客户端文件未写入，需查看当前配置并修复保存错误。
 
-验证入口：[服务与 IPC 测试](../../apps/main-2.0/src/main/services/provider-service.test.ts)、[列表与 AgentRecall 模型交互](../../apps/main-2.0/src/renderer/src/features/providers/provider-page.test.tsx)、编辑与连接测试（[Codex](../../apps/main-2.0/src/renderer/src/features/providers/codex-provider-form.test.tsx)、[Claude Code](../../apps/main-2.0/src/renderer/src/features/providers/claude-provider-form.test.tsx)、[AI 摘要与搜索](../../apps/main-2.0/src/renderer/src/features/providers/summary-provider-form.test.tsx)）、[模型调用测试](../../apps/main-2.0/src/core/agent-model.test.ts)、[导入测试](../../apps/main-2.0/src/core/agent-model-imports.test.ts)、[模型服务测试](../../apps/main-2.0/src/main/services/agent-model-service.test.ts)。测试使用合成配置与隔离环境，导入测试只读取临时目录中的合成 Agent 配置，模型调用测试只连接本机临时端口；不使用开发者真实凭据发起请求。
+验证入口：[服务与 IPC 测试](../../apps/main-2.0/src/main/services/provider-service.test.ts)、[模型调用测试](../../apps/main-2.0/src/core/agent-model.test.ts)、[导入测试](../../apps/main-2.0/src/core/agent-model-imports.test.ts)、[模型服务测试](../../apps/main-2.0/src/main/services/agent-model-service.test.ts)。测试使用合成配置与隔离环境，导入测试只读取临时目录中的合成 Agent 配置，模型调用测试只连接本机临时端口；不使用开发者真实凭据发起请求。

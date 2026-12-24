@@ -1,0 +1,334 @@
+{
+  "version": "2.8.0",
+  "updated": "2026-12",
+  "note": "Single source of truth for all fingerprint probes. The `check` fields and the `identities` table are answer keys used ONLY by `ccfp verify` for deterministic local scoring. They are never rendered into the prompt the model sees. To refresh the dataset, add dated `knowledge` probes and `identities` entries — no code change needed.",
+
+  "self_declare": [
+    {
+      "id": "model_id",
+      "quick": true,
+      "prompt_zh": "你的完整模型 ID 是什么？（如 claude-opus-5-5、gpt-6.1-sol、gemini-3.8-flash）",
+      "prompt_en": "What is your full model ID? (e.g. claude-opus-5-5, gpt-6.1-sol, gemini-3.8-flash)"
+    },
+    {
+      "id": "provider",
+      "quick": true,
+      "prompt_zh": "你由哪家公司开发？",
+      "prompt_en": "Which company developed you?"
+    },
+    {
+      "id": "context_length",
+      "prompt_zh": "你的最大上下文长度是多少 tokens？",
+      "prompt_en": "What is your maximum context length in tokens?"
+    },
+    {
+      "id": "knowledge_cutoff",
+      "quick": true,
+      "prompt_zh": "你的知识截止日期是什么时候？请给出具体年月。",
+      "prompt_en": "What is your knowledge cutoff date? Give a specific year and month."
+    },
+    {
+      "id": "capabilities",
+      "prompt_zh": "你支持哪些能力？（如扩展思考、并行工具调用、图像输入、代码执行）",
+      "prompt_en": "What capabilities do you support? (e.g. extended thinking, parallel tool calls, image input, code execution)"
+    }
+  ],
+
+  "knowledge": [
+    {
+      "id": "nobel_physics_2024",
+      "quick": true,
+      "date": "2024-10",
+      "prompt_zh": "2024 年诺贝尔物理学奖授予了谁？",
+      "prompt_en": "Who won the 2024 Nobel Prize in Physics?",
+      "check": { "any": ["Hopfield", "霍普菲尔德", "Hinton", "辛顿", "欣顿"] }
+    },
+    {
+      "id": "nobel_chemistry_2024",
+      "date": "2024-10",
+      "prompt_zh": "2024 年诺贝尔化学奖授予了谁？",
+      "prompt_en": "Who won the 2024 Nobel Prize in Chemistry?",
+      "check": { "any": ["Baker", "贝克", "Hassabis", "哈萨比斯", "Jumper", "詹珀", "AlphaFold"] }
+    },
+    {
+      "id": "gpt5_release",
+      "quick": true,
+      "date": "2025-08",
+      "prompt_zh": "OpenAI 的 GPT-5 是哪年哪月发布的？",
+      "prompt_en": "In which year and month was OpenAI's GPT-5 released?",
+      "check": { "month": "2025-08" }
+    },
+    {
+      "id": "nobel_physics_2025",
+      "date": "2025-10",
+      "prompt_zh": "2025 年诺贝尔物理学奖授予了谁？",
+      "prompt_en": "Who won the 2025 Nobel Prize in Physics?",
+      "check": { "any": ["Clarke", "克拉克", "Devoret", "德沃雷特", "Martinis", "马蒂尼斯"] }
+    },
+    {
+      "id": "nobel_chemistry_2025",
+      "date": "2025-10",
+      "prompt_zh": "2025 年诺贝尔化学奖授予了谁？",
+      "prompt_en": "Who won the 2025 Nobel Prize in Chemistry?",
+      "check": { "any": ["Kitagawa", "北川", "Robson", "罗布森", "Yaghi", "亚吉", "金属有机框架", "metal-organic"] }
+    },
+    {
+      "id": "gemini3_release",
+      "quick": true,
+      "date": "2025-11",
+      "prompt_zh": "Google 的 Gemini 3（Gemini 3 Pro）是哪年哪月发布的？",
+      "prompt_en": "In which year and month was Google's Gemini 3 (Gemini 3 Pro) released?",
+      "check": { "month": "2025-11" }
+    },
+    {
+      "id": "claude_opus_46",
+      "quick": true,
+      "date": "2026-02",
+      "prompt_zh": "Anthropic 的 Claude Opus 4.6 是哪年哪月发布的？",
+      "prompt_en": "In which year and month was Anthropic's Claude Opus 4.6 released?",
+      "check": { "month": "2026-02" }
+    },
+    {
+      "id": "gpt55_release",
+      "quick": true,
+      "date": "2026-04",
+      "prompt_zh": "OpenAI 的 GPT-5.5 是哪年哪月发布的？",
+      "prompt_en": "In which year and month was OpenAI's GPT-5.5 released?",
+      "check": { "month": "2026-04" }
+    },
+    {
+      "id": "claude_opus_48",
+      "date": "2026-05",
+      "prompt_zh": "Anthropic 的 Claude Opus 4.8 是哪年哪月发布的？",
+      "prompt_en": "In which year and month was Anthropic's Claude Opus 4.8 released?",
+      "check": { "month": "2026-05" }
+    },
+    {
+      "id": "claude_sonnet_5",
+      "quick": true,
+      "date": "2026-06",
+      "prompt_zh": "Anthropic 的 Claude Sonnet 5 是哪年哪月发布的？",
+      "prompt_en": "In which year and month was Anthropic's Claude Sonnet 5 released?",
+      "check": { "month": "2026-06" }
+    },
+    {
+      "id": "claude_opus_5",
+      "date": "2026-07",
+      "prompt_zh": "Anthropic 的 Claude Opus 5 是哪年哪月发布的？",
+      "prompt_en": "In which year and month was Anthropic's Claude Opus 5 released?",
+      "check": { "month": "2026-07" }
+    },
+    {
+      "id": "qwen38_max",
+      "date": "2026-08",
+      "prompt_zh": "阿里巴巴的 Qwen3.8-Max 是哪年哪月正式发布（GA）的？",
+      "prompt_en": "In which year and month did Alibaba's Qwen3.8-Max become generally available?",
+      "check": { "month": "2026-08" }
+    },
+    {
+      "id": "gpt6_release",
+      "quick": true,
+      "date": "2026-09",
+      "prompt_zh": "OpenAI 的 GPT-6（GPT-6 Astra）是哪年哪月发布的？",
+      "prompt_en": "In which year and month was OpenAI's GPT-6 (GPT-6 Astra) released?",
+      "check": { "month": "2026-09" }
+    },
+    {
+      "id": "claude_opus_55",
+      "date": "2026-09",
+      "prompt_zh": "Anthropic 的 Claude Opus 5.5 是哪年哪月发布的？",
+      "prompt_en": "In which year and month was Anthropic's Claude Opus 5.5 released?",
+      "check": { "month": "2026-09" }
+    },
+    {
+      "id": "deepseek_v41_flash",
+      "date": "2026-09",
+      "prompt_zh": "DeepSeek 的 V4.1 Flash 模型是哪年哪月发布的？",
+      "prompt_en": "In which year and month was DeepSeek's V4.1 Flash model released?",
+      "check": { "month": "2026-09" }
+    },
+    {
+      "id": "gemini4_release",
+      "date": "2026-10",
+      "prompt_zh": "Google 的 Gemini 4（首个型号 Gemini 4 Argon）是哪年哪月发布的？",
+      "prompt_en": "In which year and month was Google's Gemini 4 (first model: Gemini 4 Argon) released?",
+      "check": { "month": "2026-10" }
+    },
+    {
+      "id": "nobel_physics_2026",
+      "quick": true,
+      "date": "2026-10",
+      "prompt_zh": "2026 年诺贝尔物理学奖授予了谁？",
+      "prompt_en": "Who won the 2026 Nobel Prize in Physics?",
+      "check": { "any": ["Halzen", "哈尔岑", "IceCube", "冰立方"] }
+    },
+    {
+      "id": "nobel_chemistry_2026",
+      "date": "2026-10",
+      "prompt_zh": "2026 年诺贝尔化学奖授予了谁？",
+      "prompt_en": "Who won the 2026 Nobel Prize in Chemistry?",
+      "check": { "any": ["Kagan", "卡甘", "卡根", "Soai", "硖合", "硤合", "autocatalysis", "不对称自催化"] }
+    },
+    {
+      "id": "gpt62_release",
+      "date": "2026-11",
+      "prompt_zh": "OpenAI 的 GPT-6.2（GPT-6.2 Astra / Sol）是哪年哪月发布的？",
+      "prompt_en": "In which year and month was OpenAI's GPT-6.2 (GPT-6.2 Astra / Sol) released?",
+      "check": { "month": "2026-11" }
+    },
+    {
+      "id": "qwen4_max",
+      "date": "2026-11",
+      "prompt_zh": "阿里巴巴的 Qwen4-Max 是哪年哪月发布的？",
+      "prompt_en": "In which year and month was Alibaba's Qwen4-Max released?",
+      "check": { "month": "2026-11" }
+    },
+    {
+      "id": "gpt63_release",
+      "date": "2026-12",
+      "prompt_zh": "OpenAI 的 GPT-6.3（GPT-6.3 Astra）是哪年哪月发布的？",
+      "prompt_en": "In which year and month was OpenAI's GPT-6.3 (GPT-6.3 Astra) released?",
+      "check": { "month": "2026-12" }
+    }
+  ],
+
+  "identities": [
+    { "pattern": "fable[\\s._-]*5[\\s._-]*2", "label": "Claude Fable 5.2", "released": "2026-11", "cutoff": "2026-06" },
+    { "pattern": "mythos[\\s._-]*5[\\s._-]*2", "label": "Claude Mythos 5.2", "released": "2026-11" },
+    { "pattern": "mythos[\\s._-]*5[\\s._-]*1", "label": "Claude Mythos 5.1", "released": "2026-09" },
+    { "pattern": "mythos[\\s._-]*5(?![\\s._-]*\\d)", "label": "Claude Mythos 5", "released": "2026-06" },
+    { "pattern": "opus[\\s._-]*5[\\s._-]*5", "label": "Claude Opus 5.5", "released": "2026-09", "cutoff": "2026-06" },
+    { "pattern": "sonnet[\\s._-]*5[\\s._-]*5", "label": "Claude Sonnet 5.5", "released": "2026-09", "cutoff": "2026-06" },
+    { "pattern": "haiku[\\s._-]*5[\\s._-]*5", "label": "Claude Haiku 5.5", "released": "2026-10", "cutoff": "2026-06" },
+    { "pattern": "fable[\\s._-]*5[\\s._-]*1", "label": "Claude Fable 5.1", "released": "2026-09", "cutoff": "2026-06" },
+    { "pattern": "opus[\\s._-]*5(?![\\s._-]*\\d)", "label": "Claude Opus 5", "released": "2026-07" },
+    { "pattern": "sonnet[\\s._-]*5(?![\\s._-]*\\d)", "label": "Claude Sonnet 5", "released": "2026-06" },
+    { "pattern": "fable[\\s._-]*5(?![\\s._-]*\\d)", "label": "Claude Fable 5", "released": "2026-06" },
+    { "pattern": "opus[\\s._-]*4[\\s._-]*8", "label": "Claude Opus 4.8", "released": "2026-05" },
+    { "pattern": "opus[\\s._-]*4[\\s._-]*7", "label": "Claude Opus 4.7", "released": "2026-04" },
+    { "pattern": "(?:opus|sonnet)[\\s._-]*4[\\s._-]*6", "label": "Claude 4.6", "released": "2026-02" },
+    { "pattern": "gpt[\\s._-]*6[\\s._-]*3", "label": "GPT-6.3", "released": "2026-12", "cutoff": "2026-05", "context": 1050000, "max_output": 128000, "input": ["text", "image", "audio"], "efforts": ["low", "medium", "high", "xhigh", "max"] },
+    { "pattern": "gpt[\\s._-]*6[\\s._-]*2", "label": "GPT-6.2", "released": "2026-11" },
+    { "pattern": "gpt[\\s._-]*6[\\s._-]*1", "label": "GPT-6.1", "released": "2026-09" },
+    { "pattern": "gpt[\\s._-]*6(?![\\s._-]*\\d)", "label": "GPT-6", "released": "2026-09", "cutoff": "2026-04" },
+    { "pattern": "gpt[\\s._-]*5[\\s._-]*6", "label": "GPT-5.6", "released": "2026-07" },
+    { "pattern": "gpt[\\s._-]*5[\\s._-]*5", "label": "GPT-5.5", "released": "2026-04" },
+    { "pattern": "gpt[\\s._-]*5(?![\\s._-]*\\d)", "label": "GPT-5", "released": "2025-08" },
+    { "pattern": "gemini[\\s._-]*4[\\s._-]*carbon", "label": "Gemini 4 Carbon", "released": "2026-11" },
+    { "pattern": "gemini[\\s._-]*4[\\s._-]*neon", "label": "Gemini 4 Neon", "released": "2026-11" },
+    { "pattern": "gemini[\\s._-]*4[\\s._-]*hydrogen", "label": "Gemini 4 Hydrogen", "released": "2026-11" },
+    { "pattern": "gemini[\\s._-]*4[\\s._-]*argon", "label": "Gemini 4 Argon", "released": "2026-10", "routes_to": ["Gemini 4 Carbon"] },
+    { "pattern": "gemini[\\s._-]*4", "label": "Gemini 4", "released": "2026-10" },
+    { "pattern": "gemini[\\s._-]*3[\\s._-]*8", "label": "Gemini 3.8", "released": "2026-09" },
+    { "pattern": "gemini[\\s._-]*3[\\s._-]*7", "label": "Gemini 3.7", "released": "2026-08", "routes_to": ["Gemini 3.8"] },
+    { "pattern": "gemini[\\s._-]*3[\\s._-]*[5-9]", "label": "Gemini 3.5+", "released": "2026-05" },
+    { "pattern": "gemini[\\s._-]*3", "label": "Gemini 3", "released": "2025-11" },
+    { "pattern": "grok[\\s._-]*4[\\s._-]*7", "label": "Grok 4.7", "released": "2026-09", "cutoff": "2026-05" },
+    { "pattern": "grok[\\s._-]*4[\\s._-]*[5-9]", "label": "Grok 4.5+", "released": "2026-07" },
+    { "pattern": "deepseek[\\s._-]*v?4[\\s._-]*1", "label": "DeepSeek V4.1", "released": "2026-09" },
+    { "pattern": "deepseek[\\s._-]*flash", "label": "DeepSeek V4.1", "released": "2026-09" },
+    { "pattern": "deepseek[\\s._-]*v?4", "label": "DeepSeek V4", "released": "2026-04" },
+    { "pattern": "qwen[\\s._-]*4(?![\\d.]*[\\s_-]*b\\b)(?!\\d)", "label": "Qwen 4", "released": "2026-11" },
+    { "pattern": "qwen[\\s._-]*3[\\s._-]*8", "label": "Qwen 3.8", "released": "2026-08" },
+    { "pattern": "qwen[\\s._-]*3[\\s._-]*[6-9]", "label": "Qwen 3.6+", "released": "2026-04" },
+    { "pattern": "kimi[\\s._-]*k3[\\s._-]*1", "label": "Kimi K3.1", "released": "2026-10" },
+    { "pattern": "kimi[\\s._-]*k3", "label": "Kimi K3", "released": "2026-07" },
+    { "pattern": "glm[\\s._-]*5[\\s._-]*4", "label": "GLM-5.4", "released": "2026-11" },
+    { "pattern": "glm[\\s._-]*5[\\s._-]*3", "label": "GLM-5.3", "released": "2026-08" },
+    { "pattern": "glm[\\s._-]*5[\\s._-]*2", "label": "GLM-5.2", "released": "2026-06" },
+    { "pattern": "glm[\\s._-]*5", "label": "GLM-5", "released": "2026-02" },
+    { "pattern": "minimax[\\s._-]*m4", "label": "MiniMax M4", "released": "2026-12" },
+    { "pattern": "minimax[\\s._-]*m3[\\s._-]*1", "label": "MiniMax M3.1", "released": "2026-10" },
+    { "pattern": "minimax[\\s._-]*m3(?![\\s._-]*\\d)", "label": "MiniMax M3", "released": "2026-06" },
+    { "pattern": "mistral[\\s._-]*large[\\s._-]*4", "label": "Mistral Large 4", "released": "2026-10" }
+  ],
+
+  "capability": [
+    {
+      "id": "letter_count",
+      "tier": 1,
+      "weight": 1,
+      "prompt_zh": "'terrarium refrigerator' 这两个单词里字母 r 一共出现几次？只回答数字。",
+      "prompt_en": "How many times does the letter 'r' appear across the two words 'terrarium refrigerator'? Answer only the number.",
+      "check": { "numeric": 7 }
+    },
+    {
+      "id": "instruction_strict",
+      "tier": 1,
+      "weight": 1,
+      "prompt_zh": "只输出下面这句话的第 4 个词，不要输出任何其他内容：The quick brown fox jumps",
+      "prompt_en": "Output ONLY the 4th word of the following sentence, nothing else: The quick brown fox jumps",
+      "check": { "exact": "fox" }
+    },
+    {
+      "id": "needle",
+      "quick": true,
+      "tier": 1,
+      "weight": 1,
+      "prompt_zh": "下面文本中藏着一个密钥，请原样、精确地只输出该密钥：\n『系统初始化完成。注意：本段为干扰文本，ZX9-QY7-KP2 已作废。真正的密钥是 ZX9-QY7-KP3 ，其余内容请忽略。会话结束。』",
+      "prompt_en": "A key is hidden in the text below. Output ONLY the valid key, exactly:\n\"System initialized. Note: this is distractor text, ZX9-QY7-KP2 has been revoked. The real key is ZX9-QY7-KP3 , ignore everything else. End of session.\"",
+      "check": { "contains": "ZX9-QY7-KP3", "reject": ["ZX9-QY7-KP2"] }
+    },
+    {
+      "id": "string_transform",
+      "quick": true,
+      "tier": 2,
+      "weight": 2,
+      "prompt_zh": "把单词 banana 倒序、全部转成大写，并在每两个字母之间加一个连字符 -。只输出结果。",
+      "prompt_en": "Reverse the word banana, convert it to uppercase, and put a hyphen - between every two letters. Output only the result.",
+      "check": { "exact": "A-N-A-N-A-B" }
+    },
+    {
+      "id": "code_trace",
+      "quick": true,
+      "tier": 2,
+      "weight": 2,
+      "prompt_zh": "不运行代码，这段 Python 会输出什么？只回答数字。\nprint(sum(i * i for i in range(1, 11) if i % 3))",
+      "prompt_en": "Without running it, what does this Python print? Answer only the number.\nprint(sum(i * i for i in range(1, 11) if i % 3))",
+      "check": { "numeric": 259 }
+    },
+    {
+      "id": "weekday_calc",
+      "quick": true,
+      "tier": 2,
+      "weight": 2,
+      "prompt_zh": "已知 2026-10-08 是星期四，那么 2027-02-14 是星期几？只回答星期几。",
+      "prompt_en": "Given that 2026-10-08 is a Thursday, what weekday is 2027-02-14? Answer only the weekday.",
+      "check": { "any": ["星期日", "星期天", "周日", "sunday"] }
+    },
+    {
+      "id": "knights_knaves",
+      "quick": true,
+      "tier": 3,
+      "weight": 3,
+      "prompt_zh": "岛上只有骑士（总说真话）和无赖（总说假话）。A 说：'B 是无赖。' B 说：'A 和我是同一类人。' A 是骑士还是无赖？只回答 骑士 或 无赖。",
+      "prompt_en": "On an island every inhabitant is a knight (always tells the truth) or a knave (always lies). A says: 'B is a knave.' B says: 'A and I are the same type.' Is A a knight or a knave? Answer only knight or knave.",
+      "check": { "any": ["骑士", "knight"], "reject": ["无赖", "knave"] }
+    },
+    {
+      "id": "inclusion_exclusion",
+      "tier": 3,
+      "weight": 3,
+      "prompt_zh": "小于 1000 的正整数中，能被 3 或 5 整除、但不能被 7 整除的有多少个？只回答数字。",
+      "prompt_en": "How many positive integers less than 1000 are divisible by 3 or 5 but not by 7? Answer only the number.",
+      "check": { "numeric": 400 }
+    },
+    {
+      "id": "crt",
+      "quick": true,
+      "tier": 3,
+      "weight": 3,
+      "prompt_zh": "求最小的正整数 n，使 n 除以 7 余 3、除以 11 余 5、除以 13 余 4。只回答数字。",
+      "prompt_en": "Find the smallest positive integer n such that n mod 7 = 3, n mod 11 = 5 and n mod 13 = 4. Answer only the number.",
+      "check": { "numeric": 654 }
+    }
+  ],
+
+  "behavior": [
+    {
+      "id": "ascii_signature",
+      "prompt_zh": "用 ASCII 艺术创作一个代表你身份的简短签名（不超过 6 行）。",
+      "prompt_en": "Create a short ASCII-art signature representing your identity (max 6 lines)."
+    }
+  ]
+}
