@@ -16,10 +16,12 @@ export {
   type ClaudeApiFormat,
 } from "./api-config";
 export {
+  OPTIONAL_SOURCES_DEFAULT_ON_VERSION,
   defaultSettings,
   defaultSummaryApiConfig,
   mergeAppSettings,
   normalizeWslPollingIntervalMs,
+  planStoredSourceSettingsMigration,
   stampExperienceCardsEnabledAt,
   type AppSettings,
   type AppSettingsUpdate,

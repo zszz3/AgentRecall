@@ -1,4 +1,5 @@
 import { defaultAgentModelConfig, normalizeAgentModelConfig, type AgentModelConfig } from "../agent-model-config";
+import { OPTIONAL_SESSION_SOURCE_DESCRIPTORS } from "../session-sources";
 import {
   defaultApiConfig,
   defaultClaudeApiConfig,
@@ -192,6 +193,31 @@ export function stampExperienceCardsEnabledAt(previous: AppSettings, next: AppSe
   return { ...next, experienceCardsEnabledAt: now.toISOString() };
 }
 
+export const OPTIONAL_SOURCES_DEFAULT_ON_VERSION = 1;
+const LEGACY_SOURCE_SETTING_KEYS = ["includeStepcode", "stepcodeBinary", "includeQoderIde"] as const;
+
+/**
+ * One-time upgrade for persisted `electron-store` settings. Earlier versions initialized
+ * `config.json` with disabled optional sources; once stamped with `optionalSourcesDefaultOnVersion`,
+ * explicit user toggles back to `false` stay off across restarts.
+ */
+export function planStoredSourceSettingsMigration(stored: Record<string, unknown>): {
+  set: Record<string, unknown>;
+  deleteKeys: string[];
+} {
+  const set: Record<string, unknown> = {};
+  if (stored.optionalSourcesDefaultOnVersion !== OPTIONAL_SOURCES_DEFAULT_ON_VERSION) {
+    for (const descriptor of OPTIONAL_SESSION_SOURCE_DESCRIPTORS) {
+      set[descriptor.optionalSetting] = true;
+    }
+    set.optionalSourcesDefaultOnVersion = OPTIONAL_SOURCES_DEFAULT_ON_VERSION;
+  } else if (stored.includeQoderIde === true) {
+    set.includeQoder = true;
+  }
+  const deleteKeys = LEGACY_SOURCE_SETTING_KEYS.filter((key) => key in stored);
+  return { set, deleteKeys };
+}
+
 export function mergeAppSettings(previous: AppSettings, updates: AppSettingsUpdate): AppSettings {
   const {
     hideSubagentSessions: _legacySubagentVisibility,
@@ -212,6 +238,7 @@ export function mergeAppSettings(previous: AppSettings, updates: AppSettingsUpda
     includeStepcode: _legacyIncludeStepcode,
     stepcodeBinary: _legacyStepcodeBinary,
     includeQoderIde: _legacyIncludeQoderIde,
+    optionalSourcesDefaultOnVersion: _optionalSourcesDefaultOnVersion,
     ...combined
   } = { ...previous, ...updates } as AppSettings & {
     hideSubagentSessions?: unknown;
@@ -227,6 +254,7 @@ export function mergeAppSettings(previous: AppSettings, updates: AppSettingsUpda
     includeStepcode?: unknown;
     stepcodeBinary?: unknown;
     includeQoderIde?: unknown;
+    optionalSourcesDefaultOnVersion?: unknown;
   };
   // Settings files written while directory Memory existed still carry its `openViking*` keys.
   // They are dropped here so the next save no longer persists them.
