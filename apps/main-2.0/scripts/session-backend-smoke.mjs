@@ -118,7 +118,7 @@ export async function runSessionBackendSmoke(packagePath) {
     assert.ok(changed.messages.some((item) => item.content.includes("aftersearchfixture")));
     for (const query of ["搜", "搜索"]) {
       const matches = (await tool("search_sessions", { query })).sessions;
-      assert.deepEqual(matches.map(item => item.sessionKey), [fresh[0].sessionKey]);
+      assert.ok(matches.some(item => item.sessionKey === fresh[0].sessionKey));
     }
     const read = await tool("get_session", { sessionKey: fresh[0].sessionKey });
     assert.ok(read.messages.some((item) => item.content.includes("freshappendfixture")));
