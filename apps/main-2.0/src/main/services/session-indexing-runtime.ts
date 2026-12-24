@@ -34,6 +34,22 @@ export function enabledRemoteOptionalSources(settings: AppSettings): SessionSour
     .map((descriptor) => descriptor.id);
 }
 
+export function liveSessionOptionsFromSettings(settings: AppSettings, fresh = false): LoadLiveSessionOptions {
+  return {
+    fresh,
+    includeTrae: settings.includeTrae,
+    includeQoder: settings.includeQoder,
+    includeOpenClaw: settings.includeOpenClaw,
+    includeHermes: settings.includeHermes,
+    includeOpenCode: settings.includeOpenCode,
+    includeZcode: settings.includeZcode,
+    includeCursor: settings.includeCursorAgent,
+    includeCodeBuddy: settings.includeCodeBuddyCli,
+    includeCodeWiz: settings.includeCodeWizCli,
+    includeOmp: settings.includeOmp,
+  };
+}
+
 export interface SessionIndexingRuntime {
   getIndexStatus(): IndexStatus;
   setIndexStatus(status: IndexStatus): void;

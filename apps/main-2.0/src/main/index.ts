@@ -22,6 +22,7 @@ import { installApplicationMenu } from "./application-menu";
 import {
   defaultSettings,
   mergeAppSettings,
+  planStoredSourceSettingsMigration,
   stampExperienceCardsEnabledAt,
   normalizeTerminal,
   revealInFileManager,
@@ -65,7 +66,11 @@ import { ExperienceCardService } from "./services/experience-card-service";
 import type { NativeAutomationService } from "./services/automation-service";
 import { createConfiguredAutomationService, createMcpClientManager, type McpSetup } from "./services/automation-bootstrap";
 import { createSessionAiService } from "./services/session-ai-service";
-import { createSessionIndexingRuntime, enabledRemoteOptionalSources } from "./services/session-indexing-runtime";
+import {
+  createSessionIndexingRuntime,
+  enabledRemoteOptionalSources,
+  liveSessionOptionsFromSettings,
+} from "./services/session-indexing-runtime";
 import { SessionStatsService } from "./services/session-stats-service";
 import { SimilarSessionService } from "./services/similar-session-service";
 import { SIMILAR } from "../shared/ipc/similar-sessions";
@@ -199,17 +204,10 @@ const runSshWithInput = (environment: SessionEnvironment, remoteCommand: string,
 
 const mcpClients = createMcpClientManager({ loadMcpSetup, homePath: app.getPath("home") });
 
-/**
- * Settings files written before StepCode was removed and Qoder IDE joined Qoder keep those keys,
- * and `settingsStore.set(object)` never deletes keys it does not overwrite. An enabled Qoder IDE
- * toggle carries over to `includeQoder` once; the keys are then dropped so a later Qoder toggle sticks.
- */
 function migrateLegacySourceSettings(): void {
-  const stored: Record<string, unknown> = Object.fromEntries(Object.entries(settingsStore.store));
-  if (stored.includeQoderIde === true) settingsStore.set("includeQoder", true);
-  for (const key of ["includeStepcode", "stepcodeBinary", "includeQoderIde"]) {
-    if (key in stored) settingsStore.delete(key as keyof AppSettings);
-  }
+  const migration = planStoredSourceSettingsMigration(Object.fromEntries(Object.entries(settingsStore.store)));
+  if (Object.keys(migration.set).length > 0) settingsStore.set(migration.set);
+  for (const key of migration.deleteKeys) settingsStore.delete(key as keyof AppSettings);
 }
 
 function getSettings(): AppSettings {
@@ -615,10 +613,7 @@ app.whenReady().then(async () => {
     broadcastSnapshot: (snapshot) => mainWindow.send(ISLAND_SNAPSHOT_CHANNEL, snapshot),
     findSessionByRawId: (rawId) => store.findByRawId(rawId),
     refreshIndex: () => indexingRuntime.runIndexSync(true),
-    loadLiveSessions: () => indexingRuntime.loadLocalLiveSessions({
-      includeTrae: getSettings().includeTrae,
-      includeQoder: getSettings().includeQoder,
-    }),
+    loadLiveSessions: () => indexingRuntime.loadLocalLiveSessions(liveSessionOptionsFromSettings(getSettings())),
     openSessionInMain: (sessionKey) => {
       mainWindow.show();
       mainWindow.send("open-session", sessionKey);

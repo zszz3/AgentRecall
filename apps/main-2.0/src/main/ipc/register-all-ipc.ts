@@ -45,7 +45,7 @@ import { SessionCatalogService } from "../services/session-catalog-service";
 import type { SessionStatsService } from "../services/session-stats-service";
 import type { SimilarSessionService } from "../services/similar-session-service";
 import { SessionCommandService } from "../services/session-command-service";
-import type { SessionIndexingRuntime } from "../services/session-indexing-runtime";
+import { liveSessionOptionsFromSettings, type SessionIndexingRuntime } from "../services/session-indexing-runtime";
 import type { SkillService } from "../services/skill-service";
 import { createTeamSessionRepository } from "../services/sqlite-storage";
 import type { SshCommandOptions } from "../services/ssh-command-service";
@@ -131,22 +131,6 @@ function createDiscoveryService(store: SessionStore): DiscoveryIpcService {
     clearSearchHistory: () => store.clearSearchHistory(),
     recordSearch: (query, resultCount, options) => store.recordSearch(query, resultCount, options),
     getSessionFamily: (sessionKey) => store.getSessionFamily(sessionKey),
-  };
-}
-
-function liveSessionOptionsFromSettings(settings: AppSettings, fresh = false) {
-  return {
-    fresh,
-    includeTrae: settings.includeTrae,
-    includeQoder: settings.includeQoder,
-    includeOpenClaw: settings.includeOpenClaw,
-    includeHermes: settings.includeHermes,
-    includeOpenCode: settings.includeOpenCode,
-    includeZcode: settings.includeZcode,
-    includeCursor: settings.includeCursorAgent,
-    includeCodeBuddy: settings.includeCodeBuddyCli,
-    includeCodeWiz: settings.includeCodeWizCli,
-    includeOmp: settings.includeOmp,
   };
 }
 
@@ -287,10 +271,7 @@ export function registerDesktopIpc(deps: RegisterDesktopIpcDependencies): Regist
     store,
     remoteAccess: remoteSessionAccess,
     getSettings,
-    loadLiveSessions: () => indexingRuntime.loadLocalLiveSessions({
-      includeTrae: getSettings().includeTrae,
-      includeQoder: getSettings().includeQoder,
-    }),
+    loadLiveSessions: () => indexingRuntime.loadLocalLiveSessions(liveSessionOptionsFromSettings(getSettings())),
     copyText: (text) => clipboard.writeText(text),
     openExternal: (url) => shell.openExternal(url),
     openDeepSeekWebSession: (sessionId) => deepSeekWebWindow.showSession(sessionId),
