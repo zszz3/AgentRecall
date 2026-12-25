@@ -716,7 +716,14 @@ describe("SessionsPage Codex 2-pane workspace & popover", () => {
 
       await act(async () => { menu.dispatchEvent(new Event("scroll")); });
       expect(actions.onClose).not.toHaveBeenCalled();
-      await act(async () => { container.dispatchEvent(new Event("scroll")); });
+      const scrollAt = (left: number) => act(async () => {
+        container.getBoundingClientRect = () => new DOMRect(left, 0, 200, 200);
+        container.dispatchEvent(new Event("scroll"));
+      });
+      // The reading pane scrolls by itself while it loads; only the list under the pointer counts.
+      await scrollAt(300);
+      expect(actions.onClose).not.toHaveBeenCalled();
+      await scrollAt(0);
       expect(actions.onClose).toHaveBeenCalledTimes(1);
 
       const escaping = await open();

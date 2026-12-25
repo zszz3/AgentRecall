@@ -28,7 +28,8 @@ export type ContextMenuEntry = ContextMenuAction | ContextMenuGroup | "separator
 
 /**
  * Menu opened at the pointer. Choosing an item, pressing Escape or anywhere outside closes it;
- * so does scrolling, resizing or leaving the window, since any of those moves its target away.
+ * so does resizing or leaving the window, or scrolling the area it was opened in, since any of
+ * those moves its target away.
  */
 export function ContextMenu({ point, label, items, onClose }: {
   point: ContextMenuPoint;
@@ -38,7 +39,12 @@ export function ContextMenu({ point, label, items, onClose }: {
 }): ReactElement {
   useEffect(() => {
     const closeOnScroll = (event: Event): void => {
-      if (!(event.target instanceof Element && event.target.closest('[role="menu"]'))) onClose();
+      if (event.target instanceof Element) {
+        const area = event.target.getBoundingClientRect();
+        const underPointer = point.x >= area.left && point.x <= area.right && point.y >= area.top && point.y <= area.bottom;
+        if (!underPointer || event.target.closest('[role="menu"]')) return;
+      }
+      onClose();
     };
     window.addEventListener("scroll", closeOnScroll, true);
     window.addEventListener("resize", onClose);
@@ -48,7 +54,7 @@ export function ContextMenu({ point, label, items, onClose }: {
       window.removeEventListener("resize", onClose);
       window.removeEventListener("blur", onClose);
     };
-  }, [onClose]);
+  }, [onClose, point.x, point.y]);
 
   return (
     <DropdownMenu.Root key={`${point.x}:${point.y}`} open modal={false} onOpenChange={(open) => { if (!open) onClose(); }}>
