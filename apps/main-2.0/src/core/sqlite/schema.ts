@@ -1556,4 +1556,24 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
         WHERE team_snapshot_key IS NULL AND is_subagent = 1 AND parent_session_id IS NOT NULL`,
     ],
   },
+  {
+    version: 21,
+    name: "Store tool payloads once and pack large ones",
+    statements: [
+      // The text repeated what trace_spans and session_raw_events hold and slowed every scan of Turn text.
+      "ALTER TABLE session_turns DROP COLUMN tool_text",
+      "ALTER TABLE trace_spans ADD COLUMN payload_summary TEXT",
+      // Rows written earlier are packed in the background; packing here could outlast the startup deadline.
+      `CREATE TABLE storage_compaction (
+        step TEXT PRIMARY KEY,
+        next_rowid INTEGER NOT NULL
+      )`,
+      `INSERT INTO storage_compaction (step, next_rowid)
+        SELECT step, next_rowid FROM (
+          SELECT 'trace_spans' AS step, (SELECT max(rowid) FROM trace_spans) AS next_rowid
+          UNION ALL SELECT 'session_raw_events', (SELECT max(rowid) FROM session_raw_events)
+          UNION ALL SELECT 'space', (SELECT 0 FROM session_turns LIMIT 1)
+        ) WHERE next_rowid IS NOT NULL`,
+    ],
+  },
 ];

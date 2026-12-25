@@ -204,6 +204,7 @@ export async function createSessionBackend(options: { userDataPath: string; home
           timestamp: session.timestamp, summary: session.aiSummary, totalMessages: session.messageCount,
           messages: messages.map((message) => ({ index: message.index, role: message.role, content: message.content })) };
       },
+      compact: (reclaimSpace) => ownedIndexer.compact(reclaimSpace),
       close: () => {
         stopped = true;
         stopping ??= (async () => {

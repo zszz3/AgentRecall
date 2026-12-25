@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { request as httpRequest } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startSessionBackendHost, type SessionBackend } from "./session-backend-host";
-import { AUTO_INDEX_REFRESH_INTERVAL_MS } from "../core/refresh-policy";
+import { AUTO_INDEX_REFRESH_INTERVAL_MS, STORAGE_COMPACTION_IDLE_INTERVAL_MS } from "../core/refresh-policy";
 import { SqliteDatabase } from "../core/sqlite/database";
 import { SessionStore } from "../core/session-store";
 import { createSessionBackend } from "./session-backend-core";
@@ -38,6 +38,7 @@ async function fixture(overrides: Partial<SessionBackend> = {}) {
     status: () => ({ running: false, indexed: 1, skipped: 0, total: 1, lastIndexedAt: null, error: null }),
     search: vi.fn(async (input) => ({ input })),
     get: vi.fn(async () => ({ session: "synthetic" })),
+    compact: vi.fn(async () => "done" as const),
     close: vi.fn(async () => undefined),
     ...overrides,
   };
@@ -322,6 +323,48 @@ describe("session backend host", () => {
     await vi.advanceTimersByTimeAsync(AUTO_INDEX_REFRESH_INTERVAL_MS);
     expect(backend.refresh).toHaveBeenCalledTimes(2);
     expect(backend.close).toHaveBeenCalledOnce();
+  });
+
+  it("packs payloads while idle, reclaims space only without a desktop, then stops checking", async () => {
+    const compact = vi.fn<SessionBackend["compact"]>()
+      .mockResolvedValueOnce("payloads").mockResolvedValueOnce("space").mockResolvedValueOnce("space").mockResolvedValue("done");
+    const { options } = await fixture({ compact });
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const host = await start(options);
+    const leaseId = (await host.call("attach")).body.leaseId;
+    await vi.advanceTimersByTimeAsync(STORAGE_COMPACTION_IDLE_INTERVAL_MS);
+    expect(compact.mock.calls).toEqual([[false], [false]]);
+    await host.call("release", { leaseId });
+    await vi.advanceTimersByTimeAsync(STORAGE_COMPACTION_IDLE_INTERVAL_MS);
+    expect(compact.mock.calls.slice(2)).toEqual([[false], [true]]);
+    await vi.advanceTimersByTimeAsync(STORAGE_COMPACTION_IDLE_INTERVAL_MS * 3);
+    expect(compact).toHaveBeenCalledTimes(4);
+  });
+
+  it("holds a desktop attach and refuses to stop until space reclaiming finishes", async () => {
+    const gate = deferred<"done">();
+    const { options } = await fixture({ compact: vi.fn(async (reclaimSpace: boolean) => reclaimSpace ? gate.promise : "space" as const) });
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const host = await start(options);
+    await vi.advanceTimersByTimeAsync(STORAGE_COMPACTION_IDLE_INTERVAL_MS);
+    expect((await host.call("stop")).status).toBe(409);
+    let attached = false;
+    const attach = host.call("attach").then((response) => { attached = true; return response; });
+    expect((await host.call("search")).status).toBe(200);
+    expect(attached).toBe(false);
+    gate.resolve("done");
+    expect((await attach).status).toBe(200);
+  });
+
+  it("reports a failed compaction once and leaves the backend serving", async () => {
+    const compact = vi.fn(async () => { throw new Error("disk full"); });
+    const { options } = await fixture({ compact });
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const host = await start(options);
+    await vi.advanceTimersByTimeAsync(STORAGE_COMPACTION_IDLE_INTERVAL_MS * 3);
+    expect(compact).toHaveBeenCalledOnce();
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining("Storage compaction failed: disk full"));
+    expect((await host.call("search")).status).toBe(200);
   });
 
   it("rejects stop during active requests and remains available after they settle", async () => {

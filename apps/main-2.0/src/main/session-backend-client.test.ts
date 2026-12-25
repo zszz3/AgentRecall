@@ -31,7 +31,7 @@ describe("desktop session backend lease", () => {
       connectionUrl: `sqlite:${path.join(userDataPath, "agent-recall.sqlite")}`,
       status: () => status,
       refresh: vi.fn(async () => status), search: vi.fn(() => new Promise((resolve) => { finish = resolve; })),
-      get: vi.fn(async () => ({ messages: [] })), close: vi.fn(async () => undefined),
+      get: vi.fn(async () => ({ messages: [] })), compact: vi.fn(async () => "done" as const), close: vi.fn(async () => undefined),
     };
     const host = await startSessionBackendHost({ userDataPath, packagePath, appVersion, createBackend: async () => backend });
     cleanups.push(host.stop);
@@ -71,6 +71,7 @@ describe("desktop session backend lease", () => {
       refresh: vi.fn(() => new Promise<typeof liveStatus>((resolve) => { resolveBackendRefresh = resolve; })),
       search: vi.fn(async () => []),
       get: vi.fn(async () => ({ messages: [] })),
+      compact: vi.fn(async () => "done" as const),
       close: vi.fn(async () => undefined),
     };
     const host = await startSessionBackendHost({

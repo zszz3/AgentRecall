@@ -1,6 +1,7 @@
 import { Worker } from "node:worker_threads";
 import { pathToFileURL } from "node:url";
 import type { IndexStatus } from "../../core/indexer";
+import type { StorageCompactionState } from "../../core/sqlite/storage-compaction";
 import type { SessionIndexWorkerData, SessionIndexWorkerOptions, SessionIndexWorkerRequest, SessionIndexWorkerResponse } from "../session-index-worker-protocol";
 
 interface IndexHandlers {
@@ -16,10 +17,12 @@ export class LocalSessionIndexService {
   private nextRequestId = 0;
   private pending: {
     requestId: number;
-    handlers: IndexHandlers;
-    resolve(status: IndexStatus): void;
+    onMessage(message: SessionIndexWorkerResponse): void;
     reject(error: Error): void;
   } | null = null;
+  private compaction: Promise<StorageCompactionState> | null = null;
+  /** The worker keeps per-file failure backoff, so it must outlive idle periods while any exist. */
+  private hasIndexFailures = false;
   private stopped = false;
   private stopping: Promise<void> | null = null;
   private readonly retiring = new Set<Promise<number>>();
@@ -54,30 +57,55 @@ export class LocalSessionIndexService {
 
   run(loadOptions: SessionIndexWorkerOptions, retryFailures: boolean, handlers: IndexHandlers): Promise<IndexStatus> {
     if (this.stopped) return Promise.reject(new Error("Session indexing has stopped."));
+    if (this.compaction) {
+      const retry = () => this.run(loadOptions, retryFailures, handlers);
+      return this.compaction.then(retry, retry);
+    }
+    return this.send<IndexStatus>((requestId) => ({ type: "index", requestId, loadOptions, retryFailures }), (message, resolve) => {
+      if (message.type === "progress") handlers.onProgress(message.status);
+      else if (message.type === "environments-changed") handlers.onEnvironmentsChanged();
+      else if (message.type === "result") {
+        this.hasIndexFailures = message.status.error !== null;
+        resolve(message.status);
+      }
+    });
+  }
+
+  /** Runs one compaction step on the worker, so it never competes with indexing for the write lock. */
+  compact(reclaimSpace: boolean): Promise<StorageCompactionState> {
+    if (this.stopped) return Promise.reject(new Error("Session indexing has stopped."));
+    const compaction = this.send<StorageCompactionState>((requestId) => ({ type: "compact", requestId, reclaimSpace }), (message, resolve) => {
+      if (message.type === "compacted") resolve(message.state);
+    }).finally(() => { if (this.compaction === compaction) this.compaction = null; });
+    this.compaction = compaction;
+    return compaction;
+  }
+
+  private send<Result>(
+    createRequest: (requestId: number) => SessionIndexWorkerRequest,
+    onMessage: (message: SessionIndexWorkerResponse, resolve: (result: Result) => void) => void,
+  ): Promise<Result> {
     if (this.pending) return Promise.reject(new Error("Session indexing is already running."));
     this.clearIdleTimer();
     const requestId = ++this.nextRequestId;
     return new Promise((resolve, reject) => {
-      this.pending = { requestId, handlers, resolve, reject };
+      this.pending = { requestId, onMessage: (message) => onMessage(message, resolve), reject };
       try {
         if (!this.worker) {
           const worker = new Worker(pathToFileURL(this.workerPath), { workerData: this.data });
           this.worker = worker;
           worker.on("message", (message: SessionIndexWorkerResponse) => {
             if (this.worker !== worker || this.pending?.requestId !== message.requestId) return;
-            if (message.type === "progress") this.pending.handlers.onProgress(message.status);
-            else if (message.type === "environments-changed") this.pending.handlers.onEnvironmentsChanged();
-            else {
-              const pending = this.pending;
+            const pending = this.pending;
+            if (message.type === "error") {
               this.pending = null;
-              if (message.type === "result") {
-                pending.resolve(message.status);
-                // Only hibernate when zero per-file failures are stored in the worker's backoff table.
-                if (message.status.error === null) this.scheduleIdleRetire(worker);
-              } else {
-                pending.reject(new Error(message.error));
-              }
+              pending.reject(new Error(message.error));
+              return;
             }
+            const settled = message.type === "result" || message.type === "compacted";
+            if (settled) this.pending = null;
+            pending.onMessage(message);
+            if (settled && !this.hasIndexFailures) this.scheduleIdleRetire(worker);
           });
           worker.once("error", (error) => this.fail(worker, error));
           worker.once("exit", (code) => {
@@ -85,8 +113,7 @@ export class LocalSessionIndexService {
             this.fail(worker, new Error(`Session index worker exited unexpectedly (code ${code}).`));
           });
         }
-        const request: SessionIndexWorkerRequest = { requestId, loadOptions, retryFailures };
-        this.worker.postMessage(request);
+        this.worker.postMessage(createRequest(requestId));
       } catch (error) {
         this.pending = null;
         reject(error instanceof Error ? error : new Error(String(error)));
