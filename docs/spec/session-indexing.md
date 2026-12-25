@@ -251,6 +251,6 @@ SSH 正文回填的每次批量请求使用该环境的采集限制。按需从�
 
 点击工作台模型名称后，会话列表沿用统计的调用时间范围（包含两端，全部时间不限）、[事件去重规则](../../apps/main-2.0/src/core/sqlite/model-events.ts)和模型名归并规则。先在时段内去重，再匹配模型。列表排除子代理时，匹配的子代理沿同一环境、同一来源的父子关系逐级归到主会话，同一主会话只显示一次。隐藏的子代理不向上归并，缺失父会话时不跨环境或来源查找。此筛选取代关键词和会话活动日期条件，保留项目、来源、标签等范围。即使没有其他筛选条件，模型和时段也显示为一个可清除的标签。手动提交关键词会退出模型筛选。
 
-列表总数、加载更多、批量选择、展开项目和项目内「显示更多」使用相同的模型和调用时段。项目缓存按模型和完整时段区分。筛选条件变化后，加载中或查询失败时不展示旧条件的会话。项目内加载下一页失败时，保留当前条件下已加载的会话，重试时从失败的页继续。当前条件下尚未查询的项目显示项目总会话数。验证见[会话目录测试](../../apps/main-2.0/src/renderer/src/features/sessions/use-session-catalog.test.tsx)和[会话页测试](../../apps/main-2.0/src/renderer/src/features/sessions/sessions-page.test.tsx)。
+列表总数、加载更多、批量选择、展开项目和项目内「显示更多」使用相同的模型和调用时段。项目缓存按模型和完整时段区分。筛选条件变化后，加载中或查询失败时不展示旧条件的会话。筛选条件不变、仅索引或会话信息刷新时，重新查询期间及失败后保留已有会话，重试从第一页开始。项目内加载下一页失败时，保留当前条件下已加载的会话，重试时从失败的页继续。当前条件下尚未查询的项目显示项目总会话数。验证见[会话目录测试](../../apps/main-2.0/src/renderer/src/features/sessions/use-session-catalog.test.tsx)和[会话页测试](../../apps/main-2.0/src/renderer/src/features/sessions/sessions-page.test.tsx)。
 
 数据库升级时仅对已有本地且 `total_tokens > 0` 的会话触发一次重新索引回填模型与估算费用，保留全部用户标题、标签、收藏和 AI 摘要，不改写原始日志文件。验证见 [模型费率测试](../../apps/main-2.0/src/core/model-pricing.test.ts)、[数据库升级测试](../../apps/main-2.0/src/core/sqlite/database.test.ts)与 [会话契约测试](../../apps/main-2.0/src/core/sqlite/session-contract.test.ts)。

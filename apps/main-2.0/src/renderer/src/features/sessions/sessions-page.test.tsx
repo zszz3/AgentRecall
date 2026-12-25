@@ -608,6 +608,42 @@ describe("SessionsPage Codex 2-pane workspace & popover", () => {
     expect(rows()).toEqual(["new-window"]);
   });
 
+  it("keeps project rows while an index refresh loads or fails, and retries from the first page", async () => {
+    const model: SessionsPageModel = {
+      ...createModel(),
+      sessions: [],
+      modelUsage,
+      expandedTreeProjects: new Set(["local:/workspace"]),
+      sidebarTree: [{ environment: null, projects: [{
+        path: "/workspace", label: "Workspace", labelKind: "path", labelSuffix: null, tags: [],
+        sessionCount: 1, environmentId: "local", environmentLabel: "Local", createdAt: 0, lastActivityAt: 1,
+      }] }],
+    };
+    const page = (key: string) => ({ sessions: [session(key, false)], totalCount: 1, hasMore: false });
+    let fail!: (error: Error) => void;
+    const searchSessionPage = vi.fn(async (_options: SearchOptions) => page("after-refresh"))
+      .mockResolvedValueOnce(page("before-refresh"))
+      .mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+    Object.assign(window.sessionSearch, { searchSessionPage });
+    const actions = createActions();
+    const render = (lastIndexedAt: number) => act(async () => {
+      const indexStatus = { running: false, indexed: 1, skipped: 0, total: 1, lastIndexedAt, error: null };
+      root.render(<SessionsPage model={{ ...model, indexStatus }} actions={actions} />);
+    });
+    const rows = () => [...container.querySelectorAll(".session-row")].map((row) => row.getAttribute("data-session-key"));
+
+    await render(1);
+    expect(rows()).toEqual(["before-refresh"]);
+    await render(2);
+    expect(searchSessionPage).toHaveBeenCalledTimes(2);
+    expect(rows()).toEqual(["before-refresh"]);
+    await act(async () => fail(new Error("unavailable")));
+    expect(rows()).toEqual(["before-refresh"]);
+    await act(async () => buttonByLabel(container, "Retry loading sessions").click());
+    expect(searchSessionPage).toHaveBeenLastCalledWith(expect.objectContaining({ modelUsage, offset: 0 }));
+    expect(rows()).toEqual(["after-refresh"]);
+  });
+
   it("renders active filter chips, bulk selection bar, infinite load-more button, and estimated API costs", async () => {
     const actions = createActions();
     const range = customDateRangeFromInputs("2026-09-30", "2026-10-02");

@@ -76,6 +76,9 @@ export function isEphemeralProject(project: Pick<ProjectSummary, "path" | "label
 
 interface FolderLoadState {
   scopeKey: string;
+  refreshToken: string | number;
+  /** Offset of the latest request, reused when it fails and the user retries. */
+  offset: number;
   sessions: SessionSearchResult[];
   totalCount: number | null;
   hasMore: boolean;
@@ -218,9 +221,8 @@ export function ProjectFolderTree({
       customDateRange?.dayEndExclusive ?? null,
       sortBy,
       liveStatus,
-      refreshToken,
     ]),
-    [activeTag, customDateRange, dateRange, invocationSurface, liveStatus, modelUsage, origin, refreshToken, sortBy, source],
+    [activeTag, customDateRange, dateRange, invocationSurface, liveStatus, modelUsage, origin, sortBy, source],
   );
 
   const liveSearchKeys = useMemo(() => [...liveSessionKeys], [liveSessionKeys]);
@@ -231,11 +233,13 @@ export function ProjectFolderTree({
     const seq = (fetchSeqRef.current[key] ?? 0) + 1;
     fetchSeqRef.current[key] = seq;
     setFolderStates((current) => {
-      const prev = offset > 0 && current[key]?.scopeKey === filterScopeKey ? current[key] : undefined;
+      const prev = current[key]?.scopeKey === filterScopeKey ? current[key] : undefined;
       return {
         ...current,
         [key]: {
           scopeKey: filterScopeKey,
+          refreshToken,
+          offset,
           sessions: prev?.sessions ?? [],
           totalCount: prev?.totalCount ?? null,
           hasMore: prev?.hasMore ?? false,
@@ -282,6 +286,8 @@ export function ProjectFolderTree({
           ...current,
           [key]: {
             scopeKey: filterScopeKey,
+            refreshToken,
+            offset,
             sessions: merged,
             totalCount: page.totalCount,
             hasMore: merged.length < page.totalCount,
@@ -307,6 +313,7 @@ export function ProjectFolderTree({
     liveStatus,
     modelUsage,
     origin,
+    refreshToken,
     sortBy,
     source,
   ]);
@@ -317,11 +324,11 @@ export function ProjectFolderTree({
       const key = projectTreeKey(project);
       if (!expandedProjects.has(key)) continue;
       const existing = folderStates[key];
-      if (!existing || existing.scopeKey !== filterScopeKey) {
+      if (existing?.scopeKey !== filterScopeKey || existing.refreshToken !== refreshToken) {
         void loadFolderPage(project, 0);
       }
     }
-  }, [allProjects, expandedProjects, filterScopeKey, folderStates, loadFolderPage]);
+  }, [allProjects, expandedProjects, filterScopeKey, folderStates, loadFolderPage, refreshToken]);
 
   const seedByProjectKey = useMemo(() => {
     const map = new Map<string, SessionSearchResult[]>();
@@ -474,7 +481,7 @@ export function ProjectFolderTree({
                     type="button"
                     className="project-folder-more"
                     aria-label={l("Retry loading sessions", "重试加载会话")}
-                    onClick={() => void loadFolderPage(project, state.sessions.length)}
+                    onClick={() => void loadFolderPage(project, state.offset)}
                   >
                     {l("Could not load sessions. Retry", "会话加载失败，点击重试")}
                   </button>
