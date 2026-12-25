@@ -252,7 +252,8 @@
   color: var(--ink-2);
 }
 
-.trajectory-toggles button[aria-pressed="true"] {
+.trajectory-toggles button[aria-pressed="true"],
+.trajectory-toggles .trajectory-fold-all:enabled {
   color: var(--ink);
 }
 
@@ -405,6 +406,7 @@
 }
 
 .trajectory-ledger {
+  container-type: inline-size;
   position: relative;
   min-height: 0;
   overflow-y: auto;
@@ -430,15 +432,66 @@
 
 .trajectory-turn {
   display: flex;
+  width: 100%;
   height: 100%;
   align-items: center;
   gap: var(--space-3);
-  padding: 0 var(--space-4);
+  padding: 0 var(--space-4) 0 var(--space-2);
+  border: 0;
   border-top: 1px solid var(--line-subtle);
+  border-radius: 0;
   background: var(--inset);
   color: var(--ink-faint);
   font-size: var(--type-xs);
   font-variant-numeric: tabular-nums;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.trajectory-turn:enabled:hover {
+  background: color-mix(in oklab, var(--ink) 5%, var(--inset));
+}
+
+.trajectory-turn:disabled {
+  cursor: default;
+  opacity: 1;
+}
+
+.trajectory-turn:focus-visible {
+  outline-offset: -2px;
+}
+
+.trajectory-turn > svg {
+  flex: 0 0 auto;
+  margin-right: calc(4px - var(--space-3));
+}
+
+/* Takes the slack in either state, so the figures stay put while a Turn folds. */
+.trajectory-turn-question {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  color: var(--ink-2);
+  font-size: var(--type-sm);
+  text-overflow: ellipsis;
+}
+
+/* Beside an open inspector the question matters more than the model that answered it. */
+@container (max-width: 720px) {
+  .trajectory-turn .trajectory-turn-model,
+  .trajectory-turn .trajectory-turn-tokens {
+    display: none;
+  }
+}
+
+/* Lies over the first rows instead of pushing them down. */
+.trajectory-pinned {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  height: 32px;
+  margin-bottom: -32px;
+  border-bottom: 1px solid var(--line-subtle);
 }
 
 .trajectory-turn strong {

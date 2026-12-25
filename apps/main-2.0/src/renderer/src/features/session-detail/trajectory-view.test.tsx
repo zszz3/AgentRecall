@@ -139,7 +139,7 @@ async function render(options: {
 
 function rowTexts(element: HTMLElement): string[] {
   return [...element.querySelectorAll<HTMLElement>(".trajectory-ledger [data-row-kind]")].map((row) =>
-    [...row.children].map((part) => part.textContent!.replace(/\s+/g, " ").trim()).join(" "));
+    [...row.children].map((part) => part.textContent!.replace(/\s+/g, " ").trim()).filter(Boolean).join(" "));
 }
 
 function button(element: HTMLElement, label: string): HTMLButtonElement {
@@ -203,6 +203,64 @@ describe("TrajectoryView", () => {
     });
     await act(async () => button(element, "Calls").click());
     expect(rowTexts(element).some((text) => text.startsWith("Tool"))).toBe(false);
+  });
+
+  it("folds a Turn from its header to one line that says what was asked, and unfolds it again", async () => {
+    const { host: element } = await render();
+    const header = () => element.querySelector<HTMLButtonElement>("button[data-row-kind=turn]")!;
+    expect(header().getAttribute("aria-expanded")).toBe("true");
+
+    await act(async () => header().click());
+    expect(header().getAttribute("aria-expanded")).toBe("false");
+    expect(rowTexts(element).slice(0, 3)).toEqual([
+      expect.stringMatching(/^Turn 1 List the files .*2 calls/),
+      expect.stringMatching(/^Turn 2 /),
+      "User Run the tests",
+    ]);
+
+    await act(async () => header().click());
+    expect(rowTexts(element)).toHaveLength(9);
+  });
+
+  it("folds and unfolds every Turn at once, and still searches what is folded", async () => {
+    const { host: element } = await render();
+
+    await act(async () => button(element, "Fold all").click());
+    expect(rowTexts(element)).toEqual([expect.stringMatching(/^Turn 1 /), expect.stringMatching(/^Turn 2 /)]);
+
+    const search = element.querySelector<HTMLInputElement>(".trajectory-search input")!;
+    const type = (text: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, text);
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await type("npm test");
+    expect(rowTexts(element)).toEqual([expect.stringMatching(/^Turn 2 /), expect.stringMatching(/^Tool bash npm test/)]);
+    expect(button(element, "Unfold all").disabled).toBe(true);
+
+    await type("");
+    expect(rowTexts(element)).toHaveLength(2);
+
+    // The match the reader picked stays in sight, now among its neighbours.
+    await type("npm test");
+    await act(async () => element.querySelector<HTMLElement>("[data-row-kind=span]")!.click());
+    await type("");
+    expect(element.querySelector('[aria-current="true"]')?.textContent).toContain("npm test");
+    expect(rowTexts(element)).toHaveLength(5);
+
+    await act(async () => button(element, "Fold all").click());
+    await act(async () => button(element, "Unfold all").click());
+    expect(rowTexts(element)).toHaveLength(9);
+  });
+
+  it("unfolds the Turn of the evidence it moves to without losing count of the rest", async () => {
+    const { host: element } = await render({ diagnosticSpanIds: ["test", "ls"], onLoadTurn: async (id) => preview.find((t) => t.id === id)! });
+    await act(async () => button(element, "Fold all").click());
+    expect(element.querySelector(".obs-head-controls")?.textContent).toContain("Evidence 1/2");
+
+    await act(async () => button(element, "Next evidence").click());
+    expect(element.querySelector(".obs-head-controls")?.textContent).toContain("Evidence 2/2");
+    expect(element.querySelector('[aria-current="true"]')?.textContent).toContain("ls -la");
+    expect(rowTexts(element)).toHaveLength(6);
   });
 
   it("opens a call with its full input and output from the loaded Turn", async () => {
