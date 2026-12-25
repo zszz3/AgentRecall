@@ -10,14 +10,14 @@ const CARD_RESULT_LIMIT = 5;
  */
 export async function searchLocalKnowledge(
   store: SessionStore,
-  args: { query: string; source?: string; project?: string; limit: number },
+  args: { query: string; source?: string; project?: string; limit: number; callerSessionIds?: readonly string[] },
 ) {
   const cards = args.query
     ? await (await store.memoryCardRepository()).searchActiveCards({ query: args.query, projectPath: args.project, limit: CARD_RESULT_LIMIT })
     : [];
   const sessions = await store.searchSessions({
     query: args.query, source: args.source as SearchOptions["source"], projectPath: args.project, limit: args.limit, excludeSubagents: true,
-    excludeEmptyCodexSessions: true, agentSearch: true,
+    excludeEmptyCodexSessions: true, agentSearch: true, callerSessionIds: args.callerSessionIds,
   });
   return {
     cards: cards.map((card) => ({

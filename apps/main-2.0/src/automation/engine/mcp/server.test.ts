@@ -93,6 +93,10 @@ describe("MCP server tools", () => {
         await expect(callMcpTool(tool, args)).resolves.toEqual({ from: "backend" });
         expect(backend).toHaveBeenLastCalledWith(action, args);
       }
+      vi.stubEnv("CLAUDE_CODE_SESSION_ID", "claude");
+      await callMcpTool("search_sessions", { query: "a" }, { threadId: "thread", sessionId: "root", callId: "call" });
+      expect(backend).toHaveBeenLastCalledWith("search", { query: "a", callerSessionIds: ["thread", "root", "claude"] });
+      vi.unstubAllEnvs();
       backend.mockClear();
       await writeFile(discoveryPath, JSON.stringify({ host: "127.0.0.1", port, token: "secret" }), "utf8");
       await expect(callMcpTool("search_resources", { query: "a" })).resolves.toEqual({ from: "desktop" });

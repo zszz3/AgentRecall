@@ -29,6 +29,19 @@ export function projectPathMatchVariants(projectPath: string): string[] {
   return [normalized];
 }
 
+/**
+ * Matches a project named by an Agent: a full path in any letter case, with or without the Windows
+ * `\\?\` prefix, or a bare folder name anywhere in the path, which also covers its worktrees.
+ */
+export function agentProjectMatcher(project: string): (projectPath: string) => boolean {
+  const canonical = (value: string) => value
+    .replace(/^\\\\\?\\UNC\\/iu, "\\\\").replace(/^\\\\\?\\/u, "")
+    .replaceAll("\\", "/").replace(/(?<=.)\/+$/u, "").toLowerCase();
+  const wanted = canonical(project.trim());
+  if (wanted.includes("/")) return (projectPath) => canonical(projectPath) === wanted;
+  return (projectPath) => canonical(projectPath).split("/").includes(wanted);
+}
+
 export function normalizedProjectPathSql(column: string): string {
   return `
     case

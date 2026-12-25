@@ -21,6 +21,7 @@ import {
   SQLITE_RUNTIME_SESSION_BINDING_MATCH_SQL,
   SQLITE_SESSION_ACTIVITY_SQL,
   SQLITE_SESSION_SELECT_SQL,
+  agentProjectMatcher,
   canUseFts5Trigram,
   fts5TrigramQuery,
   hydrateSqliteSession,
@@ -36,6 +37,9 @@ import {
 } from "./session-records";
 
 const MAX_TURN_HITS = 3;
+// Between a phrase in the title and a body match. After about two and a half months of age decay, a
+// scattered title match no longer outranks a new body match.
+const TITLE_TERMS_SCORE = 400;
 
 const LIVE_SESSION_KEY_SQL = `
   case
@@ -108,6 +112,10 @@ function buildTurnMatchesCte(clauses: readonly string[]): { sql: string; params:
   };
 }
 
+function titleHasEveryTerm(clauses: readonly string[], title: string): string {
+  return `(${clauses.map(() => `${title} like ? escape '\\'`).join(" and ")})`;
+}
+
 // Rank before LIMIT so an older exact match cannot fall out of the agent's response.
 // Each term contributes its turn ID once, so only IDs repeated for all terms need message reads.
 function agentMatchRank(clauses: readonly string[], title: string, params: SQLInputValue[]): string {
@@ -130,7 +138,8 @@ function agentMatchRank(clauses: readonly string[], title: string, params: SQLIn
     )`;
   }
   const phrase = clauses.join(" ");
-  params.push(`%${escapeLike(phrase)}%`, fts5TrigramQuery(phrase), ...clauses.map(term => `%${escapeLike(term)}%`));
+  const everyTerm = clauses.map(term => `%${escapeLike(term)}%`);
+  params.push(`%${escapeLike(phrase)}%`, fts5TrigramQuery(phrase), ...everyTerm, ...everyTerm);
   return `case when ${title} like ? escape '\\' or (candidates.turn_ids is not null and sessions.session_key in (
     select turns.session_key from session_turns_fts
     join session_turns turns on turns.rowid = session_turns_fts.rowid
@@ -140,7 +149,7 @@ function agentMatchRank(clauses: readonly string[], title: string, params: SQLIn
       select value from json_each(candidates.turn_ids)
       group by value having count(*) = ${clauses.length}
     )
-    select case when exists (
+    select case when ${titleHasEveryTerm(clauses, title)} or exists (
       select 1 from hits cross join turn_messages m on m.turn_id = hits.value
       where m.role in ('user', 'assistant') and ${clauses.map(() => "m.content like ? escape '\\'").join(" and ")}
     ) then 2 when exists (select 1 from hits) then 1 else 0 end
@@ -314,7 +323,11 @@ export class SqliteSessionSearchRepository {
     }
 
     if (options.projectPath) {
-      const variants = projectPathMatchVariants(options.projectPath);
+      const matches = options.agentSearch ? agentProjectMatcher(options.projectPath) : null;
+      const variants = matches
+        ? this.database.all<{ project_path: string }>("select distinct project_path from sessions")
+          .map((row) => row.project_path).filter(matches)
+        : projectPathMatchVariants(options.projectPath);
       if (variants.length === 1) {
         baseFilters.push("sessions.project_path = ?");
         baseFilterParams.push(variants[0]);
@@ -360,6 +373,7 @@ export class SqliteSessionSearchRepository {
       baseFilterParams.push(options.tag);
     }
 
+    const callerIds = options.callerSessionIds?.length ? JSON.stringify(options.callerSessionIds) : null;
     const liveKeys = [...new Set(options.liveSessionKeys ?? [])].filter(Boolean);
     if (options.liveStatus) {
       if (liveKeys.length === 0 && options.liveStatus === "open") {
@@ -438,6 +452,7 @@ export class SqliteSessionSearchRepository {
           when ${titleText} = ? then 1000
           when ${titleText} like ? escape '\\' then 700
           when ${titleText} like ? escape '\\' then 500
+          ${clauses.length > 1 ? `when ${titleHasEveryTerm(clauses, titleText)} then ${TITLE_TERMS_SCORE}` : ""}
           else 0
         end
         + case when lower(sessions.first_question) like ? escape '\\' then 300 else 0 end
@@ -452,6 +467,7 @@ export class SqliteSessionSearchRepository {
         exactQuery,
         prefixQuery,
         containsQuery,
+        ...(clauses.length > 1 ? clauses.map((clause) => `%${escapeLike(clause)}%`) : []),
         containsQuery,
         containsQuery,
         containsQuery,
@@ -488,6 +504,8 @@ export class SqliteSessionSearchRepository {
       ? ""
       : "sessions.favorited desc,";
     const liveOrderParams: SQLInputValue[] = [];
+    const callerOrder = callerIds ? "sessions.raw_id in (select value from json_each(?))," : "";
+    if (callerIds) liveOrderParams.push(callerIds);
     const liveOrder = !options.liveStatus && clauses.length === 0 && liveKeys.length > 0
       ? `case when ${LIVE_SESSION_KEY_SQL} in (${liveKeys.map((key) => {
           liveOrderParams.push(key);
@@ -517,7 +535,7 @@ export class SqliteSessionSearchRepository {
     `;
 
     return { baseSql, baseFilterParams, pageFilter: pageFilters.join(" and "), pageParams, turnMatchesCte,
-      rankingColumns, liveOrder, favoriteOrder, primarySort, rankingParams, liveOrderParams,
+      rankingColumns, callerOrder, liveOrder, favoriteOrder, primarySort, rankingParams, liveOrderParams,
       limit, offset, terms, clauses, query };
   }
 
@@ -530,7 +548,7 @@ export class SqliteSessionSearchRepository {
 
   private searchRows(options: SearchOptions, mode: "list" | "page") {
     const { baseSql, baseFilterParams, pageFilter, pageParams, turnMatchesCte,
-      rankingColumns, liveOrder, favoriteOrder, primarySort, rankingParams, liveOrderParams,
+      rankingColumns, callerOrder, liveOrder, favoriteOrder, primarySort, rankingParams, liveOrderParams,
       limit, offset, terms, clauses, query } = this.searchPlan(options);
 
     const withTurns = clauses.length > 0;
@@ -562,7 +580,7 @@ export class SqliteSessionSearchRepository {
             ${SQLITE_SESSION_ACTIVITY_SQL} as last_activity_at
           ${candidateJoin}
           ${pageFilter ? `where ${pageFilter}` : ""}
-          order by ${liveOrder} ${favoriteOrder} ${primarySort}, sessions.session_key
+          order by ${callerOrder}${liveOrder} ${favoriteOrder} ${primarySort}, sessions.session_key
           limit ? offset ?
         ),
         page as (

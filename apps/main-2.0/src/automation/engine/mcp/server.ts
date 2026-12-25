@@ -88,7 +88,7 @@ export function mcpToolDefinitions(): McpToolDefinition[] {
     },
     {
       name: "search_sessions",
-      description: "排查报错或动手修改前，先查过去如何解决同类问题。本机结果先给 cards：从过往会话提炼的经验与决策（问题、做法、试过无效的做法、来源会话、轮次和日期），再给 sessions：多个词可分布在同一会话的不同轮次，带命中轮次的 turnIndex 和片段。团队结果带命中轮次。用 get_session 读取原文。",
+      description: "排查报错或动手修改前，先查过去如何解决同类问题。本机结果先给 cards：从过往会话提炼的经验与决策（问题、做法、试过无效的做法、来源会话、轮次和日期），再给 sessions：多个词可分布在同一会话的不同轮次，带命中轮次的 turnIndex 和片段。当前会话排在最后。团队结果带命中轮次。用 get_session 读取原文。",
       inputSchema: objectSchema({
         query: { type: "string", maxLength: 1000, description: "优先用报错原文、函数名或几个关键词。用英文双引号匹配连续短语。" },
         scope: { type: "string", enum: ["local", "team"], default: "local" },
@@ -96,7 +96,7 @@ export function mcpToolDefinitions(): McpToolDefinition[] {
         page: { type: "integer", minimum: 1, maximum: 4000, description: "仅团队支持分页，每页 50 项。" },
         includeTools: { type: "boolean", description: "仅团队：搜索工具输出，默认关闭。" },
         source: { type: "string" },
-        project: { type: "string", description: "本机项目完整路径，可复用上次结果的 project。" },
+        project: { type: "string", description: "本机项目的文件夹名或完整路径，不区分大小写。文件夹名也包含该目录下的工作树。" },
         limit: { type: "integer", minimum: 1, maximum: 50, description: "本机默认 20，建议先取 5 条，再按命中轮次读取原文。团队固定每页 50 项。" },
       }),
       annotations: { readOnlyHint: true },
@@ -197,13 +197,26 @@ async function callDesktop(route: string, body: Record<string, unknown>): Promis
   return payload;
 }
 
-export async function callMcpTool(name: string, args: unknown): Promise<unknown> {
+/**
+ * Native IDs of the conversation making a call. Codex sends its thread and root session with every call.
+ * Claude Code sets a variable when it starts this process, which `/clear` leaves behind; the only effect
+ * is that the previous conversation is listed last.
+ */
+function callerSessionIds(meta: unknown): string[] {
+  const { threadId, sessionId } = (meta && typeof meta === "object" ? meta : {}) as Record<string, unknown>;
+  return [...new Set([threadId, sessionId, process.env.CLAUDE_CODE_SESSION_ID]
+    .filter((id): id is string => typeof id === "string" && id.length > 0 && id.length <= 256))];
+}
+
+export async function callMcpTool(name: string, args: unknown, meta?: unknown): Promise<unknown> {
   const route = TOOL_ROUTES[name];
   if (!route) throw new Error(`Unknown MCP tool: ${name}`);
   const body = args && typeof args === "object" && !Array.isArray(args) ? args as Record<string, unknown> : {};
   if ((name === "search_sessions" || name === "get_session") && body.scope !== "team"
     && !(typeof body.sessionKey === "string" && body.sessionKey.startsWith("shared:"))) {
-    return requestLocalSessionBackend(name === "search_sessions" ? "search" : "get", body);
+    if (name === "get_session") return requestLocalSessionBackend("get", body);
+    const callers = callerSessionIds(meta);
+    return requestLocalSessionBackend("search", callers.length > 0 ? { ...body, callerSessionIds: callers } : body);
   }
   try {
     return await callDesktop(route, body);
@@ -267,7 +280,7 @@ async function handleJsonRpc(request: JsonRpcRequest): Promise<void> {
     if (request.method === "tools/call") {
       const params = request.params && typeof request.params === "object" ? (request.params as Record<string, unknown>) : {};
       const name = typeof params.name === "string" ? params.name : "";
-      const result = await callMcpTool(name, params.arguments ?? {});
+      const result = await callMcpTool(name, params.arguments ?? {}, params._meta);
       const resultRecord = result && typeof result === "object" && !Array.isArray(result)
         ? result as Record<string, unknown>
         : undefined;
