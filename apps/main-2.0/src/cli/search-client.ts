@@ -16,7 +16,7 @@ export interface SessionBackendRequestOptions {
 }
 
 export type SessionBackendRequester = (
-  action: "search" | "get" | "status" | "stop",
+  action: "search" | "get" | "status" | "stop" | "search-resources" | "get-resource",
   body?: Record<string, unknown>,
   options?: SessionBackendRequestOptions,
 ) => Promise<unknown>;
@@ -111,6 +111,14 @@ async function backgroundSession(
     if (args[key] !== undefined) body[key] = args[key];
   }
 
+  return requestBackend(action, body, options);
+}
+
+async function requestBackend(
+  action: Parameters<SessionBackendRequester>[0],
+  body: Record<string, unknown>,
+  options: DesktopSearchOptions,
+): Promise<unknown> {
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
   const homeDir = path.resolve(env.AGENT_RECALL_HOME_DIR || env.HOME || env.USERPROFILE || os.homedir());
@@ -135,7 +143,7 @@ async function backgroundSession(
     }
     if ((error instanceof Error && "code" in error && error.code === "ETIMEDOUT")
       || /timed out|did not become ready/i.test(message)) {
-      throw new WorkspaceError("BACKEND_TIMEOUT", "会话搜索后台启动或请求超时，请运行 agent-recall backend status 检查后台状态后重试。");
+      throw new WorkspaceError("BACKEND_TIMEOUT", "搜索后台启动或请求超时，请运行 agent-recall backend status 检查后台状态后重试。");
     }
     throw new WorkspaceError("SEARCH_FAILED", message.slice(0, 2000));
   }
@@ -160,14 +168,19 @@ export async function desktopSearch(
     && args.scope !== "team"
     && !(typeof args.sessionKey === "string" && args.sessionKey.startsWith("shared:"));
 
+  const teamSession = kind === "session" && !localSession;
+  const withoutDesktop = () => kind === "resource"
+    ? requestBackend(action === "search" ? "search-resources" : "get-resource", args, options)
+    : backgroundSession(action, args, options);
+
   const file = resolveDesktopBridgePath(env, platform);
   let value: unknown;
   try {
     value = JSON.parse(await fs.readFile(file, "utf8"));
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-      if (localSession) return backgroundSession(action, args, options);
-      throw new WorkspaceError("DESKTOP_UNAVAILABLE", "团队或资源检索需要先启动 AgentRecall 桌面端。");
+      if (!teamSession) return withoutDesktop();
+      throw new WorkspaceError("DESKTOP_UNAVAILABLE", "团队会话检索需要先启动 AgentRecall 桌面端。");
     }
     throw new WorkspaceError("INVALID_BRIDGE", "本地搜索连接信息无法读取或格式无效，请重启 AgentRecall 桌面端。");
   }
@@ -203,9 +216,7 @@ export async function desktopSearch(
       },
     );
   } catch (error) {
-    if (localSession && connectionRefused(error)) {
-      return backgroundSession(action, args, options);
-    }
+    if (!teamSession && connectionRefused(error)) return withoutDesktop();
     throw new WorkspaceError("DESKTOP_UNAVAILABLE", "本地搜索连接失败或超时，请确认 AgentRecall 桌面端正在运行。");
   }
 

@@ -1,11 +1,12 @@
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import http from "node:http";
-import net from "node:net";
+import net, { type AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, test, vi } from "vitest";
+import * as sessionBackendClient from "../../../main/session-backend-client";
 import { callMcpTool, mcpToolDefinitions, resolveBridgeDiscoveryPath, startStdioMcpServer } from "./server";
 
 const originalBridgeEnv = process.env.AGENT_RECALL_MCP_BRIDGE;
@@ -71,6 +72,44 @@ describe("MCP server tools", () => {
     process.env.AGENT_RECALL_MCP_BRIDGE = "/tmp/custom-bridge.json";
 
     expect(resolveBridgeDiscoveryPath()).toBe("/tmp/custom-bridge.json");
+  });
+
+  test("reads Skills and resources from the search backend only when no desktop is running", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "agent-recall-gateway-offline-"));
+    const discoveryPath = path.join(dir, "bridge.json");
+    process.env.AGENT_RECALL_MCP_BRIDGE = discoveryPath;
+    const backend = vi.spyOn(sessionBackendClient, "requestLocalSessionBackend").mockResolvedValue({ from: "backend" });
+    let status = 200;
+    const bridge = http.createServer((_request, response) => {
+      response.writeHead(status, { "content-type": "application/json" });
+      response.end(JSON.stringify(status === 200 ? { from: "desktop" } : { error: "disabled" }));
+    });
+    await new Promise<void>((resolve) => bridge.listen(0, "127.0.0.1", () => resolve()));
+    const { port } = bridge.address() as AddressInfo;
+    try {
+      const offlineCalls = [["list_skills", {}, "list-skills"], ["get_skill", { managedId: "a" }, "get-skill"],
+        ["search_resources", { query: "a" }, "search-resources"], ["get_resource", { id: "a", type: "skill" }, "get-resource"]] as const;
+      for (const [tool, args, action] of offlineCalls) {
+        await expect(callMcpTool(tool, args)).resolves.toEqual({ from: "backend" });
+        expect(backend).toHaveBeenLastCalledWith(action, args);
+      }
+      backend.mockClear();
+      await writeFile(discoveryPath, JSON.stringify({ host: "127.0.0.1", port, token: "secret" }), "utf8");
+      await expect(callMcpTool("search_resources", { query: "a" })).resolves.toEqual({ from: "desktop" });
+      status = 400;
+      await expect(callMcpTool("search_resources", { query: "a" })).rejects.toThrow("disabled");
+      expect(backend).not.toHaveBeenCalled();
+
+      // A crashed desktop leaves its discovery file behind.
+      bridge.closeAllConnections();
+      await new Promise<void>((resolve) => bridge.close(() => resolve()));
+      await expect(callMcpTool("search_resources", { query: "a" })).resolves.toEqual({ from: "backend" });
+      await expect(callMcpTool("search_tools", {})).rejects.toThrow(/desktop app first.*search_resources/s);
+      await expect(callMcpTool("search_sessions", { scope: "team", teamId: "a" })).rejects.toThrow(/desktop app first/);
+    } finally {
+      bridge.close();
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   test("does not expose retired Chat tools with a legacy Studio token", async () => {

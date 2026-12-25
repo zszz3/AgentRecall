@@ -7,14 +7,17 @@
 ```mermaid
 flowchart LR
     CLI[CLI session / resource] --> Bridge[桌面认证桥接]
-    CLI -->|本机且桌面未运行| Backend[常驻 Node 搜索后台]
+    CLI -->|本机会话或资源，桌面未运行| Backend[常驻 Node 搜索后台]
     MCP[Gateway MCP] -->|本机会话| Backend
-    MCP -->|团队与资源| Bridge
+    MCP -->|团队会话、Skill 与资源| Bridge
+    MCP -->|Skill 与资源，桌面未运行| Backend
     Bridge --> Gate[当前来源和工具权限]
     Gate --> Search[KnowledgeSearchService]
+    Gate --> Resources[ResourceSearchService]
     Search -->|本机会话| Backend
     Search --> Team[团队本地会话服务]
-    Search --> Assets[托管 Skill / 团队工作副本]
+    Resources --> Assets[托管 Skill / 团队工作副本]
+    Backend --> Resources
     Backend --> Local[现有索引与本机会话 store]
 ```
 
@@ -26,7 +29,8 @@ CLI 不直接打开本地数据库，也不解析原始 Agent 日志。本机会
 | [CLI 传输](../../apps/main-2.0/src/cli/search-client.ts) | 使用桌面桥接；本机且桌面不可达时进程内调用会话后台客户端，限制完整回复 |
 | [搜索后台](../../apps/main-2.0/src/main/session-backend-core.ts) | 当前来源和工具权限检查、本地增量索引、搜索与读取；生命周期见 [对应规格](desktop-lifecycle.md#常驻搜索后台) |
 | [Automation 服务](../../apps/main-2.0/src/main/services/automation-service.ts) | 将查询接入桥接并执行来源和工具开关检查 |
-| [检索服务](../../apps/main-2.0/src/main/services/knowledge-search-service.ts) | 严格解析输入、选择范围、验证团队引用、限制完整回复 |
+| [会话检索路由](../../apps/main-2.0/src/main/services/knowledge-search-service.ts) | 严格解析输入、选择范围、验证团队引用、限制完整回复 |
+| [资源检索](../../apps/main-2.0/src/main/services/resource-search-service.ts) | 桌面与搜索后台共用；读取托管 Skill 和团队工作副本，匹配、分页并限制回复 |
 | 会话 store / 团队服务 / workspace-core | 保有原数据和领域规则；检索层不直接维护另一份副本 |
 
 ## 范围与返回模型
@@ -76,7 +80,7 @@ record 默认为主会话。未提供 turnId 时读取对应记录的轮次目�
 
 会话查询受会话工具源及搜索/读取工具开关控制；资源查询还需满足 Skills 来源及对应基础工具和资源工具的开关。CLI 复用服务端验证，不能因它不是 MCP 客户端而跳过权限。
 
-CLI 读取桌面端的桥接发现文件，只接受 `127.0.0.1`、有效端口和规定格式的 token；不接受远程主机或 HTTP 重定向。本机且发现文件不存在或明确拒绝连接时可调用已安装包的按需后台；团队、资源及 shared: 会话引用仍要求桌面。发现文件损坏、认证/业务失败和超时均返回错误，不据此绕过当前连接。不要将该发现文件或 token 放入共享仓库。
+CLI 读取桌面端的桥接发现文件，只接受 `127.0.0.1`、有效端口和规定格式的 token；不接受远程主机或 HTTP 重定向。本机且发现文件不存在或明确拒绝连接时可调用已安装包的按需后台；资源检索遵循同一规则，由后台按相同的来源和工具开关检查权限；团队会话及 shared: 引用仍要求桌面。发现文件损坏、认证/业务失败和超时均返回错误，不据此绕过当前连接。不要将该发现文件或 token 放入共享仓库。
 
 检索不会列出 MCP/Env 配置，但文档、Skill 和会话正文自身可能包含敏感信息。限定资源类型不是通用脱敏器，也不构成对正文安全性的保证。
 
@@ -91,13 +95,13 @@ CLI 读取桌面端的桥接发现文件，只接受 `127.0.0.1`、有效端口�
 | 完整回复超过限制 | 报错，不截掉尾部后标记成功 |
 | 本机只有部分会话索引失败 | 搜索和读取仍返回可用结果，附加 `warning` 提示失败数量和结果可能不完整，诊断路径只留在索引状态中 |
 | 本机会话全部索引失败、刷新抛错或错误原因不明 | 返回错误，不将失败伪装成空结果 |
-| 桌面未运行 | 本机会话按需启动后台；团队与资源提示启动桌面端 |
+| 桌面未运行，或异常退出后残留发现文件 | 本机会话、Skill 与资源按需启动后台；团队会话和第三方工具提示启动桌面端，并列出仍可用的工具 |
 | 发现文件无效、后台版本不符或旧桌面仍运行 | 明确报错，先修复配置或退出旧进程 |
 
-当前没有跨本机与多个团队的聚合搜索、资源语义排序、搜索驱动的自动安装。本机会话后台属于 `agent-recall` 包，支持完全退出桌面后的检索；不提供团队、资源或向量记忆的独立运行模式。
+当前没有跨本机与多个团队的聚合搜索、资源语义排序、搜索驱动的自动安装。搜索后台属于 `agent-recall` 包，支持完全退出桌面后检索本机会话、托管 Skill 和团队工作副本里的资源；不提供团队会话或向量记忆的独立运行模式。
 
 ## 验证入口
 
-[检索服务测试](../../apps/main-2.0/src/main/services/knowledge-search-service.test.ts)覆盖资源与会话分流、关键词匹配、正文分页、团队范围、旧仓库引用、非法参数及完整回复字节限制。[CLI 传输测试](../../apps/main-2.0/tests/cli/search-client.test.ts)覆盖连接边界。服务测试存在不等于每个 Agent 客户端已经完成真实联调。
+[会话检索测试](../../apps/main-2.0/src/main/services/knowledge-search-service.test.ts)覆盖团队范围、旧仓库引用及完整回复字节限制；[资源检索测试](../../apps/main-2.0/src/main/services/resource-search-service.test.ts)覆盖关键词匹配、正文分页、团队范围和非法参数；[后台测试](../../apps/main-2.0/src/main/session-backend-host.test.ts)覆盖无桌面时的权限开关。[CLI 传输测试](../../apps/main-2.0/tests/cli/search-client.test.ts)覆盖连接边界。服务测试存在不等于每个 Agent 客户端已经完成真实联调。
 
 修改时优先保护：查询不联网同步、团队不可串读、关闭工具后不能通过 CLI 绕过、正文超限明确报错、分页参数不在本机与团队之间混用。示例和测试均使用合成内容，不读取开发者真实会话或凭据。

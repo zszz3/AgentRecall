@@ -10,13 +10,15 @@ import { SessionStore } from "../core/session-store";
 import { isLocalSessionStorage, isSharedSessionSourceDatabase } from "../core/session-environment";
 import type { SessionSearchResult } from "../core/types";
 import { createIndexRunCoordinator } from "../core/index-run-coordinator";
+import { WorkspaceError, WorkspaceService } from "@agentrecall/workspace-core";
+import { ResourceRequestError, ResourceSearchService } from "./services/resource-search-service";
 import { LocalSessionIndexService } from "./services/local-session-index-service";
 import {
   openInitializedSqliteDatabase,
   resolveSqliteDatabasePath,
 } from "./services/sqlite-storage";
 import type { SessionIndexWorkerOptions } from "./session-index-worker-protocol";
-import { SessionBackendRequestError, type SessionBackend } from "./session-backend-host";
+import { SessionBackendRequestError, type KnowledgeAction, type SessionBackend } from "./session-backend-host";
 import { searchLocalKnowledge } from "./session-backend-search";
 
 const searchInput = z.object({
@@ -71,21 +73,33 @@ async function readObject(file: string): Promise<Record<string, unknown>> {
 /** Reads the same settings files as Electron without loading Electron or writing defaults. */
 export async function readSessionBackendSettings(userDataPath: string): Promise<AppSettings> {
   const raw = await readObject(path.join(userDataPath, "config.json"));
-  for (const key of ["sessionSearchMcpEnabled", ...OPTIONAL_SESSION_SOURCE_DESCRIPTORS.map((item) => item.optionalSetting)]) {
+  for (const key of ["sessionSearchMcpEnabled", "skillMcpEnabled", ...OPTIONAL_SESSION_SOURCE_DESCRIPTORS.map((item) => item.optionalSetting)]) {
     if (raw[key] !== undefined && typeof raw[key] !== "boolean") throw new Error(`搜索设置 ${key} 必须为布尔值。`);
   }
   return mergeAppSettings(defaultSettings, raw);
 }
 
-async function assertToolEnabled(userDataPath: string, settings: AppSettings, tool: string): Promise<void> {
-  const runtime = await readObject(path.join(userDataPath, "mcp-runtime.json"));
+async function assertToolsEnabled(userDataPath: string, enabled: boolean, runtimeFile: string, tools: readonly string[]): Promise<void> {
+  const runtime = await readObject(path.join(userDataPath, runtimeFile));
   if (runtime.disabledTools !== undefined && (!Array.isArray(runtime.disabledTools) || !runtime.disabledTools.every((item) => typeof item === "string"))) {
-    throw new Error("会话 MCP 工具设置无效，请在桌面设置中检查配置。");
+    throw new Error("MCP 工具设置无效，请在桌面设置中检查配置。");
   }
-  if (!settings.sessionSearchMcpEnabled || (runtime.disabledTools as string[] | undefined)?.includes(tool)) {
-    throw new SessionBackendRequestError(403, `会话 MCP 工具已关闭：${tool}。请在 AgentRecall 设置中启用后重试。`);
-  }
+  const disabled = runtime.disabledTools as string[] | undefined;
+  const blocked = tools.find((tool) => !enabled || disabled?.includes(tool));
+  if (blocked) throw new SessionBackendRequestError(403, `MCP 工具已关闭：${blocked}。请在 AgentRecall 设置中启用后重试。`);
 }
+
+function assertSessionToolEnabled(userDataPath: string, settings: AppSettings, tool: string): Promise<void> {
+  return assertToolsEnabled(userDataPath, settings.sessionSearchMcpEnabled, "mcp-runtime.json", [tool]);
+}
+
+/** Resource tools expose Skill content, so they also need the matching Skill tool, as in the desktop Gateway. */
+const KNOWLEDGE_TOOLS: Record<KnowledgeAction, readonly string[]> = {
+  "list-skills": ["list_skills"],
+  "get-skill": ["get_skill"],
+  "search-resources": ["list_skills", "search_resources"],
+  "get-resource": ["get_skill", "get_resource"],
+};
 
 /** Owns only local indexing and read APIs; no models, Agent runtime or remote synchronisation. */
 export async function createSessionBackend(options: { userDataPath: string; homeDir: string; workerPath: string }): Promise<SessionBackend> {
@@ -99,6 +113,10 @@ export async function createSessionBackend(options: { userDataPath: string; home
     indexer = new LocalSessionIndexService(options.workerPath, { connectionUrl, userDataPath: options.userDataPath });
     const ownedIndexer = indexer;
     const ownedDatabase = database;
+    const resources = new ResourceSearchService({
+      workspace: new WorkspaceService(process.env.AGENTRECALL_HOME ?? path.join(options.homeDir, ".agentrecall-cli")),
+      skills: { libraryRoot: path.join(options.userDataPath, "skills"), homeDir: options.homeDir, codexHome: process.env.CODEX_HOME },
+    });
     const prune = async (settings: AppSettings) => {
       const disabled = OPTIONAL_SESSION_SOURCE_DESCRIPTORS.flatMap((item) => settings[item.optionalSetting] ? [] : sessionSourcesForOptionalSetting(item.optionalSetting));
       await store.deleteSessionsBySource([...new Set(disabled)]);
@@ -153,7 +171,7 @@ export async function createSessionBackend(options: { userDataPath: string; home
         if (!parsed.success) throw new SessionBackendRequestError(400, "搜索参数无效，请检查字段、范围和结果数量。");
         const args = parsed.data;
         const settings = await readSessionBackendSettings(options.userDataPath);
-        await assertToolEnabled(options.userDataPath, settings, "search_sessions");
+        await assertSessionToolEnabled(options.userDataPath, settings, "search_sessions");
         const pending = refreshForRead();
         const generation = refreshGeneration;
         const notice = await pending;
@@ -173,7 +191,7 @@ export async function createSessionBackend(options: { userDataPath: string; home
         if (!parsed.success) throw new SessionBackendRequestError(400, "读取参数无效，请检查 sessionKey 和消息分页。");
         const args = parsed.data;
         const settings = await readSessionBackendSettings(options.userDataPath);
-        await assertToolEnabled(options.userDataPath, settings, "get_session");
+        await assertSessionToolEnabled(options.userDataPath, settings, "get_session");
 
         const readSession = async () => {
           const session = await store.getSession(args.sessionKey);
@@ -203,6 +221,22 @@ export async function createSessionBackend(options: { userDataPath: string; home
         return { ...notice, sessionKey: session.sessionKey, title: session.displayTitle, source: session.source, project: session.projectPath,
           timestamp: session.timestamp, summary: session.aiSummary, totalMessages: session.messageCount,
           messages: messages.map((message) => ({ index: message.index, role: message.role, content: message.content })) };
+      },
+      readKnowledge: async (action, input) => {
+        const settings = await readSessionBackendSettings(options.userDataPath);
+        await assertToolsEnabled(options.userDataPath, settings.skillMcpEnabled, "skill-mcp-runtime.json", KNOWLEDGE_TOOLS[action]);
+        try {
+          switch (action) {
+            case "list-skills": return resources.listSkills();
+            case "get-skill": return resources.getSkill(input);
+            case "search-resources": return await resources.searchResources(input);
+            case "get-resource": return await resources.getResource(input);
+          }
+        } catch (error) {
+          if (error instanceof z.ZodError) throw new SessionBackendRequestError(400, `参数无效：${z.prettifyError(error)}`);
+          if (error instanceof ResourceRequestError || error instanceof WorkspaceError) throw new SessionBackendRequestError(400, error.message);
+          throw error;
+        }
       },
       compact: (reclaimSpace) => ownedIndexer.compact(reclaimSpace),
       close: () => {

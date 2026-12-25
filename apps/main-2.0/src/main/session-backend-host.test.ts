@@ -20,6 +20,7 @@ afterEach(async () => {
   await Promise.all(hosts.splice(0).map((host) => host.stop()));
   await Promise.all(directories.splice(0).map((directory) => fs.rm(directory, { recursive: true, force: true })));
   vi.useRealTimers();
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
 
@@ -38,6 +39,7 @@ async function fixture(overrides: Partial<SessionBackend> = {}) {
     status: () => ({ running: false, indexed: 1, skipped: 0, total: 1, lastIndexedAt: null, error: null }),
     search: vi.fn(async (input) => ({ input })),
     get: vi.fn(async () => ({ session: "synthetic" })),
+    readKnowledge: vi.fn(async (action, input) => ({ action, input })),
     compact: vi.fn(async () => "done" as const),
     close: vi.fn(async () => undefined),
     ...overrides,
@@ -204,6 +206,34 @@ describe("session backend host", () => {
     } finally {
       await store.close();
     }
+  });
+
+  it("serves Skills and resources without a desktop and honours their switches", async () => {
+    const { options: { userDataPath, packagePath, appVersion } } = await fixture();
+    vi.stubEnv("AGENTRECALL_HOME", path.join(userDataPath, "workspace"));
+    await fs.mkdir(path.join(userDataPath, "skills", "deploy"), { recursive: true });
+    await fs.writeFile(path.join(userDataPath, "skills", "deploy", "SKILL.md"), "---\nname: Deploy\ndescription: 部署流程\n---\n先备份再发布。\n");
+    const host = await start({ userDataPath, packagePath, appVersion,
+      createBackend: () => createSessionBackend({ userDataPath, homeDir: userDataPath, workerPath: "unused" }) });
+    expect(await host.call("list-skills")).toEqual({ status: 200, body: [{ managedId: "deploy", name: "Deploy", description: "部署流程" }] });
+    expect((await host.call("get-skill", { managedId: "deploy" })).body.markdown).toContain("先备份");
+    expect((await host.call("search-resources", { query: "备份" })).body.items).toMatchObject([{ id: "deploy", type: "skill" }]);
+    expect((await host.call("get-resource", { id: "deploy", type: "skill" })).body.content).toContain("先备份");
+
+    expect(await host.call("get-skill", { managedId: "missing" })).toMatchObject({ status: 400, body: { error: expect.stringContaining("missing") } });
+    expect(await host.call("search-resources", { query: "x", scope: "team" })).toMatchObject({ status: 400, body: { error: expect.stringContaining("teamId") } });
+    expect(await host.call("search-resources", { query: "x", unknown: true })).toMatchObject({ status: 400 });
+
+    const disable = (tools: string[]) => fs.writeFile(path.join(userDataPath, "skill-mcp-runtime.json"), JSON.stringify({ disabledTools: tools }));
+    await disable(["list_skills"]);
+    expect((await host.call("list-skills")).status).toBe(403);
+    expect((await host.call("search-resources", { query: "备份" })).status).toBe(403);
+    expect((await host.call("get-resource", { id: "deploy", type: "skill" })).status).toBe(200);
+    await disable(["get_skill"]);
+    expect((await host.call("get-resource", { id: "deploy", type: "skill" })).status).toBe(403);
+    await disable([]);
+    await fs.writeFile(path.join(userDataPath, "config.json"), JSON.stringify({ skillMcpEnabled: false }));
+    expect((await host.call("get-skill", { managedId: "deploy" })).status).toBe(403);
   });
 
   it("holds one creator lock throughout startup and serving, then releases ownership", async () => {

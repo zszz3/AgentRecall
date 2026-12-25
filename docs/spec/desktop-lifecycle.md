@@ -36,7 +36,7 @@ CLI 和 Gateway MCP 可在 Dock「退出」或 ⌘Q 完全结束 Electron 后搜
 
 [Host](../../apps/main-2.0/src/main/session-backend-host.ts)在数据库创建前获取 owner 锁，并持有到清理完成。客户端使用另一个启动锁合并冷启动。`session-backend.json` 原子发布协议版本、PID、回环端口、随机 token、安装路径和应用版本；POSIX 权限为 0600。只接受认证 POST，输入最多 32 KiB，完整输出最多 1 MiB。设置损坏、认证失败或业务失败不会被解释为后台不存在并另起一个实例。
 
-终端 backend start 显式启动或复用后台，底层复用 status 请求；status/stop 不会冷启动后台。状态、搜索、读取、刷新、桌面 attach/release 和停止分别对应 `/session/{status,search,get,refresh,attach,release,stop}`。attach 返回的连接串仅供桌面内部使用，公开状态不包含凭据。停止命令在桌面持有租约或请求/索引进行中时返回冲突；成功必须等待旧 PID 退出及发现文件清理，不能只收到确认就报告关闭完成。
+终端 backend start 显式启动或复用后台，底层复用 status 请求；status/stop 不会冷启动后台。状态、搜索、读取、刷新、桌面 attach/release 和停止分别对应 `/session/{status,search,get,refresh,attach,release,stop}`；Skill 与资源的只读操作为 `/session/{list-skills,get-skill,search-resources,get-resource}`。attach 返回的连接串仅供桌面内部使用，公开状态不包含凭据。停止命令在桌面持有租约或请求/索引进行中时返回冲突；成功必须等待旧 PID 退出及发现文件清理，不能只收到确认就报告关闭完成。
 
 升级或卸载先等待桌面退出，再持有启动锁停止后台并等待关闭；后台忙时中止操作。持锁期间禁止另一个客户端冷启动。旧桌面没有租约机制，检测到仍运行时拒绝后台启动；不同版本或安装路径拒绝执行搜索、读取和 attach，但允许状态与停止命令。同一安装路径和版本在后台启动后重新构建时，会冷启动的请求先停止旧后台再启动新后台；旧后台仍有租约或索引进行中时在启动时限内重试，超时则报错。外部数据库不由后台停止。进程所有权取舍见 [ADR 0012](../adr/0012-on-demand-session-backend.md)。
 

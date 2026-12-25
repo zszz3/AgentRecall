@@ -168,7 +168,7 @@ ID 使用小写字母开头，后续可包含小写字母、数字和连字符�
 
 完整的“搜索 → 选结果 → 读原文”示例与排障见[Agent 检索指南](agent-search.md)。
 
-这组只读命令复用 AgentRecall 搜索服务；本机会话支持完全退出桌面后按需启动后台（由 CLI 进程内直连后台客户端），团队与资源检索仍需桌面运行。它不触发 Pull、网络会话补全或上传。其他配置、诊断与资产管理命令均可脱离桌面使用。
+这组只读命令复用 AgentRecall 搜索服务；本机会话支持完全退出桌面后按需启动后台（由 CLI 进程内直连后台客户端），`resource search/get`（含团队范围）同样如此。团队会话检索仍需桌面运行。它不触发 Pull、网络会话补全或上传。其他配置、诊断与资产管理命令均可脱离桌面使用。
 
 ```sh
 agent-recall session search "端口冲突"
@@ -208,7 +208,7 @@ agent-recall backend stop
 
 MCP 使用当前安装配置生成的 Gateway 入口（`out/mcp/gateway-entry.js`）。手动保留的旧版直连数据库 MCP（`bin/agent-recall-mcp.mjs` / `agent-recall-mcp`）未改为按需后台；需要无窗口检索时按 [Gateway 连接说明](guide.md#4-通过-mcp-gateway-使用工具)更新客户端配置。
 
-本机会话 `session search/get` 在桌面桥接不存在或明确拒绝连接时，直接通过进程内后台客户端调用纯 Node 检索服务，不再依赖子进程或扫描 `PATH`。团队、资源和 `shared:` 引用仍使用运行中的桌面端桥接。
+本机会话 `session search/get` 在桌面桥接不存在或明确拒绝连接时，直接通过进程内后台客户端调用纯 Node 检索服务，不再依赖子进程或扫描 `PATH`。`resource search/get` 遵循同一规则。团队会话和 `shared:` 引用仍使用运行中的桌面端桥接。
 
 来源开关、会话 MCP 总开关及对应搜索/读取工具开关继续生效。关闭 DSH 等可选来源后不会继续返回其缓存会话；设置文件损坏则报错，不重置配置。请求、完整回复和分页均有限制；缩小查询或每页消息数可避免响应过大。
 
