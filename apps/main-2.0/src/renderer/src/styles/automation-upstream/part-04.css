@@ -197,58 +197,6 @@ textarea:focus-visible {
   }
 }
 
-/* agent badges as tinted chips */
-
-.agent-badge.mini {
-  min-height: 18px;
-  padding: 0 7px;
-  border: 1px solid transparent;
-  font-size: var(--type-xs);
-  font-weight: 600;
-}
-
-.agent-badge.mini.agent-codex {
-  border-color: color-mix(in srgb, var(--codex) 30%, transparent);
-  background: color-mix(in srgb, var(--codex) 10%, transparent);
-  color: var(--codex);
-}
-
-.agent-badge.mini.agent-claude {
-  border-color: color-mix(in srgb, var(--claude) 30%, transparent);
-  background: color-mix(in srgb, var(--claude) 10%, transparent);
-  color: var(--claude);
-}
-
-.agent-badge.mini.agent-api {
-  border-color: color-mix(in srgb, var(--brand) 30%, transparent);
-  background: color-mix(in srgb, var(--brand) 10%, transparent);
-  color: var(--brand);
-}
-
-.agent-badge.mini.agent-hermes {
-  border-color: color-mix(in srgb, var(--hermes) 30%, transparent);
-  background: color-mix(in srgb, var(--hermes) 10%, transparent);
-  color: var(--hermes);
-}
-
-.agent-badge.mini.agent-opencode {
-  border-color: color-mix(in srgb, var(--opencode) 30%, transparent);
-  background: color-mix(in srgb, var(--opencode) 10%, transparent);
-  color: var(--opencode);
-}
-
-.agent-badge.mini.agent-openclaw {
-  border-color: color-mix(in srgb, var(--openclaw) 30%, transparent);
-  background: color-mix(in srgb, var(--openclaw) 10%, transparent);
-  color: var(--openclaw);
-}
-
-.agent-badge.mini.agent-dsh {
-  border-color: color-mix(in srgb, var(--dsh) 30%, transparent);
-  background: color-mix(in srgb, var(--dsh) 10%, transparent);
-  color: var(--dsh);
-}
-
 /* ---- chat surface: flat, centered reading column ---- */
 
 @keyframes msg-in {

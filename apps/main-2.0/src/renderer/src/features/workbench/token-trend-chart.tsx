@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from "react";
+import { memo, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from "react";
 import type { SessionDailyTokenUsage } from "../../../../core/types";
 import { formatTokenCount } from "../../format-count";
 import type { LanguageMode } from "../../language";
@@ -29,6 +29,7 @@ interface HeatmapCell {
   weekIndex: number;
   weekday: number;
   level: 0 | 1 | 2 | 3 | 4;
+  ariaLabel: string;
 }
 
 interface MonthLabel {
@@ -86,9 +87,19 @@ function computeCurrentStreak(history: readonly SessionDailyTokenUsage[]): numbe
   return streak;
 }
 
-export function TokenTrendChart({ points: history = [], language, onSelectDay, headerAction, summary }: TokenTrendChartProps): ReactElement {
+function estimateInitialLayout(): { cellSize: number; visibleWeeks: number } {
+  if (typeof window === "undefined" || !Number.isFinite(window.innerWidth) || window.innerWidth <= 0) {
+    return { cellSize: MIN_CELL_SIZE, visibleWeeks: MIN_WEEKS };
+  }
+  const approxCardWidth = Math.max(240, Math.floor((window.innerWidth - 110) * 0.5) - 36 - GUTTER_TOTAL + CELL_GAP);
+  const visibleWeeks = Math.max(MIN_WEEKS, Math.min(MAX_WEEKS, Math.floor(approxCardWidth / (MIN_CELL_SIZE + CELL_GAP))));
+  const cellSize = Math.max(MIN_CELL_SIZE, Math.min(MAX_CELL_SIZE, Math.floor(approxCardWidth / visibleWeeks) - CELL_GAP));
+  return { cellSize, visibleWeeks };
+}
+
+export const TokenTrendChart = memo(function TokenTrendChart({ points: history = [], language, onSelectDay, headerAction, summary }: TokenTrendChartProps): ReactElement {
   const bodyRef = useRef<HTMLDivElement | null>(null);
-  const [layout, setLayout] = useState({ cellSize: MIN_CELL_SIZE, visibleWeeks: MIN_WEEKS });
+  const [layout, setLayout] = useState(estimateInitialLayout);
   const [selectedDayStart, setSelectedDayStart] = useState<number | null>(null);
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
   const [hasFocus, setHasFocus] = useState(false);
@@ -126,6 +137,10 @@ export function TokenTrendChart({ points: history = [], language, onSelectDay, h
   );
   const monthFormatter = useMemo(
     () => new Intl.DateTimeFormat(locale, { month: "short" }),
+    [locale],
+  );
+  const numberFormatter = useMemo(
+    () => new Intl.NumberFormat(locale),
     [locale],
   );
 
@@ -175,12 +190,17 @@ export function TokenTrendChart({ points: history = [], language, onSelectDay, h
       const slotIndex = firstWeekday + index;
       const weekIndex = Math.floor(slotIndex / 7);
       const weekday = slotIndex % 7;
+      const formattedDate = fullDate.format(day.dayStart);
+      const formattedTokens = numberFormatter.format(day.totalTokens);
       const cell: HeatmapCell = {
         day,
         index,
         weekIndex,
         weekday,
         level: levels[index] ?? 0,
+        ariaLabel: language === "zh"
+          ? `${formattedDate}，${formattedTokens} Token。查看当天会话`
+          : `${formattedDate}, ${formattedTokens} Token. View sessions`,
       };
       builtCells.push(cell);
       slots[slotIndex] = cell;
@@ -218,7 +238,7 @@ export function TokenTrendChart({ points: history = [], language, onSelectDay, h
       activeDays: active,
       streak: currentStreak,
     };
-  }, [cellStep, history, monthFormatter, points]);
+  }, [cellStep, fullDate, history, language, monthFormatter, numberFormatter, points]);
 
   const savedIndex = points.findIndex((point) => point.dayStart === selectedDayStart);
   const selectedIndex = savedIndex < 0 ? points.length - 1 : savedIndex;
@@ -306,10 +326,6 @@ export function TokenTrendChart({ points: history = [], language, onSelectDay, h
                   }
                   const isToday = slot.index === points.length - 1;
                   const isActive = slot.index === activeIndex;
-                  const label = l(
-                    `${fullDate.format(slot.day.dayStart)}, ${slot.day.totalTokens.toLocaleString(locale)} Token. View sessions`,
-                    `${fullDate.format(slot.day.dayStart)}，${slot.day.totalTokens.toLocaleString(locale)} Token。查看当天会话`,
-                  );
                   return (
                     <button
                       key={slot.day.dayStart}
@@ -342,7 +358,7 @@ export function TokenTrendChart({ points: history = [], language, onSelectDay, h
                         setSelectedDayStart(slot.day.dayStart);
                         onSelectDay(slot.day);
                       }}
-                      aria-label={label}
+                      aria-label={slot.ariaLabel}
                       aria-describedby={isActive ? `${tooltipBaseId}-tooltip` : undefined}
                     />
                   );
@@ -399,4 +415,4 @@ export function TokenTrendChart({ points: history = [], language, onSelectDay, h
       </footer>
     </section>
   );
-}
+});

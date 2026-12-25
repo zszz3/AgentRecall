@@ -103,6 +103,52 @@ export function computeWorkbenchEconomics(stats: SessionStats): WorkbenchEconomi
   return { costUsd, cacheSavedUsd, previousCostUsd };
 }
 
+/**
+ * Calibrates per-day token cost estimates against the period's model-attributed cost so daily
+ * spend reflects the user's actual model mix (e.g. Opus vs DeepSeek) while keeping each day's
+ * exact fresh-input, output, and cache-read proportions.
+ */
+export function computeDailyCostMultiplier(stats: SessionStats, periodCostUsd: number): number {
+  if (stats.total.totalTokens <= 0 || periodCostUsd <= 0) return 1;
+  const baseline = estimateSummaryEconomics(stats.total).costUsd;
+  if (baseline <= 0.01) return 1;
+  return Math.min(3.5, Math.max(0.35, periodCostUsd / baseline));
+}
+
+export function estimateCalibratedUsageCostUsd(
+  usage: Pick<TokenUsage, "inputTokens" | "outputTokens" | "cachedInputTokens" | "cacheCreationInputTokens" | "reasoningOutputTokens">,
+  multiplier = 1,
+): number {
+  return estimateSummaryEconomics(usage).costUsd * (Number.isFinite(multiplier) && multiplier > 0 ? multiplier : 1);
+}
+
+export function sumDailyTokenUsage(
+  days: readonly Pick<TokenUsage, "inputTokens" | "outputTokens" | "cachedInputTokens" | "cacheCreationInputTokens" | "reasoningOutputTokens" | "totalTokens">[],
+): TokenUsage {
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let cachedInputTokens = 0;
+  let cacheCreationInputTokens = 0;
+  let reasoningOutputTokens = 0;
+  let totalTokens = 0;
+  for (const day of days) {
+    inputTokens += Math.max(0, day.inputTokens);
+    outputTokens += Math.max(0, day.outputTokens);
+    cachedInputTokens += Math.max(0, day.cachedInputTokens);
+    cacheCreationInputTokens += Math.max(0, day.cacheCreationInputTokens ?? 0);
+    reasoningOutputTokens += Math.max(0, day.reasoningOutputTokens ?? 0);
+    totalTokens += Math.max(0, day.totalTokens);
+  }
+  return {
+    inputTokens,
+    outputTokens,
+    cachedInputTokens,
+    ...(cacheCreationInputTokens > 0 ? { cacheCreationInputTokens } : {}),
+    reasoningOutputTokens,
+    totalTokens,
+  };
+}
+
 export type ModelSpendTone = "opus" | "sonnet" | "gpt" | "deepseek" | "gemini" | "other";
 
 export function classifyModelSpendTone(model: string): ModelSpendTone {
@@ -241,7 +287,6 @@ function estimateLocalSpendLabel(options: {
   return `≈ ${formatPoolMoney(amount, currency)}`;
 }
 
-export type QuotaPoolGroup = "claude" | "codex" | "other";
 export type QuotaPoolRowTone = "active" | "low" | "cooling" | "standby" | "disabled";
 export type QuotaPoolValueStyle = "meter" | "balance" | "unlimited" | "muted";
 
@@ -249,14 +294,16 @@ export interface QuotaPoolRow {
   id: string;
   name: string;
   sublabel?: string;
-  group: QuotaPoolGroup;
+  paceHint?: string;
   dotSource: "claude" | "codex" | "deepseek" | "other";
   statusLabel: string;
   tone: QuotaPoolRowTone;
   quotaStyle: QuotaPoolValueStyle;
   fiveHourPercent: number | null;
+  fiveHourTone?: QuotaPoolRowTone;
   fiveHourLabel: string;
   sevenDayLabel: string;
+  sevenDayTone?: QuotaPoolRowTone;
   resetLabel: string;
   lastUsedAt: number;
   sortRank: number;
@@ -271,10 +318,10 @@ export function formatPoolMoney(amount: number, currency: "USD" | "CNY" = "USD")
   return `${symbol}${Math.round(amount).toLocaleString()}`;
 }
 
-function classifyGroup(text: string): { group: QuotaPoolGroup; dotSource: QuotaPoolRow["dotSource"] } {
+function classifyDotSource(text: string): QuotaPoolRow["dotSource"] {
   const lower = text.toLowerCase();
   if (lower.includes("deepseek") || lower.includes("dsh")) {
-    return { group: "other", dotSource: "deepseek" };
+    return "deepseek";
   }
   if (
     lower.includes("openrouter") ||
@@ -284,15 +331,15 @@ function classifyGroup(text: string): { group: QuotaPoolGroup; dotSource: QuotaP
     lower.includes("moonshot") ||
     lower.includes("glm")
   ) {
-    return { group: "other", dotSource: "other" };
+    return "other";
   }
   if (lower.includes("claude") || lower.includes("anthropic")) {
-    return { group: "claude", dotSource: "claude" };
+    return "claude";
   }
   if (lower.includes("codex") || lower.includes("openai") || lower.includes("gpt")) {
-    return { group: "codex", dotSource: "codex" };
+    return "codex";
   }
-  return { group: "other", dotSource: "other" };
+  return "other";
 }
 
 export function formatShortQuotaReset(resetsAt: string | undefined, language: LanguageMode): string {
@@ -315,11 +362,11 @@ function isCcSubscriptionLikeName(name: string): boolean {
   return /(?:^|[^a-z0-9])cc(?:\d+|[^a-z0-9]|$)|claude[\s_-]*code/i.test(name.trim());
 }
 
-function formatSevenDayWindowLabel(
+function formatWeeklyWindowLabel(
   percent: number | null | undefined,
   language: LanguageMode,
 ): string {
-  const prefix = localize(language, "7d", "7天");
+  const prefix = localize(language, "Wk", "周");
   if (percent === null || percent === undefined || !Number.isFinite(percent)) {
     return `${prefix} —`;
   }
@@ -327,8 +374,110 @@ function formatSevenDayWindowLabel(
   return `${prefix} ${clamped}%`;
 }
 
+/** One subscription row; Antigravity yields one per model group because each group has its own limits. */
+interface SubscriptionRowSpec {
+  id: string;
+  name: string;
+  dotSource: QuotaPoolRow["dotSource"];
+  quotas: UsageQuotaCard["quotas"];
+}
+
+function windowTone(percent: number): QuotaPoolRowTone {
+  return percent <= 8 ? "cooling" : percent <= 25 ? "low" : "active";
+}
+
+const SEVEN_DAY_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+function evaluateWeeklyPace(
+  remainingPercent: number | null,
+  resetsAt: string | undefined,
+  language: LanguageMode,
+  nowMs = Date.now(),
+): { aheadOfPace: boolean; hint: string } | null {
+  if (remainingPercent === null || remainingPercent <= 0 || !resetsAt) return null;
+  const resetMs = Date.parse(resetsAt);
+  if (!Number.isFinite(resetMs)) return null;
+  const remainingMs = resetMs - nowMs;
+  if (remainingMs <= 0 || remainingMs >= SEVEN_DAY_WINDOW_MS) return null;
+  const elapsedPct = ((SEVEN_DAY_WINDOW_MS - remainingMs) / SEVEN_DAY_WINDOW_MS) * 100;
+  if (elapsedPct < 5) return null;
+  const usedPct = 100 - remainingPercent;
+  const deltaPct = Math.round(usedPct - elapsedPct);
+  const roundedElapsed = Math.round(elapsedPct);
+  const roundedUsed = Math.round(usedPct);
+  if (deltaPct >= 18 && remainingPercent <= 55) {
+    return {
+      aheadOfPace: true,
+      hint: localize(
+        language,
+        `Weekly usage ahead of pace (+${deltaPct}%: ${roundedUsed}% used at ${roundedElapsed}% of week)`,
+        `周配额消耗超速（周期已过 ${roundedElapsed}%，已耗 ${roundedUsed}%，超速 +${deltaPct}%）`,
+      ),
+    };
+  }
+  if (deltaPct <= -10) {
+    return {
+      aheadOfPace: false,
+      hint: localize(
+        language,
+        `Weekly quota in reserve (${remainingPercent}% left at ${roundedElapsed}% of week)`,
+        `周配额富余（周期已过 ${roundedElapsed}%，仍余 ${remainingPercent}%）`,
+      ),
+    };
+  }
+  return {
+    aheadOfPace: false,
+    hint: localize(
+      language,
+      `Weekly pace steady (${remainingPercent}% left at ${roundedElapsed}% of week)`,
+      `周配额配速平稳（周期已过 ${roundedElapsed}%，余 ${remainingPercent}%）`,
+    ),
+  };
+}
+
+function resolveBindingResetIso(
+  fiveHourResetsAt: string | undefined,
+  sevenDayResetsAt: string | undefined,
+  fiveHourPct: number | null,
+  sevenDayPct: number | null,
+): { resetsAt: string | undefined; weeklyBlocked: boolean } {
+  const weeklyExhausted = sevenDayPct !== null && sevenDayPct <= 0;
+  const fiveHourExhausted = fiveHourPct !== null && fiveHourPct <= 0;
+  if (weeklyExhausted && !fiveHourExhausted) {
+    return { resetsAt: sevenDayResetsAt, weeklyBlocked: true };
+  }
+  if (weeklyExhausted && fiveHourExhausted) {
+    const t5 = fiveHourResetsAt ? Date.parse(fiveHourResetsAt) : NaN;
+    const t7 = sevenDayResetsAt ? Date.parse(sevenDayResetsAt) : NaN;
+    if (Number.isFinite(t5) && Number.isFinite(t7)) {
+      return { resetsAt: t7 >= t5 ? sevenDayResetsAt : fiveHourResetsAt, weeklyBlocked: t7 >= t5 };
+    }
+    return { resetsAt: sevenDayResetsAt ?? fiveHourResetsAt, weeklyBlocked: Boolean(sevenDayResetsAt) };
+  }
+  return { resetsAt: fiveHourResetsAt ?? sevenDayResetsAt, weeklyBlocked: false };
+}
+
+function subscriptionRowSpecs(card: UsageQuotaCard): SubscriptionRowSpec[] {
+  const planSuffix = card.plan ? ` (${card.plan})` : "";
+  if (card.provider === "claude-code") {
+    return [{ id: "quota:claude-code", name: `Claude Code${planSuffix}`, dotSource: "claude", quotas: card.quotas }];
+  }
+  if (card.provider === "codex") {
+    return [{ id: "quota:codex", name: `Codex${planSuffix}`, dotSource: "codex", quotas: card.quotas }];
+  }
+  // Only the Gemini group is shown; the Claude/GPT group duplicates the Claude Code subscription row.
+  const gemini = card.quotas.filter((quota) => quota.group === "Gemini");
+  return [{
+    id: "quota:antigravity",
+    name: gemini.length > 0 ? "Antigravity · Gemini" : `Antigravity${planSuffix}`,
+    dotSource: classifyDotSource("gemini"),
+    quotas: gemini,
+  }];
+}
+
 function rowFromSubscriptionCard(
   card: UsageQuotaCard,
+  spec: SubscriptionRowSpec,
   language: LanguageMode,
   lastUsedAt: number,
   showWhenPending = false,
@@ -336,26 +485,24 @@ function rowFromSubscriptionCard(
   if (card.status === "unsupported_api_key") return null;
   if (card.status === "not_configured" && !showWhenPending) return null;
   const l = (en: string, zh: string) => localize(language, en, zh);
-  const fiveHour = card.quotas.find((item) => item.key === "five_hour") ?? null;
-  const sevenDay = card.quotas.find((item) => item.key === "seven_day") ?? null;
-  const group: QuotaPoolGroup = card.provider === "claude-code" ? "claude" : "codex";
-  const dotSource = group;
-  const planSuffix = card.plan ? ` (${card.plan})` : "";
-  const baseName = card.provider === "claude-code" ? `Claude Code${planSuffix}` : `Codex${planSuffix}`;
+  const fiveHour = spec.quotas.find((item) => item.key === "five_hour") ?? null;
+  const sevenDay = spec.quotas.find((item) => item.key === "seven_day") ?? null;
+  const dotSource = spec.dotSource;
+  const baseName = spec.name;
 
   if (card.status !== "supported" || (!fiveHour && !sevenDay)) {
+    const notRunning = card.provider === "antigravity" && card.errorKind === "transient";
     return {
-      id: `quota:${card.provider}`,
+      id: spec.id,
       name: baseName,
-      sublabel: l("5h / 7d", "5h · 7天"),
-      group,
+      sublabel: notRunning ? l("Open Antigravity to refresh", "打开 Antigravity 后刷新") : l("5h / Wk", "5h · 周"),
       dotSource,
-      statusLabel: l("Check", "待刷新"),
-      tone: card.status === "error" ? "low" : "standby",
+      statusLabel: notRunning ? l("Closed", "未运行") : l("Check", "待刷新"),
+      tone: notRunning ? "standby" : card.status === "error" ? "low" : "standby",
       quotaStyle: "muted",
       fiveHourPercent: null,
-      fiveHourLabel: card.status === "error" ? l("5h auth", "5h 需刷新") : "5h —",
-      sevenDayLabel: formatSevenDayWindowLabel(null, language),
+      fiveHourLabel: notRunning ? "5h —" : card.status === "error" ? l("5h auth", "5h 需刷新") : "5h —",
+      sevenDayLabel: formatWeeklyWindowLabel(null, language),
       resetLabel: "—",
       lastUsedAt,
       sortRank: card.status === "error" ? 2 : 4,
@@ -364,37 +511,48 @@ function rowFromSubscriptionCard(
 
   const pct = fiveHour ? Math.max(0, Math.min(100, Math.round(fiveHour.remainingPercent))) : null;
   const pct7 = sevenDay ? Math.max(0, Math.min(100, Math.round(sevenDay.remainingPercent))) : null;
-  const effectivePct = pct ?? pct7 ?? 100;
-  const tone: QuotaPoolRowTone = effectivePct <= 8
-    ? "cooling"
-    : effectivePct <= 25
-      ? "low"
-      : "active";
+  // The tighter window decides usability: a full 5h window does not help once the weekly one is spent.
+  const effectivePct = Math.min(pct ?? 100, pct7 ?? 100);
+  const tone = windowTone(effectivePct);
   const statusLabel = tone === "cooling"
     ? l("Cooling", "冷却")
     : tone === "low"
       ? l("Low", "低额")
       : l("Active", "活跃");
 
+  const bindingReset = resolveBindingResetIso(fiveHour?.resetsAt, sevenDay?.resetsAt, pct, pct7);
+  const pace = evaluateWeeklyPace(pct7, sevenDay?.resetsAt, language);
   const resetText = fiveHour?.stale
     ? l("Expired", "已过期")
-    : formatShortQuotaReset(fiveHour?.resetsAt ?? sevenDay?.resetsAt, language);
-  const sublabel = resetText && resetText !== "—"
-    ? (fiveHour?.stale ? resetText : l(`Resets ${resetText}`, `${resetText}重置`))
-    : l("5h / 7d", "5h · 7天");
+    : formatShortQuotaReset(bindingReset.resetsAt, language);
+  const baseSublabel = resetText && resetText !== "—"
+    ? (fiveHour?.stale
+        ? resetText
+        : bindingReset.weeklyBlocked
+          ? l(`Wk cap · ${resetText}`, `周限封顶 · ${resetText}重置`)
+          : l(`Resets ${resetText}`, `${resetText}重置`))
+    : bindingReset.weeklyBlocked
+      ? l("Weekly cap reached", "周限已满")
+      : l("5h / Wk", "5h · 周");
+  const sublabel = pace?.aheadOfPace ? `${baseSublabel} · ${l("Wk fast", "周超速")}` : baseSublabel;
+  const rawSevenDayTone = pct7 !== null ? windowTone(pct7) : undefined;
+  const sevenDayTone =
+    pace?.aheadOfPace && rawSevenDayTone === "active" ? "low" : rawSevenDayTone;
 
   return {
-    id: `quota:${card.provider}`,
+    id: spec.id,
     name: baseName,
     sublabel,
-    group,
+    ...(pace ? { paceHint: pace.hint } : {}),
     dotSource,
     statusLabel,
     tone,
-    quotaStyle: pct !== null ? "meter" : "balance",
+    quotaStyle: pct !== null ? "meter" : "muted",
     fiveHourPercent: pct,
+    fiveHourTone: pct !== null ? windowTone(pct) : "standby",
     fiveHourLabel: pct !== null ? `5h ${pct}%` : "5h —",
-    sevenDayLabel: formatSevenDayWindowLabel(pct7, language),
+    sevenDayLabel: formatWeeklyWindowLabel(pct7, language),
+    ...(sevenDayTone ? { sevenDayTone } : {}),
     resetLabel: resetText,
     lastUsedAt,
     sortRank: tone === "cooling" ? 0 : tone === "low" ? 1 : 2,
@@ -427,7 +585,7 @@ function applyProbedQuota(
         quotaStyle: "muted",
         fiveHourPercent: null,
         fiveHourLabel: poolQuotaLoading ? l("Querying…", "查询中…") : "5h —",
-        sevenDayLabel: formatSevenDayWindowLabel(null, language),
+        sevenDayLabel: formatWeeklyWindowLabel(null, language),
       };
     }
     const fallbackUsed = localSpendForCurrency(base.dotSource === "deepseek" ? "CNY" : "USD");
@@ -444,7 +602,7 @@ function applyProbedQuota(
   const localSpend = localSpendForCurrency(currency);
   const formatSecondary = (fallback: string): string => {
     if (probed.secondaryPercent !== undefined) {
-      return formatSevenDayWindowLabel(probed.secondaryPercent, language);
+      return formatWeeklyWindowLabel(probed.secondaryPercent, language);
     }
     if (probed.used !== undefined && probed.used > 0) {
       return formatPoolMoney(probed.used, currency);
@@ -497,25 +655,48 @@ function applyProbedQuota(
         statusLabel,
         quotaStyle: "balance",
         fiveHourPercent: null,
+        fiveHourTone: "standby",
         fiveHourLabel: l("5h ∞", "5h 不限"),
-        sevenDayLabel: formatSevenDayWindowLabel(pct7, language),
+        sevenDayLabel: formatWeeklyWindowLabel(pct7, language),
+        sevenDayTone: windowTone(pct7),
         resetLabel: expirySuffix || base.resetLabel,
         sortRank: isDepleted ? 0 : isLow ? 1 : Math.min(base.sortRank, 2.2),
       };
     }
 
     if (isFiveHourWindow) {
+      const pct7 =
+        probed.secondaryPercent === undefined
+          ? null
+          : Math.max(0, Math.min(100, Math.round(probed.secondaryPercent)));
+      const effectivePct = Math.min(pct, pct7 ?? 100);
+      const effectiveDepleted = effectivePct <= 8;
+      const effectiveLow = !effectiveDepleted && effectivePct <= 25;
+      const effectiveTone: QuotaPoolRowTone = effectiveDepleted
+        ? "cooling"
+        : effectiveLow
+          ? "low"
+          : base.tone === "standby"
+            ? "active"
+            : base.tone;
+      const effectiveStatus = effectiveDepleted
+        ? l("Empty", "耗尽")
+        : effectiveLow
+          ? l("Low", "低额")
+          : base.statusLabel;
       return {
         ...base,
         ...(mergedSublabel ? { sublabel: mergedSublabel } : {}),
-        tone,
-        statusLabel,
+        tone: effectiveTone,
+        statusLabel: effectiveStatus,
         quotaStyle: "meter",
         fiveHourPercent: pct,
+        fiveHourTone: windowTone(pct),
         fiveHourLabel: `5h ${pct}%`,
-        sevenDayLabel: formatSevenDayWindowLabel(probed.secondaryPercent, language),
+        sevenDayLabel: formatWeeklyWindowLabel(pct7, language),
+        ...(pct7 !== null ? { sevenDayTone: windowTone(pct7) } : {}),
         resetLabel: expirySuffix || base.resetLabel,
-        sortRank: isDepleted ? 0 : isLow ? 1 : Math.min(base.sortRank, 2.2),
+        sortRank: effectiveDepleted ? 0 : effectiveLow ? 1 : Math.min(base.sortRank, 2.2),
       };
     }
 
@@ -561,16 +742,18 @@ function applyProbedQuota(
 
   if (probed.kind === "unlimited") {
     if (isExplicitCc) {
+      const pct7 =
+        probed.secondaryPercent === undefined
+          ? null
+          : Math.max(0, Math.min(100, Math.round(probed.secondaryPercent)));
       return {
         ...base,
         ...(mergedSublabel ? { sublabel: mergedSublabel } : {}),
         quotaStyle: "unlimited",
         fiveHourPercent: null,
         fiveHourLabel: l("5h ∞", "5h 不限"),
-        sevenDayLabel:
-          probed.secondaryPercent !== undefined
-            ? formatSevenDayWindowLabel(probed.secondaryPercent, language)
-            : l("7d ∞", "7天 不限"),
+        sevenDayLabel: pct7 !== null ? formatWeeklyWindowLabel(pct7, language) : l("Wk ∞", "周 不限"),
+        ...(pct7 !== null ? { sevenDayTone: windowTone(pct7) } : {}),
         resetLabel: expirySuffix || base.resetLabel,
         sortRank: Math.min(base.sortRank, 2.5),
       };
@@ -595,7 +778,7 @@ function applyProbedQuota(
       quotaStyle: "muted",
       fiveHourPercent: null,
       fiveHourLabel: l("Invalid key", "Key 失效"),
-      sevenDayLabel: isExplicitCc ? formatSevenDayWindowLabel(null, language) : (localSpend ?? base.sevenDayLabel),
+      sevenDayLabel: isExplicitCc ? formatWeeklyWindowLabel(null, language) : (localSpend ?? base.sevenDayLabel),
       sortRank: 1,
     };
   }
@@ -615,7 +798,7 @@ function applyProbedQuota(
     quotaStyle: "muted",
     fiveHourPercent: null,
     fiveHourLabel: isExplicitCc ? "5h —" : "—",
-    sevenDayLabel: isExplicitCc ? formatSevenDayWindowLabel(null, language) : (localSpend ?? base.sevenDayLabel),
+    sevenDayLabel: isExplicitCc ? formatWeeklyWindowLabel(null, language) : (localSpend ?? base.sevenDayLabel),
   };
 }
 
@@ -651,11 +834,14 @@ function mergeDuplicateAccountRow(existing: QuotaPoolRow, incoming: QuotaPoolRow
   const other = pickIncomingQuota ? existing : incoming;
   // Merged keys of one account may serve different models; keep every model visible.
   const sublabel = [...new Set([base.sublabel, other.sublabel].flatMap((label) => label?.split(" · ") ?? []))].join(" · ");
+  const useBaseSecondary = base.sevenDayLabel !== "—";
+  const sevenDayTone = useBaseSecondary ? base.sevenDayTone : other.sevenDayTone;
   return {
     ...base,
     name: pickIncomingName ? incoming.name : existing.name,
     ...(sublabel ? { sublabel } : {}),
-    sevenDayLabel: base.sevenDayLabel !== "—" ? base.sevenDayLabel : other.sevenDayLabel,
+    sevenDayLabel: useBaseSecondary ? base.sevenDayLabel : other.sevenDayLabel,
+    ...(sevenDayTone ? { sevenDayTone } : {}),
     lastUsedAt: Math.max(existing.lastUsedAt, incoming.lastUsedAt),
     sortRank: Math.min(existing.sortRank, incoming.sortRank),
   };
@@ -719,7 +905,7 @@ export function buildQuotaPoolRows(options: {
   let deepseekDshCount = 0;
   for (const imp of modelImports ?? []) {
     const firstModel = imp.choices[0]?.config.model ?? "";
-    const { dotSource } = classifyGroup(`${imp.name} ${firstModel}`);
+    const dotSource = classifyDotSource(`${imp.name} ${firstModel}`);
     if (dotSource === "deepseek" && imp.sources.includes("dsh")) {
       deepseekDshCount += 1;
     }
@@ -771,21 +957,25 @@ export function buildQuotaPoolRows(options: {
 
   const allClaudeTs = maxSessionActivity(["claude-cli", "claude-app", "tclaude-cli"]);
   const allCodexTs = maxSessionActivity(["codex-cli", "codex-app", "tcodex-cli"]);
-  for (const provider of ["claude-code", "codex"] as const) {
+  for (const provider of ["claude-code", "codex", "antigravity"] as const) {
     const card = quotas.providers.find((item) => item.provider === provider);
     if (!card) continue;
     const subLastUsed = provider === "claude-code"
       ? (hasCustomClaudeCli
           ? Math.max(maxSessionActivity(["claude-app"]), card.status === "supported" && allClaudeTs > 0 ? allClaudeTs - 1 : 0)
           : allClaudeTs)
-      : (hasCustomCodexCli
-          ? Math.max(maxSessionActivity(["codex-app"]), card.status === "supported" && allCodexTs > 0 ? allCodexTs - 1 : 0)
-          : allCodexTs);
+      : provider === "codex"
+        ? (hasCustomCodexCli
+            ? Math.max(maxSessionActivity(["codex-app"]), card.status === "supported" && allCodexTs > 0 ? allCodexTs - 1 : 0)
+            : allCodexTs)
+        : maxSessionActivity(["antigravity", "antigravity-cli"]);
     const showWhenPending = provider === "claude-code" && !hasCustomClaudeCli && allClaudeTs > 0;
-    const built = rowFromSubscriptionCard(card, language, subLastUsed, showWhenPending);
-    if (built) {
-      pushOrMergeRow(built);
-      seenKeys.add(built.name.toLowerCase());
+    for (const spec of subscriptionRowSpecs(card)) {
+      const built = rowFromSubscriptionCard(card, spec, language, subLastUsed, showWhenPending);
+      if (built) {
+        pushOrMergeRow(built);
+        seenKeys.add(built.name.toLowerCase());
+      }
     }
   }
 
@@ -810,7 +1000,7 @@ export function buildQuotaPoolRows(options: {
       : provider.protocol === "openai_responses"
         ? "codex"
         : "";
-    const { group, dotSource } = classifyGroup(`${provider.name} ${provider.defaultModel} ${protocolHint}`);
+    const dotSource = classifyDotSource(`${provider.name} ${provider.defaultModel} ${protocolHint}`);
     const isPrimary = provider.id === primaryId;
     const isFallback = fallbackIds.has(provider.id);
     const reqCount = requestCounts.get(provider.name) ?? 0;
@@ -843,7 +1033,6 @@ export function buildQuotaPoolRows(options: {
           id: rowId,
           name: provider.name,
           ...(provider.defaultModel ? { sublabel: provider.defaultModel } : {}),
-          group,
           dotSource,
           statusLabel,
           tone,
@@ -877,7 +1066,7 @@ export function buildQuotaPoolRows(options: {
     const dedupeKey = `gw:${saved.name.toLowerCase()}::${baseUrl.toLowerCase()}`;
     if (seenKeys.has(dedupeKey)) continue;
     seenKeys.add(dedupeKey);
-    const group: QuotaPoolGroup = saved.target === "claude" ? "claude" : "codex";
+    const dotSource: QuotaPoolRow["dotSource"] = saved.target === "claude" ? "claude" : "codex";
     const model = saved.config.customModel || "";
     const rowId = `saved:${saved.id}`;
     const probed = probedEntries[rowId] ?? probedEntries[dedupeKey];
@@ -887,8 +1076,7 @@ export function buildQuotaPoolRows(options: {
           id: rowId,
           name: saved.name,
           ...(model ? { sublabel: model } : {}),
-          group,
-          dotSource: group,
+          dotSource,
           statusLabel: l("Saved", "备用"),
           tone: "standby",
           sevenDayLabel: "—",
@@ -917,7 +1105,7 @@ export function buildQuotaPoolRows(options: {
     if (!accountKeyId && seenKeys.has(dedupeKey)) continue;
     seenKeys.add(dedupeKey);
 
-    const { group, dotSource } = classifyGroup(`${imp.name} ${firstModel}`);
+    const dotSource = classifyDotSource(`${imp.name} ${firstModel}`);
     const mappedSessionSources = [
       ...new Set(imp.sources.flatMap((src) => IMPORT_SOURCE_TO_SESSION_SOURCES[src] ?? [])),
     ];
@@ -946,7 +1134,6 @@ export function buildQuotaPoolRows(options: {
           id: rowId,
           name: imp.name,
           ...(firstModel ? { sublabel: firstModel } : {}),
-          group,
           dotSource,
           statusLabel: l("Local", "本机"),
           tone: "standby",

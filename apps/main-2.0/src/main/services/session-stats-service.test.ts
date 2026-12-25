@@ -28,3 +28,28 @@ it("recovers from worker exit and rejects outstanding and future reads on shutdo
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it("hibernates idle stats workers automatically and respawns cleanly on later queries", async () => {
+  const root = await mkdtemp(join(tmpdir(), "stats-worker-idle-"));
+  const script = join(root, "session-stats-worker.js");
+  const service = new SessionStatsService(root, "sqlite::memory:", 30);
+  try {
+    await writeFile(script, `
+      const { parentPort, threadId } = require('node:worker_threads');
+      parentPort.on('message', request => {
+        if (!request) parentPort.close();
+        else parentPort.postMessage({ id: request.id, result: { agents: [{ harnessId: String(threadId) }] } });
+      });
+    `);
+    const first = await service.getRecentAgentObservability();
+    const secondImmediate = await service.getRecentAgentObservability();
+    expect(secondImmediate.agents[0]?.harnessId).toBe(first.agents[0]?.harnessId);
+
+    await new Promise((resolve) => setTimeout(resolve, 90));
+    const afterHibernate = await service.getRecentAgentObservability();
+    expect(afterHibernate.agents[0]?.harnessId).not.toBe(first.agents[0]?.harnessId);
+  } finally {
+    await service.stop();
+    await rm(root, { recursive: true, force: true });
+  }
+});

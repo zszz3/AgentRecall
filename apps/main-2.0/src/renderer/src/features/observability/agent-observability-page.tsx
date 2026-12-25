@@ -12,7 +12,7 @@ import {
 } from "../../../../core/agent-observability-report";
 import { formatRelativeTime } from "../../../../core/format-session";
 import type { IndexStatus } from "../../../../core/indexer";
-import type { ObservabilitySessionRow, SessionStats, SessionStatsPeriod } from "../../../../core/types";
+import type { ObservabilitySessionRow, SessionStats, SessionStatsPeriod, SessionTurnSummary } from "../../../../core/types";
 import { localize, type LanguageMode } from "../../language";
 import { statsPeriodLabel } from "../../session-ui";
 import { formatUsd } from "../workbench/workbench-economics";
@@ -21,6 +21,7 @@ import { ModelDiagnostics } from "./model-diagnostics";
 import {
   AgentTable,
   AttributionCard,
+  CacheBreaksCard,
   Card,
   FindingsCard,
   HealthCard,
@@ -36,15 +37,18 @@ const PERIODS: SessionStatsPeriod[] = ["today", "sevenDay", "thirtyDay", "allTim
 const SESSION_PAGE_SIZE = 20;
 const SECTION_SESSIONS = 10;
 const SECTION_TOOLS = 8;
+const SECTION_CACHE_BREAKS = 11;
 
 export interface AgentObservabilityPageProps {
   active?: boolean;
   language: LanguageMode;
   indexStatus?: IndexStatus | null;
-  onOpenSessionByKey: (sessionKey: string, spanIds?: readonly string[]) => void;
+  /** Opens a session, focused on `focus` (span IDs or a specific turn) when a finding points at one. */
+  onOpenSessionByKey: (sessionKey: string, focus?: readonly string[] | SessionTurnSummary) => void;
   /** Opens the Session focused on its first failed Turn. */
   onOpenFailedTurn: (sessionKey: string) => void;
   loadStats?: (period: SessionStatsPeriod) => Promise<SessionStats>;
+  loadSessionTurns?: (sessionKey: string) => Promise<SessionTurnSummary[]>;
   focusRequest?: { harnessId: string; requestId: number };
 }
 
@@ -114,6 +118,7 @@ export function AgentObservabilityPage({
   onOpenSessionByKey,
   onOpenFailedTurn,
   loadStats,
+  loadSessionTurns = (sessionKey) => window.sessionSearch.listSessionTurns(sessionKey),
   focusRequest,
 }: AgentObservabilityPageProps): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
@@ -187,9 +192,10 @@ export function AgentObservabilityPage({
     ? harnessFilter
     : "all";
 
+  const allReport = useMemo(() => (detail ? buildObservabilityReport(detail, "all") : null), [detail]);
   const report = useMemo(
-    () => (detail ? buildObservabilityReport(detail, activeFilter) : null),
-    [activeFilter, detail],
+    () => (detail && activeFilter !== "all" ? buildObservabilityReport(detail, activeFilter) : allReport),
+    [activeFilter, allReport, detail],
   );
 
   useEffect(() => {
@@ -243,6 +249,9 @@ export function AgentObservabilityPage({
         return;
       case "open-session":
         onOpenSessionByKey(action.sessionKey);
+        return;
+      case "show-cache-breaks":
+        scrollToSection(SECTION_CACHE_BREAKS);
         return;
     }
   };
@@ -373,7 +382,8 @@ export function AgentObservabilityPage({
             scrollToSection(SECTION_SESSIONS);
           }}
         />
-        <AgentTable report={report} agentOrder={agentOrder} language={language} />
+        <CacheBreaksCard report={report} language={language} onOpenSession={onOpenSessionByKey} loadSessionTurns={loadSessionTurns} />
+        {report.agents.length > 1 ? <AgentTable report={report} agentOrder={agentOrder} language={language} /> : null}
         <div className="obs-grid-2">
           <PressureCard
             report={report}

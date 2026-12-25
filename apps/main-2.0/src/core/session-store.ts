@@ -83,6 +83,7 @@ import type {
   SessionStats,
   SessionStatsOptions,
   SessionStatsTrend,
+  RecentAgentObservability,
   SessionTraceEvent,
   SessionTurnDetail,
   SessionContextSample,
@@ -514,15 +515,6 @@ export class SessionStore {
     return this.sessions.setAiSummary(sessionKey, summary, model, contentDigest);
   }
 
-  async listSessionsNeedingSummary(
-    now: number,
-    maxAgeMs: number,
-    limit: number,
-  ): Promise<SessionSearchResult[]> {
-    await this.ready;
-    return this.sessions.listSessionsNeedingSummary(now, maxAgeMs, limit);
-  }
-
   async getMessageCount(sessionKey: string): Promise<number> {
     await this.ready;
     return this.turns.getMessageCount(sessionKey);
@@ -732,6 +724,14 @@ export class SessionStore {
   async getStatsTrend(options: SessionStatsOptions = {}, now = Date.now()): Promise<SessionStatsTrend> {
     await this.ready;
     return this.stats.getStatsTrend(options, now);
+  }
+
+  async getRecentAgentObservability(
+    options: { sessionsPerAgent: number; minTurns: number; maxAgents: number },
+    now = Date.now(),
+  ): Promise<RecentAgentObservability> {
+    await this.ready;
+    return this.stats.getRecentAgentObservability(options, now);
   }
 
   async listSyncCandidates(rawId?: string, transcriptPath?: string | null): Promise<SessionSearchResult[]> {

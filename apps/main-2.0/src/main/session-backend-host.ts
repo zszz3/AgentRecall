@@ -5,7 +5,12 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import lockfile from "proper-lockfile";
 import type { IndexStatus } from "../core/indexer";
 import { redactConnectionText } from "../core/sqlite/database";
-import { AUTO_INDEX_REFRESH_INTERVAL_MS } from "../core/refresh-policy";
+import { AUTO_INDEX_REFRESH_INTERVAL_MS, STORAGE_COMPACTION_IDLE_INTERVAL_MS } from "../core/refresh-policy";
+import type { StorageCompactionState } from "../core/sqlite/storage-compaction";
+
+/** Read-only Skill and resource operations served under `/session/<action>`. */
+export const KNOWLEDGE_ACTIONS = ["list-skills", "get-skill", "search-resources", "get-resource"] as const;
+export type KnowledgeAction = (typeof KNOWLEDGE_ACTIONS)[number];
 
 export interface SessionBackend {
   connectionUrl: string;
@@ -13,6 +18,8 @@ export interface SessionBackend {
   status(): IndexStatus;
   search(input: unknown): Promise<unknown>;
   get(input: unknown): Promise<unknown>;
+  readKnowledge(action: KnowledgeAction, input: unknown): Promise<unknown>;
+  compact(reclaimSpace: boolean): Promise<StorageCompactionState>;
   close(): Promise<void>;
 }
 
@@ -136,6 +143,10 @@ export async function startSessionBackendHost(options: SessionBackendHostOptions
   const leases = new Map<string, number>();
   let backend: SessionBackend | undefined;
   let refreshTimer: NodeJS.Timeout | undefined;
+  let compactionTimer: NodeJS.Timeout | undefined;
+  let compaction: Promise<void> | undefined;
+  /** Set while the index file may be rewritten, which blocks every other writer. */
+  let reclaiming: Promise<unknown> | undefined;
   let inFlight = 0;
   let stopping = false;
   let stopPromise: Promise<void> | undefined;
@@ -202,6 +213,8 @@ export async function startSessionBackendHost(options: SessionBackendHostOptions
           }
           case "/session/attach": {
             const input = recordBody(body);
+            // The desktop writes from its main process; let the one-time rewrite finish first.
+            await reclaiming;
             activeLeases();
             if (input.leaseId !== undefined && (typeof input.leaseId !== "string" || !leases.has(input.leaseId))) {
               throw new SessionBackendRequestError(409, "Desktop lease expired or is unknown; attach again without a leaseId.");
@@ -221,14 +234,18 @@ export async function startSessionBackendHost(options: SessionBackendHostOptions
             break;
           }
           case "/session/stop":
-            if (activeLeases() || inFlight > 1 || service.status().running) {
+            if (activeLeases() || inFlight > 1 || service.status().running || reclaiming) {
               throw new SessionBackendRequestError(409, "Session backend is in use.");
             }
             stopping = true;
             stopRequested = true;
             result = { stopped: true };
             break;
-          default: throw new SessionBackendRequestError(404, "Unknown session operation.");
+          default: {
+            const action = KNOWLEDGE_ACTIONS.find((item) => request.url === `/session/${item}`);
+            if (!action) throw new SessionBackendRequestError(404, "Unknown session operation.");
+            result = await service.readKnowledge(action, body);
+          }
         }
         respond(response, 200, result);
       } catch (error) {
@@ -266,6 +283,7 @@ export async function startSessionBackendHost(options: SessionBackendHostOptions
     if (stopPromise) return stopPromise;
     stopping = true;
     if (refreshTimer) clearInterval(refreshTimer);
+    if (compactionTimer) clearInterval(compactionTimer);
     stopPromise = (async () => {
       let cleanupFailed = false;
       const clean = async (operation: string, action: () => Promise<unknown>) => {
@@ -281,6 +299,7 @@ export async function startSessionBackendHost(options: SessionBackendHostOptions
         });
         if (inFlight > 0) await new Promise<void>((resolve) => { drained.add(resolve); });
         await serverClosed;
+        await compaction;
         await clean("Backend close failed", async () => backend?.close());
       } finally {
         await clean("Temporary discovery cleanup failed", () => fs.rm(tempPath, { force: true }));
@@ -292,6 +311,26 @@ export async function startSessionBackendHost(options: SessionBackendHostOptions
     })();
     return stopPromise;
   };
+  const compactWhileIdle = async (): Promise<void> => {
+    try {
+      let state: StorageCompactionState;
+      do {
+        state = await backend!.compact(false);
+        if (stopping || inFlight > 0) return;
+      } while (state === "payloads");
+      if (state === "space" && activeLeases() === 0) {
+        const step = backend!.compact(true);
+        reclaiming = step.catch(() => undefined);
+        state = await step.finally(() => { reclaiming = undefined; });
+      }
+      if (state === "done") clearInterval(compactionTimer);
+    } catch (error) {
+      // Retrying a full disk or a damaged row every few seconds cannot help; the next start tries again.
+      clearInterval(compactionTimer);
+      if (!stopping) reportFailure("Storage compaction failed", error);
+    }
+  };
+
   try {
     backend = await options.createBackend();
     if (lockCompromised) throw new Error("Session backend owner lock was lost during startup.");
@@ -323,6 +362,11 @@ export async function startSessionBackendHost(options: SessionBackendHostOptions
       });
     }, AUTO_INDEX_REFRESH_INTERVAL_MS);
     refreshTimer.unref();
+    compactionTimer = setInterval(() => {
+      if (stopping || compaction || inFlight > 0 || backend!.status().running) return;
+      compaction = compactWhileIdle().finally(() => { compaction = undefined; });
+    }, STORAGE_COMPACTION_IDLE_INTERVAL_MS);
+    compactionTimer.unref();
     return { stop, closed, port: address.port };
   } catch (error) {
     try { await stop(); } catch (cleanupError) { reportFailure("Startup cleanup failed", cleanupError); }

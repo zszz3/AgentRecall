@@ -24,4 +24,4 @@
 
 ## 关联
 
-[Runtime 规格](../spec/runtime.md)、[recorder](../../apps/main-2.0/src/automation/engine/main/agents/runtime/runtime-invocation-recorder.ts)、[调用测试](../../apps/main-2.0/src/automation/engine/main/agents/runtime/runtime-router-invocation.test.ts)。
+[Runtime 规格](../spec/runtime.md)、[调用记录仓库](../../apps/main-2.0/src/core/sqlite/runtime-invocation-repository.ts)。写入实现已随 [ADR 0034](0034-remove-runtime-agent-eval.md) 删除。

@@ -24,13 +24,44 @@ import type {
 import { SqliteDatabase } from "./database";
 import { SqliteEnvironmentRepository } from "./environment-repository";
 import { SqliteMetadataRepository } from "./metadata-repository";
-import { SqliteRuntimeInvocationRepository } from "./runtime-invocation-repository";
 import { SQLITE_MIGRATIONS } from "./schema";
 import { findSqliteSessionFamily } from "./session-family";
 import { SqliteSessionRepository } from "./session-repository";
 import { SqliteSessionSearchRepository } from "./session-search-repository";
 import { SqliteSessionStatsRepository } from "./session-stats-repository";
 import { SqliteSessionTurnRepository } from "./session-turn-repository";
+
+/** Seeds invocation records as earlier versions with Runtime wrote them. */
+function historicalInvocations(db: SqliteDatabase) {
+  return {
+    async begin(input: {
+      id: string; initiator: "agentrecall"; runtimeId: string; channelId?: string; environmentId?: string; startedAt: number;
+      invocation: { surface: string; role?: string; ownerReference?: Record<string, string> };
+    }) {
+      db.run(
+        `insert into runtime_invocations (id, initiator, surface, role, owner_reference, runtime_id, channel_id, environment_id, status, started_at)
+         values (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
+        input.id, input.initiator, input.invocation.surface, input.invocation.role ?? null, JSON.stringify(input.invocation.ownerReference ?? {}),
+        input.runtimeId, input.channelId ?? null, input.environmentId ?? "local", input.startedAt,
+      );
+    },
+    async bind(id: string, binding: {
+      runtimeId: string; channelId?: string; environmentId?: string; sessionId: string; turnId?: string;
+      relation: "created" | "continued"; boundAt: number;
+    }) {
+      db.run(
+        `insert into runtime_session_bindings (
+           invocation_id, runtime_id, channel_id, environment_id, runtime_session_id, runtime_turn_id, relation, bound_at
+         ) values (?, ?, ?, ?, ?, ?, ?, ?)`,
+        id, binding.runtimeId, binding.channelId ?? "", binding.environmentId ?? "local", binding.sessionId, binding.turnId ?? null,
+        binding.relation, binding.boundAt,
+      );
+    },
+    async finish(id: string, status: "completed", finishedAt: number) {
+      db.run("update runtime_invocations set status = ?, finished_at = ? where id = ?", status, finishedAt, id);
+    },
+  };
+}
 
 interface SessionContractHarness {
   sessions: SessionRepository;
@@ -39,7 +70,7 @@ interface SessionContractHarness {
   stats: SessionStatsRepository;
   metadata: MetadataRepository;
   environments: EnvironmentRepository;
-  invocations: SqliteRuntimeInvocationRepository;
+  invocations: ReturnType<typeof historicalInvocations>;
   findSessionFamily: SessionFamilyFinder;
   setSessionProjectPath(sessionKey: string, projectPath: string): Promise<void>;
   setSessionPinned(sessionKey: string, pinned: boolean): Promise<void>;
@@ -65,7 +96,7 @@ async function createHarness(): Promise<SessionContractHarness> {
     stats: new SqliteSessionStatsRepository(db),
     metadata: new SqliteMetadataRepository(db),
     environments: new SqliteEnvironmentRepository(db),
-    invocations: new SqliteRuntimeInvocationRepository(db),
+    invocations: historicalInvocations(db),
     findSessionFamily: (sessionKey) => findSqliteSessionFamily(db, sessionKey),
     async setSessionProjectPath(sessionKey, projectPath) {
       db.run(
@@ -354,7 +385,6 @@ describe("SQLite core session/search/stats/family contract", () => {
 
     await h.sessions.upsertIndexedSession(makeSession({ fileMtimeMs: 400, fileSize: 120 }), baseMessages);
     expect((await h.sessions.getSession(key))?.aiSummaryStale).toBe(false);
-    expect(await h.sessions.listSessionsNeedingSummary(500, 500, 25)).toEqual([]);
 
     const edited = baseMessages.map((message, index) => index === 0
       ? { ...message, content: "Edited question" }
@@ -362,10 +392,6 @@ describe("SQLite core session/search/stats/family contract", () => {
     await h.sessions.upsertIndexedSession(makeSession({ fileMtimeMs: 300, fileSize: 120 }), edited);
     await h.sessions.setAiSummary(key, "Finished for the old transcript", "test-model", original?.summaryContentDigest);
     expect((await h.sessions.getSession(key))?.aiSummaryStale).toBe(true);
-    expect((await h.sessions.listSessionsNeedingSummary(500, 500, 25)).map((s) => s.sessionKey)).toEqual([key]);
-
-    await h.sessions.setAiSummary(key, "Updated summary", "test-model");
-    expect(await h.sessions.listSessionsNeedingSummary(500, 500, 25)).toEqual([]);
   });
 
   it("upserts sessions, preserves user state, refreshes fingerprints, and sanitizes NUL/surrogates", async () => {
@@ -1201,13 +1227,6 @@ describe("SQLite core session/search/stats/family contract", () => {
     await h.sessions.upsertIndexedSession(makeSession({
       sessionKey: "codewiz:skip", rawId: "skip", source: "codewiz-cli", fileMtimeMs: 950,
     }), baseMessages);
-    await h.sessions.upsertIndexedSession(makeSession({
-      sessionKey: "codex:hidden-summary", rawId: "hidden-summary", filePath: "/repo/hidden.jsonl", fileMtimeMs: 960,
-    }), baseMessages);
-    await h.sessions.setHidden("codex:hidden-summary", true);
-    const needingSummary = await h.sessions.listSessionsNeedingSummary(1_000, 1_000, 25);
-    expect(needingSummary.some((s) => s.source === "codewiz-cli")).toBe(false);
-    expect(needingSummary.some((s) => s.sessionKey === "codex:hidden-summary")).toBe(false);
 
     // 22 runtime invocations capped at 20 on list, full 22 on detail + channel collision refusal
     for (let i = 0; i < 22; i += 1) {

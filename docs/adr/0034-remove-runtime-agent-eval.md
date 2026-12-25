@@ -27,6 +27,10 @@ Skill 页「表现」分区中的触发统计（哪些 Skill 在哪些会话中�
 - 由历史 Runtime、Eval 或 Chat 调用创建的会话与调用记录保留，会话详情仍显示调用的用途、状态和时间。
 - 降级到移除前的版本时，数据表和数据仍在，旧版本可以继续读取。
 
+## 后续：移除 AgentHub
+
+本次曾保留 AgentHub 来承载 MCP 服务列表。它维护的执行配置和 Agent 状态已没有读取方，MCP 模块直接使用工具源注册表即可，因此后续删除了 AgentHub、各 Agent 驱动、Codex 协议转换路由，以及只被它们使用的 `@anthropic-ai/claude-agent-sdk` 与 `@agentclientprotocol/sdk`。历史数据的保留方式不变，不需要替代的状态存储。
+
 ## 考虑的替代方案
 
 - 用功能开关隐藏入口：服务、执行图、IPC 与 MCP 命令仍需随每次改动维护和测试，未采用。

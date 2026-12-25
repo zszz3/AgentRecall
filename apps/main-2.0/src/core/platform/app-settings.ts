@@ -1,4 +1,5 @@
 import { defaultAgentModelConfig, normalizeAgentModelConfig, type AgentModelConfig } from "../agent-model-config";
+import { OPTIONAL_SESSION_SOURCE_DESCRIPTORS } from "../session-sources";
 import {
   defaultApiConfig,
   defaultClaudeApiConfig,
@@ -40,8 +41,8 @@ export interface AppSettings {
   includeCursorAgent: boolean;
   includeTrae: boolean;
   includeQoder: boolean;
-  includeQoderIde: boolean;
   includePi: boolean;
+  includePiDesktop: boolean;
   includeKimiCli: boolean;
   includeQwenCode: boolean;
   includeGeminiCli: boolean;
@@ -55,8 +56,6 @@ export interface AppSettings {
   islandSoundEnabled: boolean;
   islandSuppressWhenFocused: boolean;
   islandAutoCollapseSeconds: number;
-  summaryAutoBackfill: boolean;
-  summaryMaxAgeDays: number;
   compressionConcurrency: number;
   migrationCompleteTokenLimit: number;
   summarySource: "codex" | "claude" | "custom";
@@ -138,8 +137,8 @@ export const defaultSettings: AppSettings = {
   includeCursorAgent: true,
   includeTrae: true,
   includeQoder: true,
-  includeQoderIde: true,
   includePi: true,
+  includePiDesktop: true,
   includeKimiCli: true,
   includeQwenCode: true,
   includeGeminiCli: true,
@@ -153,8 +152,6 @@ export const defaultSettings: AppSettings = {
   islandSoundEnabled: true,
   islandSuppressWhenFocused: true,
   islandAutoCollapseSeconds: 6,
-  summaryAutoBackfill: false,
-  summaryMaxAgeDays: 30,
   compressionConcurrency: 8,
   migrationCompleteTokenLimit: 100_000,
   summarySource: "codex",
@@ -196,6 +193,31 @@ export function stampExperienceCardsEnabledAt(previous: AppSettings, next: AppSe
   return { ...next, experienceCardsEnabledAt: now.toISOString() };
 }
 
+export const OPTIONAL_SOURCES_DEFAULT_ON_VERSION = 1;
+const LEGACY_SOURCE_SETTING_KEYS = ["includeStepcode", "stepcodeBinary", "includeQoderIde"] as const;
+
+/**
+ * One-time upgrade for persisted `electron-store` settings. Earlier versions initialized
+ * `config.json` with disabled optional sources; once stamped with `optionalSourcesDefaultOnVersion`,
+ * explicit user toggles back to `false` stay off across restarts.
+ */
+export function planStoredSourceSettingsMigration(stored: Record<string, unknown>): {
+  set: Record<string, unknown>;
+  deleteKeys: string[];
+} {
+  const set: Record<string, unknown> = {};
+  if (stored.optionalSourcesDefaultOnVersion !== OPTIONAL_SOURCES_DEFAULT_ON_VERSION) {
+    for (const descriptor of OPTIONAL_SESSION_SOURCE_DESCRIPTORS) {
+      set[descriptor.optionalSetting] = true;
+    }
+    set.optionalSourcesDefaultOnVersion = OPTIONAL_SOURCES_DEFAULT_ON_VERSION;
+  } else if (stored.includeQoderIde === true) {
+    set.includeQoder = true;
+  }
+  const deleteKeys = LEGACY_SOURCE_SETTING_KEYS.filter((key) => key in stored);
+  return { set, deleteKeys };
+}
+
 export function mergeAppSettings(previous: AppSettings, updates: AppSettingsUpdate): AppSettings {
   const {
     hideSubagentSessions: _legacySubagentVisibility,
@@ -208,12 +230,15 @@ export function mergeAppSettings(previous: AppSettings, updates: AppSettingsUpda
     evalEnabled: _legacyEvalEnabled,
     evalMcpEnabled: _legacyEvalMcpEnabled,
     evalScriptCommandsEnabled: _legacyEvalScriptCommandsEnabled,
-    // Quota-card visibility toggles, kept by settings files written before both cards were always loaded.
+    // Quota-card visibility toggles, kept by settings files written before cards were always loaded.
     hideCodexQuota: _legacyHideCodexQuota,
     hideClaudeQuota: _legacyHideClaudeQuota,
-    // StepCode source settings, kept by settings files written before StepCode support was removed.
+    hideAntigravityQuota: _legacyHideAntigravityQuota,
+    // Source settings kept by files written before StepCode was removed and Qoder IDE joined Qoder.
     includeStepcode: _legacyIncludeStepcode,
     stepcodeBinary: _legacyStepcodeBinary,
+    includeQoderIde: _legacyIncludeQoderIde,
+    optionalSourcesDefaultOnVersion: _optionalSourcesDefaultOnVersion,
     ...combined
   } = { ...previous, ...updates } as AppSettings & {
     hideSubagentSessions?: unknown;
@@ -225,8 +250,11 @@ export function mergeAppSettings(previous: AppSettings, updates: AppSettingsUpda
     evalScriptCommandsEnabled?: unknown;
     hideCodexQuota?: unknown;
     hideClaudeQuota?: unknown;
+    hideAntigravityQuota?: unknown;
     includeStepcode?: unknown;
     stepcodeBinary?: unknown;
+    includeQoderIde?: unknown;
+    optionalSourcesDefaultOnVersion?: unknown;
   };
   // Settings files written while directory Memory existed still carry its `openViking*` keys.
   // They are dropped here so the next save no longer persists them.
@@ -240,7 +268,6 @@ export function mergeAppSettings(previous: AppSettings, updates: AppSettingsUpda
     globalShortcut: normalizeGlobalShortcut(merged.globalShortcut),
     antigravityCliBinary: String(merged.antigravityCliBinary ?? "").trim() || defaultSettings.antigravityCliBinary,
     ompBinary: String(merged.ompBinary ?? "").trim() || defaultSettings.ompBinary,
-    summaryMaxAgeDays: normalizeSummaryMaxAgeDays(merged.summaryMaxAgeDays),
     compressionConcurrency: normalizeCompressionConcurrency(merged.compressionConcurrency),
     migrationCompleteTokenLimit: normalizeMigrationCompleteTokenLimit(merged.migrationCompleteTokenLimit),
     autoCheckUpdates: Boolean(merged.autoCheckUpdates),
@@ -280,11 +307,6 @@ export function mergeAppSettings(previous: AppSettings, updates: AppSettingsUpda
 
 function normalizeSupabaseSettingUrl(value: string | undefined): string {
   return String(value ?? "").trim().replace(/\/+$/, "");
-}
-
-function normalizeSummaryMaxAgeDays(value: number): number {
-  if (!Number.isFinite(value) || value < 1) return defaultSettings.summaryMaxAgeDays;
-  return Math.min(3650, Math.round(value));
 }
 
 function normalizeCompressionConcurrency(value: number): number {

@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { requestLocalSessionBackend } from "../../../main/session-backend-client";
+import type { KnowledgeAction } from "../../../main/session-backend-host";
 
 interface McpToolDefinition {
   name: string;
@@ -27,6 +28,14 @@ const TOOL_ROUTES: Record<string, string> = {
   get_resource: "/mcp/gateway/resources/get",
   search_sessions: "/mcp/gateway/sessions/search",
   get_session: "/mcp/gateway/sessions/get",
+};
+
+/** Tools that only read local files, so the search backend answers them when no desktop is running. */
+const BACKEND_ACTIONS: Record<string, KnowledgeAction> = {
+  list_skills: "list-skills",
+  get_skill: "get-skill",
+  search_resources: "search-resources",
+  get_resource: "get-resource",
 };
 
 function objectSchema(properties: Record<string, unknown>, required: string[] = []): Record<string, unknown> {
@@ -81,14 +90,14 @@ export function mcpToolDefinitions(): McpToolDefinition[] {
       name: "search_sessions",
       description: "排查报错或动手修改前，先查过去如何解决同类问题。本机结果先给 cards：从过往会话提炼的经验与决策（问题、做法、试过无效的做法、来源会话、轮次和日期），再给 sessions：多个词可分布在同一会话的不同轮次，带命中轮次的 turnIndex 和片段。团队结果带命中轮次。用 get_session 读取原文。",
       inputSchema: objectSchema({
-        query: { type: "string", maxLength: 1000 },
+        query: { type: "string", maxLength: 1000, description: "优先用报错原文、函数名或几个关键词。用英文双引号匹配连续短语。" },
         scope: { type: "string", enum: ["local", "team"], default: "local" },
         teamId: { type: "string", description: "团队范围必填；本机范围不填。" },
         page: { type: "integer", minimum: 1, maximum: 4000, description: "仅团队支持分页，每页 50 项。" },
         includeTools: { type: "boolean", description: "仅团队：搜索工具输出，默认关闭。" },
         source: { type: "string" },
-        project: { type: "string" },
-        limit: { type: "integer", minimum: 1, maximum: 50, description: "本机结果数；团队固定每页 50 项。" },
+        project: { type: "string", description: "本机项目完整路径，可复用上次结果的 project。" },
+        limit: { type: "integer", minimum: 1, maximum: 50, description: "本机默认 20，建议先取 5 条，再按命中轮次读取原文。团队固定每页 50 项。" },
       }),
       annotations: { readOnlyHint: true },
     },
@@ -99,6 +108,7 @@ export function mcpToolDefinitions(): McpToolDefinition[] {
         record: { type: "integer", minimum: 0, maximum: 127, description: "团队分享中的会话序号，默认 0；可用命中的 record。" },
         turnId: { type: "string", description: "团队轮次 ID，从搜索命中或轮次列表获得。" },
         turnIndex: { type: "integer", minimum: 0, description: "仅本机：从该轮次开始读取，offset 从该轮第一条消息算起。" },
+        indexVersion: { type: "string", minLength: 1, maxLength: 128, description: "仅本机：传回最近一次 search_sessions 的 indexVersion，可在 30 秒内按该次索引快速读取命中会话。失效会重新刷新。需要最新内容时省略。" },
         sessionKey: { type: "string", minLength: 1 },
         maxMessages: { type: "integer", minimum: 1, maximum: 200 },
         offset: { type: "integer", minimum: 0 },
@@ -139,13 +149,21 @@ export function resolveBridgeDiscoveryPath(): string {
   return path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "agent-recall-v2", "automation-mcp-bridge.json");
 }
 
+/** No desktop answers: its discovery file is missing, or was left behind by a crash. */
+class DesktopNotRunningError extends Error {
+  constructor(options?: ErrorOptions) {
+    super(`AgentRecall is not running. Third-party tools and team sessions need it: open the desktop app first, then retry this tool call. `
+      + `These tools work without it: ${["search_sessions", "get_session", ...Object.keys(BACKEND_ACTIONS)].join(", ")}.`, options);
+  }
+}
+
 async function readBridgeDiscovery(): Promise<{ host: string; port: number; token: string }> {
   const discoveryPath = resolveBridgeDiscoveryPath();
   let parsed: unknown;
   try {
     parsed = JSON.parse(await readFile(discoveryPath, "utf8")) as unknown;
-  } catch {
-    throw new Error("AgentRecall is not running. Open the desktop app first, then retry this tool call.");
+  } catch (error) {
+    throw new DesktopNotRunningError({ cause: error });
   }
   const record = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
   if (typeof record.host !== "string" || typeof record.port !== "number" || typeof record.token !== "string") {
@@ -158,6 +176,27 @@ async function readBridgeDiscovery(): Promise<{ host: string; port: number; toke
   };
 }
 
+async function callDesktop(route: string, body: Record<string, unknown>): Promise<unknown> {
+  const discovery = await readBridgeDiscovery();
+  let response: Response;
+  try {
+    response = await fetch(`http://${discovery.host}:${discovery.port}${route}`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${discovery.token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(body),
+    });
+  } catch (error) {
+    if (((error as Error).cause as NodeJS.ErrnoException | undefined)?.code === "ECONNREFUSED") throw new DesktopNotRunningError({ cause: error });
+    throw error;
+  }
+  const payload = (await response.json()) as unknown;
+  if (!response.ok) throw new Error(`MCP bridge request failed with ${response.status}: ${JSON.stringify(payload)}`);
+  return payload;
+}
+
 export async function callMcpTool(name: string, args: unknown): Promise<unknown> {
   const route = TOOL_ROUTES[name];
   if (!route) throw new Error(`Unknown MCP tool: ${name}`);
@@ -166,18 +205,17 @@ export async function callMcpTool(name: string, args: unknown): Promise<unknown>
     && !(typeof body.sessionKey === "string" && body.sessionKey.startsWith("shared:"))) {
     return requestLocalSessionBackend(name === "search_sessions" ? "search" : "get", body);
   }
-  const discovery = await readBridgeDiscovery();
-  const response = await fetch(`http://${discovery.host}:${discovery.port}${route}`, {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${discovery.token}`,
-      "content-type": "application/json",
-    },
-    body: JSON.stringify(body),
-  });
-  const payload = (await response.json()) as unknown;
-  if (!response.ok) throw new Error(`MCP bridge request failed with ${response.status}: ${JSON.stringify(payload)}`);
-  return payload;
+  try {
+    return await callDesktop(route, body);
+  } catch (error) {
+    const action = BACKEND_ACTIONS[name];
+    if (!action || !(error instanceof DesktopNotRunningError)) throw error;
+    return requestLocalSessionBackend(action, body);
+  }
+}
+
+export function serializeGatewayResult(name: string, result: unknown): string {
+  return JSON.stringify(result, null, name === "search_sessions" || name === "get_session" ? 0 : 2);
 }
 
 interface StdioServerLifecycle {
@@ -239,7 +277,7 @@ async function handleJsonRpc(request: JsonRpcRequest): Promise<void> {
         jsonrpc: "2.0",
         id: request.id,
         result: {
-          content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+          content: [{ type: "text", text: serializeGatewayResult(name, result) }],
           isError,
         },
       });

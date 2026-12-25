@@ -920,7 +920,7 @@ function toolInputText(input: unknown): string {
   if (typeof input === "string") return input;
   if (!isRecord(input)) return "";
   const values: string[] = [];
-  for (const key of ["path", "file_path", "cmd", "command"]) {
+  for (const key of ["path", "file_path", "filePath", "cmd", "command"]) {
     const value = input[key];
     if (typeof value === "string") values.push(value);
     else if (Array.isArray(value)) values.push(...value.filter((item): item is string => typeof item === "string"));
@@ -1018,25 +1018,66 @@ function readHermesUsageEvents(db: import("node:sqlite").DatabaseSync): SkillUsa
   return events;
 }
 
+function sqliteTablePresent(db: import("node:sqlite").DatabaseSync, tableName: string): boolean {
+  const row = db
+    .prepare("SELECT name FROM sqlite_master WHERE type IN ('table', 'view') AND name = ?")
+    .get(tableName) as { name?: string } | undefined;
+  return Boolean(row?.name);
+}
+
+function collectOpenCodeToolBlockUsage(block: unknown, fallbackTimeCreated: unknown, events: SkillUsageEvent[]): void {
+  if (!isRecord(block)) return;
+  const blockType = typeof block.type === "string" ? block.type : "";
+  if (blockType !== "tool" && blockType !== "tool-call" && blockType !== "tool_call") return;
+  const nestedTool = recordField(block, "tool");
+  const target = nestedTool ?? block;
+  const tool = typeof block.tool === "string"
+    ? block.tool
+    : typeof target.name === "string"
+      ? target.name
+      : typeof target.toolName === "string"
+        ? target.toolName
+        : typeof block.toolName === "string"
+          ? block.toolName
+          : typeof block.name === "string"
+            ? block.name
+            : null;
+  if (!tool) return;
+  const state = recordField(target, "state") ?? recordField(block, "state");
+  const input = state?.input ?? target.arguments ?? target.input ?? block.input ?? block.arguments;
+  const time = (state ? recordField(state, "time") : null) ?? recordField(block, "time");
+  const timestamp = timestampFromDatabase(time?.start ?? time?.created ?? fallbackTimeCreated);
+  events.push(...usageEventsFromToolCall({ name: tool, input }, timestamp));
+}
+
 function readOpenCodeLikeUsageEvents(db: import("node:sqlite").DatabaseSync): SkillUsageEvent[] {
-  const rows = db.prepare("SELECT data, time_created FROM part ORDER BY time_created, id").all() as Array<Record<string, unknown>>;
   const events: SkillUsageEvent[] = [];
-  for (const row of rows) {
-    const part = parseMaybeJson(row.data);
-    if (!isRecord(part) || part.type !== "tool") continue;
-    const tool = typeof part.tool === "string"
-      ? part.tool
-      : typeof part.toolName === "string"
-        ? part.toolName
-        : typeof part.name === "string"
-          ? part.name
-          : null;
-    if (!tool) continue;
-    const state = recordField(part, "state");
-    const input = state?.input ?? part.input ?? part.arguments;
-    const time = state ? recordField(state, "time") : null;
-    const timestamp = timestampFromDatabase(time?.start ?? row.time_created);
-    events.push(...usageEventsFromToolCall({ name: tool, input }, timestamp));
+  if (sqliteTablePresent(db, "part")) {
+    const rows = db.prepare("SELECT data, time_created FROM part ORDER BY time_created, id").all() as Array<Record<string, unknown>>;
+    for (const row of rows) {
+      collectOpenCodeToolBlockUsage(parseMaybeJson(row.data), row.time_created, events);
+    }
+  }
+  if (sqliteTablePresent(db, "session_part")) {
+    const rows = db.prepare("SELECT data, time_created FROM session_part ORDER BY time_created, id").all() as Array<Record<string, unknown>>;
+    for (const row of rows) {
+      collectOpenCodeToolBlockUsage(parseMaybeJson(row.data), row.time_created, events);
+    }
+  }
+  if (sqliteTablePresent(db, "session_message")) {
+    const rows = db.prepare("SELECT type, data, time_created FROM session_message ORDER BY time_created, id").all() as Array<Record<string, unknown>>;
+    for (const row of rows) {
+      const payload = parseMaybeJson(row.data);
+      if (!isRecord(payload)) continue;
+      if (Array.isArray(payload.content)) {
+        for (const block of payload.content) {
+          collectOpenCodeToolBlockUsage(block, row.time_created, events);
+        }
+      } else {
+        const block = typeof payload.type === "string" ? payload : { type: row.type, ...payload };
+        collectOpenCodeToolBlockUsage(block, row.time_created, events);
+      }
+    }
   }
   return events;
 }

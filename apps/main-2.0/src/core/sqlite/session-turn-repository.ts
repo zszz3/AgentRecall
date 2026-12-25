@@ -32,6 +32,7 @@ import {
   type SqliteSessionTurnBaseRow,
   type SqliteSessionTurnSummaryRow,
 } from "./session-records";
+import { INPUT_PREVIEW_KEYS, OUTPUT_PREVIEW_KEYS, unpackPayload, type StoredPayload } from "./span-payload";
 
 function attachmentsFromMetadata(
   value: Record<string, unknown> | string | null,
@@ -80,8 +81,8 @@ type TraceSpanRow = {
   started_at: number | string | null;
   ended_at: number | string | null;
   call_id: string | null;
-  input: Record<string, unknown> | string | null;
-  output: Record<string, unknown> | string | null;
+  input: StoredPayload | null;
+  output: StoredPayload | null;
   error: string | null;
   attributes: Record<string, unknown> | string;
 };
@@ -111,15 +112,12 @@ function traceSpanFromRow(row: TraceSpanRow): SessionTraceSpan {
     startedAt: nullableIsoValue(row.started_at),
     endedAt: nullableIsoValue(row.ended_at),
     callId: row.call_id,
-    input: nullableJsonValue(row.input),
-    output: nullableJsonValue(row.output),
+    input: row.input === null ? null : jsonValue(unpackPayload(row.input)),
+    output: row.output === null ? null : jsonValue(unpackPayload(row.output)),
     error: row.error,
     attributes: jsonValue(row.attributes),
   };
 }
-
-const INPUT_PREVIEW_KEYS = ["text", "cmd", "command", "query", "path", "file_path", "url"] as const;
-const OUTPUT_PREVIEW_KEYS = ["text", "stdout", "aggregatedOutput", "formattedOutput"] as const;
 
 type TrajectoryMessageRow = {
   turn_id: string;
@@ -153,9 +151,10 @@ type TrajectorySpanRow = DiagnosticColumns & {
   attr_collaboration: unknown;
 };
 
-function sqlitePayloadPreviewSql(column: string, keys: readonly string[]): string {
+function sqlitePayloadPreviewSql(column: string, keys: readonly string[], summaryKey: string): string {
   const extracts = keys.map((key) => `${column} ->> '$.${key}'`).join(", ");
-  return `case when ${column} is null then null else substr(coalesce(${extracts}, ${column}), 1, ${SESSION_TRAJECTORY_PREVIEW_LENGTH}) end`;
+  return `case when spans.payload_summary is not null then spans.payload_summary ->> '$.${summaryKey}'
+    when ${column} is null then null else substr(coalesce(${extracts}, ${column}), 1, ${SESSION_TRAJECTORY_PREVIEW_LENGTH}) end`;
 }
 
 function previewPayloadFromText(value: unknown): Record<string, unknown> | null {
@@ -308,8 +307,8 @@ export class SqliteSessionTurnRepository {
         select
           spans.turn_id, spans.id, spans.parent_span_id, spans.span_index, spans.kind, spans.name,
           spans.status, spans.started_at, spans.ended_at, spans.call_id,
-          ${sqlitePayloadPreviewSql("spans.input", INPUT_PREVIEW_KEYS)} as input_preview,
-          ${sqlitePayloadPreviewSql("spans.output", OUTPUT_PREVIEW_KEYS)} as output_preview,
+          ${sqlitePayloadPreviewSql("spans.input", INPUT_PREVIEW_KEYS, "inputPreview")} as input_preview,
+          ${sqlitePayloadPreviewSql("spans.output", OUTPUT_PREVIEW_KEYS, "outputPreview")} as output_preview,
           ${diagnosticColumns},
           spans.attributes ->> '$.traceKind' as attr_trace_kind,
           spans.attributes ->> '$.eventType' as attr_event_type,
@@ -673,7 +672,7 @@ export class SqliteSessionTurnRepository {
         from session_raw_events
         where session_key = ?
           and kind = 'trace'
-          and json_extract(payload, '$.eventType') in (
+          and case when typeof(payload) = 'text' then json_extract(payload, '$.eventType') end in (
             'codex.turn.started', 'codex.turn.completed', 'codex.turn.aborted'
           )
         order by event_index
@@ -727,22 +726,23 @@ export class SqliteSessionTurnRepository {
       }
     }
     const limit = Number.isFinite(options.limit) ? Math.max(0, Math.floor(options.limit!)) : 0;
-    if (limit > 0) params.push(limit);
     const rows = this.database.all<{
-      payload: string;
+      payload: StoredPayload;
       occurred_at: number | string | null;
     }>(
       `
         select payload, occurred_at
         from session_raw_events
         where ${where.join(" and ")}
-        order by cast(json_extract(payload, '$.traceIndex') as integer)
-        ${limit > 0 ? "limit ?" : ""}
       `,
       ...params,
     );
-    return rows.map((row) => {
-      const payload = jsonValue(row.payload);
+    // Packed payloads hide the source order from SQL.
+    const events = rows
+      .map((row) => ({ ...row, payload: jsonValue(unpackPayload(row.payload)) }))
+      .sort((left, right) => numberValue(left.payload.traceIndex) - numberValue(right.payload.traceIndex));
+    return (limit > 0 ? events.slice(0, limit) : events).map((row) => {
+      const { payload } = row;
       const status = normalizeSessionTraceStatus(payload.status);
       const attributes = payload.attributes && typeof payload.attributes === "object" && !Array.isArray(payload.attributes)
         ? payload.attributes as Record<string, unknown>
@@ -764,18 +764,9 @@ export class SqliteSessionTurnRepository {
   }
 
   async getAssistantTextPositions(sessionKey: string): Promise<AssistantTextPosition[]> {
-    const rows = this.database.all<{
-      kind: string;
-      trace_index: string | number | null;
-      role: string | null;
-      content: string | null;
-    }>(
+    const rows = this.database.all<{ kind: string; payload: StoredPayload }>(
       `
-        select
-          kind,
-          json_extract(payload, '$.traceIndex') as trace_index,
-          json_extract(payload, '$.role') as role,
-          json_extract(payload, '$.content') as content
+        select kind, payload
         from session_raw_events
         where session_key = ? and kind in ('message', 'trace')
         order by event_index
@@ -785,12 +776,13 @@ export class SqliteSessionTurnRepository {
     const positions: AssistantTextPosition[] = [];
     let traceIndex: number | null = null;
     for (const row of rows) {
+      const payload = jsonValue(unpackPayload(row.payload));
       if (row.kind === "trace") {
-        if (row.trace_index !== null) traceIndex = numberValue(row.trace_index);
+        if (typeof payload.traceIndex === "number") traceIndex = payload.traceIndex;
         continue;
       }
-      const text = row.content ?? "";
-      if (row.role !== "assistant" || text.trim() === "") continue;
+      const text = typeof payload.content === "string" ? payload.content : "";
+      if (payload.role !== "assistant" || text.trim() === "") continue;
       positions.push({ traceIndex, text });
     }
     return positions;

@@ -32,15 +32,21 @@ CLI 和 Gateway MCP 可在 Dock「退出」或 ⌘Q 完全结束 Electron 后搜
 
 后台在实际数据库连接上创建并删除临时 FTS5 trigram 表，在迁移前验证搜索能力，已有索引也执行检查。缺少模块或分词器时后台通过启动时的临时 IPC 通道返回实际 Node.js 路径和版本后退出，桌面启动弹窗和 CLI 提示切换 Node.js 构建，其他错误保留原诊断路径。详见[安装指南](../../Install.md)。
 
-后台沿用应用 userData（`<appData>/agent-recall-v2`）、本地 SQLite（WAL + FTS5）和本地增量索引。启动后持续运行，不因闲置、桌面退出或 MCP 客户端断开而退出；由手动停止、更新/卸载、进程终止或系统关闭结束。桌面未连接时沿用十分钟周期刷新本地索引，搜索与读取前仍立即补齐；桌面连接时使用原桌面刷新周期，后台不重复扫描。周期任务不与活动请求或索引重叠，关闭前等待已启动的扫描结束，不在退出后重新排队。桌面每三十秒续租，租约九十秒过期；正常退出仅释放自己的租约。后台丢失后重连若数据库连接改变，桌面提示重启。
+后台沿用应用 userData（`<appData>/agent-recall-v2`）、本地 SQLite（WAL + FTS5）和本地增量索引。启动后持续运行，直到手动停止、更新、卸载、进程终止或系统关闭。桌面未连接时每十分钟刷新本地索引，桌面连接时使用原桌面刷新周期。搜索与读取前默认立即补齐，MCP 读取可[复用最近一次本机搜索](knowledge-search.md#复用最近一次本机搜索)。周期任务不与活动请求或索引重叠，关闭前等待已启动的扫描结束，不在退出后重新排队。桌面每三十秒续租，租约九十秒过期。正常退出仅释放自己的租约。后台丢失后重连若数据库连接改变，桌面提示重启。
 
 [Host](../../apps/main-2.0/src/main/session-backend-host.ts)在数据库创建前获取 owner 锁，并持有到清理完成。客户端使用另一个启动锁合并冷启动。`session-backend.json` 原子发布协议版本、PID、回环端口、随机 token、安装路径和应用版本；POSIX 权限为 0600。只接受认证 POST，输入最多 32 KiB，完整输出最多 1 MiB。设置损坏、认证失败或业务失败不会被解释为后台不存在并另起一个实例。
 
-终端 backend start 显式启动或复用后台，底层复用 status 请求；status/stop 不会冷启动后台。状态、搜索、读取、刷新、桌面 attach/release 和停止分别对应 `/session/{status,search,get,refresh,attach,release,stop}`。attach 返回的连接串仅供桌面内部使用，公开状态不包含凭据。停止命令在桌面持有租约或请求/索引进行中时返回冲突；成功必须等待旧 PID 退出及发现文件清理，不能只收到确认就报告关闭完成。
+终端 backend start 显式启动或复用后台，底层复用 status 请求；status/stop 不会冷启动后台。状态、搜索、读取、刷新、桌面 attach/release 和停止分别对应 `/session/{status,search,get,refresh,attach,release,stop}`；Skill 与资源的只读操作为 `/session/{list-skills,get-skill,search-resources,get-resource}`。attach 返回的连接串仅供桌面内部使用，公开状态不包含凭据。停止命令在桌面持有租约或请求/索引进行中时返回冲突；成功必须等待旧 PID 退出及发现文件清理，不能只收到确认就报告关闭完成。
 
 升级或卸载先等待桌面退出，再持有启动锁停止后台并等待关闭；后台忙时中止操作。持锁期间禁止另一个客户端冷启动。旧桌面没有租约机制，检测到仍运行时拒绝后台启动；不同版本或安装路径拒绝执行搜索、读取和 attach，但允许状态与停止命令。同一安装路径和版本在后台启动后重新构建时，会冷启动的请求先停止旧后台再启动新后台；旧后台仍有租约或索引进行中时在启动时限内重试，超时则报错。外部数据库不由后台停止。进程所有权取舍见 [ADR 0012](../adr/0012-on-demand-session-backend.md)。
 
 验证：[Host 生命周期测试](../../apps/main-2.0/src/main/session-backend-host.test.ts)、[客户端并发/维护测试](../../apps/main-2.0/scripts/session-backend-client.test.mjs)、[桌面租约测试](../../apps/main-2.0/src/main/session-backend-client.test.ts)、[真实 Node/SQLite 隔离验收](../../apps/main-2.0/scripts/session-backend-smoke.mjs)。
+
+### 存储整理
+
+升级后，[Host](../../apps/main-2.0/src/main/session-backend-host.ts)每 30 秒检查一次是否空闲。没有请求和索引时，在索引线程中按每步约 0.5 秒压缩旧的工具内容；有请求到达即暂停，桌面是否连接不影响这一步。归还磁盘空间需要重写整个文件，期间其他连接不能写入，因此只在没有桌面租约时执行一次。此时搜索的索引刷新和桌面 attach 等待其完成，停止请求返回冲突。
+
+可用磁盘空间少于数据量的 2.2 倍或整理出错时写入后台日志，本次运行不再重试，下次启动后台时继续。整理未完成不影响搜索、阅读和索引。
 
 ## 更新对象
 

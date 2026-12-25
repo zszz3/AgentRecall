@@ -36,8 +36,8 @@ describe("ExperienceCardService", () => {
     `, sessionKey, now);
     database.run(`
       insert into session_turns (
-        id, session_key, turn_index, status, started_at, user_text, assistant_text, tool_text, search_text, tool_names, derivation_version
-      ) values (?1 || ':0', ?1, 0, 'completed', ?2, 'git push rejected in ' || ?1, 'fetch then rebase', 'error: rejected', 'x', '["shell"]', 7)
+        id, session_key, turn_index, status, started_at, user_text, assistant_text, search_text, tool_names, derivation_version
+      ) values (?1 || ':0', ?1, 0, 'completed', ?2, 'git push rejected in ' || ?1, 'fetch then rebase', 'x', '["shell"]', 7)
     `, sessionKey, startedMs);
   }
 

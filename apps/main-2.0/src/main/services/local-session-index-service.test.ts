@@ -9,12 +9,16 @@ const services: LocalSessionIndexService[] = [];
 const status = { running: false, indexed: 1, skipped: 0, total: 1, lastIndexedAt: 1, error: null };
 const handlers = () => ({ onProgress: vi.fn(), onEnvironmentsChanged: vi.fn() });
 
-function createService(source: string) {
+function createService(source: string, idleTimeoutMs?: number) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "ar-index-worker-"));
   roots.push(root);
   const entry = path.join(root, "worker.mjs");
   fs.writeFileSync(entry, source);
-  const service = new LocalSessionIndexService(entry, { connectionUrl: "postgres://synthetic", userDataPath: root });
+  const service = new LocalSessionIndexService(
+    entry,
+    { connectionUrl: "postgres://synthetic", userDataPath: root },
+    idleTimeoutMs,
+  );
   services.push(service);
   return service;
 }
@@ -96,4 +100,52 @@ it("waits for termination, rejects the active request and never restarts after s
   await stop;
   await rejected;
   await expect(service.run({}, false, handlers())).rejects.toThrow("stopped");
+});
+
+it("hibernates the worker after idle timeout on clean runs while preserving it when failure backoff is present", async () => {
+  const cleanService = createService(`
+    import { parentPort, threadId } from "node:worker_threads";
+    parentPort.on("message", ({ requestId }) => {
+      parentPort.postMessage({ type: "result", requestId, status: { ...${JSON.stringify(status)}, total: threadId } });
+    });
+  `, 30);
+
+  const first = await cleanService.run({}, false, handlers());
+  await new Promise((resolve) => setTimeout(resolve, 90));
+  const second = await cleanService.run({}, false, handlers());
+  expect(second.total).not.toBe(first.total);
+
+  const errorStatus = { ...status, error: "1 session could not be indexed" };
+  const backoffService = createService(`
+    import { parentPort, threadId } from "node:worker_threads";
+    parentPort.on("message", ({ requestId }) => {
+      parentPort.postMessage({ type: "result", requestId, status: { ...${JSON.stringify(errorStatus)}, total: threadId } });
+    });
+  `, 30);
+
+  const errFirst = await backoffService.run({}, false, handlers());
+  await new Promise((resolve) => setTimeout(resolve, 90));
+  const errSecond = await backoffService.run({}, false, handlers());
+  expect(errSecond.total).toBe(errFirst.total);
+});
+
+it("runs compaction on the index worker and makes a refresh wait for it", async () => {
+  const service = createService(`
+    import { parentPort } from "node:worker_threads";
+    let busy = false;
+    parentPort.on("message", (request) => {
+      if (busy) return parentPort.postMessage({ type: "error", requestId: request.requestId, error: "overlap" });
+      busy = true;
+      setTimeout(() => {
+        busy = false;
+        parentPort.postMessage(request.type === "compact"
+          ? { type: "compacted", requestId: request.requestId, state: request.reclaimSpace ? "done" : "space" }
+          : { type: "result", requestId: request.requestId, status: ${JSON.stringify(status)} });
+      }, 50);
+    });
+  `);
+  const compaction = service.compact(false);
+  await expect(service.run({}, false, handlers())).resolves.toEqual(status);
+  await expect(compaction).resolves.toBe("space");
+  await expect(service.compact(true)).resolves.toBe("done");
 });

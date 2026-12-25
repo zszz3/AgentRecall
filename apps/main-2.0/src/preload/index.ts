@@ -112,15 +112,7 @@ const api = {
   getSessionContext: (sessionKey: string): Promise<SessionContextSample[]> =>
     ipcRenderer.invoke("session:context", sessionKey),
   getLiveSessions: (fresh = false): Promise<LiveSessionSnapshot> => ipcRenderer.invoke("sessions:live", fresh),
-  summarizeSession: (sessionKey: string): Promise<SessionSearchResult | null> =>
-    ipcRenderer.invoke("session:summarize", sessionKey),
-  summarizeMissingSessions: (): Promise<{ processed: number; failed: number; total: number }> =>
-    ipcRenderer.invoke("session:summarize-missing"),
-  onSummaryProgress: (callback: (progress: { processed: number; failed: number; total: number }) => void): (() => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, progress: { processed: number; failed: number; total: number }) => callback(progress);
-    ipcRenderer.on("summary:progress", listener);
-    return () => ipcRenderer.removeListener("summary:progress", listener);
-  },
+
   getStats: (options?: SessionStatsOptions, fresh = false): Promise<SessionStats> => ipcRenderer.invoke("stats:get", options, fresh),
   getStatsTrend: (options?: SessionStatsOptions): Promise<SessionStatsTrend> => ipcRenderer.invoke("stats:trend", options),
   getRecentAgentObservability: (fresh = false): Promise<RecentAgentObservability> => ipcRenderer.invoke("stats:recent-agents", fresh),

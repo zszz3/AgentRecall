@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -8,6 +9,9 @@ import {
   loadSkillUsage,
   readSkillUsageSourceEventsAsync,
 } from "./skill-usage";
+
+const require = createRequire(import.meta.url);
+const { DatabaseSync } = require("node:sqlite") as { DatabaseSync: new (path: string) => import("node:sqlite").DatabaseSync };
 
 function writeJsonl(filePath: string, rows: unknown[]): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -395,6 +399,53 @@ describe("asynchronous skill usage refresh", () => {
         expect.objectContaining({ agent: "codex", skill: "workbuddy-review" }),
         expect.objectContaining({ agent: "claude", skill: "workbuddy-subagent" }),
       ]));
+    } finally {
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  it("extracts skill usage from OpenCode v2 session_message nested tool blocks", () => {
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-recall-v2-opencode-skill-"));
+    try {
+      const dbPath = path.join(homeDir, ".local", "share", "opencode", "opencode.db");
+      fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+      const db = new DatabaseSync(dbPath);
+      db.exec(`
+        CREATE TABLE session_message (
+          id TEXT PRIMARY KEY,
+          session_id TEXT NOT NULL,
+          type TEXT NOT NULL,
+          seq INTEGER NOT NULL,
+          time_created INTEGER NOT NULL,
+          time_updated INTEGER NOT NULL,
+          data TEXT NOT NULL
+        );
+      `);
+      db.prepare("INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)").run(
+        "msg_1",
+        "ses_1",
+        "assistant",
+        1,
+        1_780_000_002_000,
+        1_780_000_002_100,
+        JSON.stringify({
+          content: [
+            {
+              type: "tool",
+              tool: {
+                id: "call_1",
+                name: "read",
+                arguments: { filePath: "/tmp/.codex/skills/opencode-v2-audit/SKILL.md" },
+                state: { status: "completed", time: { start: 1_780_000_002_050 } },
+              },
+            },
+          ],
+        }),
+      );
+      db.close();
+
+      const snapshot = loadSkillUsage({ homeDir, codexSessionsDir: null, includeOpenCode: true });
+      expect(snapshot.byAgentName["codex:opencode-v2-audit"]?.count).toBe(1);
     } finally {
       fs.rmSync(homeDir, { recursive: true, force: true });
     }

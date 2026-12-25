@@ -126,6 +126,12 @@ const ZCODE_APIS: Record<string, AgentModelApi> = {
 /** Changes on every start, so an import id is never a lasting fingerprint of its key. */
 const ID_SALT = randomBytes(16);
 
+const zcodeLastUsedCache = new Map<string, { signature: string; lastUsed: Map<string, number> }>();
+const ccSwitchRowsCache = new Map<
+  string,
+  { signature: string; hasIsCurrent: boolean; rows: Array<Record<string, unknown>> }
+>();
+
 export async function scanAgentModelImports(home: string, env: NodeJS.ProcessEnv): Promise<ScannedAgentModelImports> {
   const problems: AgentModelImports["problems"] = [];
   const declared = await Promise.all(AGENT_MODEL_IMPORT_SOURCES.map(async (source) => {
@@ -140,6 +146,31 @@ export async function scanAgentModelImports(home: string, env: NodeJS.ProcessEnv
   }));
   problems.sort((left, right) => AGENT_MODEL_IMPORT_SOURCES.indexOf(left.source) - AGENT_MODEL_IMPORT_SOURCES.indexOf(right.source));
   return { imports: mergeServices(declared.flat()), problems };
+}
+
+/** Coalesces concurrent import scans and reuses results within `ttlMs` unless `force` is true. */
+export function createCachedAgentModelImportsScanner(
+  home: () => string,
+  env: NodeJS.ProcessEnv = process.env,
+  ttlMs = 15_000,
+): (force?: boolean) => Promise<Awaited<ReturnType<typeof scanAgentModelImports>>> {
+  let cached: { scannedAt: number; result: Awaited<ReturnType<typeof scanAgentModelImports>> } | null = null;
+  let inflight: Promise<Awaited<ReturnType<typeof scanAgentModelImports>>> | null = null;
+  return (force = false) => {
+    const now = Date.now();
+    if (!force && cached && now - cached.scannedAt < ttlMs) return Promise.resolve(cached.result);
+    if (!force && inflight) return inflight;
+    const request = scanAgentModelImports(home(), env)
+      .then((result) => {
+        cached = { scannedAt: Date.now(), result };
+        return result;
+      })
+      .finally(() => {
+        if (inflight === request) inflight = null;
+      });
+    inflight = request;
+    return request;
+  };
 }
 
 interface RelayUsage {
@@ -390,9 +421,16 @@ function normalizeEpochMs(raw: unknown): number {
 }
 
 async function readZcodeProviderLastUsed(home: string): Promise<Map<string, number>> {
-  const result = new Map<string, number>();
   const dbPath = path.join(home, ".zcode", "cli", "db", "db.sqlite");
-  if ((await modifiedTime(dbPath)) === null) return result;
+  const signature = await fileSignature(dbPath);
+  if (signature === null) {
+    zcodeLastUsedCache.delete(dbPath);
+    return new Map();
+  }
+  const cached = zcodeLastUsedCache.get(dbPath);
+  if (cached?.signature === signature) return cached.lastUsed;
+
+  const result = new Map<string, number>();
   let db: DatabaseSyncType | undefined;
   try {
     db = new DatabaseSync(dbPath, { readOnly: true });
@@ -441,6 +479,7 @@ async function readZcodeProviderLastUsed(home: string): Promise<Map<string, numb
   } finally {
     db?.close();
   }
+  zcodeLastUsedCache.set(dbPath, { signature, lastUsed: result });
   return result;
 }
 
@@ -610,24 +649,35 @@ function extraRequestPartsProblem(name: string): string {
 
 async function readCcSwitch({ home, problem }: ScanContext): Promise<DeclaredService[]> {
   const file = path.join(home, ".cc-switch", "cc-switch.db");
-  if (await modifiedTime(file) === null) return [];
+  const signature = await fileSignature(file);
+  if (signature === null) {
+    ccSwitchRowsCache.delete(file);
+    return [];
+  }
   let rows: Array<Record<string, unknown>>;
   let hasIsCurrent = false;
-  let db: DatabaseSyncType | undefined;
-  try {
-    db = new DatabaseSync(file, { readOnly: true });
-    const colNames = columnsOf(db, "providers");
-    hasIsCurrent = colNames.has("is_current");
-    const selectCols = ["app_type", "name", "settings_config"];
-    for (const extra of ["meta", "is_current", "updated_at", "created_at"]) {
-      if (colNames.has(extra)) selectCols.push(extra);
+  const cached = ccSwitchRowsCache.get(file);
+  if (cached?.signature === signature) {
+    rows = cached.rows;
+    hasIsCurrent = cached.hasIsCurrent;
+  } else {
+    let db: DatabaseSyncType | undefined;
+    try {
+      db = new DatabaseSync(file, { readOnly: true });
+      const colNames = columnsOf(db, "providers");
+      hasIsCurrent = colNames.has("is_current");
+      const selectCols = ["app_type", "name", "settings_config"];
+      for (const extra of ["meta", "is_current", "updated_at", "created_at"]) {
+        if (colNames.has(extra)) selectCols.push(extra);
+      }
+      const sql = `select ${selectCols.join(", ")} from providers order by app_type, coalesce(sort_index, 0), created_at`;
+      rows = db.prepare(sql).all();
+      ccSwitchRowsCache.set(file, { signature, hasIsCurrent, rows });
+    } catch (error) {
+      throw new Error(`Could not read CC Switch cc-switch.db: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      db?.close();
     }
-    const sql = `select ${selectCols.join(", ")} from providers order by app_type, coalesce(sort_index, 0), created_at`;
-    rows = db.prepare(sql).all();
-  } catch (error) {
-    throw new Error(`Could not read CC Switch cc-switch.db: ${error instanceof Error ? error.message : String(error)}`);
-  } finally {
-    db?.close();
   }
   const services: DeclaredService[] = [];
   for (const row of rows) {
@@ -1007,6 +1057,16 @@ async function listDirectories(directory: string): Promise<string[]> {
 async function modifiedTime(file: string): Promise<number | null> {
   try {
     return (await stat(file)).mtimeMs;
+  } catch (error) {
+    if (missing(error)) return null;
+    throw error;
+  }
+}
+
+async function fileSignature(file: string): Promise<string | null> {
+  try {
+    const info = await stat(file);
+    return `${info.mtimeMs}:${info.size}`;
   } catch (error) {
     if (missing(error)) return null;
     throw error;

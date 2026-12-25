@@ -6,6 +6,8 @@
 
 1. 来源加载器发现启用的来源，解析为统一的 Session、消息、工具轨迹和用量记录；默认来源与可选来源由产品设置决定。
 2. 默认扫描结合已索引文件状态判断是否需要重读。未变化文件可以跳过正文解析；解析或派生规则失效时可以触发重建，不能只以文件时间判断永久有效。
+   已索引版本按来源和文件路径匹配，加载器检查跳过时必须传入该文件所产出会话的来源。会话开始时间按整毫秒保存和比较，文件系统的亚毫秒时间不会使会话失效。
+   Claude 桌面应用与 CLI 共用转录文件和会话标识。默认扫描中，应用元数据登记的会话只由 `claude-app` 交付，CLI 加载器不再交付同一会话。Qoder 正本未变化而被跳过时，仍会回读同一项目目录内的正本来识别重复的运行副本，避免副本入库。
 3. 公共 JSONL 读取入口按块读取文件，避免同时保留整份文件字符串及拆行副本；合法的无换行末条记录仍可读取，未完成末条记录留待下一次。记录处理失败会中止读取，不会被当作 JSON 语法错误吞掉。这只是分块读取，不等同于所有来源已支持增量解析。
 4. Codex 保存增量解析状态。满足追加读取条件时从已保存位置继续；不满足条件时从头解析。跨扫描的工具调用、轮次生命周期和用量去重仍须保留。
    对 legacy 格式的纯文本会话提供更窄的持久化尾部更新：从数据库读取最后一个 Turn，源文件只解析追加部分，只重建该 Turn 及新 Turn。前提是历史原始事件全部为消息、最后一个 Turn 的消息与原始事件顺序一致，新增消息没有记录 id、显式 Turn 归属或附件，且时间不倒退。出现工具、用量、生命周期、回滚、分页替换或文件缩短时回退完整解析，不把未知事件略过后推进游标。其他来源以及普通 Codex 工具会话仍有全历史派生开销。
@@ -29,7 +31,7 @@
 
 会话搜索接受单个汉字，包括扩展区汉字。单个英文字母、数字等仍需用英文双引号括起。多个关键词可以分布在同一会话的不同轮次，双字词只匹配连续的两个汉字。详见[查询解析](../../apps/main-2.0/src/core/session-search-query.ts)及[索引测试](../../apps/main-2.0/src/core/sqlite/han-search.test.ts)。
 
-普通和快捷搜索按轮次检索本地正文。一个或两个汉字使用单字及相邻字对的倒排索引，至少三个码点的子句沿用 trigram。升级时将已有轮次标记为待处理，写入或修改正文时在同一事务内使旧命中失效并标记新正文，删除时清除对应记录。[本地索引线程](../../apps/main-2.0/src/main/session-index-worker.ts)在扫描结束后[分批补齐](../../apps/main-2.0/src/core/sqlite/han-search.ts)。查询在同一数据库快照中合并索引命中与待处理轮次的正文匹配。中断后下次刷新继续处理，已写入的正文始终可以搜索。元数据和独立 SSH 消息保留原有匹配方式。
+普通和快捷搜索按轮次检索本地正文。一个或两个汉字使用单字及相邻字对的倒排索引，至少三个码点的子句沿用 trigram。升级时将已有轮次标记为待处理，写入或修改正文时在同一事务内使旧命中失效并标记新正文，删除时清除对应记录。[本地索引线程](../../apps/main-2.0/src/main/session-index-worker.ts)在扫描结束后[分批补齐](../../apps/main-2.0/src/core/sqlite/han-search.ts)。查询在同一数据库快照中合并索引命中与待处理轮次的正文匹配。压缩数据库文件后，轮次的行号可能变化，因此全部轮次会重新标记为待处理。中断后下次刷新继续处理，已写入的正文始终可以搜索。元数据和独立 SSH 消息保留原有匹配方式。
 
 ### 快捷搜索
 
@@ -63,6 +65,18 @@ Session 页提交非空查询后可展开「相似会话 · 仅本机」。此�
 
 本地索引执行归属独立常驻 Node 后台，桌面与 CLI/Gateway MCP 共用现有数据库和游标。搜索与读取前等待增量刷新，刷新报告失败时不把旧索引当作本次完整成功。它不改变源文件或搬迁历史数据。桌面未连接时每十分钟自动扫描。进程、租约和明确停止见 [生命周期规格](desktop-lifecycle.md#常驻搜索后台)。
 
+## 工具内容的存储
+
+工具输入输出只保存在 `trace_spans`（按轮次阅读）和 `session_raw_events`（导出、同步和 Codex 增量解析）。团队搜索的“包含工具输出”和经验卡提炼从 `trace_spans` 读取文本，轮次表不另存副本。
+
+- 超过 1,024 字符的工具输入输出、超过 256 字符的轨迹事件以 deflate 压缩后写入原列，类型为 BLOB；较短或压缩后不变小的内容保持 JSON 文本。读取统一经过[载荷编解码](../../apps/main-2.0/src/core/sqlite/span-payload.ts)，不截断或改写内容。
+- 含压缩内容的工具记录同时写入 `payload_summary`：比较特征、文件路径、输出长度和两段 300 字符预览。轨迹列表和诊断统计只读摘要，不解压；取值与对文本执行的 SQL 表达式一致。
+- Codex 轮次生命周期事件和含上下文窗口的事件始终保持文本，供 SQL 条件和部分索引使用。对其他轨迹事件使用 JSON 函数前必须判断 `typeof(payload) = 'text'`。
+- 迁移 21 只改表结构。旧行保持可读，由[存储整理](../../apps/main-2.0/src/core/sqlite/storage-compaction.ts)从新到旧分批压缩，每批与 `storage_compaction` 中的进度同一事务提交，中断后续做。全部压缩后执行一次 `VACUUM` 归还磁盘空间，随后校验全文索引，行号不匹配时重建。调度见[桌面生命周期](desktop-lifecycle.md#存储整理)。
+- 早于迁移 21 的版本不能读写升级后的数据库。
+
+验证见[存储整理测试](../../apps/main-2.0/src/core/sqlite/storage-compaction.test.ts)。决策见 [ADR 0038](../adr/0038-packed-tool-payloads.md)。
+
 ## 失败和兼容
 
 - 本地 Codex 同时发现旧的 JSONL 和同一 Codex 目录下的 `thread_history_1.sqlite`、`state_5.sqlite`。分页会话从状态库取得身份、标题和项目，从历史库按原始 ordinal 读取 Turn 与条目快照，再复用 Codex 解析器；即使没有 `sessions/` 或原始 JSONL，也能索引。两库均以只读方式打开，每个线程在一个读事务内取得 Turn 和条目，释放事务后才向索引器交付。
@@ -74,10 +88,12 @@ Session 页提交非空查询后可展开「相似会话 · 仅本机」。此�
 - SQLite 来源回归见 [Codex 历史库测试](../../apps/main-2.0/src/core/session-loader-codex-history.test.ts)，覆盖数据库独有会话、JSONL 并存及投影滞后、WAL 更新与入库、未变化版本跳过、归档清理、用户收藏保留、原始轮次状态、上下文/请求源映射，以及单线程导出与共享库删除保护；分享体积边界见[分享测试](../../apps/main-2.0/src/main/services/team-session-sharing.test.ts)。
 
 - DeepSeek Harness 发现 `session.v1.jsonl.zstd` 至 `session.v4.jsonl.zstd`，并兼容旧的 `session.jsonl.zstd`。同一会话目录只读取最高支持版本，避免旧副本覆盖当前内容；新版 `role: tool` 结果和旧版嵌套工具结果均保留调用关联、正文与失败状态。
+- OpenCode 同时兼容 `session_v2` / `session_message`（含可选 `session_part`）与旧的 `session` / `message` / `part` 表，数据库新鲜度纳入 `-wal` 侧车大小与修改时间；`assistant` 内容中的 `reasoning` / `thinking` 块与工具块分别归入推理和工具轨迹，不混入助手可见正文；`session_v2` 中无消息、无工具轨迹且零用量的空模型切换草稿会话跳过不入库。本机实时进程会话匹配、Skill 调用统计和 SSH/WSL 采集器遵循同一表兼容规则。
 - Linux 本机 Claude Code / Codex 的 Resume 先在项目目录中解析并检查配置的 CLI，再用所选图形终端运行。CLI、终端或项目目录不可用时返回错误，不更新恢复时间。恢复时间表示已发起终端启动，不表示 CLI 已载入会话。SSH 和 WSL 的 CLI 和项目路径在远端环境解析。
 - V2 的本地 DeepSeek Harness Resume 优先前置已运行的桌面窗口；此分支不启动桌面应用、不打开指定会话，也不更新该会话的最近恢复时间。前置失败时沿用 DSH Web 路径。SSH 和 WSL 路由不变。见 [Resume 路由测试](../../apps/main-2.0/src/main/services/session-command-service.test.ts)及[使用说明](../v2/session-lifecycle.md#继续迁移与共享恢复如何选择)。
 - Oh My Pi（omp）沿用 Pi 的 JSONL 树形格式，复用 Pi 解析：去掉文件开头固定宽度的 `title` 槽位后再读取会话头，标题依次取标题槽位、最后一条 `title_change`、会话头 `title`；用量同时统计助手消息和 `model_usage` 附带调用。`<会话>/<AgentId>.jsonl` 形式的子代理转录以同名父文件的会话头 id 作为父会话，只读取父文件开头而不解析全文。删除会话时同时移除其 `<会话>/` 产物目录（溢出文件与子代理转录），文件名不以 `_<rawId>` 结尾时不认领目录；删除子代理只移除它自己的文件和嵌套目录。迁移到 omp 与云端恢复总是以独占方式新建会话文件，写入后经 omp 加载器回读校验，不覆盖已有会话。SSH/WSL 消息分页与本地一样只取当前分支。SSH 同步该分支的可搜索正文，流程见下文。
 - 本机 Oh My Pi 的图片内容引用从本机附件目录读取，受单文件和会话总附件大小限制，并校验内容摘要。图片不存在或与摘要不符时显示为不可用；远程会话不能用本机目录解析此类引用。升级后，包含图片的已有本机会话会重新索引附件，不改写会话源文件。
+- PI-Desktop 仅以只读方式打开 `<数据目录>/pi.sqlite`，数据目录依次取绝对路径的 `PI_DESKTOP_DATA_DIR`、PI-Desktop `<userData>/storage-location.json` 的 `roots.data`、`~/.pi-desktop`（测试或指定 `homeDir` 时不读取环境变量）；不发现开发版 `~/.pi-desktop-dev`。按列存在性而非 `user_version` 判断兼容；跳过 `deleted_at` 非空、`source` 非空或出现在 `session_import_origins` 中的导入会话，以及 `last_seq = 0` 的空会话。正文取自 `sessions/<id>.jsonl`：丢弃 schema 2 的 `binaryStorage` 信封、未知记录类型、半写入的末行、`meta.modelSystem` 系统行和流式中的行，重复消息 id 以最后一行为准；`thinking` 块记为推理轨迹，`tool_call` 块记为工具轨迹。带 `meta.agentName` 与 `meta.parentToolCallId` 的内嵌子代理行不进入正文和轨迹，但用量计入；用量按 `operationId`（或 `operations` 列表中的每条请求）去重，输出扣除推理 token，`costStatus` 非 `unknown` 时采用上报费用。每个会话以自身转录文件和目录行的 `updated_at` 判断是否重新索引；转录缺失时回退到 `messages` 文本与 `turns` 用量，并以数据库文件作为来源路径。`session_collaboration_links` 提供父会话。该来源不支持删除、Resume、迁移、同步和远程采集。见 [PI-Desktop 加载器测试](../../apps/main-2.0/src/core/session-loader-pi-desktop.test.ts)。
 - 文本尾部写入在同一事务内核对会话正文游标的文件路径、大小和修改时间，再写消息、Turn 和源文件游标；过期写入失败并等待重试。它复用现有持久化字段，不新增磁盘格式。旧记录的派生版本、格式或尾部条件不满足时使用完整解析，不把旧记录当作有效增量检查点。
 - 在首个可定位的轮次之前，缺少轮次标识的 Codex 结束或中断事件保留在同一条合成前导记录中。仅有这些事件不构成独立的用户轮次。
 - 带有轮次 ID 的 Codex 轮次只使用 ID 匹配的开始、完成和中断事件计算状态与时间。缺少或不匹配 ID 的生命周期事件保留在原始轨迹中，推算起止时间时也会跳过。轮次本身没有 ID 时，仍按原有规则计算。
@@ -148,7 +164,7 @@ IndexStatus 的 running、indexed、skipped、total、lastIndexedAt 和 error �
 
 | 场景 | 预期结果 |
 | --- | --- |
-| 同一批文件连续扫描两次 | 第二次不重新写入未变化正文 |
+| 同一批文件连续扫描两次 | 第二次不读取独立会话文件的正文，也不重新写入 |
 | Codex 追加工具输出 | 与之前工具调用正确关联，不重复用量 |
 | 只修改一个会话标题 | 不重写所有会话正文 |
 | 一个超大 Turn 重复索引并搜索 | 保留完整内容，可检索 |

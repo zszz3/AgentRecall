@@ -72,7 +72,7 @@ test("missing desktop bridge calls the in-process session backend client for loc
     AGENT_RECALL_MCP_BRIDGE: path.join(root, "missing-bridge.json"),
   };
   const requestSessionBackend = async (
-    action: "search" | "get" | "status" | "stop",
+    action: string,
     body?: Record<string, unknown>,
     options?: SessionBackendRequestOptions,
   ) => {
@@ -108,7 +108,7 @@ test("missing desktop bridge calls the in-process session backend client for loc
   assert.equal(calls[0]?.options?.userDataPath, path.join(root, "user-data"));
 });
 
-test("a refused desktop connection falls back in-process for local sessions, while team/resources still require desktop", async (t) => {
+test("a refused desktop connection falls back in-process for local sessions and resources, while team sessions still require desktop", async (t) => {
   const { root, home } = await fixture(t);
   const server = http.createServer();
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -120,7 +120,7 @@ test("a refused desktop connection falls back in-process for local sessions, whi
   await fs.writeFile(bridge, JSON.stringify({ host: "127.0.0.1", port: address.port, token: "a".repeat(64) }));
   const env = { HOME: home, AGENT_RECALL_MCP_BRIDGE: bridge };
   let calls = 0;
-  const requestSessionBackend = async (action: "search" | "get" | "status" | "stop", body?: Record<string, unknown>) => {
+  const requestSessionBackend = async (action: string, body?: Record<string, unknown>) => {
     calls += 1;
     return { action, body };
   };
@@ -131,17 +131,19 @@ test("a refused desktop connection falls back in-process for local sessions, whi
   );
   assert.equal(calls, 1);
 
-  for (const [kind, args] of [
-    ["session", { query: "team", scope: "team", teamId: "dev" }],
-    ["resource", { query: "skill" }],
-  ] as const) {
-    await assert.rejects(desktopSearch(kind, "search", args, { env, requestSessionBackend }), { code: "DESKTOP_UNAVAILABLE" });
-  }
-  await fs.rm(bridge);
+  const resourceCalls = async () => {
+    const search = { query: "skill", scope: "team", teamId: "dev", type: "document", limit: 3, offset: 1 };
+    assert.deepEqual(await desktopSearch("resource", "search", search, { env, requestSessionBackend }), { action: "search-resources", body: search });
+    const read = { id: "guide", type: "document", offset: 2, maxChars: 5 };
+    assert.deepEqual(await desktopSearch("resource", "get", read, { env, requestSessionBackend }), { action: "get-resource", body: read });
+  };
   await assert.rejects(desktopSearch("session", "search", { query: "team", scope: "team", teamId: "dev" }, { env, requestSessionBackend }), { code: "DESKTOP_UNAVAILABLE" });
-  await assert.rejects(desktopSearch("resource", "search", { query: "skill" }, { env, requestSessionBackend }), { code: "DESKTOP_UNAVAILABLE" });
+  await resourceCalls();
+  await fs.rm(bridge);
+  await resourceCalls();
+  await assert.rejects(desktopSearch("session", "search", { query: "team", scope: "team", teamId: "dev" }, { env, requestSessionBackend }), { code: "DESKTOP_UNAVAILABLE" });
   await assert.rejects(desktopSearch("session", "get", { sessionKey: "shared:fixture" }, { env, requestSessionBackend }), { code: "DESKTOP_UNAVAILABLE" });
-  assert.equal(calls, 1);
+  assert.equal(calls, 5);
 });
 
 test("invalid discovery, HTTP failures, and timeouts do not bypass the desktop bridge", async (t) => {

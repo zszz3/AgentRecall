@@ -37,23 +37,38 @@ export function* loadQoderSessionsIterator(qoderDir = path.join(os.homedir(), QO
   const projectsDir = path.join(qoderDir, "projects");
   if (!fs.existsSync(projectsDir)) return;
   const loaded: LoadedSession[] = [];
+  const skippedFiles: string[] = [];
   for (const filePath of walkJsonlFiles(projectsDir)) {
     const stat = safeStat(filePath);
-    if (shouldSkipFile(options, filePath, stat)) continue;
-    const rows = readJsonl(filePath);
-    if (!isQoderProjectsTranscript(rows)) continue;
-    const session = loadClaudeCliSessionRows(filePath, rows, { source: "qoder", keyPrefix: "qoder", stat });
-    if (session?.messages.length) {
-      loaded.push({
-        ...session,
-        session: {
-          ...session.session,
-          projectPath: normalizeProjectPath(session.session.projectPath),
-        },
-      });
+    if (shouldSkipFile(options, filePath, stat, 0, "qoder")) {
+      skippedFiles.push(filePath);
+      continue;
     }
+    const session = loadQoderProjectsTranscript(filePath, stat);
+    if (session) loaded.push(session);
   }
-  yield* dedupeQoderExecutionTranscripts(loaded);
+  // A dropped copy is never indexed, so it is read again on every scan. Its canonical session is
+  // skipped by then and must be read back from the same project to keep recognising the copy.
+  const executionSlugs = new Set(loaded
+    .filter(({ session }) => isQoderExecutionTranscript(session.filePath))
+    .map(({ session }) => qoderProjectSlug(projectsDir, session.filePath)));
+  const skippedCanonicals = skippedFiles
+    .filter((filePath) => !isQoderExecutionTranscript(filePath) && executionSlugs.has(qoderProjectSlug(projectsDir, filePath)))
+    .map((filePath) => loadQoderProjectsTranscript(filePath, safeStat(filePath)))
+    .filter((session) => session !== null);
+  yield* dedupeQoderExecutionTranscripts(loaded, skippedCanonicals);
+}
+
+function qoderProjectSlug(projectsDir: string, filePath: string): string {
+  return path.relative(projectsDir, filePath).split(path.sep)[0];
+}
+
+function loadQoderProjectsTranscript(filePath: string, stat: VirtualSessionFileStat): LoadedSession | null {
+  const rows = readJsonl(filePath);
+  if (!isQoderProjectsTranscript(rows)) return null;
+  const loaded = loadClaudeCliSessionRows(filePath, rows, { source: "qoder", keyPrefix: "qoder", stat });
+  if (!loaded?.messages.length) return null;
+  return { ...loaded, session: { ...loaded.session, projectPath: normalizeProjectPath(loaded.session.projectPath) } };
 }
 
 export function loadQoderIdeSessions(qoderDir = path.join(os.homedir(), QODER_DIR)): LoadedSession[] {
@@ -76,7 +91,7 @@ export function* loadQoderIdeSessionsIterator(qoderDir = path.join(os.homedir(),
     if (!fs.existsSync(conversationDir)) continue;
     for (const filePath of walkJsonlFiles(conversationDir)) {
       const stat = safeStat(filePath);
-      if (shouldSkipFile(options, filePath, stat)) continue;
+      if (shouldSkipFile(options, filePath, stat, 0, "qoder-ide")) continue;
       const loaded = loadQoderConversationFile(filePath, slug, stat);
       if (loaded) yield loaded;
     }
@@ -90,8 +105,11 @@ export function* loadQoderIdeSessionsIterator(qoderDir = path.join(os.homedir(),
  * start second; drop transcripts that duplicate a canonical session while
  * keeping transcripts of runs that have no session file.
  */
-function dedupeQoderExecutionTranscripts(sessions: LoadedSession[]): LoadedSession[] {
-  const canonicalKeys = new Set<string>();
+function dedupeQoderExecutionTranscripts(
+  sessions: LoadedSession[],
+  skippedCanonicals: readonly LoadedSession[],
+): LoadedSession[] {
+  const canonicalKeys = new Set(skippedCanonicals.map(qoderSessionDedupeKey));
   for (const session of sessions) {
     if (!isQoderExecutionTranscript(session.session.filePath)) canonicalKeys.add(qoderSessionDedupeKey(session));
   }

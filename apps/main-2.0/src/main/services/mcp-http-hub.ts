@@ -11,7 +11,7 @@ import {
   type Tool,
 } from "@modelcontextprotocol/sdk/types.js";
 import type { McpExternalClientId, McpHttpHubStatus } from "../../automation/engine/shared/mcp/types";
-import { mcpToolDefinitions } from "../../automation/engine/mcp/server";
+import { mcpToolDefinitions, serializeGatewayResult } from "../../automation/engine/mcp/server";
 import type { McpDirectHubTool, McpGatewayScopeOptions } from "./mcp-automation-module";
 
 export const DEFAULT_MCP_HUB_PORT = 4326;
@@ -138,7 +138,7 @@ async function readRequestJson(request: http.IncomingMessage): Promise<unknown> 
   return JSON.parse(text) as unknown;
 }
 
-function toCallToolResult(result: unknown): CallToolResult {
+function toCallToolResult(name: string, result: unknown): CallToolResult {
   if (
     result
     && typeof result === "object"
@@ -153,7 +153,7 @@ function toCallToolResult(result: unknown): CallToolResult {
     };
   }
   return {
-    content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+    content: [{ type: "text", text: serializeGatewayResult(name, result) }],
   };
 }
 
@@ -271,7 +271,7 @@ function createHubProtocolServer(
           result = await gateway.callDirectTool(name, args, scopeOptions);
           break;
       }
-      return toCallToolResult(result);
+      return toCallToolResult(name, result);
     } catch (error) {
       return {
         isError: true,

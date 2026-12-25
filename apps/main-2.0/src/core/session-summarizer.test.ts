@@ -4,15 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import {
-  buildSummaryMessages,
-  needsBackfill,
-  parseSummaryResponse,
+  type ChatMessage,
   quoteWindowsArg,
   requestSummaryCompletion,
   resolveSummaryEndpoint,
   type SummaryProviderConfig,
-  summarizeSession,
-  summaryFreshness,
 } from "./session-summarizer";
 
 function customConfig(overrides: Partial<SummaryProviderConfig>): SummaryProviderConfig {
@@ -26,7 +22,6 @@ function customConfig(overrides: Partial<SummaryProviderConfig>): SummaryProvide
   };
 }
 
-const DAY = 24 * 60 * 60 * 1000;
 const temporaryExecutableDirectories = new Set<string>();
 const leftoverChildPids = new Set<number>();
 
@@ -70,7 +65,7 @@ process.stdin.on("end", () => {
 
   write({ type: "thread.started", thread_id: "thread-summary-1" });
   write({ type: "turn.started" });
-  write({ type: "item.completed", item: { id: "item-1", type: "agent_message", text: "{\\"summary\\":\\"Summarized with current Codex config.\\",\\"title\\":\\"Codex summary\\",\\"tags\\":[\\"summary\\"]}" } });
+  write({ type: "item.completed", item: { id: "item-1", type: "agent_message", text: "Replied with current Codex config." } });
   write({ type: "turn.completed" });
 });
 `;
@@ -133,7 +128,7 @@ process.stdin.on("end", () => {
   }
 
   write({ type: "system", session_id: "claude-summary-1" });
-  write({ type: "result", subtype: "success", modelUsage: { "claude-sonnet-4-6": { outputTokens: 18 } }, session_id: "claude-summary-1", result: "{\\"summary\\":\\"Summarized with current Claude Code settings.\\",\\"title\\":\\"Claude summary\\",\\"tags\\":[\\"summary\\"]}" });
+  write({ type: "result", subtype: "success", modelUsage: { "claude-sonnet-4-6": { outputTokens: 18 } }, session_id: "claude-summary-1", result: "Replied with current Claude Code settings." });
 });
 `;
   await writeFile(scriptPath, script, "utf8");
@@ -142,12 +137,18 @@ process.stdin.on("end", () => {
   return { executable, callsPath };
 }
 
-function longSummaryExcerpt(label: string) {
-  return {
-    head: Array.from({ length: 24 }, (_, index) => ({ role: "user" as const, content: `${label} ${index} ${"x".repeat(1180)}` })),
-    tail: [],
-    omittedCount: 0,
-  };
+const SYSTEM_TEXT = "Follow the transport test instructions.";
+
+function chatMessages(userText: string): ChatMessage[] {
+  return [
+    { role: "system", content: SYSTEM_TEXT },
+    { role: "user", content: userText },
+  ];
+}
+
+// Large enough that sending it as a command-line argument would exceed Windows limits.
+function longPromptMessages(label: string): ChatMessage[] {
+  return chatMessages(`${label} ${"x".repeat(24_000)}`);
 }
 
 describe("resolveSummaryEndpoint", () => {
@@ -198,132 +199,32 @@ describe("resolveSummaryEndpoint", () => {
   });
 });
 
-describe("parseSummaryResponse", () => {
-  it("parses a clean JSON object", () => {
-    const result = parseSummaryResponse('{"summary":"Fixed a quota bug.","title":"Quota fix","tags":["bug","quota"]}');
-    expect(result).toEqual({ summary: "Fixed a quota bug.", title: "Quota fix", tags: ["bug", "quota"] });
-  });
-
-  it("extracts JSON wrapped in prose / code fences and normalizes tags", () => {
-    const reply = "Here you go:\n```json\n{\"summary\":\"Did X.\",\"title\":\"X\",\"tags\":[\"Node JS\",\"node js\",\"\"]}\n```";
-    const result = parseSummaryResponse(reply);
-    expect(result.summary).toBe("Did X.");
-    expect(result.tags).toEqual(["node-js"]);
-  });
-
-  it("keeps the summary when surrounding prose also contains braces", () => {
-    // Slicing from the first "{" to the last "}" used to swallow these and fail the summary.
-    const withLeadingBrace = 'The session edited a config like {"retries":1}. Summary:\n{"summary":"Did X.","title":"X","tags":["x"]}';
-    expect(parseSummaryResponse(withLeadingBrace).summary).toBe("Did X.");
-    const withTrailingBrace = '{"summary":"Did Y.","title":"Y","tags":["y"]}\n\nNote: tags use {kebab-case}.';
-    expect(parseSummaryResponse(withTrailingBrace).summary).toBe("Did Y.");
-    const withPreambleObject = '{"summary": string, "title": string}\n{"summary":"Did Z.","title":"Z","tags":["z"]}';
-    expect(parseSummaryResponse(withPreambleObject).summary).toBe("Did Z.");
-  });
-
-  it("keeps braces that appear inside the summary text", () => {
-    const reply = '{"summary":"Fixed the {0} placeholder and the \\"quoted\\" label.","title":"Placeholder","tags":["i18n"]}';
-    expect(parseSummaryResponse(reply).summary).toBe('Fixed the {0} placeholder and the "quoted" label.');
-  });
-
-  it("keeps the summary when the prose ahead of it has unbalanced quotes or braces", () => {
-    // Prose is not JSON: a stray quote or brace in it must not consume the object behind it.
-    const oddQuote = 'Here is the 12" result:\n{"summary":"Did X.","title":"X","tags":[]}';
-    expect(parseSummaryResponse(oddQuote).summary).toBe("Did X.");
-    const strayBrace = 'Reading "config.json… the shape is { — anyway:\n{"summary":"Did Y.","title":"Y","tags":[]}';
-    expect(parseSummaryResponse(strayBrace).summary).toBe("Did Y.");
-  });
-
-  it("throws when summary is missing", () => {
-    expect(() => parseSummaryResponse('{"title":"x","tags":[]}')).toThrow("had no summary");
-    expect(() => parseSummaryResponse("not json")).toThrow("was not valid JSON");
-  });
-
-  it("reports what the model actually replied so the failure is diagnosable", () => {
-    expect(() => parseSummaryResponse("Not logged in · Please run /login")).toThrow(
-      "AI summary response was not valid JSON. Model replied: Not logged in · Please run /login",
-    );
-  });
-});
-
-describe("buildSummaryMessages", () => {
-  it("includes only user/assistant content in the transcript", () => {
-    const messages = buildSummaryMessages({
-      head: [
-        { role: "user", content: "how do I fix this" },
-        { role: "tool", content: "noise" },
-        { role: "assistant", content: "do this" },
-      ],
-      tail: [],
-      omittedCount: 0,
-    });
-    expect(messages).toHaveLength(2);
-    expect(messages[1].content).toContain("USER: how do I fix this");
-    expect(messages[1].content).toContain("ASSISTANT: do this");
-    expect(messages[1].content).not.toContain("noise");
-  });
-
-  it("joins head and tail with an omitted marker for long sessions", () => {
-    const messages = buildSummaryMessages({
-      head: [{ role: "user", content: "the original problem" }],
-      tail: [{ role: "assistant", content: "the final fix" }],
-      omittedCount: 120,
-    });
-    const transcript = messages[1].content;
-    expect(transcript).toContain("USER: the original problem");
-    expect(transcript).toContain("[... 120 messages omitted ...]");
-    expect(transcript).toContain("ASSISTANT: the final fix");
-    expect(transcript.indexOf("original problem")).toBeLessThan(transcript.indexOf("final fix"));
-  });
-});
-
-describe("summarizeSession", () => {
-  it("calls the chat fn and parses its reply", async () => {
-    const result = await summarizeSession(
-      { head: [{ role: "user", content: "fix the build" }], tail: [], omittedCount: 0 },
-      { baseUrl: "https://x", model: "m", apiKey: "k", apiFormat: "openai_chat" },
-      async () => '{"summary":"Fixed the build.","title":"Build fix","tags":["ci"]}',
-    );
-    expect(result.summary).toBe("Fixed the build.");
-  });
-
-  it("throws before calling the model when there is nothing to summarize", async () => {
-    let called = false;
-    await expect(
-      summarizeSession({ head: [{ role: "tool", content: "only tool output" }], tail: [], omittedCount: 0 }, { baseUrl: "x", model: "m", apiKey: "k", apiFormat: "openai_chat" }, async () => {
-        called = true;
-        return "{}";
-      }),
-    ).rejects.toThrow();
-    expect(called).toBe(false);
-  });
-
-  it("calls OpenAI Responses API endpoints and parses output_text replies", async () => {
+describe("requestSummaryCompletion", () => {
+  it("calls OpenAI Responses API endpoints and returns output_text replies", async () => {
     const originalFetch = globalThis.fetch;
     const calls: Array<{ url: string; body: unknown }> = [];
     globalThis.fetch = (async (url, init) => {
       calls.push({ url: String(url), body: JSON.parse(String(init?.body ?? "{}")) });
-      return new Response(JSON.stringify({ output_text: '{"summary":"Fixed fallback summaries.","title":"Fallback fix","tags":["summary"]}' }), {
+      return new Response(JSON.stringify({ output_text: "Responses API reply." }), {
         status: 200,
         headers: { "Content-Type": "application/json" },
       });
     }) as typeof fetch;
 
     try {
-      const result = await summarizeSession(
-        { head: [{ role: "user", content: "fallback summarize fails in codex" }], tail: [], omittedCount: 0 },
+      const reply = await requestSummaryCompletion(
         { baseUrl: "https://api.codexzh.com/v1", model: "gpt-5.5", apiKey: "sk-test", apiFormat: "openai_responses" },
-        requestSummaryCompletion,
+        chatMessages("fallback request fails in codex"),
       );
 
-      expect(result.summary).toBe("Fixed fallback summaries.");
+      expect(reply).toBe("Responses API reply.");
       expect(calls).toHaveLength(1);
       expect(calls[0].url).toBe("https://api.codexzh.com/v1/responses");
       expect(calls[0].body).toMatchObject({
         model: "gpt-5.5",
-        instructions: expect.stringContaining("You label developer AI-coding sessions"),
+        instructions: SYSTEM_TEXT,
         input: [
-          { type: "message", role: "user", content: [{ type: "input_text", text: expect.stringContaining("fallback summarize fails in codex") }] },
+          { type: "message", role: "user", content: [{ type: "input_text", text: "fallback request fails in codex" }] },
         ],
         temperature: 0.2,
         stream: false,
@@ -333,15 +234,14 @@ describe("summarizeSession", () => {
     }
   });
 
-  it("uses the endpoint transport for direct HTTP summaries", async () => {
+  it("uses the endpoint transport for direct HTTP requests", async () => {
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (async () => {
       throw new Error("global fetch should not be used");
     }) as typeof fetch;
     const calls: string[] = [];
     try {
-      const result = await summarizeSession(
-        { head: [{ role: "user", content: "summarize through the app network stack" }], tail: [], omittedCount: 0 },
+      const reply = await requestSummaryCompletion(
         {
           baseUrl: "https://api.example/v1",
           model: "model",
@@ -350,24 +250,23 @@ describe("summarizeSession", () => {
           fetch: async (input) => {
             calls.push(String(input));
             return new Response(JSON.stringify({
-              choices: [{ message: { content: '{"summary":"Used app networking.","title":"Network","tags":["summary"]}' } }],
+              choices: [{ message: { content: "Used app networking." } }],
             }), { status: 200, headers: { "Content-Type": "application/json" } });
           },
         },
-        requestSummaryCompletion,
+        chatMessages("request through the app network stack"),
       );
 
-      expect(result.summary).toBe("Used app networking.");
+      expect(reply).toBe("Used app networking.");
       expect(calls).toEqual(["https://api.example/v1/chat/completions"]);
     } finally {
       globalThis.fetch = originalFetch;
     }
   });
 
-  it("reports the endpoint and network cause when a direct summary cannot connect", async () => {
+  it("reports the endpoint and network cause when a direct request cannot connect", async () => {
     const cause = Object.assign(new Error("getaddrinfo ENOTFOUND api.example"), { code: "ENOTFOUND" });
-    await expect(summarizeSession(
-      { head: [{ role: "user", content: "summarize a network failure" }], tail: [], omittedCount: 0 },
+    await expect(requestSummaryCompletion(
       {
         baseUrl: "https://api.example/v1",
         model: "model",
@@ -375,7 +274,7 @@ describe("summarizeSession", () => {
         apiFormat: "openai_chat",
         fetch: async () => { throw Object.assign(new TypeError("fetch failed"), { cause }); },
       },
-      requestSummaryCompletion,
+      chatMessages("request during a network failure"),
     )).rejects.toThrow(
       /could not reach https:\/\/api\.example\/v1\/chat\/completions.*host name could not be resolved.*ENOTFOUND/,
     );
@@ -394,19 +293,18 @@ describe("summarizeSession", () => {
         });
       }
       return new Response(
-        JSON.stringify({ choices: [{ message: { content: '{"summary":"Summarized without temperature.","title":"Ok","tags":["summary"]}' } }] }),
+        JSON.stringify({ choices: [{ message: { content: "Replied without temperature." } }] }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
     }) as typeof fetch;
 
     try {
-      const result = await summarizeSession(
-        { head: [{ role: "user", content: "summarize with a temperature-less model" }], tail: [], omittedCount: 0 },
+      const reply = await requestSummaryCompletion(
         { baseUrl: "https://api.example/v1", model: "gpt-5.5", apiKey: "sk-test", apiFormat: "openai_chat" },
-        requestSummaryCompletion,
+        chatMessages("request a temperature-less model"),
       );
 
-      expect(result.summary).toBe("Summarized without temperature.");
+      expect(reply).toBe("Replied without temperature.");
       expect(bodies).toHaveLength(2);
       expect(bodies[0]).toHaveProperty("temperature", 0.2);
       expect(bodies[1]).not.toHaveProperty("temperature");
@@ -419,8 +317,7 @@ describe("summarizeSession", () => {
     const fake = await writeCodexExecFake();
     const temporarySessions: string[] = [];
 
-    const result = await summarizeSession(
-      longSummaryExcerpt("summarize using official codex"),
+    const reply = await requestSummaryCompletion(
       {
         baseUrl: "",
         model: "codex",
@@ -431,14 +328,14 @@ describe("summarizeSession", () => {
         cliArgs: ["-c", 'model_provider="connection-test"'],
         onTemporarySession: (sessionKey) => temporarySessions.push(sessionKey),
       },
-      requestSummaryCompletion,
+      longPromptMessages("request using official codex"),
     );
 
     const calls = (await readFile(fake.callsPath, "utf8"))
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line) as { args: string[]; input: string });
-    expect(result.summary).toBe("Summarized with current Codex config.");
+    expect(reply).toBe("Replied with current Codex config.");
     expect(temporarySessions).toEqual(["codex:thread-summary-1"]);
     expect(calls[0].args).toEqual(expect.arrayContaining([
       "exec",
@@ -448,8 +345,9 @@ describe("summarizeSession", () => {
       "-c",
       'model_provider="connection-test"',
     ]));
-    expect(calls[0].args).not.toContain(expect.stringContaining("summarize using official codex"));
-    expect(calls[0].input).toContain("summarize using official codex");
+    expect(calls[0].args).not.toContain(expect.stringContaining("request using official codex"));
+    expect(calls[0].input).toContain(SYSTEM_TEXT);
+    expect(calls[0].input).toContain("request using official codex");
     expect(calls[0].input.length).toBeGreaterThan(20_000);
   });
 
@@ -457,8 +355,7 @@ describe("summarizeSession", () => {
     const codexFake = await writeCodexExecTerminatingFake();
 
     await expect(
-      summarizeSession(
-        { head: [{ role: "user", content: "summarize but get killed" }], tail: [], omittedCount: 0 },
+      requestSummaryCompletion(
         {
           baseUrl: "",
           model: "codex",
@@ -467,7 +364,7 @@ describe("summarizeSession", () => {
           command: codexFake.executable,
           cwd: path.dirname(codexFake.executable),
         },
-        requestSummaryCompletion,
+        chatMessages("request but get killed"),
       ),
     ).rejects.toThrow(/timed out/i);
   });
@@ -477,8 +374,7 @@ describe("summarizeSession", () => {
     const temporarySessions: string[] = [];
     const models: string[] = [];
 
-    const result = await summarizeSession(
-      longSummaryExcerpt("summarize using official claude"),
+    const reply = await requestSummaryCompletion(
       {
         baseUrl: "",
         model: "claude",
@@ -490,14 +386,14 @@ describe("summarizeSession", () => {
         onTemporarySession: (sessionKey) => temporarySessions.push(sessionKey),
         onClaudeModel: (model) => models.push(model),
       },
-      requestSummaryCompletion,
+      longPromptMessages("request using official claude"),
     );
 
     const calls = (await readFile(fake.callsPath, "utf8"))
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line) as { args: string[]; input: string });
-    expect(result.summary).toBe("Summarized with current Claude Code settings.");
+    expect(reply).toBe("Replied with current Claude Code settings.");
     expect(temporarySessions).toEqual(["claude:claude-summary-1"]);
     expect(models).toEqual(["claude-sonnet-4-6"]);
     expect(calls[0].args).toEqual(expect.arrayContaining([
@@ -507,8 +403,9 @@ describe("summarizeSession", () => {
       "--settings",
       '{"env":{"ANTHROPIC_BASE_URL":""}}',
     ]));
-    expect(calls[0].args).not.toContain(expect.stringContaining("summarize using official claude"));
-    expect(calls[0].input).toContain("summarize using official claude");
+    expect(calls[0].args).not.toContain(expect.stringContaining("request using official claude"));
+    expect(calls[0].input).toContain(SYSTEM_TEXT);
+    expect(calls[0].input).toContain("request using official claude");
     expect(calls[0].input.length).toBeGreaterThan(20_000);
   });
 
@@ -522,8 +419,7 @@ describe("summarizeSession", () => {
     const transcript = path.join(projectDir, "claude-summary-1.jsonl");
     await writeFile(transcript, "{}\n", "utf8");
 
-    await summarizeSession(
-      longSummaryExcerpt("summarize into a separate claude home"),
+    await requestSummaryCompletion(
       {
         baseUrl: "",
         model: "claude",
@@ -533,7 +429,7 @@ describe("summarizeSession", () => {
         cwd,
         env: { CLAUDE_CONFIG_DIR: claudeHome },
       },
-      requestSummaryCompletion,
+      longPromptMessages("request into a separate claude home"),
     );
 
     const calls = (await readFile(fake.callsPath, "utf8"))
@@ -553,8 +449,7 @@ describe("summarizeSession", () => {
       customBatchLine: true,
     });
 
-    const result = await summarizeSession(
-      longSummaryExcerpt("summarize in spaced directory"),
+    const reply = await requestSummaryCompletion(
       {
         baseUrl: "",
         model: "codex",
@@ -564,14 +459,14 @@ describe("summarizeSession", () => {
         cwd: path.dirname(fake.executable),
         cliArgs: ["-c", 'model_provider="conn & test" %TEMP%'],
       },
-      requestSummaryCompletion,
+      longPromptMessages("request in spaced directory"),
     );
 
     const calls = (await readFile(fake.callsPath, "utf8"))
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line) as { args: string[]; input: string });
-    expect(result.summary).toBe("Summarized with current Codex config.");
+    expect(reply).toBe("Replied with current Codex config.");
     expect(calls[0].args).toEqual(expect.arrayContaining([
       "-c",
       'model_provider="conn & test" %TEMP%',
@@ -602,8 +497,7 @@ describe("summarizeSession", () => {
     const controller = new AbortController();
     let grandPid: number | undefined;
     await expect(
-      summarizeSession(
-        { head: [{ role: "user", content: "hanging codex run" }], tail: [], omittedCount: 0 },
+      requestSummaryCompletion(
         {
           baseUrl: "",
           model: "codex",
@@ -620,7 +514,7 @@ describe("summarizeSession", () => {
             }
           },
         },
-        requestSummaryCompletion,
+        chatMessages("hanging codex run"),
         controller.signal,
       ),
     ).rejects.toThrow(/timed out/i);
@@ -628,26 +522,6 @@ describe("summarizeSession", () => {
     expect(grandPid).toBeTypeOf("number");
     expect(() => process.kill(grandPid!, 0)).toThrow();
     leftoverChildPids.delete(grandPid!);
-  });
-});
-
-describe("summaryFreshness / needsBackfill", () => {
-  it("classifies missing, stale, and fresh", () => {
-    expect(summaryFreshness({ updatedAt: 100 }, null)).toBe("missing");
-    expect(summaryFreshness({ updatedAt: 200 }, { basisUpdatedAt: 100 })).toBe("stale");
-    expect(summaryFreshness({ updatedAt: 100 }, { basisUpdatedAt: 100 })).toBe("fresh");
-  });
-
-  it("backfills missing/stale sessions within the age window", () => {
-    const now = 100 * DAY;
-    expect(needsBackfill({ updatedAt: now - DAY }, null, now, 30 * DAY)).toBe(true);
-    expect(needsBackfill({ updatedAt: now - DAY }, { basisUpdatedAt: now - 2 * DAY }, now, 30 * DAY)).toBe(true);
-  });
-
-  it("skips fresh sessions and sessions older than the age window", () => {
-    const now = 100 * DAY;
-    expect(needsBackfill({ updatedAt: now - DAY }, { basisUpdatedAt: now - DAY }, now, 30 * DAY)).toBe(false);
-    expect(needsBackfill({ updatedAt: now - 40 * DAY }, null, now, 30 * DAY)).toBe(false);
   });
 });
 

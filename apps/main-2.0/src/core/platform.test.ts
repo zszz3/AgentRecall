@@ -9,6 +9,7 @@ import { defaultGlobalShortcut, globalShortcutOptions, normalizeGlobalShortcut }
 import { defaultTerminalFor, normalizeTerminal, terminalOptionsFor } from "./terminal-options";
 import { spawnDetached } from "./platform/shell-quoting";
 import {
+  OPTIONAL_SOURCES_DEFAULT_ON_VERSION,
   defaultSettings,
   getMigrationResumeProcessSpec,
   openDeepSeekWebInTerminal,
@@ -20,6 +21,7 @@ import {
   getSafeMigrationResumeCommand,
   inspectMigrationCli,
   mergeAppSettings,
+  planStoredSourceSettingsMigration,
   stampExperienceCardsEnabledAt,
   normalizeWslPollingIntervalMs,
   remoteMigrationSettings,
@@ -348,6 +350,32 @@ describe("app settings", () => {
     expect(mergeAppSettings(defaultSettings, { includeWorkBuddy: false }).includeWorkBuddy).toBe(false);
   });
 
+  it("enables every optional source once when upgrading legacy persisted settings", () => {
+    const legacyStored = {
+      includeOpenCode: false,
+      includeGeminiCli: false,
+      includeQoder: false,
+      includeQoderIde: true,
+      includeStepcode: true,
+      stepcodeBinary: "stepcode",
+    };
+    const firstMigration = planStoredSourceSettingsMigration(legacyStored);
+    expect(firstMigration.deleteKeys).toEqual(["includeStepcode", "stepcodeBinary", "includeQoderIde"]);
+    expect(firstMigration.set.optionalSourcesDefaultOnVersion).toBe(OPTIONAL_SOURCES_DEFAULT_ON_VERSION);
+    for (const descriptor of OPTIONAL_SESSION_SOURCE_DESCRIPTORS) {
+      expect(firstMigration.set[descriptor.optionalSetting]).toBe(true);
+    }
+
+    const migratedStored = { ...legacyStored, ...firstMigration.set, includeWorkBuddy: false };
+    for (const key of firstMigration.deleteKeys) delete migratedStored[key as keyof typeof migratedStored];
+
+    expect(planStoredSourceSettingsMigration(migratedStored)).toEqual({ set: {}, deleteKeys: [] });
+    const normalized = mergeAppSettings(defaultSettings, migratedStored);
+    expect(normalized.includeWorkBuddy).toBe(false);
+    expect(normalized.includeOpenCode).toBe(true);
+    expect("optionalSourcesDefaultOnVersion" in normalized).toBe(false);
+  });
+
   it("keeps Dynamic Island alerts disabled by default while allowing opt-in", () => {
     expect(defaultSettings.islandEnabled).toBe(false);
     expect(mergeAppSettings(defaultSettings, {}).islandEnabled).toBe(false);
@@ -422,21 +450,24 @@ describe("app settings", () => {
   });
 
   it("drops the retired quota visibility toggles on the next save", () => {
-    const legacy = { ...defaultSettings, hideCodexQuota: true, hideClaudeQuota: true };
+    const legacy = { ...defaultSettings, hideCodexQuota: true, hideClaudeQuota: true, hideAntigravityQuota: true };
 
     const merged = mergeAppSettings(legacy, {});
 
     expect(merged).not.toHaveProperty("hideCodexQuota");
     expect(merged).not.toHaveProperty("hideClaudeQuota");
+    expect(merged).not.toHaveProperty("hideAntigravityQuota");
   });
 
-  it("drops the settings of the removed StepCode source on the next save", () => {
-    const legacy = { ...defaultSettings, includeStepcode: true, stepcodeBinary: "/opt/stepcode" };
+  it("drops the StepCode and separate Qoder IDE settings that older settings files still carry", () => {
+    const legacy = { ...defaultSettings, includeStepcode: true, stepcodeBinary: "/opt/stepcode", includeQoderIde: true };
 
-    const merged = mergeAppSettings(legacy, {});
+    const merged = mergeAppSettings(legacy, { includeQoder: true });
 
+    expect(merged.includeQoder).toBe(true);
     expect(merged).not.toHaveProperty("includeStepcode");
     expect(merged).not.toHaveProperty("stepcodeBinary");
+    expect(merged).not.toHaveProperty("includeQoderIde");
   });
 
   it("normalizes the AgentRecall model and drops the Runtime channels it replaced", () => {

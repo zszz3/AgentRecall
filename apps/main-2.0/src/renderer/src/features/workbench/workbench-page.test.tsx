@@ -161,12 +161,12 @@ describe("workbench economics and multi-account quota pool", () => {
 
     const built = buildQuotaPoolRows({ quotas, gatewaySnapshot, savedProviders, poolQuotas, language: "zh" });
     expect(built).toHaveLength(6);
-    // Low-quota account (18%) sorts to the very top for immediate attention and shows explicit 5h & 7天 windows
+    // Low-quota account (18%) sorts to the very top for immediate attention and shows explicit 5h & 周 windows
     expect(built[0]?.name).toContain("Claude Code");
     expect(built[0]?.fiveHourLabel).toBe("5h 18%");
-    expect(built[0]?.sevenDayLabel).toBe("7天 54%");
+    expect(built[0]?.sevenDayLabel).toBe("周 54%");
     expect(built.find((r) => r.id === "quota:codex")?.fiveHourLabel).toBe("5h 76%");
-    expect(built.find((r) => r.id === "quota:codex")?.sevenDayLabel).toBe("7天 —");
+    expect(built.find((r) => r.id === "quota:codex")?.sevenDayLabel).toBe("周 —");
     expect(built.find((r) => r.id === "gateway:gw-3")?.fiveHourLabel).toContain("¥86.42");
     expect(built.find((r) => r.id === "saved:11111111-1111-4111-8111-111111111111")?.fiveHourLabel).toBe("$38.50");
 
@@ -236,24 +236,27 @@ describe("workbench economics and multi-account quota pool", () => {
       );
     });
 
-    expect(host.querySelector(".workbench-pool-scroll > .is-head")).toBeTruthy();
+    expect(host.querySelector(".workbench-pool-scroll > .is-head")?.textContent).toContain("剩余");
+    expect(host.querySelector(".workbench-pool-scroll > .is-head")?.textContent).toContain("已用 / 周余");
     expect(host.querySelectorAll(".workbench-pool-scroll [role=listitem]")).toHaveLength(6);
 
-    // The pool lists every account together; it is not split into per-agent tabs.
+    // The pool lists every account together in the primary top grid beside per-model spend; the redundant page header is gone.
+    expect(host.querySelector(".workbench-page-head")).toBeNull();
     expect(host.querySelector('[aria-label="筛选账号池"]')).toBeNull();
-
-    // The activity heatmap opens first beside the pool; agent wiring and shared configuration live on their own pages.
-    const trendTab = (label: string) => [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((tab) => tab.textContent === label);
-    expect(trendTab("热力图")?.getAttribute("aria-selected")).toBe("true");
-    expect(trendTab("按模型账单")).toBeUndefined();
+    expect(host.querySelector(".workbench-usage-grid > .workbench-quota-card")).not.toBeNull();
     expect(host.querySelector('[aria-label="各模型花费总览"]')).not.toBeNull();
     expect(host.querySelector('[aria-label="本机 Agent"]')).toBeNull();
     expect(host.querySelector('[aria-label="共用配置"]')).toBeNull();
 
-    // The daily view replaces the heatmap inside the same activity card.
-    await act(async () => trendTab("每日")?.click());
+    // Top KPI strip keeps Today and Recent 7-day usage side by side; the secondary card defaults to Daily bars and toggles to Heatmap.
+    const kpiLabels = [...host.querySelectorAll(".workbench-kpi-card dt")].map((el) => el.textContent);
+    expect(kpiLabels).toEqual(["今日花费", "近 7 天消耗", "缓存节省", "可用号池"]);
+    const trendTab = (label: string) => [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((tab) => tab.textContent === label);
     expect(trendTab("每日")?.getAttribute("aria-selected")).toBe("true");
     expect(host.querySelector(".workbench-daily-card")?.textContent).toContain("近 30 天暂无 Token 消耗记录。");
+    await act(async () => trendTab("热力图")?.click());
+    expect(trendTab("热力图")?.getAttribute("aria-selected")).toBe("true");
+    expect(host.querySelector(".workbench-token-trend")).not.toBeNull();
 
     // Renders the global per-model spend overview when stats.byModel is populated and routes clicks to Session filter
     const onShowSessions = vi.fn();
@@ -497,6 +500,105 @@ describe("workbench economics and multi-account quota pool", () => {
     expect(dsRows[0]?.sevenDayLabel).toMatch(/^≈ ¥\d+\.\d{2}$/);
   });
 
+  it("renders subscription 5h and weekly windows on a single aligned row and keeps only the Antigravity Gemini group", () => {
+    const quota = (group: string, key: string, remainingPercent: number, resetsAt?: string) => ({
+      key,
+      label: `${group} ${key}`,
+      group,
+      usedPercent: 100 - remainingPercent,
+      remainingPercent,
+      usedDisplay: `${100 - remainingPercent}%`,
+      remainingDisplay: `${remainingPercent}%`,
+      resetsAt,
+    });
+    const rows = buildQuotaPoolRows({
+      quotas: {
+        generatedAt: new Date().toISOString(),
+        providers: [{
+          provider: "claude-code",
+          displayName: "Claude Code",
+          status: "supported",
+          plan: "Max",
+          quotas: [quota("", "five_hour", 60), quota("", "seven_day", 20)],
+        }, {
+          provider: "antigravity",
+          displayName: "Antigravity",
+          status: "supported",
+          plan: "Google AI Ultra",
+          quotas: [
+            quota("Gemini", "seven_day", 0, new Date(Date.now() + 30 * 60_000).toISOString()),
+            quota("Claude/GPT", "seven_day", 75),
+            quota("Claude/GPT", "five_hour", 40),
+          ],
+        }],
+      },
+      language: "zh",
+    });
+    expect(rows).toHaveLength(2);
+    expect(rows.find((row) => row.name === "Claude Code (Max)")).toMatchObject({
+      quotaStyle: "meter",
+      tone: "low",
+      fiveHourPercent: 60,
+      fiveHourTone: "active",
+      fiveHourLabel: "5h 60%",
+      sevenDayLabel: "周 20%",
+      sevenDayTone: "low",
+    });
+    expect(rows.find((row) => row.name.startsWith("Antigravity"))).toMatchObject({
+      name: "Antigravity · Gemini",
+      quotaStyle: "muted",
+      tone: "cooling",
+      fiveHourPercent: null,
+      fiveHourTone: "standby",
+      fiveHourLabel: "5h —",
+      sevenDayLabel: "周 0%",
+      sevenDayTone: "cooling",
+    });
+
+    // Weekly binding cap projects the weekly reset timer when 5h is full (100%) and weekly is exhausted (0%),
+    // and weekly pace warns when consumption runs far ahead of elapsed time in the week.
+    const paceAndCapRows = buildQuotaPoolRows({
+      quotas: {
+        generatedAt: new Date().toISOString(),
+        providers: [{
+          provider: "codex",
+          displayName: "Codex",
+          status: "supported",
+          quotas: [
+            quota("", "five_hour", 100, new Date(Date.now() + 2 * 3600_000).toISOString()),
+            quota("", "seven_day", 0, new Date(Date.now() + 3 * 86_400_000).toISOString()),
+          ],
+        }, {
+          provider: "antigravity",
+          displayName: "Antigravity",
+          status: "supported",
+          quotas: [
+            quota("Gemini", "five_hour", 100, new Date(Date.now() + 4 * 3600_000).toISOString()),
+            // 5 days left in 7-day cycle (~29% elapsed), only 35% remaining (65% used -> +36% ahead of pace)
+            quota("Gemini", "seven_day", 35, new Date(Date.now() + 5 * 86_400_000).toISOString()),
+          ],
+        }],
+      },
+      language: "zh",
+    });
+    expect(paceAndCapRows.find((row) => row.name === "Codex")?.sublabel).toContain("周限封顶");
+    expect(paceAndCapRows.find((row) => row.name === "Antigravity · Gemini")).toMatchObject({
+      sevenDayLabel: "周 35%",
+      sevenDayTone: "low",
+      sublabel: expect.stringContaining("周超速"),
+      paceHint: expect.stringContaining("周配额消耗超速"),
+    });
+
+    const closed = buildQuotaPoolRows({
+      quotas: {
+        generatedAt: new Date().toISOString(),
+        providers: [{ provider: "antigravity", displayName: "Antigravity", status: "error", errorKind: "transient", quotas: [] }],
+      },
+      language: "zh",
+    });
+    expect(closed).toMatchObject([{ name: "Antigravity", statusLabel: "未运行", tone: "standby" }]);
+  });
+
   it("leaves out subscription cards without a usable login unless Claude Code is in use", () => {
     const quotas: UsageQuotaSnapshot = {
       generatedAt: new Date().toISOString(),
@@ -722,17 +824,19 @@ describe("workbench economics and multi-account quota pool", () => {
     });
 
     expect(ccRows.find((r) => r.name === "Sub2API Relay")).toMatchObject({
+      quotaStyle: "meter",
       fiveHourLabel: "5h 75%",
-      sevenDayLabel: "7天 68%",
+      sevenDayLabel: "周 68%",
     });
     expect(ccRows.find((r) => r.name === "cc")).toMatchObject({
+      quotaStyle: "meter",
       fiveHourLabel: "5h 80%",
-      sevenDayLabel: "7天 —",
+      sevenDayLabel: "周 —",
     });
     expect(ccRows.find((r) => r.name === "cc-backup")).toMatchObject({
       quotaStyle: "muted",
       fiveHourLabel: "5h —",
-      sevenDayLabel: "7天 —",
+      sevenDayLabel: "周 —",
     });
   });
 });

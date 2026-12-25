@@ -264,6 +264,31 @@ export function sumEstimatedCostUsd(
 }
 
 /**
+ * Qoder records opaque tier ids such as `qmodel_latest` instead of model names.
+ * Labels come from the model table bundled with Qoder 2026-12; Qoder can point a
+ * tier at a newer model later, so an old session shows the current label.
+ */
+const QODER_MODEL_TIERS: Readonly<Record<string, string>> = {
+  cmodel: "cantus",
+  dmodel: "deepseek-v4-pro",
+  gmodel: "glm-5.3",
+  gmodel_latest: "glm-5.4",
+  hmodel: "hungerg",
+  kmodel: "kimi-k2.8-preview",
+  kmodel_latest: "kimi-k3.1-pro",
+  lmodel: "qoduck",
+  mmodel: "minimax-m3.1-flash",
+  qmodel: "qwen3.7-plus",
+  qmodel_38max: "qwen3.8-max",
+  qmodel_latest: "qwen4-max",
+  qmodel_latest_preview: "qwen4-max-preview",
+  smodel: "sonus",
+};
+
+/** Unknown Qoder tiers stay whole: generic normalization would fold `mmodel_latest` into `mmodel`. */
+const QODER_TIER_ID = /^[a-z]model(?:_[a-z0-9]+)*$/;
+
+/**
  * Normalizes a raw model identifier into a canonical display and grouping key so
  * relay/provider variants (such as `claude-opus-5.5`, `claude-opus-5-5`, and
  * `anthropic/claude-opus-5-5-20260101`) merge into a single model row.
@@ -272,6 +297,10 @@ export function canonicalModelName(raw: string | null | undefined): string | nul
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
   if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  const qoderModel = QODER_MODEL_TIERS[lower];
+  if (qoderModel) return qoderModel;
+  if (QODER_TIER_ID.test(lower)) return lower;
   if (trimmed.toLowerCase().endsWith(":free")) {
     const base = normalizeModelIdentifier(trimmed.slice(0, -5));
     return base ? `${base}:free` : trimmed.toLowerCase();

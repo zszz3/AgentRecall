@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { request as httpRequest } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startSessionBackendHost, type SessionBackend } from "./session-backend-host";
-import { AUTO_INDEX_REFRESH_INTERVAL_MS } from "../core/refresh-policy";
+import { AUTO_INDEX_REFRESH_INTERVAL_MS, STORAGE_COMPACTION_IDLE_INTERVAL_MS } from "../core/refresh-policy";
 import { SqliteDatabase } from "../core/sqlite/database";
 import { SessionStore } from "../core/session-store";
 import { createSessionBackend } from "./session-backend-core";
@@ -20,6 +20,7 @@ afterEach(async () => {
   await Promise.all(hosts.splice(0).map((host) => host.stop()));
   await Promise.all(directories.splice(0).map((directory) => fs.rm(directory, { recursive: true, force: true })));
   vi.useRealTimers();
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
 
@@ -38,6 +39,8 @@ async function fixture(overrides: Partial<SessionBackend> = {}) {
     status: () => ({ running: false, indexed: 1, skipped: 0, total: 1, lastIndexedAt: null, error: null }),
     search: vi.fn(async (input) => ({ input })),
     get: vi.fn(async () => ({ session: "synthetic" })),
+    readKnowledge: vi.fn(async (action, input) => ({ action, input })),
+    compact: vi.fn(async () => "done" as const),
     close: vi.fn(async () => undefined),
     ...overrides,
   };
@@ -109,6 +112,7 @@ describe("session backend host", () => {
     const search = () => host.call("search", { query: "checklist" });
     const result = await search();
     expect(result).toMatchObject({ status: 200, body: { sessions: [{ sessionKey }], warning: expect.stringContaining("1") } });
+    expect(result.body).not.toHaveProperty("indexVersion");
     expect(JSON.stringify(result.body)).not.toContain("/private/");
     expect((await host.call("status")).body.indexStatus).toMatchObject(partial);
     expect(await host.call("get", { sessionKey })).toMatchObject({ status: 200, body: { sessionKey, warning: result.body.warning } });
@@ -124,6 +128,112 @@ describe("session backend host", () => {
     expect((await search()).status).toBe(500);
     run.mockRejectedValueOnce(new Error("Worker unavailable"));
     expect((await search()).status).toBe(500);
+    run.mockClear();
+    await host.call("get", { sessionKey, indexVersion: healthy.body.indexVersion });
+    expect(run).toHaveBeenCalledOnce();
+  });
+
+  it("reuses only a current local search hit and rechecks permissions, the file and the index", async () => {
+    const { options } = await fixture();
+    const { userDataPath } = options;
+    const filePath = path.join(userDataPath, "fixture.jsonl");
+    const sessionKey = "codex-cli:fixture";
+    await fs.writeFile(filePath, "test");
+    const file = await fs.stat(filePath);
+    const database = await openInitializedSqliteDatabase(resolveSqliteDatabasePath(userDataPath));
+    const store = new SessionStore(database);
+    try {
+      await store.upsertIndexedSession({
+        sessionKey, rawId: "fixture", source: "codex-cli", projectPath: userDataPath, filePath,
+        originalTitle: "fixture", firstQuestion: "fixture", timestamp: 1000,
+        fileMtimeMs: file.mtimeMs, fileSize: file.size, prUrl: null, prNumber: null,
+      }, [{ role: "user", content: "fixture", timestamp: "2026-01-01T00:00:00Z", index: 0 }]);
+      const run = vi.spyOn(LocalSessionIndexService.prototype, "run").mockResolvedValue({
+        running: false, indexed: 0, skipped: 1, total: 1, lastIndexedAt: 1000, error: null,
+      });
+      const host = await start({ ...options, createBackend: () => createSessionBackend({
+        userDataPath, homeDir: userDataPath, workerPath: path.join(userDataPath, "unused.js"),
+      }) });
+      const search = async () => {
+        const { body } = await host.call("search", { query: "fixture" });
+        expect(body.indexVersion).toEqual(expect.any(String));
+        run.mockClear();
+        return { sessionKey, indexVersion: body.indexVersion };
+      };
+      const hit = await search();
+      expect(await host.call("get", { ...hit, turnIndex: 0 })).toMatchObject({ status: 200, body: { messages: [{ content: "fixture" }] } });
+      const runtime = path.join(userDataPath, "mcp-runtime.json");
+      await fs.writeFile(runtime, JSON.stringify({ disabledTools: ["get_session"] }));
+      expect((await host.call("get", hit)).status).toBe(403);
+      await fs.writeFile(runtime, "{}");
+      expect(run).not.toHaveBeenCalled();
+      await host.call("get", { sessionKey });
+      expect(run).toHaveBeenCalledOnce();
+
+      const old = await search();
+      await search();
+      await host.call("get", old);
+      expect(run).toHaveBeenCalledOnce();
+      const expired = await search();
+      const clock = vi.spyOn(performance, "now").mockReturnValue(performance.now() + 31_000);
+      await host.call("get", expired);
+      clock.mockRestore();
+      expect(run).toHaveBeenCalledOnce();
+      const other = await search();
+      expect((await host.call("get", { ...other, sessionKey: "other" })).status).toBe(404);
+      expect(run).toHaveBeenCalledOnce();
+      const edited = await search();
+      database.run("update sessions set custom_title = 'renamed' where session_key = ?", sessionKey);
+      expect((await host.call("get", edited)).body.title).toBe("renamed");
+      expect(run).toHaveBeenCalledOnce();
+      const concurrent = await search();
+      vi.spyOn(SessionStore.prototype, "getMessages").mockImplementationOnce(async () => {
+        await host.call("refresh");
+        return [];
+      });
+      expect((await host.call("get", concurrent)).body.messages).toMatchObject([{ content: "fixture" }]);
+      expect(run).toHaveBeenCalledTimes(2);
+      const config = path.join(userDataPath, "config.json");
+      await fs.writeFile(config, JSON.stringify({ includeDeepSeekCli: true }));
+      const toggled = await search();
+      await fs.writeFile(config, JSON.stringify({ includeDeepSeekCli: false }));
+      await host.call("get", toggled);
+      expect(run).toHaveBeenCalledOnce();
+      const changed = await search();
+      await fs.appendFile(filePath, "updated");
+      await host.call("get", changed);
+      expect(run).toHaveBeenCalledOnce();
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("serves Skills and resources without a desktop and honours their switches", async () => {
+    const { options: { userDataPath, packagePath, appVersion } } = await fixture();
+    vi.stubEnv("AGENTRECALL_HOME", path.join(userDataPath, "workspace"));
+    await fs.mkdir(path.join(userDataPath, "skills", "deploy"), { recursive: true });
+    await fs.writeFile(path.join(userDataPath, "skills", "deploy", "SKILL.md"), "---\nname: Deploy\ndescription: 部署流程\n---\n先备份再发布。\n");
+    const host = await start({ userDataPath, packagePath, appVersion,
+      createBackend: () => createSessionBackend({ userDataPath, homeDir: userDataPath, workerPath: "unused" }) });
+    expect(await host.call("list-skills")).toEqual({ status: 200, body: [{ managedId: "deploy", name: "Deploy", description: "部署流程" }] });
+    expect((await host.call("get-skill", { managedId: "deploy" })).body.markdown).toContain("先备份");
+    expect((await host.call("search-resources", { query: "备份" })).body.items).toMatchObject([{ id: "deploy", type: "skill" }]);
+    expect((await host.call("get-resource", { id: "deploy", type: "skill" })).body.content).toContain("先备份");
+
+    expect(await host.call("get-skill", { managedId: "missing" })).toMatchObject({ status: 400, body: { error: expect.stringContaining("missing") } });
+    expect(await host.call("search-resources", { query: "x", scope: "team" })).toMatchObject({ status: 400, body: { error: expect.stringContaining("teamId") } });
+    expect(await host.call("search-resources", { query: "x", unknown: true })).toMatchObject({ status: 400 });
+
+    const disable = (tools: string[]) => fs.writeFile(path.join(userDataPath, "skill-mcp-runtime.json"), JSON.stringify({ disabledTools: tools }));
+    await disable(["list_skills"]);
+    expect((await host.call("list-skills")).status).toBe(403);
+    expect((await host.call("search-resources", { query: "备份" })).status).toBe(403);
+    expect((await host.call("get-resource", { id: "deploy", type: "skill" })).status).toBe(200);
+    await disable(["get_skill"]);
+    expect((await host.call("get-resource", { id: "deploy", type: "skill" })).status).toBe(403);
+    await disable([]);
+    await fs.writeFile(path.join(userDataPath, "config.json"), JSON.stringify({ skillMcpEnabled: false }));
+    expect((await host.call("get-skill", { managedId: "deploy" })).status).toBe(403);
   });
 
   it("holds one creator lock throughout startup and serving, then releases ownership", async () => {
@@ -243,6 +353,48 @@ describe("session backend host", () => {
     await vi.advanceTimersByTimeAsync(AUTO_INDEX_REFRESH_INTERVAL_MS);
     expect(backend.refresh).toHaveBeenCalledTimes(2);
     expect(backend.close).toHaveBeenCalledOnce();
+  });
+
+  it("packs payloads while idle, reclaims space only without a desktop, then stops checking", async () => {
+    const compact = vi.fn<SessionBackend["compact"]>()
+      .mockResolvedValueOnce("payloads").mockResolvedValueOnce("space").mockResolvedValueOnce("space").mockResolvedValue("done");
+    const { options } = await fixture({ compact });
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const host = await start(options);
+    const leaseId = (await host.call("attach")).body.leaseId;
+    await vi.advanceTimersByTimeAsync(STORAGE_COMPACTION_IDLE_INTERVAL_MS);
+    expect(compact.mock.calls).toEqual([[false], [false]]);
+    await host.call("release", { leaseId });
+    await vi.advanceTimersByTimeAsync(STORAGE_COMPACTION_IDLE_INTERVAL_MS);
+    expect(compact.mock.calls.slice(2)).toEqual([[false], [true]]);
+    await vi.advanceTimersByTimeAsync(STORAGE_COMPACTION_IDLE_INTERVAL_MS * 3);
+    expect(compact).toHaveBeenCalledTimes(4);
+  });
+
+  it("holds a desktop attach and refuses to stop until space reclaiming finishes", async () => {
+    const gate = deferred<"done">();
+    const { options } = await fixture({ compact: vi.fn(async (reclaimSpace: boolean) => reclaimSpace ? gate.promise : "space" as const) });
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const host = await start(options);
+    await vi.advanceTimersByTimeAsync(STORAGE_COMPACTION_IDLE_INTERVAL_MS);
+    expect((await host.call("stop")).status).toBe(409);
+    let attached = false;
+    const attach = host.call("attach").then((response) => { attached = true; return response; });
+    expect((await host.call("search")).status).toBe(200);
+    expect(attached).toBe(false);
+    gate.resolve("done");
+    expect((await attach).status).toBe(200);
+  });
+
+  it("reports a failed compaction once and leaves the backend serving", async () => {
+    const compact = vi.fn(async () => { throw new Error("disk full"); });
+    const { options } = await fixture({ compact });
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const host = await start(options);
+    await vi.advanceTimersByTimeAsync(STORAGE_COMPACTION_IDLE_INTERVAL_MS * 3);
+    expect(compact).toHaveBeenCalledOnce();
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining("Storage compaction failed: disk full"));
+    expect((await host.call("search")).status).toBe(200);
   });
 
   it("rejects stop during active requests and remains available after they settle", async () => {

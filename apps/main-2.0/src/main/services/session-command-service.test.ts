@@ -1,3 +1,6 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionSearchResult } from "../../core/types";
 import { SessionCommandService, type SessionCommandServiceDependencies } from "./session-command-service";
@@ -6,6 +9,7 @@ const platform = vi.hoisted(() => ({
   openResumeInTerminal: vi.fn(async () => undefined),
   probeDeepSeekWeb: vi.fn(async () => true),
   openDeepSeekWebInTerminal: vi.fn(async () => undefined),
+  revealInFileManager: vi.fn(async () => undefined),
   waitForDeepSeekWeb: vi.fn(async () => true),
 }));
 
@@ -59,6 +63,34 @@ describe("SessionCommandService DeepSeek Harness resume", () => {
 
     expect(platform.openDeepSeekWebInTerminal).toHaveBeenCalledWith("/work", {});
     expect(dependencies.openDeepSeekWebSession).toHaveBeenCalledWith("s1");
+  });
+
+  it("reveals the session transcript file instead of the project directory and falls back only when the file is gone", async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "ar-reveal-"));
+    try {
+      const projectDir = path.join(tempDir, "game-work");
+      const sessionFile = path.join(tempDir, "logs", "transcript_full.jsonl");
+      fs.mkdirSync(projectDir, { recursive: true });
+      fs.mkdirSync(path.dirname(sessionFile), { recursive: true });
+      fs.writeFileSync(sessionFile, "{}", "utf8");
+
+      const { service, dependencies } = createService(false);
+      dependencies.store.getSession.mockResolvedValue({
+        ...session,
+        source: "antigravity",
+        projectPath: projectDir,
+        filePath: sessionFile,
+      });
+
+      await expect(service.reveal(session.sessionKey)).resolves.toBe(true);
+      expect(platform.revealInFileManager).toHaveBeenLastCalledWith(sessionFile);
+
+      fs.rmSync(sessionFile);
+      await expect(service.reveal(session.sessionKey)).resolves.toBe(true);
+      expect(platform.revealInFileManager).toHaveBeenLastCalledWith(projectDir);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 });
 

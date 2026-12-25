@@ -52,12 +52,6 @@ describe("Streamable HTTP MCP Hub", () => {
         recordTest: vi.fn(async (value) => value),
         delete: vi.fn(async () => true),
       } as never,
-      runtime: {
-        listConfiguredAgents: vi.fn(() => []),
-        setMcpServers: vi.fn(),
-        updateConfiguredAgents: vi.fn(() => ({ configuredAgents: [] })),
-        flushPersistence: vi.fn(async () => undefined),
-      } as never,
       invokeTool,
     });
     return { module, invokeTool };
@@ -166,6 +160,8 @@ describe("Streamable HTTP MCP Hub", () => {
     });
 
     const globalTools = await globalClient.listTools();
+    const sessions = await globalClient.callTool({ name: "search_sessions", arguments: { query: "fixture" } });
+    expect(sessions.content).toEqual([{ type: "text", text: '{"cards":[],"sessions":[]}' }]);
     const globalToolNames = globalTools.tools.map((tool) => tool.name);
     expect(globalToolNames).toContain("playwright__navigate");
     expect(globalToolNames).toContain("playwright__click");

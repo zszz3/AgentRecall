@@ -6,6 +6,7 @@ import type {
   SQLInputValue,
   StatementSync,
 } from "node:sqlite";
+import { payloadText } from "./span-payload";
 
 const moduleRequire = createRequire(import.meta.url);
 const { DatabaseSync } = moduleRequire("node:sqlite") as {
@@ -55,8 +56,8 @@ export interface SqliteDatabaseOptions {
 }
 
 const DEFAULT_BUSY_TIMEOUT_MS = 10_000;
-const DEFAULT_CACHE_SIZE_KIB = 32_000;
-const DEFAULT_MMAP_SIZE_BYTES = 256 * 1024 * 1024;
+const DEFAULT_CACHE_SIZE_KIB = 16_000;
+const DEFAULT_MMAP_SIZE_BYTES = 64 * 1024 * 1024;
 const DEFAULT_WAL_JOURNAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024;
 
 export const SQLITE_URL_PREFIX = "sqlite:";
@@ -160,6 +161,7 @@ export class SqliteDatabase implements SqliteQueryable {
         db.exec("PRAGMA synchronous = NORMAL");
         db.exec(`PRAGMA journal_size_limit = ${DEFAULT_WAL_JOURNAL_SIZE_LIMIT_BYTES}`);
       }
+      db.function("payload_text", { deterministic: true, directOnly: true }, payloadText);
     } catch (error) {
       try {
         db.close();

@@ -30,4 +30,4 @@ V2 的 automation 引擎来自上游导入，其中带有一套 Agent Team 执�
 
 ## 关联
 
-[Runtime 规格](../spec/runtime.md)、[载荷校验](../../apps/main-2.0/src/automation/engine/main/hub/persisted/agent-hub-persisted-migrations.ts)、[AgentHub 持久化测试](../../apps/main-2.0/src/automation/engine/main/hub/agent-hub.test.ts)。
+[Runtime 规格](../spec/runtime.md)。AgentHub 及其载荷校验已随 [ADR 0034](0034-remove-runtime-agent-eval.md) 的后续工作删除。

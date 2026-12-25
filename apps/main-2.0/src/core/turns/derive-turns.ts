@@ -60,7 +60,6 @@ export interface DerivedSessionTurn {
   abortReason: string | null;
   userText: string;
   assistantText: string;
-  toolText: string;
   searchText: string;
   inputTokens: number;
   outputTokens: number;
@@ -660,13 +659,6 @@ function buildTurns(
       .filter((message) => message.role === "assistant")
       .map((message) => message.content)
       .join("\n\n");
-    const toolTraceEvents = draft.traceEvents.filter(
-      (event) => tracePresentation(event).category !== "lifecycle",
-    );
-    const toolText = [...toolTraceEvents]
-      .sort(compareTimestamped)
-      .map((event) => [event.title, event.detail].filter(Boolean).join("\n"))
-      .join("\n\n");
     const tokenUsage = draft.tokenEvents.reduce(
       (total, event) => ({
         inputTokens: total.inputTokens + event.inputTokens,
@@ -708,7 +700,6 @@ function buildTurns(
       abortReason: lifecycle.abortReason,
       userText,
       assistantText,
-      toolText,
       searchText: [userText, assistantText].filter(Boolean).join("\n\n"),
       ...tokenUsage,
       estimatedCostUsd: sumEstimatedCostUsd(draft.tokenEvents),

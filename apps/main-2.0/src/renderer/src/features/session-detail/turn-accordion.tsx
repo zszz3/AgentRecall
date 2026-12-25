@@ -2,7 +2,7 @@ import { MAX_SHARED_TURNS } from "../../../../shared/team-sessions";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
-import { AlertCircle, BotMessageSquare, ChevronDown, ChevronRight, ChevronUp, Clock3, GitFork, LoaderCircle, RotateCw, Wrench } from "lucide-react";
+import { AlertCircle, BotMessageSquare, ChevronDown, ChevronRight, Clock3, GitFork, LoaderCircle, RotateCw, Wrench } from "lucide-react";
 
 import { formatMessageTime } from "../../../../core/format-session";
 import type {
@@ -51,6 +51,7 @@ export function TurnAccordion({
   language,
   live = false,
   isSubagent = false,
+  sessionModelCount,
   onLoadTurn,
   onMigrateTurn,
   onShareTurns,
@@ -71,6 +72,7 @@ export function TurnAccordion({
   language: LanguageMode;
   live?: boolean;
   isSubagent?: boolean;
+  sessionModelCount?: number;
   onLoadTurn: (turnId: string) => Promise<SessionTurnDetail | null>;
   onMigrateTurn?: (turn: SessionTurnSummary) => void;
   onShareTurns?: (turnIds: string[]) => void;
@@ -174,11 +176,18 @@ export function TurnAccordion({
     : findMatches[activeFindMatchIndex] ?? null;
 
   const virtualized = turns.length > 100 && !loading;
+  const distinctTurnModelCount = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of turns) {
+      for (const m of item.models ?? []) {
+        const formatted = formatModelDisplayName(m);
+        if (formatted) set.add(formatted);
+      }
+    }
+    return set.size;
+  }, [turns]);
+  const showPerTurnModel = (sessionModelCount ?? distinctTurnModelCount) > 1;
   const [focusedTurn, setFocusedTurn] = useState<string | null>(null);
-  const failedTurnIds = useMemo(() => turns.filter((turn) => turn.status === "failed").map((turn) => turn.id), [turns]);
-  const [failedCursor, setFailedCursor] = useState<{ sessionKey: string; turnId: string } | null>(null);
-  const targetTurnId = failedCursor?.sessionKey === sessionKey ? failedCursor.turnId : matchedTurnId;
-  const failedPosition = targetTurnId ? failedTurnIds.indexOf(targetTurnId) : -1;
   const displayStates = useMemo(() => new Map<string, Map<string, boolean>>(), [sessionKey]);
   const turnIndexes = useMemo(() => new Map(turns.map((turn, index) => [turn.id, index])), [turns]);
   const getTurnKey = useCallback((index: number) => `${sessionKey}:${turns[index].id}`, [sessionKey, turns]);
@@ -198,12 +207,12 @@ export function TurnAccordion({
       if (focused !== undefined) for (const index of [focused - 1, focused, focused + 1]) {
         if (index >= 0 && index < turns.length) indexes.add(index);
       }
-      for (const id of [targetTurnId, activeFindMatch?.turnId]) {
+      for (const id of [matchedTurnId, activeFindMatch?.turnId]) {
         const index = id ? turnIndexes.get(id) : undefined;
         if (index !== undefined) indexes.add(index);
       }
       return [...indexes].sort((a, b) => a - b);
-    }, [activeFindMatch?.turnId, focusedTurn, targetTurnId, turnIndexes, turns.length]),
+    }, [activeFindMatch?.turnId, focusedTurn, matchedTurnId, turnIndexes, turns.length]),
   });
   const scrollToTurn = useCallback((id: string) => {
     const index = turnIndexes.get(id);
@@ -287,14 +296,6 @@ export function TurnAccordion({
     return revealTurn(matchedTurnId);
   }, [matchedTurnId, revealTurn, sessionKey, turns]);
 
-  function stepFailedTurn(step: 1 | -1): void {
-    const count = failedTurnIds.length;
-    const next = failedPosition < 0 ? (step > 0 ? 0 : count - 1) : (failedPosition + step + count) % count;
-    const turnId = failedTurnIds[next];
-    setFailedCursor({ sessionKey, turnId });
-    revealTurn(turnId);
-  }
-
   const matchedTurnDetail = matchedTurnId ? currentDetailsById[matchedTurnId] : undefined;
   useEffect(() => {
     if (!matchedTurnId || matchedMessageIndex === null || !matchedTurnDetail) return;
@@ -366,13 +367,6 @@ export function TurnAccordion({
       <button type="button" onClick={() => setSelection(null)}>{localize(language, "Cancel", "取消")}</button>
       {selectedIds.length > MAX_SHARED_TURNS && <small role="alert">{localize(language, `Select at most ${MAX_SHARED_TURNS} turns.`, `一次最多分享 ${MAX_SHARED_TURNS} 个轮次。`)}</small>}
     </div>}
-    {failedTurnIds.length > 0 && <div className="turn-failure-nav" role="toolbar" aria-label={localize(language, "Failed turns", "失败轮次")}>
-      <span role="status">{failedPosition >= 0
-        ? localize(language, `Failed turn ${failedPosition + 1} of ${failedTurnIds.length}`, `失败轮次 ${failedPosition + 1} / ${failedTurnIds.length}`)
-        : localize(language, `${failedTurnIds.length} failed turns`, `${failedTurnIds.length} 个失败轮次`)}</span>
-      <button type="button" title={localize(language, "Previous failed turn", "上一个失败轮次")} aria-label={localize(language, "Previous failed turn", "上一个失败轮次")} onClick={() => stepFailedTurn(-1)}><ChevronUp size={14} /></button>
-      <button type="button" title={localize(language, "Next failed turn", "下一个失败轮次")} aria-label={localize(language, "Next failed turn", "下一个失败轮次")} onClick={() => stepFailedTurn(1)}><ChevronDown size={14} /></button>
-    </div>}
     <div className="turn-list" ref={rootRef} data-virtualized={virtualized}
       onFocusCapture={(event) => {
         const row = (event.target as HTMLElement).closest<HTMLElement>("[data-turn-row]");
@@ -415,9 +409,11 @@ export function TurnAccordion({
         const error = stateMatchesSession ? state.errorsById[turn.id] : undefined;
         const elapsed = durationLabel(turn.durationMs ?? durationMs(turn.startedAt, turn.endedAt));
         const firstToken = durationLabel(turn.timeToFirstTokenMs ?? null);
-        const turnCost = formatApproxCost(turn.estimatedCostUsd, language);
+        const turnCost = language === "zh"
+          ? formatApproxCost(turn.estimatedCostUsd, language, { compact: true })
+          : formatApproxCost(turn.estimatedCostUsd, language);
         const turnModels = [...new Set((turn.models ?? []).map((item) => formatModelDisplayName(item)).filter(Boolean))];
-        const turnModelLabel = turnModels.length > 0
+        const turnModelLabel = showPerTurnModel && turnModels.length > 0
           ? `${turnModels[0]}${turnModels.length > 1 ? ` +${turnModels.length - 1}` : ""}`
           : null;
         const turnCostTooltip = formatCostBreakdownTooltip({
@@ -482,7 +478,7 @@ export function TurnAccordion({
               </div>
             ) : null}
             <article
-              className={`turn-card ${selecting && selection?.ids.has(turn.id) ? "is-selected" : ""} ${displayStatus} ${presentation.origin ? `turn-origin-${presentation.origin}` : ""} ${turn.id === targetTurnId ? "match-target" : ""}`}
+              className={`turn-card ${selecting && selection?.ids.has(turn.id) ? "is-selected" : ""} ${displayStatus} ${presentation.origin ? `turn-origin-${presentation.origin}` : ""} ${turn.id === matchedTurnId ? "match-target" : ""}`}
               data-turn-id={turn.id}
               data-turn-origin={presentation.origin ?? undefined}
               onContextMenu={onShareTurns || (onMigrateTurn && !turn.synthetic && turn.sourceMessageIndex !== null)
@@ -530,7 +526,13 @@ export function TurnAccordion({
                 {secondaryPreview ? <small>{secondaryPreview}</small> : null}
               </span>
               <span className="turn-card-meta">
-                <span className={`turn-status ${displayStatus}`}>{turnStatusLabel(displayStatus, language)}</span>
+                {displayStatus !== "completed" ? (
+                  <span className={`turn-status ${displayStatus}`}>
+                    {displayStatus === "failed" && language === "zh" && turn.errorCount > 0
+                      ? "含报错"
+                      : turnStatusLabel(displayStatus, language)}
+                  </span>
+                ) : null}
                 {turn.spanCount > 0 ? (
                   <span title={localize(language, `${turn.spanCount} tool calls`, `${turn.spanCount} 次工具调用`)}>
                     <Wrench size={11} />
@@ -538,7 +540,7 @@ export function TurnAccordion({
                   </span>
                 ) : null}
                 {turn.errorCount > 0 ? (
-                  <span title={localize(language, `${turn.errorCount} errors`, `${turn.errorCount} 个错误`)}>
+                  <span className="turn-meta-error" title={localize(language, `${turn.errorCount} tool/step errors`, `${turn.errorCount} 次工具或步骤报错`)}>
                     <AlertCircle size={11} />
                     {turn.errorCount}
                   </span>
@@ -551,8 +553,8 @@ export function TurnAccordion({
                 ) : null}
                 {firstToken ? <span>TTFT {firstToken}</span> : null}
                 {turnModelLabel ? <span className="turn-card-model" title={turnModels.join(", ")}>{turnModelLabel}</span> : null}
-                {turn.totalTokens > 0 ? <span>{formatTokenCount(turn.totalTokens)} token</span> : null}
-                {turnCost ? <strong className="turn-card-cost" title={turnCostTooltip}>{turnCost}</strong> : null}
+                {turn.totalTokens > 0 ? <span title={localize(language, `${formatTokenCount(turn.totalTokens)} tokens`, `本轮用量 ${formatTokenCount(turn.totalTokens)} Token`)}>{formatTokenCount(turn.totalTokens)}</span> : null}
+                {turnCost ? <span className="turn-card-cost" title={turnCostTooltip}>{turnCost}</span> : null}
               </span>
             </button>
             </div>

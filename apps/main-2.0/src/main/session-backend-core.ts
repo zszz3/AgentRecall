@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
@@ -6,14 +7,18 @@ import { OPTIONAL_SESSION_SOURCE_DESCRIPTORS, sessionSourcesForOptionalSetting }
 import type { IndexStatus } from "../core/indexer";
 import { redactConnectionText, toSqliteConnectionUrl, type SqliteDatabase } from "../core/sqlite/database";
 import { SessionStore } from "../core/session-store";
+import { isLocalSessionStorage, isSharedSessionSourceDatabase } from "../core/session-environment";
+import type { SessionSearchResult } from "../core/types";
 import { createIndexRunCoordinator } from "../core/index-run-coordinator";
+import { WorkspaceError, WorkspaceService } from "@agentrecall/workspace-core";
+import { ResourceRequestError, ResourceSearchService } from "./services/resource-search-service";
 import { LocalSessionIndexService } from "./services/local-session-index-service";
 import {
   openInitializedSqliteDatabase,
   resolveSqliteDatabasePath,
 } from "./services/sqlite-storage";
 import type { SessionIndexWorkerOptions } from "./session-index-worker-protocol";
-import { SessionBackendRequestError, type SessionBackend } from "./session-backend-host";
+import { SessionBackendRequestError, type KnowledgeAction, type SessionBackend } from "./session-backend-host";
 import { searchLocalKnowledge } from "./session-backend-search";
 
 const searchInput = z.object({
@@ -24,10 +29,36 @@ const searchInput = z.object({
 }).strict();
 const readInput = z.object({
   sessionKey: z.string().trim().min(1).max(4096),
+  indexVersion: z.string().min(1).max(128).optional(),
   offset: z.number().int().min(0).max(200000).default(0),
   maxMessages: z.number().int().min(1).max(200).default(40),
   turnIndex: z.number().int().min(0).max(200000).optional(),
 }).strict();
+
+interface SearchVersion {
+  id: string;
+  dataVersion: number;
+  expiresAt: number;
+  sources: string;
+  sessionKeys: Set<string>;
+}
+
+function enabledSources(settings: AppSettings): string {
+  return OPTIONAL_SESSION_SOURCE_DESCRIPTORS.filter(item => settings[item.optionalSetting]).map(item => item.id).join(",");
+}
+
+async function matchesIndexedFile(session: SessionSearchResult): Promise<boolean> {
+  if (!isLocalSessionStorage(session) || isSharedSessionSourceDatabase(session)
+    || !session.sourceAvailable || session.hidden || !path.isAbsolute(session.filePath)) return false;
+  try {
+    const file = await fs.stat(session.filePath);
+    return file.isFile() && file.size === session.fileSize && Math.abs(file.mtimeMs - session.fileMtimeMs) < 1;
+  } catch (error) {
+    // A removed or inaccessible transcript must go through normal discovery and pruning.
+    if (["ENOENT", "ENOTDIR", "EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) return false;
+    throw error;
+  }
+}
 
 async function readObject(file: string): Promise<Record<string, unknown>> {
   let contents: string;
@@ -42,21 +73,33 @@ async function readObject(file: string): Promise<Record<string, unknown>> {
 /** Reads the same settings files as Electron without loading Electron or writing defaults. */
 export async function readSessionBackendSettings(userDataPath: string): Promise<AppSettings> {
   const raw = await readObject(path.join(userDataPath, "config.json"));
-  for (const key of ["sessionSearchMcpEnabled", ...OPTIONAL_SESSION_SOURCE_DESCRIPTORS.map((item) => item.optionalSetting)]) {
+  for (const key of ["sessionSearchMcpEnabled", "skillMcpEnabled", ...OPTIONAL_SESSION_SOURCE_DESCRIPTORS.map((item) => item.optionalSetting)]) {
     if (raw[key] !== undefined && typeof raw[key] !== "boolean") throw new Error(`搜索设置 ${key} 必须为布尔值。`);
   }
   return mergeAppSettings(defaultSettings, raw);
 }
 
-async function assertToolEnabled(userDataPath: string, settings: AppSettings, tool: string): Promise<void> {
-  const runtime = await readObject(path.join(userDataPath, "mcp-runtime.json"));
+async function assertToolsEnabled(userDataPath: string, enabled: boolean, runtimeFile: string, tools: readonly string[]): Promise<void> {
+  const runtime = await readObject(path.join(userDataPath, runtimeFile));
   if (runtime.disabledTools !== undefined && (!Array.isArray(runtime.disabledTools) || !runtime.disabledTools.every((item) => typeof item === "string"))) {
-    throw new Error("会话 MCP 工具设置无效，请在桌面设置中检查配置。");
+    throw new Error("MCP 工具设置无效，请在桌面设置中检查配置。");
   }
-  if (!settings.sessionSearchMcpEnabled || (runtime.disabledTools as string[] | undefined)?.includes(tool)) {
-    throw new SessionBackendRequestError(403, `会话 MCP 工具已关闭：${tool}。请在 AgentRecall 设置中启用后重试。`);
-  }
+  const disabled = runtime.disabledTools as string[] | undefined;
+  const blocked = tools.find((tool) => !enabled || disabled?.includes(tool));
+  if (blocked) throw new SessionBackendRequestError(403, `MCP 工具已关闭：${blocked}。请在 AgentRecall 设置中启用后重试。`);
 }
+
+function assertSessionToolEnabled(userDataPath: string, settings: AppSettings, tool: string): Promise<void> {
+  return assertToolsEnabled(userDataPath, settings.sessionSearchMcpEnabled, "mcp-runtime.json", [tool]);
+}
+
+/** Resource tools expose Skill content, so they also need the matching Skill tool, as in the desktop Gateway. */
+const KNOWLEDGE_TOOLS: Record<KnowledgeAction, readonly string[]> = {
+  "list-skills": ["list_skills"],
+  "get-skill": ["get_skill"],
+  "search-resources": ["list_skills", "search_resources"],
+  "get-resource": ["get_skill", "get_resource"],
+};
 
 /** Owns only local indexing and read APIs; no models, Agent runtime or remote synchronisation. */
 export async function createSessionBackend(options: { userDataPath: string; homeDir: string; workerPath: string }): Promise<SessionBackend> {
@@ -64,12 +107,16 @@ export async function createSessionBackend(options: { userDataPath: string; home
   let indexer: LocalSessionIndexService | null = null;
   try {
     const sqlitePath = resolveSqliteDatabasePath(options.userDataPath);
-    database = await openInitializedSqliteDatabase(sqlitePath);
+    database = await openInitializedSqliteDatabase(sqlitePath, { cacheSizeKiB: 8_000 });
     const connectionUrl = toSqliteConnectionUrl(sqlitePath);
     const store = new SessionStore(database, Promise.resolve(), path.join(options.userDataPath, "session-attachments"));
     indexer = new LocalSessionIndexService(options.workerPath, { connectionUrl, userDataPath: options.userDataPath });
     const ownedIndexer = indexer;
     const ownedDatabase = database;
+    const resources = new ResourceSearchService({
+      workspace: new WorkspaceService(process.env.AGENTRECALL_HOME ?? path.join(options.homeDir, ".agentrecall-cli")),
+      skills: { libraryRoot: path.join(options.userDataPath, "skills"), homeDir: options.homeDir, codexHome: process.env.CODEX_HOME },
+    });
     const prune = async (settings: AppSettings) => {
       const disabled = OPTIONAL_SESSION_SOURCE_DESCRIPTORS.flatMap((item) => settings[item.optionalSetting] ? [] : sessionSourcesForOptionalSetting(item.optionalSetting));
       await store.deleteSessionsBySource([...new Set(disabled)]);
@@ -80,7 +127,10 @@ export async function createSessionBackend(options: { userDataPath: string; home
     let current: IndexStatus = { running: false, indexed: 0, skipped: 0, total: 0, lastIndexedAt: null, error: null };
     let stopped = false;
     let stopping: Promise<void> | null = null;
-    const refresh = (retryFailures = false): Promise<IndexStatus> => coordinator.request(async () => {
+    let lastSearch: SearchVersion | undefined;
+    let refreshGeneration = 0;
+    const dataVersion = () => ownedDatabase.get<{ data_version: number }>("pragma data_version")!.data_version;
+    const runIndex = async (retryFailures: boolean): Promise<IndexStatus> => {
       if (stopped) throw new Error("搜索后台正在退出，请重试。");
       const settings = await readSessionBackendSettings(options.userDataPath);
       await prune(settings);
@@ -97,7 +147,13 @@ export async function createSessionBackend(options: { userDataPath: string; home
         current = { ...current, running: false, error: redactConnectionText(error instanceof Error ? error.message : String(error)) };
         throw new Error(current.error!);
       }
-    });
+    };
+    const refresh = (retryFailures = false): Promise<IndexStatus> => {
+      // Invalidate before queuing, including runs which fail before the worker starts.
+      lastSearch = undefined;
+      refreshGeneration++;
+      return coordinator.request(() => runIndex(retryFailures));
+    };
     const refreshForRead = async () => {
       const { error, failedSessions, total } = await refresh();
       if (!error) return {};
@@ -114,27 +170,75 @@ export async function createSessionBackend(options: { userDataPath: string; home
         const parsed = searchInput.safeParse(input);
         if (!parsed.success) throw new SessionBackendRequestError(400, "搜索参数无效，请检查字段、范围和结果数量。");
         const args = parsed.data;
-        await assertToolEnabled(options.userDataPath, await readSessionBackendSettings(options.userDataPath), "search_sessions");
-        const notice = await refreshForRead();
-        return { ...await searchLocalKnowledge(store, args), ...notice };
+        const settings = await readSessionBackendSettings(options.userDataPath);
+        await assertSessionToolEnabled(options.userDataPath, settings, "search_sessions");
+        const pending = refreshForRead();
+        const generation = refreshGeneration;
+        const notice = await pending;
+        const version = dataVersion();
+        const result = await searchLocalKnowledge(store, args);
+        if (notice.warning || !result.sessions.length || generation !== refreshGeneration || version !== dataVersion()) {
+          return { ...result, ...notice };
+        }
+        lastSearch = {
+          id: randomUUID(), dataVersion: version, expiresAt: performance.now() + 30_000,
+          sources: enabledSources(settings), sessionKeys: new Set(result.sessions.map(s => s.sessionKey)),
+        };
+        return { ...result, indexVersion: lastSearch.id };
       },
       get: async (input) => {
         const parsed = readInput.safeParse(input);
         if (!parsed.success) throw new SessionBackendRequestError(400, "读取参数无效，请检查 sessionKey 和消息分页。");
         const args = parsed.data;
         const settings = await readSessionBackendSettings(options.userDataPath);
-        await assertToolEnabled(options.userDataPath, settings, "get_session");
-        const notice = await refreshForRead();
-        const session = await store.getSession(args.sessionKey);
-        if (!session) throw new SessionBackendRequestError(404, "会话不存在，请重新搜索。");
-        if (OPTIONAL_SESSION_SOURCE_DESCRIPTORS.some((item) => item.id === session.source && !settings[item.optionalSetting])) {
-          throw new SessionBackendRequestError(403, "该会话来源已在设置中关闭。");
-        }
-        const messages = await store.getMessages(args.sessionKey, args.offset, args.maxMessages, args.turnIndex);
+        await assertSessionToolEnabled(options.userDataPath, settings, "get_session");
+
+        const readSession = async () => {
+          const session = await store.getSession(args.sessionKey);
+          if (!session) throw new SessionBackendRequestError(404, "会话不存在，请重新搜索。");
+          if (OPTIONAL_SESSION_SOURCE_DESCRIPTORS.some((item) =>
+            !settings[item.optionalSetting] && sessionSourcesForOptionalSetting(item.optionalSetting).includes(session.source))) {
+            throw new SessionBackendRequestError(403, "该会话来源已在设置中关闭。");
+          }
+          return session;
+        };
+        const readMessages = () => store.getMessages(args.sessionKey, args.offset, args.maxMessages, args.turnIndex);
+        const version = lastSearch;
+        const reuse = async () => {
+          if (!version || version.id !== args.indexVersion || !version.sessionKeys.has(args.sessionKey)
+            || version.expiresAt <= performance.now() || version.sources !== enabledSources(settings)
+            || version.dataVersion !== dataVersion()) return;
+          const session = await readSession();
+          if (!await matchesIndexedFile(session)) return;
+          const messages = await readMessages();
+          // Discard the read if a refresh started or another connection committed during I/O.
+          if (version === lastSearch && version.dataVersion === dataVersion()) return { session, messages };
+        };
+        const reused = args.indexVersion ? await reuse() : undefined;
+        const notice = reused ? {} : await refreshForRead();
+        const session = reused?.session ?? await readSession();
+        const messages = reused?.messages ?? await readMessages();
         return { ...notice, sessionKey: session.sessionKey, title: session.displayTitle, source: session.source, project: session.projectPath,
           timestamp: session.timestamp, summary: session.aiSummary, totalMessages: session.messageCount,
           messages: messages.map((message) => ({ index: message.index, role: message.role, content: message.content })) };
       },
+      readKnowledge: async (action, input) => {
+        const settings = await readSessionBackendSettings(options.userDataPath);
+        await assertToolsEnabled(options.userDataPath, settings.skillMcpEnabled, "skill-mcp-runtime.json", KNOWLEDGE_TOOLS[action]);
+        try {
+          switch (action) {
+            case "list-skills": return resources.listSkills();
+            case "get-skill": return resources.getSkill(input);
+            case "search-resources": return await resources.searchResources(input);
+            case "get-resource": return await resources.getResource(input);
+          }
+        } catch (error) {
+          if (error instanceof z.ZodError) throw new SessionBackendRequestError(400, `参数无效：${z.prettifyError(error)}`);
+          if (error instanceof ResourceRequestError || error instanceof WorkspaceError) throw new SessionBackendRequestError(400, error.message);
+          throw error;
+        }
+      },
+      compact: (reclaimSpace) => ownedIndexer.compact(reclaimSpace),
       close: () => {
         stopped = true;
         stopping ??= (async () => {

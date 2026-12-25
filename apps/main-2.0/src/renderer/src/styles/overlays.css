@@ -394,30 +394,6 @@
   flex: 0 0 auto;
 }
 
-.ai-session-card-summary {
-  font-size: var(--type-sm);
-  color: var(--ink-muted);
-  line-height: 1.45;
-}
-
-.ai-session-card-summary .md,
-.ai-session-card-summary .md > :last-child {
-  margin-bottom: 0;
-}
-
-.ai-session-card-summary .md-p {
-  margin: 0 0 4px;
-}
-
-.ai-session-card-summary .md-p:last-child {
-  margin-bottom: 0;
-}
-
-.ai-session-card-summary .md-ul,
-.ai-session-card-summary .md-ol {
-  margin: 4px 0;
-}
-
 .ai-assistant-error {
   font-size: var(--type-sm);
   color: var(--danger);

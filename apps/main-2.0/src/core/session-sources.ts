@@ -13,8 +13,8 @@ export type OptionalSessionSourceSetting =
   | "includeCursorAgent"
   | "includeTrae"
   | "includeQoder"
-  | "includeQoderIde"
   | "includePi"
+  | "includePiDesktop"
   | "includeKimiCli"
   | "includeQwenCode"
   | "includeGeminiCli"
@@ -40,6 +40,7 @@ export type SessionSourceFamily =
   | "qoder"
   | "qoder-ide"
   | "pi"
+  | "pi-desktop"
   | "kimi"
   | "qwen"
   | "gemini"
@@ -177,8 +178,8 @@ export const SESSION_SOURCE_REGISTRY = {
     capabilities: { live: true, resume: false, migrate: false, sessionSync: false, openApp: false },
   },
   "qoder-ide": {
-    id: "qoder-ide", label: "Qoder IDE", format: "qoder", family: "qoder-ide", uiFamily: "other", statsGroup: null,
-    optionalSetting: "includeQoderIde", pendingKey: "qoder-ide", remoteCollectorOptional: false, liveFamily: null, migrationAgent: null,
+    id: "qoder-ide", label: "Qoder", format: "qoder", family: "qoder-ide", uiFamily: "other", statsGroup: null,
+    optionalSetting: "includeQoder", pendingKey: "qoder", remoteCollectorOptional: false, liveFamily: null, migrationAgent: null,
     resumeTarget: null, remoteFamily: null, nativeAppFamily: null,
     capabilities: { live: false, resume: false, migrate: false, sessionSync: false, openApp: false },
   },
@@ -187,6 +188,12 @@ export const SESSION_SOURCE_REGISTRY = {
     optionalSetting: "includePi", pendingKey: "pi", remoteCollectorOptional: false, liveFamily: null, migrationAgent: null,
     resumeTarget: null, remoteFamily: null, nativeAppFamily: null,
     capabilities: { live: false, resume: false, migrate: false, sessionSync: true, openApp: false },
+  },
+  "pi-desktop": {
+    id: "pi-desktop", label: "PI-Desktop", format: "pi-desktop", family: "pi-desktop", uiFamily: "other", statsGroup: null,
+    optionalSetting: "includePiDesktop", pendingKey: "pi-desktop", remoteCollectorOptional: false, liveFamily: null, migrationAgent: null,
+    resumeTarget: null, remoteFamily: null, nativeAppFamily: null,
+    capabilities: { live: false, resume: false, migrate: false, sessionSync: false, openApp: false },
   },
   "kimi-cli": {
     id: "kimi-cli", label: "Kimi Code", format: "kimi", family: "kimi", uiFamily: "other", statsGroup: null,
@@ -264,10 +271,6 @@ export function sessionSourceDescriptor(source: SessionSource): SessionSourceDes
 
 export function sessionSourceLabel(source: SessionSource): string {
   return sessionSourceDescriptor(source).label;
-}
-
-export function supportsAiSummarySource(source: SessionSource): boolean {
-  return source !== "codewiz-cli";
 }
 
 export function remoteSessionAgentForSource(source: SessionSource): RemoteSessionAgent | null {

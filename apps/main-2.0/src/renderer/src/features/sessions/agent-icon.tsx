@@ -23,6 +23,7 @@ const ICON_FILE: Partial<Record<SessionSource, string>> = {
   qoder: "qoder-color",
   "qoder-ide": "qoder-color",
   "pi-cli": "pi",
+  "pi-desktop": "pi",
   "omp-cli": "oh-my-pi",
   "deepseek-cli": "deepseek-color",
   "kimi-cli": "kimi-color",

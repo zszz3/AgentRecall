@@ -94,7 +94,19 @@ it("removes team vectors and rechecks local scope after inference", async () => 
   expect(db.get("SELECT user_text FROM session_turns WHERE id='team'")).toEqual({ user_text: "下载异常" });
 });
 
-it("returns the strongest matching question once per session across batch boundaries", async () => {
+it("keeps row order for ties and refills after questions or visibility change during ranking", async () => {
+  for (const key of ["edited", "hidden", "z", "a", "c", "b", "y", "x"]) add(key, "下载异常");
+  const read = db.all.bind(db);
+  vi.spyOn(db, "all").mockImplementationOnce((sql, ...params) => {
+    db.exec(`UPDATE session_turns SET user_text='下载异常 新问题' WHERE id='edited';
+      UPDATE sessions SET hidden=1 WHERE session_key='hidden'`);
+    return read(sql, ...params);
+  });
+  const matches = await similarSessions(db, request, null);
+  expect(matches.map(match => match.hit.turnId)).toEqual(["z", "a", "c", "b", "y"]);
+});
+
+it("returns the strongest matching question once per session across many turns", async () => {
   add("words", "下载异常和恢复代码");
   db.exec(`WITH RECURSIVE numbers(idx) AS (SELECT 3 UNION ALL SELECT idx+1 FROM numbers WHERE idx<300)
     INSERT INTO session_turns(id,session_key,turn_index,user_text,derivation_version)

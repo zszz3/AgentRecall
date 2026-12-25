@@ -3,6 +3,7 @@ import { parentPort, workerData } from "node:worker_threads";
 import { syncDefaultSessionsInBatches } from "../core/indexer";
 import { redactConnectionText } from "../core/sqlite/database";
 import { indexPendingHanTurns } from "../core/sqlite/han-search";
+import { compactStorage } from "../core/sqlite/storage-compaction";
 import { SessionStore } from "../core/session-store";
 import { SessionIndexFailures } from "../core/session-index-failures";
 import { createSessionIndexFailureLogger } from "./session-index-failure-log";
@@ -15,6 +16,8 @@ const data = workerData as SessionIndexWorkerData;
 const failures = new SessionIndexFailures();
 const logger = createSessionIndexFailureLogger(data.userDataPath);
 let running = false;
+// Short enough that a refresh queued behind one step barely waits.
+const COMPACTION_BUDGET_MS = 500;
 const emit = (response: SessionIndexWorkerResponse): void => port.postMessage(response);
 
 port.on("message", (request: SessionIndexWorkerRequest) => {
@@ -23,7 +26,16 @@ port.on("message", (request: SessionIndexWorkerRequest) => {
     return;
   }
   running = true;
-  void (async () => {
+  void (async (): Promise<SessionIndexWorkerResponse> => {
+    if (request.type === "compact") {
+      const database = connectSqliteDatabase(data.connectionUrl, { cacheSizeKiB: 8_000 });
+      try {
+        const state = compactStorage(database, { budgetMs: COMPACTION_BUDGET_MS, reclaimSpace: request.reclaimSpace });
+        return { type: "compacted", requestId: request.requestId, state };
+      } finally {
+        await database.close();
+      }
+    }
     // Main finishes schema initialization before starting this worker. Each run
     // owns its connections; the thread retains only failure backoff between runs.
     const database = connectSqliteDatabase(data.connectionUrl, { cacheSizeKiB: 8_000 });
@@ -43,13 +55,13 @@ port.on("message", (request: SessionIndexWorkerRequest) => {
         onEnvironmentsChanged: () => emit({ type: "environments-changed", requestId: request.requestId }),
       });
       await indexPendingHanTurns(database);
-      return status;
+      return { type: "result", requestId: request.requestId, status };
     } finally {
       await store.close();
     }
-  })().then((status) => {
+  })().then((response) => {
     running = false;
-    emit({ type: "result", requestId: request.requestId, status });
+    emit(response);
   }, (error: unknown) => {
     running = false;
     emit({ type: "error", requestId: request.requestId,

@@ -1,4 +1,4 @@
-import { scanCompleteJsonl } from "../codex-jsonl-stream";
+import { scanCompleteJsonl, scanCompleteJsonlAsync } from "../codex-jsonl-stream";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -32,8 +32,8 @@ export interface SessionLoadOptions {
   includeCursorAgent?: boolean;
   includeTrae?: boolean;
   includeQoder?: boolean;
-  includeQoderIde?: boolean;
   includePi?: boolean;
+  includePiDesktop?: boolean;
   includeKimiCli?: boolean;
   includeQwenCode?: boolean;
   includeGeminiCli?: boolean;
@@ -46,8 +46,9 @@ export interface SessionLoadOptions {
   shouldSkipFile?: (
     filePath: string,
     stat: VirtualSessionFileStat,
-    dependencyMtimeMs?: number,
-    source?: SessionSource,
+    dependencyMtimeMs: number,
+    /** Snapshots are scoped by source; it must equal the source of the sessions the file yields. */
+    source: SessionSource,
   ) => boolean;
   /** SQLite revisions are scoped by session identity, because one file contains many threads. */
   shouldSkipCodexSqliteSession?: (session: IndexedSession) => boolean;
@@ -83,12 +84,21 @@ export function safeStat(filePath: string): VirtualSessionFileStat {
   }
 }
 
+export async function safeStatAsync(filePath: string): Promise<VirtualSessionFileStat> {
+  try {
+    const stat = await fs.promises.stat(filePath);
+    return { mtimeMs: stat.mtimeMs, size: stat.size };
+  } catch {
+    return { mtimeMs: 0, size: 0 };
+  }
+}
+
 export function shouldSkipFile(
   options: SessionLoadOptions,
   filePath: string,
-  stat = safeStat(filePath),
-  dependencyMtimeMs = 0,
-  source?: SessionSource,
+  stat: VirtualSessionFileStat,
+  dependencyMtimeMs: number,
+  source: SessionSource,
 ): boolean {
   if (!options.shouldSkipFile?.(filePath, stat, dependencyMtimeMs, source)) return false;
   options.onSkippedFile?.(filePath, stat);
@@ -115,6 +125,17 @@ export function readJsonl(filePath: string): unknown[] {
   } catch (error) {
     // Discovery races with agent cleanup; a disappeared source is retried by
     // the next scan. Other failures must not look like an empty transcript.
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+  return rows;
+}
+
+export async function readJsonlAsync(filePath: string): Promise<unknown[]> {
+  const rows: unknown[] = [];
+  try {
+    await scanCompleteJsonlAsync(filePath, { onRecord: (row) => { rows.push(row); } });
+  } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw error;
   }
@@ -349,6 +370,7 @@ export function createIndexedSession(input: {
     | "qoder"
     | "qoder-ide"
     | "pi"
+    | "pi-desktop"
     | "kimi"
     | "qwen"
     | "gemini"

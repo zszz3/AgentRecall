@@ -22,6 +22,7 @@ import { installApplicationMenu } from "./application-menu";
 import {
   defaultSettings,
   mergeAppSettings,
+  planStoredSourceSettingsMigration,
   stampExperienceCardsEnabledAt,
   normalizeTerminal,
   revealInFileManager,
@@ -60,12 +61,16 @@ import { completeWithAgentModel, type AgentModelReply } from "../core/agent-mode
 import { AGENT_MODEL_CUSTOM_PROVIDER } from "../core/agent-model-config";
 import { InstructionCatalogService } from "./services/instruction-catalog-service";
 import { AgentMcpCatalogService } from "./services/agent-mcp-catalog-service";
-import { scanAgentModelImports } from "../core/agent-model-imports";
+import { createCachedAgentModelImportsScanner } from "../core/agent-model-imports";
 import { ExperienceCardService } from "./services/experience-card-service";
 import type { NativeAutomationService } from "./services/automation-service";
 import { createConfiguredAutomationService, createMcpClientManager, type McpSetup } from "./services/automation-bootstrap";
 import { createSessionAiService } from "./services/session-ai-service";
-import { createSessionIndexingRuntime, enabledRemoteOptionalSources } from "./services/session-indexing-runtime";
+import {
+  createSessionIndexingRuntime,
+  enabledRemoteOptionalSources,
+  liveSessionOptionsFromSettings,
+} from "./services/session-indexing-runtime";
 import { SessionStatsService } from "./services/session-stats-service";
 import { SimilarSessionService } from "./services/similar-session-service";
 import { SIMILAR } from "../shared/ipc/similar-sessions";
@@ -179,6 +184,7 @@ const quickSearchWindow = createQuickSearchWindowController({
 const interfaceZoomController = createInterfaceZoomController(() => [mainWindow.getWindow(), quickSearchWindow.getWindow()]);
 
 const settingsStore = new Store<AppSettings>({ defaults: defaultSettings });
+migrateLegacySourceSettings();
 const modelGatewayStore = new Store<Record<string, unknown>>({ name: "model-gateway", defaults: {} });
 const sshCredentialStore = new Store<{ passwords: Record<string, string> }>({
   name: "ssh-credentials",
@@ -197,6 +203,12 @@ const runSshWithInput = (environment: SessionEnvironment, remoteCommand: string,
   sshCommandService.run(environment, remoteCommand, { input, maxBuffer: 128 * 1024 * 1024, timeout: 90_000 });
 
 const mcpClients = createMcpClientManager({ loadMcpSetup, homePath: app.getPath("home") });
+
+function migrateLegacySourceSettings(): void {
+  const migration = planStoredSourceSettingsMigration(Object.fromEntries(Object.entries(settingsStore.store)));
+  if (Object.keys(migration.set).length > 0) settingsStore.set(migration.set);
+  for (const key of migration.deleteKeys) settingsStore.delete(key as keyof AppSettings);
+}
 
 function getSettings(): AppSettings {
   const settings = mergeAppSettings(defaultSettings, settingsStore.store);
@@ -218,7 +230,6 @@ const indexingRuntime = createSessionIndexingRuntime({
   sendIndexStatus: (status) => mainWindow.send("index-status", status),
   sendEnvironmentsUpdated: (environments) => mainWindow.send("environments-updated", environments),
   onIndexCompleted: () => {
-    void sessionAiService.maybeAutoBackfillSummaries();
     // The service owns this run and aborts it on quit; it never rejects.
     void experienceCardService?.afterIndexRun();
     similarSessions?.indexPending();
@@ -320,6 +331,8 @@ const providerService = new ProviderService({
   logError: (message) => console.error(message),
 });
 
+const scanCachedAgentModelImports = createCachedAgentModelImportsScanner(() => app.getPath("home"), process.env);
+
 const agentModelService = new AgentModelService({
   config: () => getSettings().agentModel,
   onCompletion: (config, apiKey) => modelDiagnostics.recordAgentModel(config, apiKey),
@@ -327,7 +340,7 @@ const agentModelService = new AgentModelService({
     get: (providerId) => store.getApiProviderKey("agent", providerId),
     set: (providerId, apiKey) => store.setApiProviderKey("agent", providerId, apiKey),
   },
-  scanImports: () => scanAgentModelImports(app.getPath("home"), process.env),
+  scanImports: () => scanCachedAgentModelImports(),
 });
 
 async function completeForAgentRecall(prompt: string, signal?: AbortSignal): Promise<AgentModelReply> {
@@ -418,7 +431,6 @@ const remoteSessionAccess = new RemoteSessionAccess({
 
 const sessionAiService = createSessionAiService({
   getStore: () => store,
-  getSettings,
   getGatewayService: () => modelGatewayService,
   trackSummary: (endpoint) => modelDiagnostics.trackSummary(endpoint),
   providerService,
@@ -482,7 +494,7 @@ function createQuotaService(): QuotaService {
           getGatewayApiKey: (providerId) => store.getApiProviderKey("gateway", providerId),
           listSavedProviders: () => providerService.listSavedProviders(),
           readSavedProvider: (id) => providerService.readSavedProvider(id),
-          scanModelImports: () => scanAgentModelImports(app.getPath("home"), process.env),
+          scanModelImports: () => scanCachedAgentModelImports(Boolean(options.force)),
           fetchImpl: (input, init) =>
             net.fetch(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url, init),
         },
@@ -574,7 +586,6 @@ app.whenReady().then(async () => {
     connectionUrl: () => databaseRuntime?.connectionUrl ?? null,
     userDataPath: app.getPath("userData"),
     homePath: app.getPath("home"),
-    appDataPath: app.getPath("appData"),
     skillLibraryRoot,
     getTeamWorkspaceService: () => teamWorkspaceService,
     getSettings,
@@ -601,10 +612,7 @@ app.whenReady().then(async () => {
     broadcastSnapshot: (snapshot) => mainWindow.send(ISLAND_SNAPSHOT_CHANNEL, snapshot),
     findSessionByRawId: (rawId) => store.findByRawId(rawId),
     refreshIndex: () => indexingRuntime.runIndexSync(true),
-    loadLiveSessions: () => indexingRuntime.loadLocalLiveSessions({
-      includeTrae: getSettings().includeTrae,
-      includeQoder: getSettings().includeQoder,
-    }),
+    loadLiveSessions: () => indexingRuntime.loadLocalLiveSessions(liveSessionOptionsFromSettings(getSettings())),
     openSessionInMain: (sessionKey) => {
       mainWindow.show();
       mainWindow.send("open-session", sessionKey);
@@ -629,7 +637,7 @@ app.whenReady().then(async () => {
       get: (providerId) => store.getApiProviderKey("gateway", providerId),
       set: (providerId, apiKey) => store.setApiProviderKey("gateway", providerId, apiKey),
     },
-    scanImports: () => scanAgentModelImports(app.getPath("home"), process.env),
+    scanImports: () => scanCachedAgentModelImports(),
     onSuccessfulRoute: (route) => modelDiagnostics.recordRelay(route),
     onIslandEvent: (event) => {
       void islandService?.ingestEvent(event);

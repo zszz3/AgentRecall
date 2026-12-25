@@ -5,16 +5,6 @@ import os from "node:os";
 import path from "node:path";
 import { httpTransportFailureReason } from "./http-transport-error";
 
-// Accepts any role string so non user/assistant rows (e.g. tool output) can be filtered out.
-export interface SummaryInputMessage {
-  role: string;
-  content: string;
-}
-
-// AI session summaries: a one-line "problem + solution" summary plus suggested
-// tags/title for each session. The summary is what makes session search good —
-// it normalizes wildly different transcripts into searchable language.
-
 export interface SummaryEndpoint {
   baseUrl: string;
   model: string;
@@ -40,12 +30,6 @@ export interface SummaryEndpoint {
 
 export type SummaryFetch = (input: string, init?: RequestInit) => Promise<Response>;
 
-export interface SessionSummaryResult {
-  summary: string;
-  tags: string[];
-  title: string;
-}
-
 export interface ChatMessage {
   role: "system" | "user";
   content: string;
@@ -55,19 +39,6 @@ interface ResponsesInputMessage {
   type: "message";
   role: "user";
   content: Array<{ type: "input_text"; text: string }>;
-}
-
-const MAX_CHARS_PER_MESSAGE = 1200;
-const MAX_TAGS = 5;
-
-// A long session keeps its problem statement at the start and its resolution at
-// the end; the middle is mostly tool churn. So we summarize a head + tail excerpt
-// rather than just the opening, while staying within one bounded LLM call.
-export interface SessionExcerpt {
-  head: readonly SummaryInputMessage[];
-  tail: readonly SummaryInputMessage[];
-  // Count of messages between head and tail that were dropped (for the marker).
-  omittedCount: number;
 }
 
 // Accepts any custom API config shape (Codex ApiConfig or Claude ClaudeApiConfig);
@@ -100,171 +71,7 @@ export function resolveSummaryEndpoint(candidates: readonly SummaryProviderConfi
   return null;
 }
 
-// A stored summary remembers which version of the session it described, so we can
-// tell when the session has since been updated and the summary needs refreshing.
-export interface SummaryRecord {
-  basisUpdatedAt: number;
-}
-
-export type SummaryFreshness = "missing" | "stale" | "fresh";
-
-export function summaryFreshness(session: { updatedAt: number }, record: SummaryRecord | null): SummaryFreshness {
-  if (!record) return "missing";
-  return session.updatedAt > record.basisUpdatedAt ? "stale" : "fresh";
-}
-
-// Batch/auto backfill: only touch sessions updated within maxAgeMs, and only when
-// the summary is missing or stale. Manual single-session summaries bypass this.
-export function needsBackfill(
-  session: { updatedAt: number },
-  record: SummaryRecord | null,
-  now: number,
-  maxAgeMs: number,
-): boolean {
-  if (now - session.updatedAt > maxAgeMs) return false;
-  return summaryFreshness(session, record) !== "fresh";
-}
-
-const SYSTEM_PROMPT =
-  "You label developer AI-coding sessions so they can be found again later. " +
-  "Read the transcript excerpt and reply with a single JSON object and nothing else: " +
-  '{"summary": string, "title": string, "tags": string[]}. ' +
-  "summary: one or two sentences. Name the component, area, or files involved, the problem, " +
-  "AND how it was solved (or the current state). Be specific and concrete; avoid vague phrasing. " +
-  "title: <= 8 words. tags: 2-5 short lowercase topic tags (tools, languages, domains). " +
-  "Write summary and title in the same language the user mostly used in the transcript.";
-
-export function buildSummaryMessages(excerpt: SessionExcerpt): ChatMessage[] {
-  const transcript = buildTranscript(excerpt);
-  return [
-    { role: "system", content: SYSTEM_PROMPT },
-    { role: "user", content: `Transcript excerpt:\n\n${transcript}` },
-  ];
-}
-
-function formatMessageLine(message: SummaryInputMessage): string | null {
-  const content = (message.content ?? "").trim();
-  if (!content) return null;
-  if (message.role !== "user" && message.role !== "assistant") return null;
-  const clipped = content.length > MAX_CHARS_PER_MESSAGE ? `${content.slice(0, MAX_CHARS_PER_MESSAGE)}…` : content;
-  return `${message.role.toUpperCase()}: ${clipped}`;
-}
-
-function buildTranscript(excerpt: SessionExcerpt): string {
-  const headLines = excerpt.head.map(formatMessageLine).filter((line): line is string => line !== null);
-  const tailLines = excerpt.tail.map(formatMessageLine).filter((line): line is string => line !== null);
-  const parts = [...headLines];
-  if (excerpt.omittedCount > 0) parts.push(`[... ${excerpt.omittedCount} messages omitted ...]`);
-  parts.push(...tailLines);
-  return parts.join("\n\n");
-}
-
-export function parseSummaryResponse(text: string): SessionSummaryResult {
-  const candidates = extractJsonObjects(text);
-  let sawObject = false;
-  // The answer is the last complete object the model produced, so a schema echo or a
-  // preamble that happens to contain an object cannot win over the real summary.
-  for (let index = candidates.length - 1; index >= 0; index -= 1) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(candidates[index]);
-    } catch {
-      continue;
-    }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
-    sawObject = true;
-    const record = parsed as Record<string, unknown>;
-    const summary = typeof record.summary === "string" ? record.summary.trim() : "";
-    if (!summary) continue;
-    const title = typeof record.title === "string" ? record.title.trim() : "";
-    return { summary, title, tags: normalizeTags(record.tags) };
-  }
-  if (sawObject) throw new Error("AI summary response had no summary.");
-  throw new Error(`AI summary response was not valid JSON. ${describeSummaryReply(text)}`.trim());
-}
-
-// The reply is the only evidence of why a summary failed, and it is otherwise discarded.
-function describeSummaryReply(text: string): string {
-  const collapsed = text.trim().replace(/\s+/g, " ");
-  if (!collapsed) return "";
-  return `Model replied: ${collapsed.length > 200 ? `${collapsed.slice(0, 200)}…` : collapsed}`;
-}
-
-function normalizeTags(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  const tags: string[] = [];
-  for (const entry of value) {
-    if (typeof entry !== "string") continue;
-    const tag = entry.trim().toLowerCase().replace(/\s+/g, "-");
-    if (tag && !tags.includes(tag)) tags.push(tag);
-    if (tags.length >= MAX_TAGS) break;
-  }
-  return tags;
-}
-
-/**
- * Models wrap the JSON in prose or code fences, and CLI providers can emit a preamble before the
- * answer. Slicing from the first `{` to the last `}` swallows that surrounding text whenever it
- * contains a brace of its own — a trailing note, an echoed snippet, two objects — and the summary
- * then fails as unparseable. So collect every span that closes as a complete object instead.
- */
-function extractJsonObjects(text: string): string[] {
-  const objects: string[] = [];
-  for (let index = 0; index < text.length; index += 1) {
-    if (text[index] !== "{") continue;
-    const end = findObjectEnd(text, index);
-    // A brace the surrounding prose never closes is not an object; the real one may still
-    // follow, so keep looking from the next character instead of giving up on the reply.
-    if (end === -1) continue;
-    objects.push(text.slice(index, end + 1));
-    index = end;
-  }
-  return objects;
-}
-
-/**
- * Index of the brace closing the object opened at `start`, or -1 when it never closes. State is
- * per-object rather than per-reply: quotes in the prose ahead of an object are not JSON strings,
- * and treating them as such would hide the object behind them. Within the object, string literals
- * and escapes are tracked so a brace or quote in a summary cannot end it early.
- */
-function findObjectEnd(text: string, start: number): number {
-  let depth = 0;
-  let inString = false;
-  let escaped = false;
-  for (let index = start; index < text.length; index += 1) {
-    const char = text[index];
-    if (inString) {
-      if (escaped) escaped = false;
-      else if (char === "\\") escaped = true;
-      else if (char === '"') inString = false;
-      continue;
-    }
-    if (char === '"') inString = true;
-    else if (char === "{") depth += 1;
-    else if (char === "}") {
-      depth -= 1;
-      if (depth === 0) return index;
-    }
-  }
-  return -1;
-}
-
 export type ChatCompletionFn = (endpoint: SummaryEndpoint, messages: ChatMessage[], signal?: AbortSignal) => Promise<string>;
-
-export async function summarizeSession(
-  excerpt: SessionExcerpt,
-  endpoint: SummaryEndpoint,
-  chat: ChatCompletionFn = defaultChatCompletion,
-  signal?: AbortSignal,
-): Promise<SessionSummaryResult> {
-  const chatMessages = buildSummaryMessages(excerpt);
-  if (!chatMessages[1].content.includes("USER") && !chatMessages[1].content.includes("ASSISTANT")) {
-    throw new Error("Session has no readable user/assistant messages to summarize.");
-  }
-  const reply = await chat(endpoint, chatMessages, signal);
-  return parseSummaryResponse(reply);
-}
 
 function defaultChatCompletion(endpoint: SummaryEndpoint, messages: ChatMessage[], signal?: AbortSignal): Promise<string> {
   if (endpoint.apiFormat === "codex_exec") return codexExecCompletion(endpoint, messages, signal);
@@ -278,8 +85,7 @@ export const requestSummaryCompletion: ChatCompletionFn = defaultChatCompletion;
 
 const REQUEST_TIMEOUT_MS = 60_000;
 
-// Always bounds the request so a hung provider cannot block the (sequential) batch
-// forever — the original symptom of summaries appearing to be "stuck".
+// Always bounds the request so a hung provider cannot block its caller forever.
 async function postJson(
   url: string,
   headers: Record<string, string>,

@@ -81,12 +81,19 @@ export function useWorkbenchOverview(language: LanguageMode, active: boolean) {
     [language],
   );
 
+  const liveKeysSignature = useMemo(
+    () => liveSessions.sessions.map((session) => `${session.family}:${session.rawId}`).sort().join("\n"),
+    [liveSessions.sessions],
+  );
+  const liveSearchKeys = useMemo(
+    () => (liveKeysSignature ? liveKeysSignature.split("\n") : []),
+    [liveKeysSignature],
+  );
   const liveSessionKeys = useMemo(
-    () => new Set(liveSessions.sessions.map((session) => `${session.family}:${session.rawId}`)),
-    [liveSessions],
+    () => new Set(liveSearchKeys),
+    [liveSearchKeys],
   );
   const liveDetectionFailed = Boolean(liveSessions.error);
-  const liveSearchKeys = useMemo(() => [...liveSessionKeys], [liveSessionKeys]);
 
   const loadSessions = useCallback(async (): Promise<void> => {
     if (!enabledRef.current || !alive.current) return;

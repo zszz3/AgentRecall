@@ -57,10 +57,11 @@ const WslEnvironmentDialog = lazy(() =>
   import("../settings/wsl-environment-dialog").then((module) => ({ default: module.WslEnvironmentDialog })));
 
 const DEFAULT_MIGRATION_TARGET_SETTINGS = {
-  includeAntigravityCli: false,
-  includeTclaude: false,
-  includeTcodex: false,
-  includeOmp: false,
+  includeAntigravityCli: true,
+  includeDeepSeekCli: true,
+  includeTclaude: true,
+  includeTcodex: true,
+  includeOmp: true,
 } satisfies MigrationTargetSettings;
 
 export interface SessionOverlaysHostProps {
@@ -228,20 +229,6 @@ export function SessionOverlaysHost(props: SessionOverlaysHostProps): ReactEleme
           onRename={() => beginRename(contextMenu.session)}
           onAddTag={() => beginAddTag(contextMenu.session)}
           onSelectMultiple={() => bulkDelete.begin(contextMenu.session.sessionKey)}
-          onFavorite={() =>
-            void runAction(
-              contextMenu.session.favorited ? t("Removing favorite", "正在取消收藏") : t("Adding favorite", "正在加入收藏"),
-              () => window.sessionSearch.setFavorited(contextMenu.session.sessionKey, !contextMenu.session.favorited),
-              contextMenu.session.favorited ? t("Removed from favorites.", "已取消收藏。") : t("Added to favorites.", "已加入收藏。"),
-            )
-          }
-          onHide={() =>
-            void runAction(
-              t("Updating visibility", "正在更新可见性"),
-              () => window.sessionSearch.setHidden(contextMenu.session.sessionKey, !contextMenu.session.hidden),
-              t("Visibility updated.", "可见性已更新。"),
-            )
-          }
           onResume={() =>
             void runAction(
               resumeActionLabel(contextMenu.session.source, language),

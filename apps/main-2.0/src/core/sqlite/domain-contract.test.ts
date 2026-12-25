@@ -13,6 +13,7 @@ import type { IndexedSession } from "../types";
 import { SqliteDatabase } from "./database";
 import { SqliteMemoryCardRepository } from "./memory-card-repository";
 import { SQLITE_MIGRATIONS } from "./schema";
+import { packSpanPayload } from "./span-payload";
 import { SqliteSessionRepository } from "./session-repository";
 import { SqliteSessionSearchRepository } from "./session-search-repository";
 import { SqliteSessionStatsRepository } from "./session-stats-repository";
@@ -59,6 +60,16 @@ interface DomainContractHarness {
   close(): Promise<void>;
 }
 
+/** Stores one tool result the way indexing does: as the span output, packed when it is large. */
+function insertToolOutput(db: SqliteDatabase, turnId: string, text: string): void {
+  const { input, output, summary } = packSpanPayload(null, { text }, null);
+  db.run(
+    `insert into trace_spans (id, turn_id, span_index, kind, name, status, input, output, payload_summary)
+     values (?, ?, 900, 'tool', 'shell', 'completed', ?, ?, ?)`,
+    `${turnId}:output`, turnId, input, output, summary,
+  );
+}
+
 async function createHarness(): Promise<DomainContractHarness> {
   const db = SqliteDatabase.open(":memory:", { migrations: SQLITE_MIGRATIONS });
   await db.initialize();
@@ -76,9 +87,9 @@ async function createHarness(): Promise<DomainContractHarness> {
         `
           insert into session_turns (
             id, session_key, turn_index, status, started_at, ended_at,
-            user_text, assistant_text, tool_text, search_text, tool_names,
+            user_text, assistant_text, search_text, tool_names,
             total_tokens, error_count, derivation_version
-          ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 7)
+          ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 7)
         `,
         input.id,
         input.sessionKey,
@@ -88,12 +99,12 @@ async function createHarness(): Promise<DomainContractHarness> {
         input.endedAt !== undefined && input.endedAt !== null ? input.endedAt : null,
         userText,
         assistantText,
-        input.toolText ?? "",
         `${userText} ${assistantText}`,
         JSON.stringify(input.toolNames ?? ["shell"]),
         input.totalTokens ?? 0,
         input.errorCount ?? 0,
       );
+      if (input.toolText) insertToolOutput(db, input.id, input.toolText);
     },
     async insertToolSpan(input) {
       db.run(
@@ -134,12 +145,8 @@ async function createHarness(): Promise<DomainContractHarness> {
       );
     },
     async updateTurnTools(turnId, toolText, toolNames) {
-      db.run(
-        "update session_turns set tool_text = ?, tool_names = ? where id = ?",
-        toolText,
-        JSON.stringify(toolNames),
-        turnId,
-      );
+      insertToolOutput(db, turnId, toolText);
+      db.run("update session_turns set tool_names = ? where id = ?", JSON.stringify(toolNames), turnId);
     },
     spyOnSessionUpsert(onCall) {
       const orig = SqliteSessionRepository.prototype.upsertIndexedSession;
@@ -431,9 +438,11 @@ describe("SQLite domain repositories contract", () => {
     expect(hit.items[0].match?.snippet).toContain("Question 104");
     expect((await h.teamSessions.list("team-a", 1, "%", "turns")).items).toEqual([]);
     const firstTurn = (await h.teamSessions.turns("share-a", 0, 0)).turns[0];
-    await h.updateTurnTools(firstTurn.id, "secret-output-marker", ["rg"]);
+    await h.updateTurnTools(firstTurn.id, `${"filler ".repeat(500)}secret-output-marker`, ["rg"]);
     expect((await h.teamSessions.list("team-a", 1, "secret-output-marker", "turns")).items).toEqual([]);
-    expect((await h.teamSessions.list("team-a", 1, "secret-output-marker", "turns", true)).items).toHaveLength(1);
+    const toolHit = await h.teamSessions.list("team-a", 1, "secret-output-marker", "turns", true);
+    expect(toolHit.items).toHaveLength(1);
+    expect(toolHit.items[0].match?.snippet).toContain("secret-output-marker");
     expect((await h.teamSessions.list("team-a", 1, "rg", "turns")).items).toHaveLength(1);
 
     // Drafts (Buffer round-trip) + receipt + catalog cleanup on publish

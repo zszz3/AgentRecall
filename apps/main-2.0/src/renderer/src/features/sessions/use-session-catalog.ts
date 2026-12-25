@@ -77,8 +77,11 @@ export function useSessionCatalog({
   const [invocationSurfaceCounts, setInvocationSurfaceCounts] = useState(EMPTY_INVOCATION_SURFACE_COUNTS);
   const [results, setResults] = useState<SessionSearchResult[]>([]);
   const [resultsScopeKey, setResultsScopeKey] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const loadSeqRef = useRef(0);
+  const loadedCountRef = useRef(0);
+  const loadedScopeRef = useRef<string | null>(null);
   const [searchQueue] = useState(() => createLatestTaskQueue<void>());
   const activeRef = useRef(active);
   activeRef.current = active;
@@ -144,6 +147,9 @@ export function useSessionCatalog({
           dateTo: customDateRange.dayEndExclusive - 1,
         }
       : resolveDateRange(dateRange);
+    const pageLimit = sessionPage === 1 && loadedScopeRef.current === requestScopeKey
+      ? Math.max(SESSION_PAGE_SIZE, loadedCountRef.current)
+      : SESSION_PAGE_SIZE;
     const options: SearchOptions = {
       query,
       modelUsage,
@@ -157,7 +163,7 @@ export function useSessionCatalog({
       sortBy,
       dateFrom,
       dateTo,
-      limit: SESSION_PAGE_SIZE,
+      limit: pageLimit,
       offset: sessionOffset,
       liveStatus: liveStatus === "all" ? undefined : liveStatus,
       liveSessionKeys: liveDetectionFailed ? [] : liveSearchKeys,
@@ -183,6 +189,9 @@ export function useSessionCatalog({
       }
 
       startTransition(() => {
+        loadedScopeRef.current = requestScopeKey;
+        loadedCountRef.current = page.sessions.length;
+        setLoadingMore(false);
         setResults(page.sessions);
         setResultsScopeKey(requestScopeKey);
         setSessionTotalCount(page.totalCount);
@@ -381,11 +390,90 @@ export function useSessionCatalog({
   }, [displayedResults]);
 
   const goToPage = useCallback((page: number): void => {
+    loadedCountRef.current = SESSION_PAGE_SIZE;
     setPagination({
       scopeKey: searchScopeKey,
       page: Math.max(1, Math.floor(page)),
     });
   }, [searchScopeKey]);
+
+  const hasMore = resultsMatchSearchScope && sessionOffset + results.length < sessionTotalCount;
+
+  const loadMore = useCallback(async (): Promise<void> => {
+    if (!hasMore || loadingMore) return;
+    const requestId = loadSeqRef.current;
+    const requestScopeKey = searchScopeKey;
+    const nextOffset = sessionOffset + results.length;
+    const searchScope = resolveSearchScope(environmentId, projectPath, projectEnvironmentId);
+    if (searchScope.projectEnvironmentConflict) return;
+    const { dateFrom, dateTo } = customDateRange
+      ? { dateFrom: customDateRange.dayStart, dateTo: customDateRange.dayEndExclusive - 1 }
+      : resolveDateRange(dateRange);
+    setLoadingMore(true);
+    try {
+      await searchQueue.request(async () => {
+        if (!activeRef.current || requestId !== loadSeqRef.current) return;
+        const nextPage = await window.sessionSearch.searchSessionPage({
+          query,
+          source,
+          origin,
+          invocationSurface,
+          tag,
+          projectPath: searchScope.projectPath,
+          environmentId: searchScope.environmentId,
+          visibility,
+          sortBy,
+          dateFrom,
+          dateTo,
+          limit: SESSION_PAGE_SIZE,
+          offset: nextOffset,
+          liveStatus: liveStatus === "all" ? undefined : liveStatus,
+          liveSessionKeys: liveDetectionFailed ? [] : liveSearchKeys,
+        });
+        if (!activeRef.current || requestId !== loadSeqRef.current) return;
+        startTransition(() => {
+          setResults((current) => {
+            const seen = new Set(current.map((item) => item.sessionKey));
+            const merged = [...current];
+            for (const item of nextPage.sessions) {
+              if (!seen.has(item.sessionKey)) {
+                seen.add(item.sessionKey);
+                merged.push(item);
+              }
+            }
+            loadedScopeRef.current = requestScopeKey;
+            loadedCountRef.current = merged.length;
+            return merged;
+          });
+          setSessionTotalCount(nextPage.totalCount);
+        });
+      });
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [
+    hasMore,
+    loadingMore,
+    searchScopeKey,
+    sessionOffset,
+    results.length,
+    environmentId,
+    projectPath,
+    projectEnvironmentId,
+    customDateRange,
+    dateRange,
+    searchQueue,
+    query,
+    source,
+    origin,
+    invocationSurface,
+    tag,
+    visibility,
+    sortBy,
+    liveStatus,
+    liveDetectionFailed,
+    liveSearchKeys,
+  ]);
 
   return {
     query,
@@ -427,6 +515,9 @@ export function useSessionCatalog({
     liveDetectionFailed,
     liveSearchKeys,
     load,
+    hasMore,
+    loadingMore,
+    loadMore,
     currentPage: sessionPage,
     totalPages: Math.max(1, Math.ceil((resultsMatchSearchScope ? sessionTotalCount : 0) / SESSION_PAGE_SIZE)),
     goToPage,

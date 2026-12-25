@@ -14,6 +14,15 @@ function hanTerms(text: string): string {
   return [...terms].join(" ");
 }
 
+/** Queue every turn again when turn rowids may have changed; a contentless index cannot be verified. */
+export function resetHanIndex(db: SqliteDatabase): void {
+  db.transactionSync((tx) => {
+    tx.run("insert into session_turns_han(session_turns_han) values ('delete-all')");
+    tx.run("delete from session_turns_han_pending");
+    tx.run("insert into session_turns_han_pending select rowid from session_turns");
+  });
+}
+
 /** The index worker owns one connection. Release the writer lock between batches. */
 export async function indexPendingHanTurns(db: SqliteDatabase): Promise<void> {
   const end = db.get<{ id: number }>("select turn_rowid id from session_turns_han_pending order by turn_rowid desc limit 1");

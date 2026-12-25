@@ -105,12 +105,25 @@ export async function runSessionBackendSmoke(packagePath) {
       return JSON.parse(response.content[0].text);
     };
     await assert.rejects(client.callTool({ name: "search_sessions", arguments: { query: "headlessfixture", scope: "team", teamId: "fixture" } }), /desktop app first/);
-    await assert.rejects(client.callTool({ name: "search_resources", arguments: { query: "fixture" } }), /desktop app first/);
-    const fresh = (await tool("search_sessions", { query: "freshappendfixture" })).sessions;
+    await assert.rejects(client.callTool({ name: "search_tools", arguments: {} }), /desktop app first/);
+    await mkdir(path.join(data, "skills", "smoke-skill"), { recursive: true });
+    await writeFile(path.join(data, "skills", "smoke-skill", "SKILL.md"), "---\nname: Smoke\ndescription: resourcesmokefixture\n---\nbody\n");
+    assert.deepEqual((await tool("list_skills", {})).map((skill) => skill.managedId), ["smoke-skill"]);
+    assert.equal((await tool("search_resources", { query: "resourcesmokefixture" })).items[0].id, "smoke-skill");
+    assert.equal((await cli("resource", "search", "resourcesmokefixture")).items.length, 1);
+    const { sessions: fresh, indexVersion } = await tool("search_sessions", { query: "freshappendfixture" });
     assert.equal(fresh.length, 1);
+
+    assert.equal(typeof indexVersion, "string");
+    const hit = { sessionKey: fresh[0].sessionKey, indexVersion };
+    const indexed = await tool("get_session", hit);
+    assert.ok(indexed.messages.some((item) => item.content.includes("freshappendfixture")));
+    await appendFile(codexFile, JSON.stringify(message("aftersearchfixture")) + "\n");
+    const changed = await tool("get_session", hit);
+    assert.ok(changed.messages.some((item) => item.content.includes("aftersearchfixture")));
     for (const query of ["搜", "搜索"]) {
       const matches = (await tool("search_sessions", { query })).sessions;
-      assert.deepEqual(matches.map(item => item.sessionKey), [fresh[0].sessionKey]);
+      assert.ok(matches.some(item => item.sessionKey === fresh[0].sessionKey));
     }
     const read = await tool("get_session", { sessionKey: fresh[0].sessionKey });
     assert.ok(read.messages.some((item) => item.content.includes("freshappendfixture")));
@@ -149,7 +162,7 @@ export async function runSessionBackendSmoke(packagePath) {
     await releaseMaintenance();
     releaseMaintenance = undefined;
     assert.deepEqual(await cli("backend", "status"), { running: false });
-    console.log("Headless smoke passed (SQLite): resident service, Claude/Codex/DSH, fresh append, concurrent CLI/MCP, permissions, leases, explicit stop and crash recovery.");
+    console.log("Headless smoke passed (SQLite): resident service, Claude/Codex/DSH, fresh append, concurrent CLI/MCP, Skills and resources, permissions, leases, explicit stop and crash recovery.");
   } catch (error) {
     console.error(await readFile(path.join(data, "session-backend.log"), "utf8").catch(() => "Backend log unavailable."));
     throw error;

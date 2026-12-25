@@ -168,7 +168,7 @@ ID 使用小写字母开头，后续可包含小写字母、数字和连字符�
 
 完整的“搜索 → 选结果 → 读原文”示例与排障见[Agent 检索指南](agent-search.md)。
 
-这组只读命令复用 AgentRecall 搜索服务；本机会话支持完全退出桌面后按需启动后台（由 CLI 进程内直连后台客户端），团队与资源检索仍需桌面运行。它不触发 Pull、网络会话补全或上传。其他配置、诊断与资产管理命令均可脱离桌面使用。
+这组只读命令复用 AgentRecall 搜索服务；本机会话支持完全退出桌面后按需启动后台（由 CLI 进程内直连后台客户端），`resource search/get`（含团队范围）同样如此。团队会话检索仍需桌面运行。它不触发 Pull、网络会话补全或上传。其他配置、诊断与资产管理命令均可脱离桌面使用。
 
 ```sh
 agent-recall session search "端口冲突"
@@ -180,7 +180,7 @@ agent-recall resource search "部署" --scope team --team engineering --type doc
 agent-recall resource get <id> --type document --scope team --team engineering
 ```
 
-范围默认 local；team 必须显式指定团队 ID，可用 `team list` 查看。本机会话搜索的多个词可分布在同一会话的不同轮次，结果带每个命中轮次（最多 3 个）的 turnIndex、消息序号和片段；团队查询复用共享会话页的正文、标题、作者和工具名称搜索，可用 `--include-tools` 加入工具输出。团队每页固定 50 项，使用 `--page` 翻页；本机用 `--limit` 限制结果，暂不支持 page 和 include-tools。
+范围默认 local。team 必须显式指定团队 ID，可用 `team list` 查看。本机会话搜索的多个词可分布在同一会话的不同轮次。每个会话最多展示 3 个互补片段，附带消息序号和可用的 turnIndex，多个片段可能来自同一轮。团队查询复用共享会话页的正文、标题、作者和工具名称搜索，可用 `--include-tools` 加入工具输出。团队每页固定 50 项，使用 `--page` 翻页。本机用 `--limit` 限制结果，暂不支持 page 和 include-tools。
 
 团队搜索返回的 sessionKey 绑定团队、仓库、分享及版本。读取默认返回第一个会话的轮次列表；使用命中的 record、turnId 读取具体轮次，offset 用于翻页。完整分享的其他子会话可按 record 序号访问；未完成 Pull 整理的内容会报错，不隐式下载。本机会话读取用 offset 和 limit 按消息分页；传搜索命中的 `--turn-index` 时从该轮开始，offset 从该轮第一条消息算起。
 
@@ -204,11 +204,11 @@ agent-recall backend status --json
 agent-recall backend stop
 ```
 
-本机范围的 Gateway MCP `search_sessions` / `get_session` 也使用同一后台。即使从 Dock 选择「退出」或 ⌘Q 完全退出桌面，查询也能自动启动纯 Node 后台、更新增量索引并返回结果，不打开 Electron。沿用已有索引、历史会话和来源设置，无需搬迁数据。首次启动及补齐索引需要等待；启动后常驻，不因闲置、完全退出桌面或 MCP 断开而退出。没有桌面连接时每十分钟刷新一次本地索引，搜索与读取前即时补齐；桌面连接时沿用桌面刷新流程。
+本机范围的 Gateway MCP `search_sessions` / `get_session` 也使用同一后台。即使从 Dock 选择「退出」或 ⌘Q 完全退出桌面，查询也能自动启动纯 Node 后台、更新增量索引并返回结果，不打开 Electron。沿用已有索引、历史会话和来源设置，无需搬迁数据。首次启动及补齐索引需要等待。启动后常驻，不因闲置、完全退出桌面或 MCP 断开而退出。没有桌面连接时每十分钟刷新一次本地索引，桌面连接时沿用桌面刷新流程。搜索与读取前默认即时补齐，[MCP 读取](agent-search.md#mcp-中的对应操作)可以复用刚才的索引。
 
 MCP 使用当前安装配置生成的 Gateway 入口（`out/mcp/gateway-entry.js`）。手动保留的旧版直连数据库 MCP（`bin/agent-recall-mcp.mjs` / `agent-recall-mcp`）未改为按需后台；需要无窗口检索时按 [Gateway 连接说明](guide.md#4-通过-mcp-gateway-使用工具)更新客户端配置。
 
-本机会话 `session search/get` 在桌面桥接不存在或明确拒绝连接时，直接通过进程内后台客户端调用纯 Node 检索服务，不再依赖子进程或扫描 `PATH`。团队、资源和 `shared:` 引用仍使用运行中的桌面端桥接。
+本机会话 `session search/get` 在桌面桥接不存在或明确拒绝连接时，直接通过进程内后台客户端调用纯 Node 检索服务，不再依赖子进程或扫描 `PATH`。`resource search/get` 遵循同一规则。团队会话和 `shared:` 引用仍使用运行中的桌面端桥接。
 
 来源开关、会话 MCP 总开关及对应搜索/读取工具开关继续生效。关闭 DSH 等可选来源后不会继续返回其缓存会话；设置文件损坏则报错，不重置配置。请求、完整回复和分页均有限制；缩小查询或每页消息数可避免响应过大。
 

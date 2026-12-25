@@ -9,6 +9,8 @@ import { SessionRow } from "./session-row";
 import { groupSessions, isNoProjectGroupKey, TIME_BUCKETS, type GroupMode, type SessionGroup } from "./group-logic";
 
 const EMPTY_BULK_SELECTED_KEYS = new Set<string>();
+const INITIAL_PROJECT_GROUP_LIMIT = 5;
+const PROJECT_GROUP_EXPAND_STEP = 15;
 
 export const GroupedResults = memo(function GroupedResults({
   sessions,
@@ -21,7 +23,6 @@ export const GroupedResults = memo(function GroupedResults({
   onOpen,
   onOpenMatch,
   onRename,
-  onFavorite,
   onContextMenu,
   bulkSelectionActive = false,
   bulkSelectedKeys = EMPTY_BULK_SELECTED_KEYS,
@@ -37,7 +38,6 @@ export const GroupedResults = memo(function GroupedResults({
   onOpen: (session: SessionSearchResult) => void;
   onOpenMatch: (session: SessionSearchResult, hit: SessionMatchHit) => void;
   onRename: (session: SessionSearchResult) => void;
-  onFavorite: (session: SessionSearchResult) => void;
   onContextMenu: (event: ReactMouseEvent, session: SessionSearchResult) => void;
   bulkSelectionActive?: boolean;
   bulkSelectedKeys?: ReadonlySet<string>;
@@ -49,6 +49,7 @@ export const GroupedResults = memo(function GroupedResults({
     [sessions, groupMode, sortBy],
   );
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const [groupLimits, setGroupLimits] = useState<Record<string, number>>({});
 
   function toggleGroup(key: string): void {
     setCollapsed((current) => {
@@ -74,7 +75,6 @@ export const GroupedResults = memo(function GroupedResults({
             onOpen={onOpen}
             onOpenMatch={onOpenMatch}
             onRename={onRename}
-            onFavorite={onFavorite}
             onContextMenu={onContextMenu}
             bulkSelectionActive={bulkSelectionActive}
             bulkSelected={bulkSelectedKeys.has(session.sessionKey)}
@@ -89,16 +89,27 @@ export const GroupedResults = memo(function GroupedResults({
     <div className="grouped-results">
       {groups.map((group) => {
         const isCollapsed = collapsed.has(group.key);
+        const capGroup = groupMode === "project";
+        const configuredLimit = capGroup ? (groupLimits[group.key] ?? INITIAL_PROJECT_GROUP_LIMIT) : group.sessions.length;
+        const selectedIndex = capGroup && selectedKey
+          ? group.sessions.findIndex((item) => item.sessionKey === selectedKey)
+          : -1;
+        const effectiveLimit = capGroup && selectedIndex >= configuredLimit ? selectedIndex + 1 : configuredLimit;
+        const displayedSessions = capGroup ? group.sessions.slice(0, effectiveLimit) : group.sessions;
+        const remainingCount = Math.max(0, group.sessions.length - displayedSessions.length);
+        const canShowLess = capGroup
+          && configuredLimit > INITIAL_PROJECT_GROUP_LIMIT
+          && displayedSessions.length > INITIAL_PROJECT_GROUP_LIMIT;
         return (
           <section key={group.key} className="result-group">
-            <button className="result-group-head" onClick={() => toggleGroup(group.key)}>
+            <button type="button" className="result-group-head" onClick={() => toggleGroup(group.key)} aria-expanded={!isCollapsed}>
               {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
               <span className="result-group-label">{groupLabel(group, groupMode, l)}</span>
               <span className="result-group-count">{group.sessions.length}</span>
             </button>
             {!isCollapsed ? (
               <div className="result-group-body">
-                {group.sessions.map((session) => (
+                {displayedSessions.map((session) => (
                   <SessionRow
                     key={session.sessionKey}
                     session={session}
@@ -106,17 +117,49 @@ export const GroupedResults = memo(function GroupedResults({
                     selected={session.sessionKey === selectedKey}
                     liveState={liveStateFor(session)}
                     language={language}
+                    hideProjectName={groupMode === "project"}
                     onSelect={onSelect}
                     onOpen={onOpen}
                     onOpenMatch={onOpenMatch}
                     onRename={onRename}
-                    onFavorite={onFavorite}
                     onContextMenu={onContextMenu}
                     bulkSelectionActive={bulkSelectionActive}
                     bulkSelected={bulkSelectedKeys.has(session.sessionKey)}
                     onToggleBulk={onToggleBulk}
                   />
                 ))}
+                {remainingCount > 0 || canShowLess ? (
+                  <div className="project-folder-more-row">
+                    {remainingCount > 0 ? (
+                      <button
+                        type="button"
+                        className="project-folder-more"
+                        onClick={() => {
+                          setGroupLimits((current) => ({
+                            ...current,
+                            [group.key]: effectiveLimit + PROJECT_GROUP_EXPAND_STEP,
+                          }));
+                        }}
+                      >
+                        {l(`Show more (${remainingCount})`, `显示更多 (${remainingCount})`)}
+                      </button>
+                    ) : null}
+                    {canShowLess ? (
+                      <button
+                        type="button"
+                        className="project-folder-less"
+                        onClick={() => {
+                          setGroupLimits((current) => ({
+                            ...current,
+                            [group.key]: INITIAL_PROJECT_GROUP_LIMIT,
+                          }));
+                        }}
+                      >
+                        {l("Show less", "收起")}
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
               </div>
             ) : null}
           </section>

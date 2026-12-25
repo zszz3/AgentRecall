@@ -7,6 +7,65 @@ export interface JsonlScanResult {
   malformedLines: number;
 }
 
+const PREFIX_HEAD_SAMPLE_BYTES = 4 * 1024;
+const PREFIX_BOUNDARY_OVERLAP_BYTES = 128;
+const PREFIX_EXACT_CONCAT_LIMIT_BYTES = 64 * 1024;
+
+/**
+ * Evaluates `shouldSkipLinePrefix` in O(1) memory per chunk even on 20+ MB lines:
+ * - For lines <= 64 KiB, passes the exact accumulated prefix.
+ * - Beyond 64 KiB, passes `[headSample (4 KiB), prevChunkOverlap (128 B), tail]` so
+ *   record-type markers near byte 0 combined with mid-stream markers (even straddling
+ *   chunk boundaries) match without O(N^2) gigabyte buffer copies.
+ */
+function buildPrefixProbe(
+  pendingParts: readonly Buffer[],
+  pendingBytes: number,
+  headSample: Buffer | null,
+  prevOverlap: Buffer | null,
+  tail: Buffer,
+): Buffer {
+  if (pendingBytes === 0) return tail;
+  if (pendingBytes + tail.length <= PREFIX_EXACT_CONCAT_LIMIT_BYTES) {
+    return Buffer.concat([...pendingParts, tail], pendingBytes + tail.length);
+  }
+  const parts: Buffer[] = [];
+  let length = 0;
+  if (headSample && headSample.length > 0) {
+    parts.push(headSample);
+    length += headSample.length;
+  }
+  if (prevOverlap && prevOverlap.length > 0) {
+    parts.push(prevOverlap);
+    length += prevOverlap.length;
+  }
+  parts.push(tail);
+  length += tail.length;
+  return Buffer.concat(parts, length);
+}
+
+function updatePrefixSamples(
+  headSample: Buffer | null,
+  tailCopy: Buffer,
+): { headSample: Buffer; prevOverlap: Buffer } {
+  let nextHead: Buffer;
+  if (!headSample || headSample.length === 0) {
+    nextHead = tailCopy.length <= PREFIX_HEAD_SAMPLE_BYTES
+      ? tailCopy
+      : tailCopy.subarray(0, PREFIX_HEAD_SAMPLE_BYTES);
+  } else if (headSample.length < PREFIX_HEAD_SAMPLE_BYTES) {
+    const needed = PREFIX_HEAD_SAMPLE_BYTES - headSample.length;
+    const slice = tailCopy.subarray(0, Math.min(needed, tailCopy.length));
+    nextHead = Buffer.concat([headSample, slice], headSample.length + slice.length);
+  } else {
+    nextHead = headSample;
+  }
+  const prevOverlap = tailCopy.length <= PREFIX_BOUNDARY_OVERLAP_BYTES
+    ? tailCopy
+    : tailCopy.subarray(tailCopy.length - PREFIX_BOUNDARY_OVERLAP_BYTES);
+  return { headSample: nextHead, prevOverlap };
+}
+
 export function scanCompleteJsonl(
   filePath: string,
   options: {
@@ -30,14 +89,25 @@ export function scanCompleteJsonl(
   let malformedLines = 0;
   let pendingParts: Buffer[] = [];
   let pendingBytes = 0;
+  let headSample: Buffer | null = null;
+  let prevOverlap: Buffer | null = null;
   let skippingLine = false;
+  // Reuse one read buffer across chunks; copy only incomplete boundary tails.
+  const readBuffer = Buffer.allocUnsafe(Math.min(chunkSize, Math.max(1, fileSize - startOffset)));
+
+  const resetPending = (): void => {
+    pendingParts = [];
+    pendingBytes = 0;
+    headSample = null;
+    prevOverlap = null;
+  };
 
   try {
     while (position < fileSize) {
-      const chunk = Buffer.allocUnsafe(Math.min(chunkSize, fileSize - position));
-      const bytesRead = fs.readSync(descriptor, chunk, 0, chunk.length, position);
+      const toRead = Math.min(readBuffer.length, fileSize - position);
+      const bytesRead = fs.readSync(descriptor, readBuffer, 0, toRead, position);
       if (bytesRead <= 0) throw new Error(`Unexpected end of JSONL file at byte ${position}.`);
-      const content = chunk.subarray(0, bytesRead);
+      const content = readBuffer.subarray(0, bytesRead);
       let lineStart = 0;
 
       while (lineStart < content.length) {
@@ -45,17 +115,22 @@ export function scanCompleteJsonl(
         if (newline < 0) {
           const tail = content.subarray(lineStart);
           if (!skippingLine && tail.length > 0) {
-            const prefix = pendingBytes > 0
-              ? Buffer.concat([...pendingParts, tail], pendingBytes + tail.length)
-              : tail;
-            if (options.shouldSkipLinePrefix?.(prefix)) {
-              pendingParts = [];
-              pendingBytes = 0;
-              skippingLine = true;
-              break;
+            if (options.shouldSkipLinePrefix) {
+              const probe = buildPrefixProbe(pendingParts, pendingBytes, headSample, prevOverlap, tail);
+              if (options.shouldSkipLinePrefix(probe)) {
+                resetPending();
+                skippingLine = true;
+                break;
+              }
             }
-            pendingParts.push(tail);
-            pendingBytes += tail.length;
+            const tailCopy = Buffer.from(tail);
+            if (options.shouldSkipLinePrefix) {
+              const samples = updatePrefixSamples(headSample, tailCopy);
+              headSample = samples.headSample;
+              prevOverlap = samples.prevOverlap;
+            }
+            pendingParts.push(tailCopy);
+            pendingBytes += tailCopy.length;
           }
           break;
         }
@@ -70,8 +145,7 @@ export function scanCompleteJsonl(
         const line = pendingBytes > 0
           ? Buffer.concat([...pendingParts, lineTail], pendingBytes + lineTail.length)
           : lineTail;
-        pendingParts = [];
-        pendingBytes = 0;
+        resetPending();
         const normalized = line.at(-1) === 0x0d ? line.subarray(0, -1) : line;
         if (options.shouldParseLine?.(normalized) === false) {
           committedOffset = position + newline + 1;
@@ -98,7 +172,10 @@ export function scanCompleteJsonl(
       position += bytesRead;
     }
     if (pendingBytes > 0) {
-      const pending = Buffer.concat(pendingParts, pendingBytes);
+      const pending = pendingParts.length === 1
+        ? pendingParts[0]!
+        : Buffer.concat(pendingParts, pendingBytes);
+      resetPending();
       if (options.shouldParseLine?.(pending) === false) {
         committedOffset = fileSize;
       } else {
@@ -149,8 +226,18 @@ export async function scanCompleteJsonlAsync(
   let malformedLines = 0;
   let pendingParts: Buffer[] = [];
   let pendingBytes = 0;
+  let headSample: Buffer | null = null;
+  let prevOverlap: Buffer | null = null;
   let skippingLine = false;
   let sliceStartedAt = Date.now();
+  const readBuffer = Buffer.allocUnsafe(Math.min(chunkSize, Math.max(1, fileSize - startOffset)));
+
+  const resetPending = (): void => {
+    pendingParts = [];
+    pendingBytes = 0;
+    headSample = null;
+    prevOverlap = null;
+  };
 
   const yieldIfNeeded = async (): Promise<void> => {
     if (Date.now() - sliceStartedAt < 8) return;
@@ -181,10 +268,10 @@ export async function scanCompleteJsonlAsync(
 
   try {
     while (position < fileSize) {
-      const chunk = Buffer.allocUnsafe(Math.min(chunkSize, fileSize - position));
-      const { bytesRead } = await handle.read(chunk, 0, chunk.length, position);
+      const toRead = Math.min(readBuffer.length, fileSize - position);
+      const { bytesRead } = await handle.read(readBuffer, 0, toRead, position);
       if (bytesRead <= 0) throw new Error(`Unexpected end of JSONL file at byte ${position}.`);
-      const content = chunk.subarray(0, bytesRead);
+      const content = readBuffer.subarray(0, bytesRead);
       let lineStart = 0;
 
       while (lineStart < content.length) {
@@ -192,17 +279,22 @@ export async function scanCompleteJsonlAsync(
         if (newline < 0) {
           const tail = content.subarray(lineStart);
           if (!skippingLine && tail.length > 0) {
-            const prefix = pendingBytes > 0
-              ? Buffer.concat([...pendingParts, tail], pendingBytes + tail.length)
-              : tail;
-            if (options.shouldSkipLinePrefix?.(prefix)) {
-              pendingParts = [];
-              pendingBytes = 0;
-              skippingLine = true;
-              break;
+            if (options.shouldSkipLinePrefix) {
+              const probe = buildPrefixProbe(pendingParts, pendingBytes, headSample, prevOverlap, tail);
+              if (options.shouldSkipLinePrefix(probe)) {
+                resetPending();
+                skippingLine = true;
+                break;
+              }
             }
-            pendingParts.push(tail);
-            pendingBytes += tail.length;
+            const tailCopy = Buffer.from(tail);
+            if (options.shouldSkipLinePrefix) {
+              const samples = updatePrefixSamples(headSample, tailCopy);
+              headSample = samples.headSample;
+              prevOverlap = samples.prevOverlap;
+            }
+            pendingParts.push(tailCopy);
+            pendingBytes += tailCopy.length;
           }
           break;
         }
@@ -216,8 +308,7 @@ export async function scanCompleteJsonlAsync(
         const line = pendingBytes > 0
           ? Buffer.concat([...pendingParts, lineTail], pendingBytes + lineTail.length)
           : lineTail;
-        pendingParts = [];
-        pendingBytes = 0;
+        resetPending();
         parseLine(line, position + newline + 1);
         await yieldIfNeeded();
         lineStart = newline + 1;
@@ -227,7 +318,10 @@ export async function scanCompleteJsonlAsync(
     }
 
     if (pendingBytes > 0) {
-      const pending = Buffer.concat(pendingParts, pendingBytes);
+      const pending = pendingParts.length === 1
+        ? pendingParts[0]!
+        : Buffer.concat(pendingParts, pendingBytes);
+      resetPending();
       if (options.shouldParseLine?.(pending) === false) {
         committedOffset = fileSize;
       } else {

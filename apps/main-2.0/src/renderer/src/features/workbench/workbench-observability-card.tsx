@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { memo, useMemo } from "react";
 import type { ReactElement } from "react";
 import { ArrowRight } from "lucide-react";
 import {
@@ -25,7 +25,7 @@ export interface WorkbenchObservabilityCardProps {
  * One row per recently used agent, judged on its own latest sessions rather than the workbench period:
  * usage, checkup score, the dimension costing the most points, and how many findings await.
  */
-export function WorkbenchObservabilityCard({
+export const WorkbenchObservabilityCard = memo(function WorkbenchObservabilityCard({
   recentAgents,
   loadFailed,
   language,
@@ -170,7 +170,7 @@ export function WorkbenchObservabilityCard({
       {renderBody()}
     </section>
   );
-}
+});
 
 function formatLastUsed(atMs: number, language: LanguageMode): string {
   const minutes = Math.max(0, Math.round((Date.now() - atMs) / 60_000));

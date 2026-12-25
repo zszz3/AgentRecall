@@ -7,13 +7,14 @@ import { SQLITE_MIGRATIONS } from "./schema";
 import { SqliteSessionRepository } from "./session-repository";
 import { SqliteSessionSearchRepository } from "./session-search-repository";
 import { indexPendingHanTurns } from "./han-search";
+import { compactStorage } from "./storage-compaction";
 
 let dir: string;
 let db: SqliteDatabase;
 
 beforeEach(async () => {
   dir = mkdtempSync(path.join(tmpdir(), "han-index-"));
-  db = SqliteDatabase.open(path.join(dir, "test.sqlite"), { migrations: SQLITE_MIGRATIONS.filter(m => m.version < 19) });
+  db = SqliteDatabase.open(path.join(dir, "test.sqlite"), { migrations: SQLITE_MIGRATIONS.filter(m => m.version < 22) });
   await db.initialize();
   await new SqliteSessionRepository(db).upsertIndexedSession({
     sessionKey: "codex:test",
@@ -114,4 +115,19 @@ it("includes legacy writes immediately, removes stale terms, and respects rollba
   db.run("delete from sessions where session_key = 'codex:test'");
   expect(hits("更新")).toEqual([]);
   expect(hits("登录")).toEqual([]);
+});
+
+it("discards postings after shrinking storage because VACUUM may renumber turns", async () => {
+  await indexPendingHanTurns(db);
+  db.run("delete from session_turns_han");
+  db.run("insert into session_turns_han(rowid, terms) select rowid, '错位' from session_turns");
+  db.run("insert or replace into storage_compaction(step, next_rowid) values ('space', 0)");
+  expect(compactStorage(db, { budgetMs: 10_000, reclaimSpace: true })).toBe("done");
+  const search = new SqliteSessionSearchRepository(db);
+  for (let pass = 0; pass < 2; pass++) {
+    expect(await search.searchSessions({ query: "登录" })).toHaveLength(1);
+    expect(await search.searchSessions({ query: "错位" })).toEqual([]);
+    await indexPendingHanTurns(db);
+  }
+  expect(hits("登录")).toHaveLength(1);
 });

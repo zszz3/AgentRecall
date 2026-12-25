@@ -215,7 +215,7 @@ export class SqliteSessionRepository {
       && row.file_path === session.filePath
       && row.original_title === session.originalTitle
       && row.first_question === session.firstQuestion
-      && timeValue(row.started_at) === session.timestamp
+      && timeValue(row.started_at) === Math.max(0, Math.trunc(session.timestamp)) // Stored as whole milliseconds.
       && Math.abs(numberValue(row.file_mtime_ms) - session.fileMtimeMs) < 0.001
       && numberValue(row.file_size) === session.fileSize
       && Math.abs(numberValue(row.content_indexed_mtime_ms) - session.fileMtimeMs) < 0.001
@@ -823,33 +823,6 @@ export class SqliteSessionRepository {
       sessionKey,
     );
     return true;
-  }
-
-  async listSessionsNeedingSummary(
-    now: number,
-    maxAgeMs: number,
-    limit: number,
-  ): Promise<SessionSearchResult[]> {
-    // Hint that most sessions are visible so SQLite scans sessions_mtime_idx instead of sessions_visibility_idx + temp sort.
-    const rows = this.database.all<SqliteSessionRow>(
-      `
-        select ${SQLITE_SESSION_SELECT_SQL}
-        from local_sessions sessions
-        join environments on environments.id = sessions.environment_id
-        where likely(sessions.hidden = 0)
-          and sessions.file_mtime_ms >= ?
-          and sessions.source <> 'codewiz-cli'
-          and (
-            sessions.ai_summary is null
-            or sessions.summary_content_digest is not sessions.ai_summary_content_digest
-          )
-        order by sessions.file_mtime_ms desc
-        limit ?
-      `,
-      now - maxAgeMs,
-      Math.max(0, limit),
-    );
-    return rows.map((row) => hydrateSqliteSession(row));
   }
 
   async clearSearchIndex(): Promise<void> {

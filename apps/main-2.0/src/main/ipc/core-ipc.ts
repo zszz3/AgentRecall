@@ -79,20 +79,6 @@ export function registerCoreIpc(
       if (error) throw new Error(error);
     }),
 
-    registerRawChannel(ipc, "session:summarize", (_event, sessionKey: string) =>
-      deps.sessionAiService.summarizeSession(sessionKey),
-    ),
-
-    registerRawChannel(ipc, "session:summarize-missing", (event) =>
-      deps.sessionAiService.summarizeMissingSessions((progress) => {
-        try {
-          event.sender.send("summary:progress", progress);
-        } catch {
-          // The window can be destroyed mid-batch; progress delivery must not abort it.
-        }
-      }),
-    ),
-
     registerRawChannel(ipc, "ai:assistant-chat", (_event, messages: AiChatMessage[]) =>
       deps.sessionAiService.runAssistantChat(messages),
     ),
