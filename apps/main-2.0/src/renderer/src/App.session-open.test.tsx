@@ -427,8 +427,8 @@ describe("external session opening", () => {
       .toMatchObject({ contextMenuKey: other.sessionKey, selectedKey: reading.sessionKey });
     expect(harness.setSelectedKey).not.toHaveBeenCalled();
 
-    await act(async () => container.querySelector<HTMLButtonElement>(".context-menu .danger")!.click());
-    expect(container.querySelector(".context-menu")).toBeNull();
+    await act(async () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].at(-1)!.click());
+    expect(document.querySelector('[role="menu"]')).toBeNull();
     await act(async () => container.querySelector<HTMLButtonElement>(".delete-session-dialog .dialog-actions button")!.click());
     expect(container.querySelector(".delete-session-dialog")).toBeNull();
     expect(harness.closeLocal).not.toHaveBeenCalled();

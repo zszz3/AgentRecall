@@ -280,7 +280,7 @@ describe("large Turn list virtualization", () => {
     const scroller = container.querySelector<HTMLElement>(".turn-list")!;
     await act(async () => { scroller.scrollTop = 0; scroller.dispatchEvent(new Event("scroll")); }); await settle();
     await act(async () => container.querySelector('[data-turn-id="turn-0"]')!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
-    const choose = [...container.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "多选轮次…")!;
+    const choose = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((button) => button.textContent === "多选轮次…")!;
     await act(async () => choose.click());
     await act(async () => { scroller.scrollTop = 560000; scroller.dispatchEvent(new Event("scroll")); }); await settle();
     const far = container.querySelector<HTMLInputElement>(".turn-card input")!;
@@ -299,7 +299,7 @@ describe("large Turn list virtualization", () => {
     await act(async () => root.render(<TurnAccordion sessionKey="copy" turns={turns} loading={false} matchedTurnId={null} matchedMessageIndex={null} showTools query="" language="zh" onLoadTurn={async () => null} onShareTurns={vi.fn()} />));
     const card = (id: string) => container.querySelector<HTMLElement>(`[data-turn-id="${id}"]`)!;
     const rightClick = (id: string) => act(async () => card(id).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
-    const items = () => [...container.querySelectorAll<HTMLButtonElement>(".context-menu button")];
+    const items = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
     const range = document.createRange();
     range.selectNodeContents(card("turn-0").querySelector("strong")!);
     document.getSelection()!.removeAllRanges();

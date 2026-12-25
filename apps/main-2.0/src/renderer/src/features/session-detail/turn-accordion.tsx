@@ -2,7 +2,7 @@ import { MAX_SHARED_TURNS } from "../../../../shared/team-sessions";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
-import { AlertCircle, BotMessageSquare, ChevronDown, ChevronRight, Clock3, GitFork, LoaderCircle, RotateCw, Wrench } from "lucide-react";
+import { AlertCircle, ArrowRightLeft, BotMessageSquare, ChevronDown, ChevronRight, Clock3, Copy, GitFork, ListChecks, LoaderCircle, RotateCw, Wrench } from "lucide-react";
 
 import { formatMessageTime } from "../../../../core/format-session";
 import type {
@@ -15,7 +15,7 @@ import {
   formatModelDisplayName,
   formatTokenCount,
 } from "../../format-count";
-import type { ContextMenuPoint } from "../../context-menu-position";
+import { ContextMenu, type ContextMenuPoint } from "../../ui/context-menu";
 import { HighlightedSearchText, searchHighlightTerms } from "../../search-highlight";
 import { localize, type LanguageMode } from "../../language";
 import { createTurnAccordionState, turnAccordionReducer } from "./turn-accordion-state";
@@ -28,7 +28,7 @@ import {
   turnTitle,
   type TurnMessageRoleFilter,
 } from "./turn-timeline";
-import { TurnContextMenu, TurnDetailTimeline, TurnDisplayState } from "./turn-blocks";
+import { TurnDetailTimeline, TurnDisplayState } from "./turn-blocks";
 
 const EMPTY_TURN_DETAILS: Record<string, SessionTurnDetail | undefined> = {};
 
@@ -589,24 +589,24 @@ export function TurnAccordion({
       })}
       </div>
       {turnMenu ? (
-        <TurnContextMenu
+        <ContextMenu
           point={turnMenu.point}
-          language={language}
+          label={localize(language, "Turn actions", "轮次操作")}
           onClose={closeTurnMenu}
-          onCopy={turnMenu.selectedText.trim() ? () => {
-            void navigator.clipboard.writeText(turnMenu.selectedText);
-            closeTurnMenu();
-          } : undefined}
-          onSelect={onShareTurns ? () => {
-            const id = turnMenu.turn.id;
-            setSelection((current) => ({ sessionKey, ids: new Set([...(current?.sessionKey === sessionKey ? current.ids : []), id]) }));
-            setTurnMenu(null);
-          } : undefined}
-          onMigrate={onMigrateTurn && !turnMenu.turn.synthetic && turnMenu.turn.sourceMessageIndex !== null ? () => {
-            const selectedTurn = turnMenu.turn;
-            setTurnMenu(null);
-            onMigrateTurn(selectedTurn);
-          } : undefined}
+          items={[
+            ...(turnMenu.selectedText.trim() ? [{
+              key: "copy", label: localize(language, "Copy", "复制"), icon: <Copy size={14} />,
+              onSelect: () => void navigator.clipboard.writeText(turnMenu.selectedText),
+            }] : []),
+            ...(onShareTurns ? [{
+              key: "select", label: localize(language, "Select turns…", "多选轮次…"), icon: <ListChecks size={14} />,
+              onSelect: () => setSelection((current) => ({ sessionKey, ids: new Set([...(current?.sessionKey === sessionKey ? current.ids : []), turnMenu.turn.id]) })),
+            }] : []),
+            ...(onMigrateTurn && !turnMenu.turn.synthetic && turnMenu.turn.sourceMessageIndex !== null ? [{
+              key: "migrate", label: localize(language, "Migrate", "迁移"), icon: <ArrowRightLeft size={14} />,
+              onSelect: () => onMigrateTurn(turnMenu.turn),
+            }] : []),
+          ]}
         />
       ) : null}
     </div>

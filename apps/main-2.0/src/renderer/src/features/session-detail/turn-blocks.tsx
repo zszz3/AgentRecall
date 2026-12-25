@@ -1,6 +1,6 @@
 import { createContext, useContext, useCallback, useMemo, useState } from "react";
 import type { ReactElement } from "react";
-import { AlertCircle, ArrowRightLeft, BotMessageSquare, ChevronDown, ChevronRight, Copy, ListChecks, Paperclip, Wrench, X } from "lucide-react";
+import { AlertCircle, BotMessageSquare, ChevronDown, ChevronRight, Paperclip, Wrench, X } from "lucide-react";
 
 import { formatMessageTime } from "../../../../core/format-session";
 import { traceCompactionSummary } from "../../../../core/trace-presentation";
@@ -9,10 +9,6 @@ import type {
   SessionTurnDetail,
   SessionTurnMessage,
 } from "../../../../core/types";
-import {
-  useContextMenu,
-  type ContextMenuPoint,
-} from "../../context-menu-position";
 import { HighlightedSearchText, searchHighlightTerms } from "../../search-highlight";
 import { localize, type LanguageMode } from "../../language";
 import { Markdown } from "../../markdown";
@@ -32,41 +28,6 @@ import {
   type TurnMessageRoleFilter,
   type TurnTimelineSpanNode,
 } from "./turn-timeline";
-
-export function TurnContextMenu({
-  onCopy,
-  onSelect,
-  point,
-  language,
-  onMigrate,
-  onClose,
-}: {
-  point: ContextMenuPoint;
-  language: LanguageMode;
-  onCopy?: () => void;
-  onMigrate?: () => void;
-  onSelect?: () => void;
-  onClose: () => void;
-}): ReactElement {
-  const menu = useContextMenu(point, onClose);
-  return (
-    <div
-      ref={menu.ref}
-      className="context-menu turn-context-menu"
-      style={menu.style}
-    >
-      {onCopy && <button type="button" onClick={onCopy}>
-        <Copy size={14} />{localize(language, "Copy", "复制")}
-      </button>}
-      {onSelect && <button type="button" onClick={onSelect}>
-        <ListChecks size={14} />{localize(language, "Select turns…", "多选轮次…")}
-      </button>}
-      {onMigrate && <button type="button" onClick={onMigrate}>
-        <ArrowRightLeft size={14} /> {localize(language, "Migrate", "迁移")}
-      </button>}
-    </div>
-  );
-}
 
 const MESSAGE_TRUNCATE_LIMIT = 3_000;
 const SPAN_PAYLOAD_PREVIEW_LIMIT = 2_400;

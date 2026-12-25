@@ -241,7 +241,7 @@ export function SessionOverlaysHost(props: SessionOverlaysHostProps): ReactEleme
             void runAction(
               t("Opening iTerm", "正在打开 iTerm"),
               () => window.sessionSearch.resumeSessionInIterm(contextMenu.session.sessionKey),
-              t("Resume command sent to iTerm.", "Resume 命令已发送到 iTerm。"),
+              t("Resume command sent to iTerm.", "恢复命令已发送到 iTerm。"),
             )
           }
           onOpenApp={() =>
@@ -254,9 +254,9 @@ export function SessionOverlaysHost(props: SessionOverlaysHostProps): ReactEleme
           onMigrate={() => migration.begin(contextMenu.session)}
           onCopyResume={() =>
             void runAction(
-              t("Copying resume command", "正在复制 Resume 命令"),
+              t("Copying resume command", "正在复制恢复命令"),
               () => window.sessionSearch.copyResumeCommand(contextMenu.session.sessionKey),
-              t("Resume command copied.", "Resume 命令已复制。"),
+              t("Resume command copied.", "恢复命令已复制。"),
             )
           }
           onCopyMarkdown={() =>
@@ -266,18 +266,22 @@ export function SessionOverlaysHost(props: SessionOverlaysHostProps): ReactEleme
               t("Markdown copied.", "Markdown 已复制。"),
             )
           }
+          onCopyPlain={() =>
+            void runAction(
+              t("Copying plain text", "正在复制纯文本"),
+              () => window.sessionSearch.copyPlainText(contextMenu.session.sessionKey),
+              t("Plain text copied.", "纯文本已复制。"),
+            )
+          }
           onExportMarkdown={(includeToolTrace) => void exportMarkdown(contextMenu.session.sessionKey, includeToolTrace)}
           onExportJson={() => void exportJson(contextMenu.session.sessionKey)}
           onClose={closeContextMenu}
-          onDelete={() => {
-            closeContextMenu();
-            sessionDelete.requestDelete(contextMenu.session);
-          }}
+          onDelete={() => sessionDelete.requestDelete(contextMenu.session)}
           onReveal={() =>
             void runAction(
-              `Opening ${revealLabel}`,
+              t(`Opening ${revealLabel}`, `正在打开 ${revealLabel}`),
               () => window.sessionSearch.revealSession(contextMenu.session.sessionKey),
-              `${revealLabel} opened.`,
+              t(`${revealLabel} opened.`, `已打开 ${revealLabel}。`),
             )
           }
         />

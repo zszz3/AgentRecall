@@ -1,8 +1,8 @@
 /* ============================================================ MENUS / DIALOGS */
 .context-menu {
-  position: fixed;
-  z-index: 50;
-  min-width: 212px;
+  z-index: 1000;
+  min-width: 188px;
+  max-width: 300px;
   padding: 4px;
   border: 1px solid var(--line-strong);
   border-radius: 9px;
@@ -10,46 +10,59 @@
   box-shadow: var(--elevation-popover);
 }
 
-.context-menu button {
+.context-menu-item {
   display: flex;
   align-items: center;
   gap: 9px;
-  width: 100%;
   min-height: 28px;
-  padding: 0 10px;
+  padding: 3px 10px;
   border-radius: 6px;
   color: var(--ink-2);
   font-size: var(--type-sm);
-  text-align: left;
-  transition: background var(--duration-fast) var(--motion-ease-out), color var(--duration-fast) var(--motion-ease-out);
+  cursor: default;
+  outline: none;
+  user-select: none;
 }
 
-.context-menu button:hover:not(:disabled) {
+.context-menu-item > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.context-menu-item small {
+  display: block;
+  color: var(--ink-muted);
+  font-size: var(--type-xs);
+}
+
+.context-menu-item > svg {
+  flex: 0 0 auto;
+  color: var(--ink-faint);
+}
+
+.context-menu-item[data-highlighted],
+.context-menu-item[data-state="open"] {
   background: var(--hover);
   color: var(--ink);
 }
 
-.context-menu button svg {
-  color: var(--ink-faint);
-}
-
-.context-menu button:hover:not(:disabled) svg {
+.context-menu-item[data-highlighted] > svg:not(.context-menu-more) {
   color: var(--brand);
 }
 
-.context-menu button.danger {
+.context-menu-item[data-disabled] {
+  color: var(--ink-faint);
+}
+
+.context-menu-item.danger:not([data-disabled]),
+.context-menu-item.danger:not([data-disabled]) > svg {
   color: var(--danger);
 }
 
-.context-menu button.danger svg,
-.context-menu button.danger:hover:not(:disabled) svg {
-  color: var(--danger);
-}
-
-.context-menu hr {
+.context-menu-separator {
+  height: 1px;
   margin: 5px 6px;
-  border: 0;
-  border-top: 1px solid var(--line-subtle);
+  background: var(--line-subtle);
 }
 
 .dialog-backdrop {

@@ -105,6 +105,14 @@ describe("session dialogs", () => {
     expect(container.querySelector(".rename-default-button")).toBeNull();
   });
 
+  it("suggests the tags people wrote, not the branch names indexing adds", async () => {
+    await act(async () => root.render(createElement(CommandDialog, {
+      tags: ["branch:main", "review"], language: "zh", dialog: { kind: "tag", session: session("t"), value: "" },
+      onChange: vi.fn(), onRestoreDefault: vi.fn(), onSubmit: vi.fn(), onCancel: vi.fn(),
+    })));
+    expect([...container.querySelectorAll(".tag-suggestions button")].map((button) => button.textContent)).toEqual(["#review"]);
+  });
+
   it("enforces single-session deletion safeguards, blocks unknown errors, and resets typed confirmation on change", async () => {
     const onConfirm = vi.fn();
     await renderDelete({ onConfirm });

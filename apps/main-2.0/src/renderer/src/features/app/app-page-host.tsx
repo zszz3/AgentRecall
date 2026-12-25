@@ -416,7 +416,7 @@ export function AppPageHost({
               void sessionActions.runUtilityAction(t("Copying skill path", "正在复制 Skill 路径"), () => window.sessionSearch.copySkillPath(skillPath), t("Skill path copied.", "Skill 路径已复制。"))
             }
             onReveal={(skillPath) =>
-              void sessionActions.runUtilityAction(`Opening ${revealLabel}`, () => window.sessionSearch.revealSkill(skillPath), `${revealLabel} opened.`)
+              void sessionActions.runUtilityAction(t(`Opening ${revealLabel}`, `正在打开 ${revealLabel}`), () => window.sessionSearch.revealSkill(skillPath), t(`${revealLabel} opened.`, `已打开 ${revealLabel}。`))
             }
             onDelete={(skill) => skills.deleteSkill(skill)}
             onOpenSession={openIndexedSessionByKey}

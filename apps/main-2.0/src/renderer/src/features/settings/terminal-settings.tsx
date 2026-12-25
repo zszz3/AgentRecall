@@ -24,12 +24,12 @@ export function TerminalSettings({
     <section className="settings-pane">
       <header className="settings-pane-head">
         <h3>{l("Default terminal", "默认终端")}</h3>
-        <p>{l("Choose which terminal app Resume and the selected-session shortcut use to reopen a session.", "选择 Resume 和选中会话快捷键用于恢复会话的终端应用。")}</p>
+        <p>{l("Choose which terminal app Resume and the selected-session shortcut use to reopen a session.", "选择“恢复”按钮和快捷键重新打开会话时使用的终端应用。")}</p>
       </header>
       <div className="settings-field">
         <div className="settings-field-text">
           <span className="settings-field-title">{l("Terminal app", "终端应用")}</span>
-          <span className="settings-field-sub">{l("Applies to Resume and the selected-session shortcut.", "应用于 Resume 和选中会话快捷键。")}</span>
+          <span className="settings-field-sub">{l("Applies to Resume and the selected-session shortcut.", "应用于“恢复”按钮和恢复选中会话快捷键。")}</span>
         </div>
         <select
           id="default-terminal"

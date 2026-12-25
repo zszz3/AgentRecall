@@ -75,7 +75,7 @@ export function DetailActions({
       <div className="detail-action-group">
         {canResume ? (
           <button className="primary" onClick={onResume} disabled={actionRunning}>
-            <Play size={12} /> {session.source === "codex-app" ? l("Open in Codex", "在 Codex 中打开") : "Resume"}
+            <Play size={12} /> {session.source === "codex-app" ? l("Open in Codex", "在 Codex 中打开") : l("Resume", "恢复")}
           </button>
         ) : null}
         {canResume && showItermAction ? (
@@ -107,14 +107,14 @@ export function DetailActions({
       <div className="detail-action-group">
         {canResume ? (
           <button onClick={onCopyResume} disabled={actionRunning}>
-            <Copy size={12} /> {l("Copy Cmd", "复制命令")}
+            <Copy size={12} /> {l("Copy Resume Command", "复制恢复命令")}
           </button>
         ) : null}
-        <button onClick={onCopyMarkdown} disabled={actionRunning}>Markdown</button>
+        <button onClick={onCopyMarkdown} disabled={actionRunning}>{l("Copy Markdown", "复制 Markdown")}</button>
         <MenuButton
           label={l("Export Markdown", "导出 Markdown")}
           icon={<Download size={12} />}
-          text={<>{l("Export MD", "导出 MD")} <ChevronDown size={11} /></>}
+          text={<>{l("Export Markdown", "导出 Markdown")} <ChevronDown size={11} /></>}
           disabled={actionRunning}
           items={[
             { key: "export-conversation", label: l("Conversation only", "仅导出会话内容"), hint: l("No Tool Trace", "不含 Tool Trace"), onSelect: () => onExportMarkdown(false) },
@@ -122,9 +122,9 @@ export function DetailActions({
           ]}
         />
         <button onClick={onExportJson} disabled={actionRunning}>
-          <Download size={12} /> {l("Export JSON", "JSON")}
+          <Download size={12} /> {l("Export JSON", "导出 JSON")}
         </button>
-        <button onClick={onCopyPlain} disabled={actionRunning}>{l("Plain Text", "纯文本")}</button>
+        <button onClick={onCopyPlain} disabled={actionRunning}>{l("Copy Plain Text", "复制纯文本")}</button>
       </div>
       {canDelete ? (
         <div className="detail-action-group detail-action-group-end">

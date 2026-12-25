@@ -189,7 +189,7 @@ export function SourcesSettings({
           <span className="settings-field-sub">
             {l(
               "Indexes PI-Desktop app sessions from ~/.pi-desktop read-only. Resume is not supported.",
-              "以只读方式索引 ~/.pi-desktop 中的 PI-Desktop 应用会话，不支持 Resume 恢复。",
+              "以只读方式索引 ~/.pi-desktop 中的 PI-Desktop 应用会话，不支持恢复。",
             )}
           </span>
         </div>

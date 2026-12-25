@@ -332,7 +332,7 @@ export function resumeRouteMessage(result: ResumeRouteResult, language: Language
     case "focus":
       return localize(language, "Terminal brought to front.", "终端已前置。");
     case "resume":
-      return localize(language, "Resume command sent to terminal.", "Resume 命令已发送到终端。");
+      return localize(language, "Resume command sent to terminal.", "恢复命令已发送到终端。");
   }
 }
 
@@ -369,15 +369,15 @@ export function environmentBadgeTitle(
 }
 
 export function remoteRevealTitle(language: LanguageMode): string {
-  return localize(language, "remote paths cannot be revealed locally.", "远程路径不能在本机显示。");
+  return localize(language, "Remote paths cannot be revealed locally.", "远程路径不能在本机显示。");
 }
 
 export function remoteOpenAppTitle(language: LanguageMode): string {
-  return localize(language, "remote sessions do not open local native apps.", "远程会话不能打开本机原生应用。");
+  return localize(language, "Remote sessions do not open local native apps.", "远程会话不能打开本机原生应用。");
 }
 
 export function remoteMigrationTitle(language: LanguageMode): string {
-  return localize(language, "Remote session migration is not supported yet.", "首版仅支持本地会话迁移。");
+  return localize(language, "Remote session migration is not supported yet.", "暂不支持迁移远程会话。");
 }
 
 export function unsupportedMigrationTitle(language: LanguageMode): string {
