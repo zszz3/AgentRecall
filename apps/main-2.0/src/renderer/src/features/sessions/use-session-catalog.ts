@@ -415,6 +415,7 @@ export function useSessionCatalog({
         if (!activeRef.current || requestId !== loadSeqRef.current) return;
         const nextPage = await window.sessionSearch.searchSessionPage({
           query,
+          modelUsage,
           source,
           origin,
           invocationSurface,
@@ -464,6 +465,7 @@ export function useSessionCatalog({
     dateRange,
     searchQueue,
     query,
+    modelUsage,
     source,
     origin,
     invocationSurface,

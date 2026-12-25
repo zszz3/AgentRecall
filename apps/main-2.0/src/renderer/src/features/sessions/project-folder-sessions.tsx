@@ -77,9 +77,9 @@ export function isEphemeralProject(project: Pick<ProjectSummary, "path" | "label
 interface FolderLoadState {
   scopeKey: string;
   sessions: SessionSearchResult[];
-  totalCount: number;
+  totalCount: number | null;
   hasMore: boolean;
-  loading: boolean;
+  status: "loading" | "ready" | "failed";
 }
 
 export function ProjectFolderTree({
@@ -92,6 +92,7 @@ export function ProjectFolderTree({
   onToggleProjectTag,
   onDeleteTag,
   activeTag,
+  modelUsage,
   seedSessions,
   selectedKey,
   selectedSession,
@@ -125,6 +126,7 @@ export function ProjectFolderTree({
   onToggleProjectTag: (project: ProjectSummary, tagName: string) => void;
   onDeleteTag: (tagName: string) => void;
   activeTag?: string;
+  modelUsage: SearchOptions["modelUsage"];
   seedSessions: SessionSearchResult[];
   selectedKey: string | null;
   selectedSession: SessionSearchResult | null;
@@ -210,6 +212,7 @@ export function ProjectFolderTree({
       origin,
       invocationSurface,
       activeTag ?? "",
+      modelUsage,
       dateRange,
       customDateRange?.dayStart ?? null,
       customDateRange?.dayEndExclusive ?? null,
@@ -217,7 +220,7 @@ export function ProjectFolderTree({
       liveStatus,
       refreshToken,
     ]),
-    [activeTag, customDateRange, dateRange, invocationSurface, liveStatus, origin, refreshToken, sortBy, source],
+    [activeTag, customDateRange, dateRange, invocationSurface, liveStatus, modelUsage, origin, refreshToken, sortBy, source],
   );
 
   const liveSearchKeys = useMemo(() => [...liveSessionKeys], [liveSessionKeys]);
@@ -228,15 +231,15 @@ export function ProjectFolderTree({
     const seq = (fetchSeqRef.current[key] ?? 0) + 1;
     fetchSeqRef.current[key] = seq;
     setFolderStates((current) => {
-      const prev = current[key];
+      const prev = offset > 0 && current[key]?.scopeKey === filterScopeKey ? current[key] : undefined;
       return {
         ...current,
         [key]: {
           scopeKey: filterScopeKey,
-          sessions: offset > 0 && prev?.scopeKey === filterScopeKey ? prev.sessions : (prev?.sessions ?? []),
-          totalCount: prev?.totalCount ?? project.sessionCount,
+          sessions: prev?.sessions ?? [],
+          totalCount: prev?.totalCount ?? null,
           hasMore: prev?.hasMore ?? false,
-          loading: true,
+          status: "loading",
         },
       };
     });
@@ -247,6 +250,7 @@ export function ProjectFolderTree({
         : resolveDateRange(dateRange);
       const page = await window.sessionSearch.searchSessionPage({
         query: "",
+        modelUsage,
         source,
         origin,
         invocationSurface,
@@ -281,7 +285,7 @@ export function ProjectFolderTree({
             sessions: merged,
             totalCount: page.totalCount,
             hasMore: merged.length < page.totalCount,
-            loading: false,
+            status: "ready",
           },
         };
       });
@@ -289,13 +293,7 @@ export function ProjectFolderTree({
       if (fetchSeqRef.current[key] !== seq) return;
       setFolderStates((current) => ({
         ...current,
-        [key]: {
-          scopeKey: filterScopeKey,
-          sessions: current[key]?.sessions ?? [],
-          totalCount: current[key]?.totalCount ?? 0,
-          hasMore: false,
-          loading: false,
-        },
+        [key]: { ...current[key], status: "failed" },
       }));
     }
   }, [
@@ -307,6 +305,7 @@ export function ProjectFolderTree({
     liveDetectionFailed,
     liveSearchKeys,
     liveStatus,
+    modelUsage,
     origin,
     sortBy,
     source,
@@ -339,11 +338,8 @@ export function ProjectFolderTree({
   function renderProjectFolder(project: SidebarProjectItem): ReactElement {
     const key = projectTreeKey(project);
     const expanded = expandedProjects.has(key);
-    const state = folderStates[key];
-    const hasFreshState = state?.scopeKey === filterScopeKey;
-    const rawSessions = hasFreshState
-      ? state.sessions
-      : (seedByProjectKey.get(key) ?? []);
+    const state = folderStates[key]?.scopeKey === filterScopeKey ? folderStates[key] : undefined;
+    const rawSessions = state?.sessions ?? seedByProjectKey.get(key) ?? [];
     const visibleSessions = filterSessionsByLiveStatus(
       rawSessions,
       liveSessionKeys,
@@ -354,9 +350,9 @@ export function ProjectFolderTree({
     const selectedIndex = selectedKey ? visibleSessions.findIndex((item) => item.sessionKey === selectedKey) : -1;
     const effectiveLimit = selectedIndex >= configuredLimit ? selectedIndex + 1 : configuredLimit;
     const displayedSessions = visibleSessions.slice(0, effectiveLimit);
-    const totalCount = hasFreshState ? state.totalCount : Math.max(project.sessionCount, visibleSessions.length);
-    const remainingCount = Math.max(0, totalCount - displayedSessions.length);
-    const canShowMore = remainingCount > 0 || Boolean(hasFreshState && state.hasMore);
+    const totalCount = state ? state.totalCount : Math.max(project.sessionCount, visibleSessions.length);
+    const remainingCount = Math.max(0, (totalCount ?? 0) - displayedSessions.length);
+    const canShowMore = remainingCount > 0 || state?.hasMore;
     const canShowLess = configuredLimit > INITIAL_FOLDER_SESSION_LIMIT && displayedSessions.length > INITIAL_FOLDER_SESSION_LIMIT;
     const environmentSuffix = project.environment?.kind === "local"
       ? (hasMultipleEnvironments ? l("Local", "本地") : null)
@@ -465,28 +461,37 @@ export function ProjectFolderTree({
                   />
                 ))}
               </div>
-            ) : state?.loading ? (
+            ) : state?.status === "loading" ? (
               <div className="project-folder-status">{l("Loading sessions…", "正在加载会话…")}</div>
-            ) : (
+            ) : state?.status !== "failed" ? (
               <div className="project-folder-status">{l("No matching sessions in this project.", "该项目下暂无匹配会话。")}</div>
-            )}
+            ) : null}
 
-            {canShowMore || canShowLess ? (
+            {state?.status === "failed" || canShowMore || canShowLess ? (
               <div className="project-folder-more-row">
-                {canShowMore ? (
+                {state?.status === "failed" ? (
                   <button
                     type="button"
                     className="project-folder-more"
-                    disabled={state?.loading}
+                    aria-label={l("Retry loading sessions", "重试加载会话")}
+                    onClick={() => void loadFolderPage(project, state.sessions.length)}
+                  >
+                    {l("Could not load sessions. Retry", "会话加载失败，点击重试")}
+                  </button>
+                ) : canShowMore ? (
+                  <button
+                    type="button"
+                    className="project-folder-more"
+                    disabled={state?.status === "loading"}
                     onClick={() => {
                       const nextLimit = effectiveLimit + FOLDER_SESSION_EXPAND_STEP;
                       setFolderLimits((current) => ({ ...current, [key]: nextLimit }));
-                      if (hasFreshState && state.hasMore && state.sessions.length < nextLimit && !state.loading) {
+                      if (state?.hasMore && state.sessions.length < nextLimit && state.status === "ready") {
                         void loadFolderPage(project, state.sessions.length);
                       }
                     }}
                   >
-                    {state?.loading
+                    {state?.status === "loading"
                       ? l("Loading…", "加载中…")
                       : l(`Show more (${remainingCount})`, `显示更多 (${remainingCount})`)}
                   </button>
