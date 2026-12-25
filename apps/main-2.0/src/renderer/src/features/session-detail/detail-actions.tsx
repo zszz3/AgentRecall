@@ -106,15 +106,15 @@ export function DetailActions({
       </div>
       <div className="detail-action-group">
         {canResume ? (
-          <button onClick={onCopyResume} disabled={actionRunning}>
-            <Copy size={12} /> {l("Copy Resume Command", "复制恢复命令")}
+          <button onClick={onCopyResume} disabled={actionRunning} title={l("Copy resume command", "复制恢复命令")}>
+            <Copy size={12} /> {l("Copy Command", "复制命令")}
           </button>
         ) : null}
-        <button onClick={onCopyMarkdown} disabled={actionRunning}>{l("Copy Markdown", "复制 Markdown")}</button>
+        <button onClick={onCopyMarkdown} disabled={actionRunning} title={l("Copy Markdown", "复制 Markdown")}>{l("Copy MD", "复制 MD")}</button>
         <MenuButton
           label={l("Export Markdown", "导出 Markdown")}
           icon={<Download size={12} />}
-          text={<>{l("Export Markdown", "导出 Markdown")} <ChevronDown size={11} /></>}
+          text={<>{l("Export MD", "导出 MD")} <ChevronDown size={11} /></>}
           disabled={actionRunning}
           items={[
             { key: "export-conversation", label: l("Conversation only", "仅导出会话内容"), hint: l("No Tool Trace", "不含 Tool Trace"), onSelect: () => onExportMarkdown(false) },
@@ -124,7 +124,7 @@ export function DetailActions({
         <button onClick={onExportJson} disabled={actionRunning}>
           <Download size={12} /> {l("Export JSON", "导出 JSON")}
         </button>
-        <button onClick={onCopyPlain} disabled={actionRunning}>{l("Copy Plain Text", "复制纯文本")}</button>
+        <button onClick={onCopyPlain} disabled={actionRunning} title={l("Copy plain text", "复制纯文本")}>{l("Copy Text", "复制文本")}</button>
       </div>
       {canDelete ? (
         <div className="detail-action-group detail-action-group-end">

@@ -190,7 +190,7 @@ describe("DetailPanel", () => {
       onDelete,
     });
     const actionButtons = () => [...container.querySelectorAll<HTMLButtonElement>(".detail-action-group > button")];
-    for (const label of ["Add Tag", "Migrate to…", "Markdown", "Export JSON", "Plain Text", "Delete"]) {
+    for (const label of ["Add Tag", "Migrate to…", "Copy MD", "Export MD", "Export JSON", "Copy Text", "Delete"]) {
       expect(actionButtons().some((button) => button.textContent?.includes(label))).toBe(true);
     }
     await act(async () => actionButtons().find((button) => button.textContent?.includes("Delete"))!.click());
