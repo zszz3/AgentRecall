@@ -28,6 +28,7 @@ import {
   formatTokenCount,
 } from "../../format-count";
 import { localize, type LanguageMode } from "../../language";
+import { HighlightedSearchText, searchHighlightTerms } from "../../search-highlight";
 import { Markdown } from "../../markdown";
 import { markdownPreview } from "../../markdown-preview";
 import { ipcErrorText } from "../status/status-messages";
@@ -82,6 +83,8 @@ export function TrajectoryView({
   language,
   diagnosticSpanIds,
   matchedTurnId,
+  matchedMessageIndex = null,
+  query = "",
   findRequest,
   onLoadTurn,
   onOpenContext,
@@ -94,6 +97,10 @@ export function TrajectoryView({
   language: LanguageMode;
   diagnosticSpanIds?: readonly string[];
   matchedTurnId: string | null;
+  /** Source index of the message a session search found; the ledger opens with it selected. */
+  matchedMessageIndex?: number | null;
+  /** The session search, marked in the message it found. */
+  query?: string;
   /** Changes each time the reader asks to search the panel. */
   findRequest: number;
   onLoadTurn: (turnId: string) => Promise<SessionTurnDetail | null>;
@@ -126,7 +133,11 @@ export function TrajectoryView({
   } | null>(null);
   const [showLoading, setShowLoading] = useState(false);
   const [mode, setMode] = useState<TrajectoryMode>("ledger");
-  const [options, setOptions] = useState<TrajectoryOptions>({ turns: true, calls: true, subcalls: true, query: "" });
+  const [options, setOptions] = useState<Omit<TrajectoryOptions, "query">>({ turns: true, calls: true, subcalls: true });
+  // A filter typed for one Session or search hit must not hide the next one.
+  const target = JSON.stringify([sessionKey, matchedTurnId, matchedMessageIndex]);
+  const [filter, setFilter] = useState({ target, text: "" });
+  const filterText = filter.target === target ? filter.text : "";
   const [showDuration, setShowDuration] = useState(true);
   const [selectionState, setSelectionState] = useState<{
     sessionKey: string;
@@ -149,7 +160,8 @@ export function TrajectoryView({
   useLayoutEffect(() => {
     positionedSessionRef.current = null;
     setSelectionState(null);
-  }, [sessionKey, diagnosticSpanIds]);
+    if (matchedMessageIndex !== null) setMode("ledger");
+  }, [diagnosticSpanIds, matchedMessageIndex, target]);
 
   useEffect(() => {
     if (trajectory !== null || loadError !== null) {
@@ -210,7 +222,7 @@ export function TrajectoryView({
     searchRef.current?.select();
   }, [findRequest]);
 
-  const rows = useMemo(() => (trajectory ? trajectoryRows(trajectory, options) : []), [options, trajectory]);
+  const rows = useMemo(() => (trajectory ? trajectoryRows(trajectory, { ...options, query: filterText }) : []), [filterText, options, trajectory]);
   const chart = useMemo(() => (context.length > 0 ? contextChart(context) : null), [context]);
   const anomalyReport = useMemo(
     () => (trajectory ? analyzeSessionAnomalies(trajectory) : null),
@@ -258,9 +270,15 @@ export function TrajectoryView({
       selectEvidence(linked[0]!);
       return;
     }
-    const target = matchedTurnId === null ? -1 : rows.findIndex((row) => row.kind === "turn" && row.turn.id === matchedTurnId);
-    virtualizer.scrollToIndex(target >= 0 ? target : rows.length - 1, { align: target >= 0 ? "start" : "end" });
-  }, [linked, matchedTurnId, mode, rows, selectEvidence, sessionKey, virtualizer]);
+    const matched = matchedMessageIndex === null ? -1 : rows.findIndex((row) =>
+      row.kind === "message" && row.message.sourceMessageIndex === matchedMessageIndex && (matchedTurnId === null || row.turnId === matchedTurnId));
+    if (matched >= 0) {
+      selectEvidence(matched);
+      return;
+    }
+    const start = matchedTurnId === null ? -1 : rows.findIndex((row) => rowTurnId(row) === matchedTurnId);
+    virtualizer.scrollToIndex(start >= 0 ? start : rows.length - 1, { align: start >= 0 ? "start" : "end" });
+  }, [linked, matchedMessageIndex, matchedTurnId, mode, rows, selectEvidence, sessionKey, virtualizer]);
 
   const jumpToTurn = useCallback((turnId: string) => {
     if (mode === "waterfall") {
@@ -378,13 +396,10 @@ export function TrajectoryView({
           <input
             ref={searchRef}
             type="search"
-            value={options.query}
+            value={filterText}
             placeholder={l("Search the trajectory", "搜索轨迹")}
             aria-label={l("Search the trajectory", "搜索轨迹")}
-            onChange={(event) => {
-              const query = event.currentTarget.value;
-              setOptions((current) => ({ ...current, query }));
-            }}
+            onChange={(event) => setFilter({ target, text: event.currentTarget.value })}
           />
         </label>
       </div>
@@ -492,7 +507,7 @@ export function TrajectoryView({
             {waterfall ? (
               <TrajectoryWaterfall
                 waterfall={waterfall}
-                query={options.query}
+                query={filterText}
                 language={language}
                 selectedSpanId={selection?.kind === "span" ? selection.spanId : null}
                 selectedTurnId={selection?.turnId ?? null}
@@ -523,7 +538,7 @@ export function TrajectoryView({
           <div className="trajectory-ledger" ref={ledgerRef} role="list" aria-label={l("Trajectory records", "轨迹记录")}>
             {trajectory === null && !loadError && showLoading ? <div className="trajectory-empty">{l("Loading the trajectory…", "正在读取运行轨迹…")}</div> : null}
             {trajectory !== null && rows.length === 0 ? (
-              <div className="trajectory-empty">{options.query ? l("Nothing matches.", "没有匹配的记录。") : l("No records in this Session.", "这个会话没有记录。")}</div>
+              <div className="trajectory-empty">{filterText ? l("Nothing matches.", "没有匹配的记录。") : l("No records in this Session.", "这个会话没有记录。")}</div>
             ) : null}
             <div className="trajectory-rows" style={{ height: virtualizer.getTotalSize() }}>
               {items.map((item) => {
@@ -558,6 +573,8 @@ export function TrajectoryView({
             key={selection.key}
             selection={selection}
             anomalies={selectedAnomalies}
+            query={query}
+            matchedMessageIndex={matchedMessageIndex}
             language={language}
             onLoadTurn={onLoadTurn}
             onClose={() => setSelectionState(null)}
@@ -684,12 +701,16 @@ function LedgerRow({
 function Inspector({
   selection,
   anomalies,
+  query,
+  matchedMessageIndex,
   language,
   onLoadTurn,
   onClose,
 }: {
   selection: Selection;
   anomalies?: readonly SessionAnomaly[];
+  query: string;
+  matchedMessageIndex: number | null;
   language: LanguageMode;
   onLoadTurn: (turnId: string) => Promise<SessionTurnDetail | null>;
   onClose(): void;
@@ -713,6 +734,11 @@ function Inspector({
   }, []);
 
   const message = selection.kind === "message" ? turn?.messages.find((item) => item.messageIndex === selection.messageIndex) : undefined;
+  const terms = message && matchedMessageIndex !== null && message.sourceMessageIndex === matchedMessageIndex ? searchHighlightTerms(query) : [];
+  const bodyRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    bodyRef.current?.querySelector("mark")?.scrollIntoView({ block: "center" });
+  }, [message]);
   const span: SessionTraceSpan | undefined = selection.kind === "span" ? turn?.spans.find((item) => item.id === selection.spanId) : undefined;
   const step = span?.kind === "event" && span.attributes.eventType === "deepseek.step";
   const title = step ? l("Model step", "模型步骤") : span ? spanDisplayName(span) : message ? roleLabel(message.role, language) : "";
@@ -745,8 +771,10 @@ function Inspector({
       {error ? <Notice kind="error">{error}</Notice> : null}
       {!turn && !error ? <p className="trajectory-empty">{l("Loading…", "正在读取…")}</p> : null}
       {message ? (
-        <div className="trajectory-inspector-body catalog-markdown">
-          <Markdown text={markdownPreview(message.content, INSPECTOR_TEXT_LIMIT, l("…(truncated)", "…（已截断）"))} language={language} />
+        <div ref={bodyRef} className="trajectory-inspector-body catalog-markdown">
+          {terms.length > 0
+            ? <pre><HighlightedSearchText text={message.content} terms={terms} /></pre>
+            : <Markdown text={markdownPreview(message.content, INSPECTOR_TEXT_LIMIT, l("…(truncated)", "…（已截断）"))} language={language} />}
         </div>
       ) : null}
       {span ? (

@@ -261,6 +261,36 @@ describe("TrajectoryView", () => {
     expect(host!.querySelector(".trajectory-context-tip")?.textContent).toBe("Turn 2 · context 40,010 · after a compaction");
   });
 
+  it("opens at the message a search found, marks the keyword, and drops the old filter for the next hit", async () => {
+    const scrollIntoView = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: scrollIntoView });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    const loaders = { loadTrajectory: async () => preview, loadContext: async () => [], onLoadTurn: async () => fullFirstTurn };
+    const show = (target: { sessionKey: string; matchedTurnId: string | null; matchedMessageIndex: number | null; query: string }) =>
+      act(async () => root!.render(<TrajectoryView version="1" language="en" findRequest={0} {...loaders} {...target} />));
+    const current = () => host!.querySelector('[aria-current="true"]')?.textContent;
+
+    await show({ sessionKey: "s1", matchedTurnId: "t1", matchedMessageIndex: 1, query: "files" });
+    expect(current()).toContain("Two files.");
+    expect([...host.querySelectorAll(".trajectory-inspector mark")].map((mark) => mark.textContent)).toEqual(["files"]);
+    expect(scrollIntoView.mock.contexts.at(-1)).toBe(host.querySelector(".trajectory-inspector mark"));
+
+    const search = host.querySelector<HTMLInputElement>(".trajectory-search input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "npm");
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await show({ sessionKey: "s1", matchedTurnId: "t1", matchedMessageIndex: 0, query: "list" });
+    expect(search.value).toBe("");
+    expect(current()).toContain("List the files");
+
+    await show({ sessionKey: "s2", matchedTurnId: null, matchedMessageIndex: null, query: "" });
+    expect(current()).toBeUndefined();
+    expect(rowTexts(host)).toHaveLength(9);
+  });
+
   it("leaves out the context line for a Session without usage per model call", async () => {
     await render();
     expect(host!.querySelector(".trajectory-context")).toBeNull();
