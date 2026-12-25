@@ -185,7 +185,7 @@ export function DetailPanel({
     });
   };
 
-  const [view, setView] = useState<DetailView>(diagnosticSpanIds ? "trajectory" : "turns");
+  const [view, setView] = useState<DetailView>("trajectory");
   const [trajectoryFindRequest, setTrajectoryFindRequest] = useState(0);
   /** The Turn a click on the context chart asked the trajectory to open at. */
   const [trajectoryTurnId, setTrajectoryTurnId] = useState<string | null>(null);
@@ -289,7 +289,7 @@ export function DetailPanel({
 
   useEffect(() => {
     pendingInitialScrollRef.current = session.sessionKey;
-    setView(diagnosticSpanIds ? "trajectory" : "turns");
+    setView("trajectory");
     setTrajectoryTurnId(null);
     setRoleFilter("all");
     setTurnSearchMatchCount(0);
@@ -664,6 +664,8 @@ export function DetailPanel({
               language={language}
               diagnosticSpanIds={trajectoryTurnId ? undefined : diagnosticSpanIds}
               matchedTurnId={trajectoryTurnId ?? matchedTurnId}
+              matchedMessageIndex={trajectoryTurnId ? null : matchedMessageIndex}
+              query={query}
               findRequest={trajectoryFindRequest}
               onLoadTurn={onLoadTurn}
               onOpenContext={() => chooseView("context")}

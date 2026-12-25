@@ -236,8 +236,7 @@ describe("DetailPanel", () => {
 
     expect([...container.querySelectorAll('[role="tablist"][aria-label="Session view"] [role="tab"]')]
       .map((tab) => tab.textContent)).toEqual(["Turns", "Trajectory", "Context"]);
-    expect(viewTab("Turns").getAttribute("aria-selected")).toBe("true");
-    await act(async () => viewTab("Trajectory").click());
+    expect(viewTab("Trajectory").getAttribute("aria-selected")).toBe("true");
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true }));
     });
@@ -247,7 +246,8 @@ describe("DetailPanel", () => {
     expect(loadContext).toHaveBeenCalledWith(session.sessionKey);
 
     await renderPanel({ session: { ...session, sessionKey: "pi:another-session" }, turns: Array.from({ length: 101 }, (_, i) => ({ ...turn, id: `turn-${i}`, turnIndex: i })) });
-    expect(viewTab("Turns").getAttribute("aria-selected")).toBe("true");
+    expect(viewTab("Trajectory").getAttribute("aria-selected")).toBe("true");
+    await act(async () => viewTab("Turns").click());
     const turnList = container.querySelector(".turn-list");
     expect(turnList?.getAttribute("data-virtualized")).toBe("true");
     expect(turnList?.closest(".detail-body-chrome")).toBeNull();
@@ -400,6 +400,7 @@ describe("DetailPanel", () => {
       expect(container.querySelector(".favorite-button")).toBeNull();
       expect([...container.querySelectorAll('[role="tablist"][aria-label="Session view"] [role="tab"]')]
         .map((tab) => tab.textContent)).toEqual(["Turns", "Trajectory", "Context"]);
+      await act(async () => viewTab("Turns").click());
 
       // While focus is outside the inline reading stage, Ctrl+F and ArrowDown leave sidebar controls alone.
       await act(async () => {
