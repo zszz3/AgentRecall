@@ -14,6 +14,7 @@ import type {
 } from "../storage/types";
 import type { SqliteDatabase, SqliteQueryable } from "./database";
 import {
+  agentProjectMatcher,
   SQLITE_AGENTRECALL_CREATED_SESSION_SQL,
   canUseFts5Trigram,
   fts5TrigramQuery,
@@ -642,7 +643,13 @@ export class SqliteMemoryCardRepository {
     const params: SQLInputValue[] = [];
     const matchExprs = clauses.map((clause) => `(case when ${cardTermPredicate(clause, params)} then 1 else 0 end)`);
     const matchedExpr = matchExprs.join(" + ");
-    params.push(options.projectPath ?? null, options.projectPath ?? null, clauses.length, options.limit ?? 5);
+    let projectPaths: string | null = null;
+    if (options.projectPath) {
+      const matches = agentProjectMatcher(options.projectPath);
+      projectPaths = JSON.stringify(this.database.all<{ project_path: string }>("select distinct project_path from memory_cards")
+        .map((row) => row.project_path).filter(matches));
+    }
+    params.push(projectPaths, projectPaths, clauses.length, options.limit ?? 5);
     const rows = this.database.all<SqliteCardRow>(
       `
         select ranked.* from (
@@ -667,7 +674,7 @@ export class SqliteMemoryCardRepository {
             ) as sources
           from memory_cards cards
           where cards.status = 'active'
-            and (? is null or cards.project_path = ?)
+            and (? is null or cards.project_path in (select value from json_each(?)))
         ) ranked
         where ranked.matched * 2 >= ?
         order by ranked.matched desc, ranked.latest_source_at desc nulls last, ranked.updated_at desc

@@ -11,12 +11,12 @@ describe("local session search response", () => {
     await store.close();
   });
 
-  async function addSession(id: string, daysAgo: number, contents: string[]) {
+  async function addSession(id: string, daysAgo: number, contents: string[], overrides: { projectPath?: string; originalTitle?: string } = {}) {
     const timestamp = Date.now() - daysAgo * 86_400_000;
     await store.upsertIndexedSession({
       sessionKey: `codex-cli:${id}`, rawId: id, source: "codex-cli", projectPath: "/repo", filePath: `/fixture/${id}.jsonl`,
       originalTitle: "Debugging", firstQuestion: contents[0], timestamp,
-      fileMtimeMs: timestamp, fileSize: 1, prUrl: null, prNumber: null,
+      fileMtimeMs: timestamp, fileSize: 1, prUrl: null, prNumber: null, ...overrides,
     }, contents.map((content, index) => ({
       role: index % 2 === 0 ? "user" : "assistant", content, timestamp: new Date(timestamp + index).toISOString(), index,
     })));
@@ -47,6 +47,37 @@ describe("local session search response", () => {
     await addSession("exact", 200, ["debug", "Failed with [ERR_TIMEOUT]."]);
     const result = await searchLocalKnowledge(store, { query: "ERR_TIMEOUT", limit: 2 });
     expect(result.sessions.map(s => s.sessionKey)).toEqual(["codex-cli:exact", "codex-cli:prefix"]);
+  });
+
+  it("matches a project by folder name or by path in any case with or without the Windows prefix", async () => {
+    store = createInMemoryStore();
+    await addSession("main", 0, ["fix retry"], { projectPath: "\\\\?\\G:\\Code\\Recall" });
+    await addSession("worktree", 1, ["fix retry"], { projectPath: "C:\\orca\\Recall\\nereid" });
+    await addSession("other", 2, ["fix retry"], { projectPath: "G:\\Code\\Recall-old" });
+    const keys = async (project: string) =>
+      (await searchLocalKnowledge(store, { query: "retry", project, limit: 5 })).sessions.map(s => s.sessionKey);
+    expect(await keys("recall")).toEqual(["codex-cli:main", "codex-cli:worktree"]);
+    expect(await keys("g:/code/RECALL/")).toEqual(["codex-cli:main"]);
+    expect(await keys("Code\\Recall")).toEqual([]);
+    expect(await keys("missing")).toEqual([]);
+  });
+
+  it("lifts scattered title terms over newer body matches until the title is old", async () => {
+    store = createInMemoryStore();
+    await addSession("body", 0, ["debug", "gateway sends a timeout"]);
+    await addSession("title", 20, ["debug", "done"], { originalTitle: "Gateway request timeout" });
+    await addSession("old-title", 300, ["debug", "done"], { originalTitle: "Gateway request timeout" });
+    expect((await store.searchSessions({ query: "timeout gateway" })).map(s => s.rawId)).toEqual(["title", "body", "old-title"]);
+  });
+
+  it("lists the asking conversation last without hiding it", async () => {
+    store = createInMemoryStore();
+    await addSession("asking", 0, ["retry policy"]);
+    await addSession("past", 30, ["retry policy"]);
+    const search = async (limit: number) => (await searchLocalKnowledge(store, { query: "retry policy", limit, callerSessionIds: ["asking"] }))
+      .sessions.map(s => s.sessionKey);
+    expect(await search(5)).toEqual(["codex-cli:past", "codex-cli:asking"]);
+    expect(await search(1)).toEqual(["codex-cli:past"]);
   });
 
   it("puts active experience cards with their dated sources before matching sessions", async () => {

@@ -26,6 +26,7 @@ const searchInput = z.object({
   scope: z.literal("local").optional(),
   source: z.string().max(100).optional(), project: z.string().max(32768).optional(),
   limit: z.number().int().min(1).max(50).default(20),
+  callerSessionIds: z.array(z.string().min(1).max(256)).max(3).optional(),
 }).strict();
 const readInput = z.object({
   sessionKey: z.string().trim().min(1).max(4096),

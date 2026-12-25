@@ -461,6 +461,8 @@ export interface SessionModelFilter {
 export interface SearchOptions {
   /** Local CLI and MCP knowledge search, independent of desktop list ordering. */
   agentSearch?: boolean;
+  /** Native IDs of the conversation asking. Its own text matches its query, so it is listed last. */
+  callerSessionIds?: readonly string[];
   modelUsage?: SessionModelFilter;
   query?: string;
   tag?: string;
