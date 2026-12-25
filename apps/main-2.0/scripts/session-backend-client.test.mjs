@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtemp, mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -212,6 +212,29 @@ test("desktop attach and CLI report missing search support from the backend runt
   });
   assert.equal(result, 1);
   assert.match(JSON.parse(output).error.message, /FTS5.*trigram.*Node.js/);
+});
+
+test("the backend prefers the bundled runtime and falls back when it cannot run", async (context) => {
+  const f = await fixture(context);
+  // The startup diagnostic carries the runtime that executed the entry.
+  await writeFile(path.join(f.packagePath, "out", "main", "session-backend-entry.js"), `process.send({ code: "UNSUPPORTED_SQLITE_SEARCH", message: process.execPath }); process.exitCode = 1;`);
+  const usedRuntime = async () => {
+    const error = await requestSessionBackend("search", {}, f.options).then(() => null, (reason) => reason);
+    assert.equal(error?.code, "UNSUPPORTED_SQLITE_SEARCH");
+    return path.basename(error.message);
+  };
+  const external = path.basename(process.execPath);
+  assert.equal(await usedRuntime(), external);
+
+  const electronPath = path.join(f.packagePath, "node_modules", "electron");
+  const executable = process.platform === "win32" ? "bundled.exe" : "bundled";
+  await mkdir(path.join(electronPath, "dist"), { recursive: true });
+  await writeFile(path.join(electronPath, "path.txt"), executable);
+  assert.equal(await usedRuntime(), external);
+  await writeFile(path.join(electronPath, "dist", executable), "incomplete download", { mode: 0o755 });
+  assert.equal(await usedRuntime(), external);
+  await copyFile(process.execPath, path.join(electronPath, "dist", executable));
+  assert.equal(await usedRuntime(), executable);
 });
 
 test("early child exit reports the log path immediately", async (context) => {

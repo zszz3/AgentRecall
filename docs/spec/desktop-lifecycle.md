@@ -28,7 +28,9 @@ renderer 卸载不能代替 main-process 清理；反过来，离开一个页面
 
 ## 常驻搜索后台
 
-CLI 和 Gateway MCP 可在 Dock「退出」或 ⌘Q 完全结束 Electron 后搜索与读取本机会话。它们启动纯 Node 的 [session-backend-entry](../../apps/main-2.0/src/main/session-backend-entry.ts)，不会启动桌面、模型或自动化服务。范围及操作见 [CLI 指南](../v2/cli.md#无窗口本机会话检索)。首版不注册开机或登录自启项；可以通过桌面、检索或 backend start 启动。
+CLI 和 Gateway MCP 可在 Dock「退出」或 ⌘Q 完全结束 Electron 后搜索与读取本机会话。它们以 Node 模式启动 [session-backend-entry](../../apps/main-2.0/src/main/session-backend-entry.ts)，不会启动桌面、模型或自动化服务。范围及操作见 [CLI 指南](../v2/cli.md#无窗口本机会话检索)。首版不注册开机或登录自启项；可以通过桌面、检索或 backend start 启动。
+
+[客户端](../../apps/main-2.0/bin/session-backend-client.cjs)冷启动后台时优先使用 Electron 内置的 Node.js（`ELECTRON_RUN_AS_NODE`），先用它创建内存 FTS5 trigram 表确认可用。npm 安装的 Electron 尚未下载、下载不完整或缺少系统库时，改用启动器或当前进程的 Node.js。选择过程不会触发 Electron 下载。后台占用 Electron 可执行文件，更新和卸载须先停止后台。
 
 后台在实际数据库连接上创建并删除临时 FTS5 trigram 表，在迁移前验证搜索能力，已有索引也执行检查。缺少模块或分词器时后台通过启动时的临时 IPC 通道返回实际 Node.js 路径和版本后退出，桌面启动弹窗和 CLI 提示切换 Node.js 构建，其他错误保留原诊断路径。详见[安装指南](../../Install.md)。
 

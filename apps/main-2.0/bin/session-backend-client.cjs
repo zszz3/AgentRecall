@@ -5,12 +5,45 @@ const fsp = require("node:fs/promises");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
+const { execFile, spawn } = require("node:child_process");
+const { promisify } = require("node:util");
 const lockfile = require("proper-lockfile");
 
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 const START_TIMEOUT_MS = 120_000;
 const UNREACHABLE = new Set(["ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH"]);
+
+const SEARCH_PROBE = `new (require("node:sqlite").DatabaseSync)(":memory:").exec("CREATE VIRTUAL TABLE probe USING fts5(text, tokenize='trigram')")`;
+
+/**
+ * Electron embeds a Node.js build with the SQLite search modules, which a system Node.js may lack.
+ * Reads the install files directly because importing the electron module can start a download.
+ */
+async function bundledNodePath(packagePath) {
+  let executable = process.execPath;
+  if (process.type !== "browser") {
+    const electronPath = path.join(packagePath, "node_modules", "electron");
+    let relative;
+    try {
+      relative = (await fsp.readFile(path.join(electronPath, "path.txt"), "utf8")).trim();
+    } catch (error) {
+      // npm installs leave the runtime out until the desktop first starts.
+      if (error.code === "ENOENT") return null;
+      throw error;
+    }
+    if (!relative || path.isAbsolute(relative) || relative.split(/[\\/]/).includes("..")) return null;
+    executable = path.join(electronPath, "dist", relative);
+  }
+  try {
+    await promisify(execFile)(executable, ["-e", SEARCH_PROBE], {
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, timeout: 15_000, windowsHide: true,
+    });
+    return executable;
+  } catch {
+    // An incomplete download or missing system libraries: the external Node.js reports its own diagnostic.
+    return null;
+  }
+}
 
 function userDataDirectory(options, homeDir) {
   if (options.userDataPath || process.env.AGENT_RECALL_USER_DATA_DIR) {
@@ -251,17 +284,14 @@ async function requestSessionBackend(action, body = {}, options = {}) {
       }
       if (!discovery) {
         await fsp.access(entryPath);
-        const externalNode = options.nodePath || process.env.AGENT_RECALL_NODE_PATH || process.env.npm_node_execpath;
-        // Finder launches the standalone app without a system Node. npm and
-        // development launches retain their existing external Node runtime.
-        const useBundledNode = !externalNode && process.platform === "darwin"
-          && process.type === "browser" && !process.defaultApp;
-        const nodePath = externalNode || (useBundledNode || !process.versions.electron ? process.execPath : "node");
+        const bundledNode = await bundledNodePath(packagePath);
+        const nodePath = bundledNode || options.nodePath || process.env.AGENT_RECALL_NODE_PATH || process.env.npm_node_execpath
+          || (process.versions.electron ? "node" : process.execPath);
         const logPath = path.join(userDataPath, "session-backend.log");
         const logFd = fs.openSync(logPath, "a", 0o600);
         if (process.platform !== "win32") fs.fchmodSync(logFd, 0o600);
         const env = { ...process.env, AGENT_RECALL_USER_DATA_DIR: userDataPath, AGENT_RECALL_SESSION_HOME: homeDir };
-        if (useBundledNode) env.ELECTRON_RUN_AS_NODE = "1";
+        if (bundledNode) env.ELECTRON_RUN_AS_NODE = "1";
         else delete env.ELECTRON_RUN_AS_NODE;
         delete env.AGENT_RECALL_SESSION_DESKTOP_PID;
         if (Number.isSafeInteger(options.desktopPid) && options.desktopPid > 0) env.AGENT_RECALL_SESSION_DESKTOP_PID = String(options.desktopPid);
