@@ -40,7 +40,7 @@ AgentRecall — 统一桌面启动、无窗口检索与团队工作区 CLI
   agent-recall resource search <查询> [--scope local|team] [--team <id>] [--type skill|document|instruction]
   agent-recall resource get <id> --type <类型> [--scope local|team] [--team <id>]
   agent-recall backend start|status|stop   管理无窗口本机会话搜索后台
-  本机会话检索支持无窗口自动拉起后台；团队与资源检索使用运行中的 AgentRecall 桌面端，不自动 Pull。
+  本机会话与资源检索支持无窗口自动拉起后台；团队会话检索使用运行中的 AgentRecall 桌面端。检索不自动 Pull。
 
 环境诊断与团队工作区：
   agent-recall doctor [--project <id>]     检查 Node/Git、配置、工作目录、会话后台与桌面桥接状态

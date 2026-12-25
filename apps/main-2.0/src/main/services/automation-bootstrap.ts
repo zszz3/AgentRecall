@@ -1,4 +1,3 @@
-import { ManagedSkillLibrary } from "../../core/managed-skill-library";
 import { WorkspaceService } from "@agentrecall/workspace-core";
 import Store from "electron-store";
 import { randomBytes } from "node:crypto";
@@ -16,10 +15,10 @@ import {
   type McpBuiltinRuntime,
 } from "../../automation/engine/main/mcp-builtin-server";
 import type { AppSettings } from "../../core/platform";
-import { getMcpSkill, listMcpSkills } from "../../mcp/skill-entry";
 import { requestLocalSessionBackend } from "../session-backend-client";
 import { NativeAutomationService } from "./automation-service";
 import { KnowledgeSearchService } from "./knowledge-search-service";
+import { ResourceSearchService } from "./resource-search-service";
 import {
   McpCredentialService,
   type McpCredentialBackingStore,
@@ -205,24 +204,18 @@ export function createConfiguredAutomationService(deps: {
     defaults: { tools: [], disabledTools: [], status: "untested", createdAt: 0, updatedAt: 0 },
   });
 
+  const workspace = new WorkspaceService(process.env.AGENTRECALL_HOME ?? path.join(homedir(), ".agentrecall-cli"));
+  const resources = new ResourceSearchService({
+    workspace,
+    skills: { libraryRoot: deps.skillLibraryRoot, homeDir: deps.homePath, codexHome: process.env.CODEX_HOME },
+  });
   const knowledge = new KnowledgeSearchService({
-    workspace: new WorkspaceService(process.env.AGENTRECALL_HOME ?? path.join(homedir(), ".agentrecall-cli")),
+    workspace,
     team: () => {
       const team = deps.getTeamWorkspaceService();
       if (!team) throw new Error("团队服务尚未就绪，请稍后重试。");
       return team;
     },
-    localSkills: () => new ManagedSkillLibrary({
-      libraryRoot: deps.skillLibraryRoot,
-      homeDir: deps.homePath,
-      codexHome: process.env.CODEX_HOME,
-    }).list().skills.map((skill) => ({
-      id: skill.managedId,
-      type: "skill" as const,
-      title: skill.name,
-      description: skill.description,
-      content: skill.markdown,
-    })),
     localSearch: (value) => requestLocalSessionBackend("search", value, { userDataPath: deps.userDataPath, desktopPid: process.pid }),
     localRead: (value) => requestLocalSessionBackend("get", value, { userDataPath: deps.userDataPath, desktopPid: process.pid }),
   });
@@ -260,29 +253,12 @@ export function createConfiguredAutomationService(deps: {
       allowedServerIds: (clientId) => deps.mcpClients.allowedServerIds(clientId),
     },
     gatewayDirect: {
-      listSkills: async () => listMcpSkills({
-        libraryRoot: deps.skillLibraryRoot,
-        homeDir: deps.homePath,
-        codexHome: process.env.CODEX_HOME,
-      }),
-      getSkill: async (value) => {
-        const record = value && typeof value === "object" && !Array.isArray(value)
-          ? (value as Record<string, unknown>)
-          : {};
-        const managedId = typeof record.managedId === "string" ? record.managedId.trim() : "";
-        if (!managedId) throw new Error("managedId is required.");
-        const skill = getMcpSkill(managedId, {
-          libraryRoot: deps.skillLibraryRoot,
-          homeDir: deps.homePath,
-          codexHome: process.env.CODEX_HOME,
-        });
-        if (!skill) throw new Error(`Skill was not found: ${managedId}`);
-        return skill;
-      },
+      listSkills: async () => resources.listSkills(),
+      getSkill: async (value) => resources.getSkill(value),
       searchSessions: (value) => knowledge.searchSessions(value),
       getSession: (value) => knowledge.getSession(value),
-      searchResources: (value) => knowledge.searchResources(value),
-      getResource: (value) => knowledge.getResource(value),
+      searchResources: (value) => resources.searchResources(value),
+      getResource: (value) => resources.getResource(value),
     },
     builtinSessionSearch: new BuiltinSessionSearchServer({
       isEnabled: () => deps.getSettings().sessionSearchMcpEnabled,

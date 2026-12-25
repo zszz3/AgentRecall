@@ -45,7 +45,7 @@ Hub 声明 `tools.listChanged = true`，在工具源保存、测试、删除、�
 
 AgentRecall 支持为 **Codex、Claude Code、Cursor、Gemini CLI、OpenCode、Qwen Code、ZCode** 管理名为 `agent-recall` 的入口：
 
-- Codex 与 Claude Code 支持在 **STDIO**（兼容离线本机会话检索）与 **HTTP Hub** 之间切换；其余 5 个客户端默认 opt-in，开启后写入各自原生的 Streamable HTTP 配置格式。
+- Codex 与 Claude Code 支持在 **STDIO**（桌面未运行时仍可检索本机会话、Skill 与资源）与 **HTTP Hub** 之间切换；其余 5 个客户端默认 opt-in，开启后写入各自原生的 Streamable HTTP 配置格式。
 - 客户端连接与工具源开关是两个维度：连接成功只表示客户端配置写入，工具是否开放仍由服务器端当前状态与客户端允许列表实时决定。
 - 连接动作同时授权 Claude Code / Codex 的客户端信任配置，断开时移除对应配置与信任。应用启动修复已启用且检测到的客户端连接；手动断开不能在下次启动被无条件恢复。客户端可能需要重启才能读取新配置，AgentRecall 需要运行才能提供 HTTP Hub 与第三方工具调用。
 

@@ -8,12 +8,17 @@ import { redactConnectionText } from "../core/sqlite/database";
 import { AUTO_INDEX_REFRESH_INTERVAL_MS, STORAGE_COMPACTION_IDLE_INTERVAL_MS } from "../core/refresh-policy";
 import type { StorageCompactionState } from "../core/sqlite/storage-compaction";
 
+/** Read-only Skill and resource operations served under `/session/<action>`. */
+export const KNOWLEDGE_ACTIONS = ["list-skills", "get-skill", "search-resources", "get-resource"] as const;
+export type KnowledgeAction = (typeof KNOWLEDGE_ACTIONS)[number];
+
 export interface SessionBackend {
   connectionUrl: string;
   refresh(retryFailures?: boolean): Promise<IndexStatus>;
   status(): IndexStatus;
   search(input: unknown): Promise<unknown>;
   get(input: unknown): Promise<unknown>;
+  readKnowledge(action: KnowledgeAction, input: unknown): Promise<unknown>;
   compact(reclaimSpace: boolean): Promise<StorageCompactionState>;
   close(): Promise<void>;
 }
@@ -236,7 +241,11 @@ export async function startSessionBackendHost(options: SessionBackendHostOptions
             stopRequested = true;
             result = { stopped: true };
             break;
-          default: throw new SessionBackendRequestError(404, "Unknown session operation.");
+          default: {
+            const action = KNOWLEDGE_ACTIONS.find((item) => request.url === `/session/${item}`);
+            if (!action) throw new SessionBackendRequestError(404, "Unknown session operation.");
+            result = await service.readKnowledge(action, body);
+          }
         }
         respond(response, 200, result);
       } catch (error) {
