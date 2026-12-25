@@ -204,11 +204,11 @@ agent-recall backend status --json
 agent-recall backend stop
 ```
 
-本机范围的 Gateway MCP `search_sessions` / `get_session` 也使用同一后台。即使从 Dock 选择「退出」或 ⌘Q 完全退出桌面，查询也能自动启动纯 Node 后台、更新增量索引并返回结果，不打开 Electron。沿用已有索引、历史会话和来源设置，无需搬迁数据。首次启动及补齐索引需要等待。启动后常驻，不因闲置、完全退出桌面或 MCP 断开而退出。没有桌面连接时每十分钟刷新一次本地索引，桌面连接时沿用桌面刷新流程。搜索与读取前默认即时补齐，[MCP 读取](agent-search.md#mcp-中的对应操作)可以复用刚才的索引。
+本机范围的 Gateway MCP `search_sessions` / `get_session` 也使用同一后台。即使从 Dock 选择「退出」或 ⌘Q 完全退出桌面，查询也能自动启动无窗口后台、更新增量索引并返回结果，不打开桌面。沿用已有索引、历史会话和来源设置，无需搬迁数据。首次启动及补齐索引需要等待。启动后常驻，不因闲置、完全退出桌面或 MCP 断开而退出。没有桌面连接时每十分钟刷新一次本地索引，桌面连接时沿用桌面刷新流程。搜索与读取前默认即时补齐，[MCP 读取](agent-search.md#mcp-中的对应操作)可以复用刚才的索引。
 
 MCP 使用当前安装配置生成的 Gateway 入口（`out/mcp/gateway-entry.js`）。手动保留的旧版直连数据库 MCP（`bin/agent-recall-mcp.mjs` / `agent-recall-mcp`）未改为按需后台；需要无窗口检索时按 [Gateway 连接说明](guide.md#4-通过-mcp-gateway-使用工具)更新客户端配置。
 
-本机会话 `session search/get` 在桌面桥接不存在或明确拒绝连接时，直接通过进程内后台客户端调用纯 Node 检索服务，不再依赖子进程或扫描 `PATH`。`resource search/get` 遵循同一规则。团队会话和 `shared:` 引用仍使用运行中的桌面端桥接。
+本机会话 `session search/get` 在桌面桥接不存在或明确拒绝连接时，直接通过进程内后台客户端调用无窗口检索服务，不再依赖子进程或扫描 `PATH`。`resource search/get` 遵循同一规则。团队会话和 `shared:` 引用仍使用运行中的桌面端桥接。
 
 来源开关、会话 MCP 总开关及对应搜索/读取工具开关继续生效。关闭 DSH 等可选来源后不会继续返回其缓存会话；设置文件损坏则报错，不重置配置。请求、完整回复和分页均有限制；缩小查询或每页消息数可避免响应过大。
 
@@ -216,4 +216,4 @@ MCP 使用当前安装配置生成的 Gateway 入口（`out/mcp/gateway-entry.js
 
 首版不增加开机或登录自启；重启电脑后可使用桌面、检索命令或 `backend start` 启动后台。
 
-后台日志位于应用数据目录（`<appData>/agent-recall-v2`）的 `session-backend.log`。旧版桌面仍运行时先退出旧版；切换安装路径或版本前先停止旧后台。版本发布前，当前安装版本未必包含此能力。Node 必须具备项目现有会话解析器所需能力；可使用较新的 Node 22 LTS。进程边界与生命周期见[对应规格](../spec/desktop-lifecycle.md#常驻搜索后台)。
+后台日志位于应用数据目录（`<appData>/agent-recall-v2`）的 `session-backend.log`。旧版桌面仍运行时先退出旧版；切换安装路径或版本前先停止旧后台。版本发布前，当前安装版本未必包含此能力。后台[优先使用应用自带的运行时](../spec/desktop-lifecycle.md#常驻搜索后台)，不可用时改用系统 Node.js。进程边界与生命周期见[对应规格](../spec/desktop-lifecycle.md#常驻搜索后台)。
