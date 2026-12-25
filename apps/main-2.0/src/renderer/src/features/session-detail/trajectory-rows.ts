@@ -1,9 +1,4 @@
-import type {
-  SessionTraceSpan,
-  SessionTurnDetail,
-  SessionTurnMessage,
-  SessionTurnSummary,
-} from "../../../../core/types";
+import type { SessionTraceSpan, SessionTurnDetail, SessionTurnMessage } from "../../../../core/types";
 import { tracePresentation } from "../../../../core/trace-presentation";
 import { buildTurnTimeline, payloadText, spanDisplayName, type TurnTimelineSpanNode } from "./turn-timeline";
 
@@ -16,7 +11,14 @@ export interface TrajectoryOptions {
 }
 
 export type TrajectoryRow =
-  | { kind: "turn"; key: string; turn: SessionTurnSummary }
+  | {
+      kind: "turn";
+      key: string;
+      turn: SessionTurnDetail;
+      /** What was asked, which stands for the Turn while its records are out of sight. */
+      question: string;
+      calls: number;
+    }
   | { kind: "message"; key: string; turnId: string; message: SessionTurnMessage; text: string }
   /** A model step that wrote no answer, only reasoning (possibly none) and tool calls. */
   | { kind: "step"; key: string; turnId: string; span: SessionTraceSpan; text: string }
@@ -111,7 +113,16 @@ export function trajectoryRows(
       if (showChildren) turnRows.push(...(query ? matchingChildren : children));
     }
     if (query && turnRows.length === 0) continue;
-    if (options.turns) rows.push({ kind: "turn", key: `turn:${turn.id}`, turn });
+    if (options.turns) {
+      const question = turn.messages.find((message) => message.role === "user" && message.content.trim());
+      rows.push({
+        kind: "turn",
+        key: `turn:${turn.id}`,
+        turn,
+        question: question ? oneLine(question.content) : "",
+        calls: turn.spans.filter((span) => span.kind === "tool").length,
+      });
+    }
     rows.push(...turnRows);
   }
   return rows;

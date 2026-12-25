@@ -5,6 +5,10 @@ import {
   Activity,
   AlertTriangle,
   BarChart3,
+  ChevronDown,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Clock3,
   CornerDownRight,
   Flame,
@@ -50,6 +54,7 @@ const TURN_ROW_HEIGHT = 32;
 const ROW_HEIGHT = 28;
 const INSPECTOR_TEXT_LIMIT = 60_000;
 const LOADING_INDICATOR_DELAY_MS = 120;
+const NO_TURNS: ReadonlySet<string> = new Set();
 
 function roleLabel(role: SessionTurnMessage["role"], language: LanguageMode): string {
   if (role === "user") return localize(language, "User", "用户");
@@ -139,6 +144,10 @@ export function TrajectoryView({
   const [filter, setFilter] = useState({ target, text: "" });
   const filterText = filter.target === target ? filter.text : "";
   const [showDuration, setShowDuration] = useState(true);
+  const [foldedState, setFoldedState] = useState({ sessionKey, turnIds: NO_TURNS });
+  const folded = foldedState.sessionKey === sessionKey ? foldedState.turnIds : NO_TURNS;
+  /** A row to bring into view once the ledger has rendered it. */
+  const [reveal, setReveal] = useState<{ key: string; align: "start" | "center" } | null>(null);
   const [selectionState, setSelectionState] = useState<{
     sessionKey: string;
     selection: Selection;
@@ -222,7 +231,13 @@ export function TrajectoryView({
     searchRef.current?.select();
   }, [findRequest]);
 
-  const rows = useMemo(() => (trajectory ? trajectoryRows(trajectory, { ...options, query: filterText }) : []), [filterText, options, trajectory]);
+  const allRows = useMemo(() => (trajectory ? trajectoryRows(trajectory, { ...options, query: filterText }) : []), [filterText, options, trajectory]);
+  // A search shows every match, and a Turn without its header could not be unfolded again.
+  const foldable = options.turns && !filterText.trim();
+  const rows = useMemo(
+    () => (foldable && folded.size > 0 ? allRows.filter((row) => row.kind === "turn" || !folded.has(row.turnId)) : allRows),
+    [allRows, foldable, folded],
+  );
   const chart = useMemo(() => (context.length > 0 ? contextChart(context) : null), [context]);
   const anomalyReport = useMemo(
     () => (trajectory ? analyzeSessionAnomalies(trajectory) : null),
@@ -246,39 +261,54 @@ export function TrajectoryView({
     overscan: 20,
   });
 
-  const linked = useMemo(() => {
-    const positions = new Map<string, number>();
-    if (diagnosticSpanIds) rows.forEach((row, index) => {
-      if (row.kind === "span") positions.set(row.span.id, index);
+  useLayoutEffect(() => {
+    if (!reveal) return;
+    const index = rows.findIndex((row) => row.key === reveal.key);
+    if (index >= 0) virtualizer.scrollToIndex(index, { align: reveal.align });
+    setReveal(null);
+  }, [reveal, rows, virtualizer]);
+
+  const setTurnFolded = useCallback((turnId: string, fold: boolean) => {
+    setFoldedState((current) => {
+      const turnIds = new Set(current.sessionKey === sessionKey ? current.turnIds : NO_TURNS);
+      if (fold) turnIds.add(turnId);
+      else turnIds.delete(turnId);
+      return { sessionKey, turnIds };
     });
-    return diagnosticSpanIds?.flatMap((id) => positions.get(id) ?? []) ?? [];
-  }, [diagnosticSpanIds, rows]);
-  const linkedIndex = linked.findIndex((index) => rows[index]?.key === selection?.key);
-  const selectEvidence = useCallback((index: number) => {
-    const row = rows[index];
-    if (!row) return;
+  }, [sessionKey]);
+
+  // Evidence is counted over every row, so folding its Turn does not make it disappear.
+  const linked = useMemo(() => {
+    const evidence = new Map<string, TrajectoryRow>();
+    if (diagnosticSpanIds) for (const row of allRows) if (row.kind === "span") evidence.set(row.span.id, row);
+    return diagnosticSpanIds?.flatMap((id) => evidence.get(id) ?? []) ?? [];
+  }, [allRows, diagnosticSpanIds]);
+  const linkedKeys = useMemo(() => new Set(linked.map((row) => row.key)), [linked]);
+  const linkedIndex = linked.findIndex((row) => row.key === selection?.key);
+  const selectRow = useCallback((row: TrajectoryRow) => {
     const next = selectionOf(row);
     if (next) setSelectionState({ sessionKey, selection: next });
-    virtualizer.scrollToIndex(index, { align: "center" });
-  }, [rows, sessionKey, virtualizer]);
+    setTurnFolded(rowTurnId(row), false);
+    setReveal({ key: row.key, align: "center" });
+  }, [sessionKey, setTurnFolded]);
 
   // Open at the Turn the reader came for, otherwise at the newest records, like a log.
   useLayoutEffect(() => {
     if (mode !== "ledger" || positionedSessionRef.current === sessionKey || rows.length === 0) return;
     positionedSessionRef.current = sessionKey;
     if (linked.length) {
-      selectEvidence(linked[0]!);
+      selectRow(linked[0]!);
       return;
     }
-    const matched = matchedMessageIndex === null ? -1 : rows.findIndex((row) =>
+    const matched = matchedMessageIndex === null ? undefined : allRows.find((row) =>
       row.kind === "message" && row.message.sourceMessageIndex === matchedMessageIndex && (matchedTurnId === null || row.turnId === matchedTurnId));
-    if (matched >= 0) {
-      selectEvidence(matched);
+    if (matched) {
+      selectRow(matched);
       return;
     }
     const start = matchedTurnId === null ? -1 : rows.findIndex((row) => rowTurnId(row) === matchedTurnId);
     virtualizer.scrollToIndex(start >= 0 ? start : rows.length - 1, { align: start >= 0 ? "start" : "end" });
-  }, [linked, matchedMessageIndex, matchedTurnId, mode, rows, selectEvidence, sessionKey, virtualizer]);
+  }, [allRows, linked, matchedMessageIndex, matchedTurnId, mode, rows, selectRow, sessionKey, virtualizer]);
 
   const jumpToTurn = useCallback((turnId: string) => {
     if (mode === "waterfall") {
@@ -291,6 +321,11 @@ export function TrajectoryView({
   }, [mode, rows, virtualizer]);
 
   const focusSpan = useCallback((turnId: string, spanId: string | null) => {
+    const row = mode === "ledger" && spanId ? allRows.find((candidate) => candidate.key === `span:${spanId}`) : undefined;
+    if (row) {
+      selectRow(row);
+      return;
+    }
     jumpToTurn(turnId);
     if (spanId) {
       setSelectionState({
@@ -298,21 +333,34 @@ export function TrajectoryView({
         selection: { key: `span:${spanId}`, turnId, kind: "span", spanId },
       });
     }
-  }, [jumpToTurn, sessionKey]);
+  }, [allRows, jumpToTurn, mode, selectRow, sessionKey]);
 
   const scrollOffset = virtualizer.scrollOffset ?? 0;
   const viewport = virtualizer.scrollRect?.height ?? 0;
   const items = virtualizer.getVirtualItems();
   let firstVisibleTurnId: string | null = null;
   let lastVisibleTurnId: string | null = null;
+  let firstVisibleRow: TrajectoryRow | null = null;
   for (const item of items) {
     if (item.end <= scrollOffset || item.start >= scrollOffset + viewport) continue;
     const row = rows[item.index];
     if (!row) continue;
     const turnId = rowTurnId(row);
+    firstVisibleRow ??= row;
     if (firstVisibleTurnId === null) firstVisibleTurnId = turnId;
     lastVisibleTurnId = turnId;
   }
+  // Deep in a long Turn its header has scrolled away; pin it so the Turn still has a name and a fold.
+  const pinnedTurn = firstVisibleRow && firstVisibleRow.kind !== "turn"
+    ? rows.find((row) => row.kind === "turn" && row.turn.id === firstVisibleTurnId)
+    : undefined;
+
+  const allFolded = trajectory !== null && trajectory.length > 0 && trajectory.every((turn) => folded.has(turn.id));
+  const toggleAllTurns = () => {
+    if (!trajectory) return;
+    setFoldedState({ sessionKey, turnIds: allFolded ? NO_TURNS : new Set(trajectory.map((turn) => turn.id)) });
+    if (firstVisibleTurnId) setReveal({ key: `turn:${firstVisibleTurnId}`, align: "start" });
+  };
 
   const toggle = (part: "turns" | "calls" | "subcalls") => setOptions((current) => ({ ...current, [part]: !current[part] }));
   const toggles = [
@@ -345,10 +393,10 @@ export function TrajectoryView({
           <div className="obs-head-controls">
             {linked.length ? <>
               <button type="button" className="obs-button" aria-label={l("Previous evidence", "上一条证据")}
-                onClick={() => selectEvidence(linked[(linkedIndex <= 0 ? linked.length : linkedIndex) - 1]!)}>↑</button>
+                onClick={() => selectRow(linked[(linkedIndex <= 0 ? linked.length : linkedIndex) - 1]!)}>↑</button>
               <span>{l("Evidence", "关联调用")} {linkedIndex + 1}/{linked.length}</span>
               <button type="button" className="obs-button" aria-label={l("Next evidence", "下一条证据")}
-                onClick={() => selectEvidence(linked[(linkedIndex + 1) % linked.length]!)}>↓</button>
+                onClick={() => selectRow(linked[(linkedIndex + 1) % linked.length]!)}>↓</button>
             </> : <span role="status">{l("Evidence unavailable. Check filters or refresh diagnostics.", "证据不可见，请检查筛选或刷新诊断。")}</span>}
           </div>
         )}
@@ -383,6 +431,10 @@ export function TrajectoryView({
                 <span>{item.label}</span>
               </button>
             ))}
+            <button type="button" className="trajectory-fold-all" disabled={!foldable || !trajectory?.length} onClick={toggleAllTurns}>
+              {allFolded ? <ChevronsUpDown size={13} aria-hidden="true" /> : <ChevronsDownUp size={13} aria-hidden="true" />}
+              <span>{allFolded ? l("Unfold all", "全部展开") : l("Fold all", "全部折叠")}</span>
+            </button>
           </div>
         ) : null}
 
@@ -399,7 +451,15 @@ export function TrajectoryView({
             value={filterText}
             placeholder={l("Search the trajectory", "搜索轨迹")}
             aria-label={l("Search the trajectory", "搜索轨迹")}
-            onChange={(event) => setFilter({ target, text: event.currentTarget.value })}
+            onChange={(event) => {
+              const text = event.currentTarget.value;
+              setFilter({ target, text });
+              // Back from a search, show the match the reader picked among its neighbours.
+              if (!text && selection) {
+                setTurnFolded(selection.turnId, false);
+                setReveal({ key: selection.key, align: "center" });
+              }
+            }}
           />
         </label>
       </div>
@@ -540,22 +600,47 @@ export function TrajectoryView({
             {trajectory !== null && rows.length === 0 ? (
               <div className="trajectory-empty">{filterText ? l("Nothing matches.", "没有匹配的记录。") : l("No records in this Session.", "这个会话没有记录。")}</div>
             ) : null}
+            {pinnedTurn?.kind === "turn" ? (
+              <div className="trajectory-pinned">
+                <TurnHeader
+                  row={pinnedTurn}
+                  language={language}
+                  folded={false}
+                  pinned
+                  anomaly={anomalyReport?.byTurnId.get(pinnedTurn.turn.id)?.[0]}
+                  onToggle={foldable ? () => {
+                    setTurnFolded(pinnedTurn.turn.id, true);
+                    setReveal({ key: pinnedTurn.key, align: "start" });
+                  } : undefined}
+                />
+              </div>
+            ) : null}
             <div className="trajectory-rows" style={{ height: virtualizer.getTotalSize() }}>
               {items.map((item) => {
                 const row = rows[item.index];
                 if (!row) return null;
-                const rowAnomalies = row.kind === "turn"
-                  ? anomalyReport?.byTurnId.get(row.turn.id)
-                  : row.kind === "span"
-                    ? anomalyReport?.bySpanId.get(row.span.id)
-                    : undefined;
+                const position = { height: item.size, transform: `translateY(${item.start}px)` };
+                if (row.kind === "turn") {
+                  const turnFolded = foldable && folded.has(row.turn.id);
+                  return (
+                    <div key={item.key} className="trajectory-slot" role="listitem" style={position}>
+                      <TurnHeader
+                        row={row}
+                        language={language}
+                        folded={turnFolded}
+                        anomaly={anomalyReport?.byTurnId.get(row.turn.id)?.[0]}
+                        onToggle={foldable ? () => setTurnFolded(row.turn.id, !turnFolded) : undefined}
+                      />
+                    </div>
+                  );
+                }
                 return (
-                  <div key={item.key} className="trajectory-slot" data-evidence={linked.includes(item.index) || undefined} style={{ height: item.size, transform: `translateY(${item.start}px)` }}>
+                  <div key={item.key} className="trajectory-slot" data-evidence={linkedKeys.has(row.key) || undefined} style={position}>
                     <LedgerRow
                       row={row}
                       language={language}
                       selected={selection?.key === row.key}
-                      anomalies={rowAnomalies}
+                      anomalies={row.kind === "span" ? anomalyReport?.bySpanId.get(row.span.id) : undefined}
                       maxSpanDurationMs={maxSpanDurationMs}
                       onSelect={() => {
                         const next = selectionOf(row);
@@ -585,6 +670,68 @@ export function TrajectoryView({
   );
 }
 
+function TurnHeader({
+  row,
+  language,
+  folded,
+  pinned = false,
+  anomaly,
+  onToggle,
+}: {
+  row: Extract<TrajectoryRow, { kind: "turn" }>;
+  language: LanguageMode;
+  folded: boolean;
+  /** Shown over the ledger while the Turn's own header is scrolled away. */
+  pinned?: boolean;
+  anomaly?: SessionAnomaly;
+  /** Absent while a search decides which rows show. */
+  onToggle?: () => void;
+}): ReactElement {
+  const l = (en: string, zh: string) => localize(language, en, zh);
+  const { turn, question, calls } = row;
+  const duration = durationLabel(durationMs(turn.startedAt, turn.endedAt));
+  const turnCost = formatApproxCost(turn.estimatedCostUsd, language);
+  const turnModels = turn.models ?? [];
+  const turnModelLabel = turnModels.length > 0
+    ? `${formatModelDisplayName(turnModels[0])}${turnModels.length > 1 ? ` +${turnModels.length - 1}` : ""}`
+    : null;
+  const turnCostTooltip = formatCostBreakdownTooltip({
+    estimatedCostUsd: turn.estimatedCostUsd,
+    tokenUsage: turn,
+    modelNames: turnModels,
+    language,
+  });
+  return (
+    <button
+      type="button"
+      className="trajectory-turn"
+      data-row-kind={pinned ? undefined : "turn"}
+      data-status={turn.status}
+      aria-expanded={!folded}
+      disabled={!onToggle}
+      onClick={onToggle}
+    >
+      {folded ? <ChevronRight size={13} aria-hidden="true" /> : <ChevronDown size={13} aria-hidden="true" />}
+      <strong>{l(`Turn ${turn.turnIndex + 1}`, `第 ${turn.turnIndex + 1} 轮`)}</strong>
+      <span className="trajectory-turn-question">{folded || pinned ? question : ""}</span>
+      {anomaly ? (
+        <span className="trajectory-anomaly-tag" data-severity={anomaly.severity} title={anomaly.detail}>
+          {anomalyKindShortLabel(anomaly.kind, language)}
+        </span>
+      ) : null}
+      {turn.status === "failed" || turn.status === "running" || turn.status === "aborted" ? (
+        <span className="trajectory-status" data-status={turn.status}>{turnStatusLabel(turn.status, language)}</span>
+      ) : null}
+      {turn.startedAt ? <span>{formatMessageTime(turn.startedAt, language)}</span> : null}
+      {duration ? <span>{duration}</span> : null}
+      {calls > 0 ? <span>{l(`${calls} calls`, `${calls} 次调用`)}</span> : null}
+      {turnModelLabel ? <span className="trajectory-turn-model" title={turnModels.join(", ")}>{turnModelLabel}</span> : null}
+      {turn.totalTokens > 0 ? <span className="trajectory-turn-tokens">{l(`${formatTokenCount(turn.totalTokens)} tokens`, `${formatTokenCount(turn.totalTokens)} token`)}</span> : null}
+      {turnCost ? <strong className="trajectory-turn-cost" title={turnCostTooltip}>{turnCost}</strong> : null}
+    </button>
+  );
+}
+
 function LedgerRow({
   row,
   language,
@@ -593,7 +740,7 @@ function LedgerRow({
   maxSpanDurationMs,
   onSelect,
 }: {
-  row: TrajectoryRow;
+  row: Exclude<TrajectoryRow, { kind: "turn" }>;
   language: LanguageMode;
   selected: boolean;
   anomalies?: readonly SessionAnomaly[];
@@ -602,39 +749,6 @@ function LedgerRow({
 }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
   const topAnomaly = anomalies?.[0];
-  if (row.kind === "turn") {
-    const { turn } = row;
-    const duration = durationLabel(durationMs(turn.startedAt, turn.endedAt));
-    const turnCost = formatApproxCost(turn.estimatedCostUsd, language);
-    const turnModels = turn.models ?? [];
-    const turnModelLabel = turnModels.length > 0
-      ? `${formatModelDisplayName(turnModels[0])}${turnModels.length > 1 ? ` +${turnModels.length - 1}` : ""}`
-      : null;
-    const turnCostTooltip = formatCostBreakdownTooltip({
-      estimatedCostUsd: turn.estimatedCostUsd,
-      tokenUsage: turn,
-      modelNames: turnModels,
-      language,
-    });
-    return (
-      <div className="trajectory-turn" role="listitem" data-row-kind="turn" data-status={turn.status}>
-        <strong>{l(`Turn ${turn.turnIndex + 1}`, `第 ${turn.turnIndex + 1} 轮`)}</strong>
-        {turn.startedAt ? <span>{formatMessageTime(turn.startedAt, language)}</span> : null}
-        {duration ? <span>{duration}</span> : null}
-        {turnModelLabel ? <span className="trajectory-turn-model" title={turnModels.join(", ")}>{turnModelLabel}</span> : null}
-        {turn.totalTokens > 0 ? <span>{l(`${formatTokenCount(turn.totalTokens)} tokens`, `${formatTokenCount(turn.totalTokens)} token`)}</span> : null}
-        {turnCost ? <strong className="trajectory-turn-cost" title={turnCostTooltip}>{turnCost}</strong> : null}
-        {topAnomaly ? (
-          <span className="trajectory-anomaly-tag" data-severity={topAnomaly.severity} title={topAnomaly.detail}>
-            {anomalyKindShortLabel(topAnomaly.kind, language)}
-          </span>
-        ) : null}
-        {turn.status === "failed" || turn.status === "running" || turn.status === "aborted" ? (
-          <span className="trajectory-status" data-status={turn.status}>{turnStatusLabel(turn.status, language)}</span>
-        ) : null}
-      </div>
-    );
-  }
   if (row.kind === "message") {
     return (
       <button type="button" className="trajectory-row" role="listitem" data-row-kind="message" aria-current={selected ? "true" : undefined} onClick={onSelect}>
