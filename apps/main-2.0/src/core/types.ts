@@ -796,7 +796,7 @@ export interface ObservabilityCacheBreak {
   costUsd: number;
   /** Median cost of the session's other main-conversation calls; null when there are none. */
   typicalCostUsd: number | null;
-  /** Price of the lost prefix at the rate actually paid minus the cache-read rate. */
+  /** Price of the lost prefix at the rate actually paid minus the cache-read rate; 0 for a model without a known price. */
   extraCostUsd: number;
 }
 

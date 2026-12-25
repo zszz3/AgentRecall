@@ -255,6 +255,15 @@ describe("harness-observability", () => {
     expect(idle.typicalCostUsd).not.toBeNull();
     expect(idle.typicalCostUsd!).toBeLessThan(idle.costUsd);
 
+    // Opus 4.6 bills $5 plain input, $6.25 cache write and $0.50 cache read per million tokens.
+    const extra = (missed: Partial<RawHarnessCallRecord>, model?: string) =>
+      summarizeSessionPromptCalls([
+        call(0, 100_000, 0, model), call(1, 100_000, 99_000, model), { ...call(2, 100_000, 0, model), ...missed },
+      ]).cacheBreaks.at(-1)!.extraCostUsd;
+    expect(extra({})).toBeCloseTo(0.45);
+    expect(extra({ inputTokens: 0, cacheCreationInputTokens: 100_000 })).toBeCloseTo(0.575);
+    expect(extra({}, "model-without-a-price")).toBe(0);
+
     const noCacheData = summarizeSessionPromptCalls([call(0, 40_000, 0), call(1, 42_000, 0), call(2, 44_000, 0)]);
     expect(noCacheData.cacheBreaks).toEqual([]);
   });
