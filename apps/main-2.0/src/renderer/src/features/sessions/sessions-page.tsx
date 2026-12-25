@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   MouseEvent as ReactMouseEvent,
   ReactElement,
@@ -99,6 +99,10 @@ export interface SessionsPageModel {
   aiAssistantOpen: boolean;
   remoteSessionsOpen: boolean;
   selected: SessionSearchResult | null;
+  /** Highlighted row; the project tree can highlight Sessions that `sessions` has not loaded. */
+  selectedKey: string | null;
+  /** Session whose context menu is open. */
+  contextMenuKey: string | null;
   sessions: SessionSearchResult[];
   hasMore?: boolean;
   loadingMore?: boolean;
@@ -141,6 +145,7 @@ export interface SessionsPageActions {
   loadMore?(): void;
   startBulkSelection?(): void;
   toggleBulkSession(sessionKey: string): void;
+  selectBulkSessions(sessionKeys: string[]): void;
   toggleLoadedSelection(): void;
   exitBulkSelection(): void;
   selectAllMatching(): void;
@@ -273,6 +278,23 @@ export function SessionsPage({
     ),
     [model.liveSessionKeys, model.liveDetectionFailed],
   );
+
+  const listRef = useRef<HTMLDivElement>(null);
+  const { toggleBulkSession, selectBulkSessions } = actions;
+  const toggleBulkRow = useCallback((sessionKey: string, range: boolean): void => {
+    // A Set keeps insertion order, so its last entry is the Session ticked most recently.
+    const anchor = range ? [...model.bulkSelectedKeys].at(-1) : undefined;
+    // Grouping, folding and per-folder loading decide what is shown, so the range follows the rendered rows.
+    const shown = [...(listRef.current?.querySelectorAll<HTMLElement>(".session-row") ?? [])]
+      .map((row) => row.dataset.sessionKey ?? "");
+    const from = anchor === undefined ? -1 : shown.indexOf(anchor);
+    if (from < 0) {
+      toggleBulkSession(sessionKey);
+      return;
+    }
+    const to = shown.indexOf(sessionKey);
+    selectBulkSessions(shown.slice(Math.min(from, to), Math.max(from, to) + 1));
+  }, [model.bulkSelectedKeys, selectBulkSessions, toggleBulkSession]);
 
   const showProjectFolderTree = groupMode === "project"
     && hasSidebarProjects
@@ -597,6 +619,7 @@ export function SessionsPage({
           ) : null}
 
           <div
+            ref={listRef}
             className="sessions-sidebar-body"
             onScroll={handleListScroll}
             hidden={!sectionExpanded}
@@ -613,7 +636,7 @@ export function SessionsPage({
                 onDeleteTag={actions.deleteTag}
                 activeTag={model.tag}
                 seedSessions={model.sessions}
-                selectedKey={model.selected?.sessionKey ?? null}
+                selectedKey={model.selectedKey}
                 selectedSession={model.selected}
                 source={model.source}
                 origin={model.origin}
@@ -632,9 +655,10 @@ export function SessionsPage({
                 onOpenMatch={actions.openMatch}
                 onRenameSession={actions.renameSession}
                 onContextMenu={actions.openContextMenu}
+                contextMenuKey={model.contextMenuKey}
                 bulkSelectionActive={model.bulkSelectionActive}
                 bulkSelectedKeys={model.bulkSelectedKeys}
-                onToggleBulk={actions.toggleBulkSession}
+                onToggleBulk={toggleBulkRow}
               />
             ) : (
               <>
@@ -645,7 +669,7 @@ export function SessionsPage({
                   sessions={model.sessions}
                   groupMode={groupMode}
                   sortBy={model.sortBy}
-                  selectedKey={model.selected?.sessionKey ?? null}
+                  selectedKey={model.selectedKey}
                   liveStateFor={liveStateFor}
                   language={model.language}
                   onOpenMatch={actions.openMatch}
@@ -653,9 +677,10 @@ export function SessionsPage({
                   onOpen={actions.openSession}
                   onRename={actions.renameSession}
                   onContextMenu={actions.openContextMenu}
+                contextMenuKey={model.contextMenuKey}
                   bulkSelectionActive={model.bulkSelectionActive}
                   bulkSelectedKeys={model.bulkSelectedKeys}
-                  onToggleBulk={actions.toggleBulkSession}
+                  onToggleBulk={toggleBulkRow}
                 />
                 {model.sessions.length === 0 ? (
                   <div className="empty">{l("No sessions found.", "没有找到会话。")}</div>

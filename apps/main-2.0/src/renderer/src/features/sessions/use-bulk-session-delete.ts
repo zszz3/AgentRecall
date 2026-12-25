@@ -27,6 +27,7 @@ export interface BulkSessionDeleteController {
   dialog: BulkDeleteDialogState | null;
   busy: boolean;
   toggle(sessionKey: string): void;
+  select(sessionKeys: string[]): void;
   start(): void;
   begin(sessionKey: string): void;
   exit(): void;
@@ -90,6 +91,10 @@ export function useBulkSessionDelete({
       else next.add(sessionKey);
       return next;
     });
+  }, []);
+
+  const select = useCallback((sessionKeys: string[]) => {
+    setSelectedKeys((current) => new Set([...current, ...sessionKeys]));
   }, []);
 
   const start = useCallback(() => {
@@ -285,6 +290,7 @@ export function useBulkSessionDelete({
     dialog,
     busy,
     toggle,
+    select,
     start,
     begin,
     exit,

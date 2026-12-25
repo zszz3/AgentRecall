@@ -168,6 +168,7 @@ export function SessionOverlaysHost(props: SessionOverlaysHostProps): ReactEleme
   const {
     contextMenu,
     setContextMenu,
+    closeContextMenu,
     dialog,
     setDialog,
     deleteTagName,
@@ -267,7 +268,11 @@ export function SessionOverlaysHost(props: SessionOverlaysHostProps): ReactEleme
           }
           onExportMarkdown={(includeToolTrace) => void exportMarkdown(contextMenu.session.sessionKey, includeToolTrace)}
           onExportJson={() => void exportJson(contextMenu.session.sessionKey)}
-          onDelete={() => sessionDelete.requestDelete(contextMenu.session)}
+          onClose={closeContextMenu}
+          onDelete={() => {
+            closeContextMenu();
+            sessionDelete.requestDelete(contextMenu.session);
+          }}
           onReveal={() =>
             void runAction(
               `Opening ${revealLabel}`,
@@ -363,9 +368,7 @@ export function SessionOverlaysHost(props: SessionOverlaysHostProps): ReactEleme
             deleting={sessionDelete.deleting}
             onConfirm={() => void sessionDelete.confirm()}
             onCancel={() => {
-              if (sessionDelete.deleting) return;
-              sessionDelete.cancel();
-              sessionDetail.closeLocal();
+              if (!sessionDelete.deleting) sessionDelete.cancel();
             }}
           />
         </Suspense>

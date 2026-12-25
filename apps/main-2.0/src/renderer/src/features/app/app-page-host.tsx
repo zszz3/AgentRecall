@@ -71,6 +71,7 @@ export interface AppPageHostProps {
   searchPlaceholder: string;
   workbench: ReturnType<typeof useWorkbenchOverview>;
   catalog: ReturnType<typeof useSessionCatalog>;
+  highlightedKey: string | null;
   sessionTree: ReturnType<typeof useSessionTreeState>;
   feeds: ReturnType<typeof useWorkbenchFeeds>;
   skills: ReturnType<typeof useSkillsController>;
@@ -119,6 +120,7 @@ export function AppPageHost({
   searchPlaceholder,
   workbench,
   catalog,
+  highlightedKey,
   sessionTree,
   feeds,
   skills,
@@ -299,6 +301,8 @@ export function AppPageHost({
               aiAssistantOpen,
               remoteSessionsOpen,
               selected: sessionDetail.detail ?? catalog.selected,
+              selectedKey: highlightedKey,
+              contextMenuKey: sessionActions.contextMenu?.session.sessionKey ?? null,
               sessions: catalog.displayedResults,
               hasMore: catalog.hasMore,
               loadingMore: catalog.loadingMore,
@@ -360,6 +364,7 @@ export function AppPageHost({
               loadMore: () => void catalog.loadMore(),
               startBulkSelection: bulkDelete.start,
               toggleBulkSession: bulkDelete.toggle,
+              selectBulkSessions: bulkDelete.select,
               toggleLoadedSelection: bulkDelete.toggleShown,
               exitBulkSelection: bulkDelete.exit,
               selectAllMatching: () => void bulkDelete.selectAllMatching(),

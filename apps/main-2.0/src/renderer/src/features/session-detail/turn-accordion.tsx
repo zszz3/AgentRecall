@@ -91,9 +91,10 @@ export function TurnAccordion({
   const findTerms = useMemo(() => searchHighlightTerms(findQuery), [findQuery]);
   const displayHighlightTerms = findTerms.length > 0 ? findTerms : highlightTerms;
   const messageQuery = findTerms.length > 0 ? findQuery : query;
-  const [migrationMenu, setMigrationMenu] = useState<{
+  const [turnMenu, setTurnMenu] = useState<{
     point: ContextMenuPoint;
     turn: SessionTurnSummary;
+    selectedText: string;
   } | null>(null);
   const [selection, setSelection] = useState<{ sessionKey: string; ids: Set<string> } | null>(null);
   const selecting = Boolean(onShareTurns && selection?.sessionKey === sessionKey);
@@ -224,7 +225,7 @@ export function TurnAccordion({
     sessionGeneration.current++;
     inFlightRef.current.clear();
     dispatch({ type: "reset", sessionKey });
-    setMigrationMenu(null);
+    setTurnMenu(null);
     setSelection(null);
     setFocusedTurn(null);
     rootRef.current?.scrollTo?.({ top: 0 });
@@ -265,19 +266,7 @@ export function TurnAccordion({
     return () => window.cancelAnimationFrame(frame);
   }, [activeFindMatch?.key, scrollToTurn, virtualized]);
 
-  useEffect(() => {
-    if (!migrationMenu) return;
-    const close = (): void => setMigrationMenu(null);
-    const closeOnEscape = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") close();
-    };
-    window.addEventListener("pointerdown", close);
-    window.addEventListener("keydown", closeOnEscape);
-    return () => {
-      window.removeEventListener("pointerdown", close);
-      window.removeEventListener("keydown", closeOnEscape);
-    };
-  }, [migrationMenu]);
+  const closeTurnMenu = useCallback(() => setTurnMenu(null), []);
 
   const revealTurn = useCallback((turnId: string): (() => void) => {
     dispatch({ type: "open", turnId });
@@ -485,7 +474,10 @@ export function TurnAccordion({
                 ? (event) => {
                     event.preventDefault();
                     event.stopPropagation();
-                    setMigrationMenu({
+                    const textSelection = window.getSelection();
+                    const selectedHere = Boolean(textSelection?.rangeCount && textSelection.getRangeAt(0).intersectsNode(event.currentTarget));
+                    setTurnMenu({
+                      selectedText: selectedHere ? String(textSelection) : "",
                       point: { x: event.clientX, y: event.clientY },
                       turn,
                     });
@@ -596,18 +588,23 @@ export function TurnAccordion({
         );
       })}
       </div>
-      {migrationMenu ? (
+      {turnMenu ? (
         <TurnContextMenu
-          point={migrationMenu.point}
+          point={turnMenu.point}
           language={language}
-          onSelect={onShareTurns ? () => {
-            const id = migrationMenu.turn.id;
-            setSelection((current) => ({ sessionKey, ids: new Set([...(current?.sessionKey === sessionKey ? current.ids : []), id]) }));
-            setMigrationMenu(null);
+          onClose={closeTurnMenu}
+          onCopy={turnMenu.selectedText.trim() ? () => {
+            void navigator.clipboard.writeText(turnMenu.selectedText);
+            closeTurnMenu();
           } : undefined}
-          onMigrate={onMigrateTurn && !migrationMenu.turn.synthetic && migrationMenu.turn.sourceMessageIndex !== null ? () => {
-            const selectedTurn = migrationMenu.turn;
-            setMigrationMenu(null);
+          onSelect={onShareTurns ? () => {
+            const id = turnMenu.turn.id;
+            setSelection((current) => ({ sessionKey, ids: new Set([...(current?.sessionKey === sessionKey ? current.ids : []), id]) }));
+            setTurnMenu(null);
+          } : undefined}
+          onMigrate={onMigrateTurn && !turnMenu.turn.synthetic && turnMenu.turn.sourceMessageIndex !== null ? () => {
+            const selectedTurn = turnMenu.turn;
+            setTurnMenu(null);
             onMigrateTurn(selectedTurn);
           } : undefined}
         />

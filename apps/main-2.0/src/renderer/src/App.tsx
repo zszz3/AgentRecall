@@ -383,6 +383,12 @@ export function App(): ReactElement {
     || commandPaletteOpen,
   );
 
+  // The open Session is the highlighted one, except that multi-select moves its highlight without opening anything.
+  const openSessionKey = sessionDetail.detail?.sessionKey ?? null;
+  const highlightedKey = bulkDelete.selectionActive
+    ? catalog.selectedKey ?? openSessionKey
+    : openSessionKey ?? catalog.selectedKey;
+
   const handleEscapeOverlay = useCallback((): boolean => {
     // Esc backs out of the frontmost layer, one at a time.
     if (commandPaletteOpen) setCommandPaletteOpen(false);
@@ -393,15 +399,16 @@ export function App(): ReactElement {
     else if (bulkDelete.dialog) bulkDelete.closeDialog();
     else if (deleteSessionCandidate && !sessionDelete.deleting) sessionDelete.cancel();
     else if (sessionActions.deleteTagName) sessionActions.setDeleteTagName(null);
-    else if (sessionActions.contextMenu) sessionActions.setContextMenu(null);
     else if (aiAssistantOpen) setAiAssistantOpen(false);
     else if (settingsOpen) setSettingsOpen(false);
     else if (sessionDetail.remoteDetail) sessionDetail.closeRemote();
     else if (remoteSessionsOpen) setRemoteSessionsOpen(false);
     else if (showLocalDetailOverlay) closeOverlaySession();
+    else if (activePage === "sessions" && bulkDelete.selectionActive) bulkDelete.exit();
     else return false;
     return true;
   }, [
+    activePage,
     closeOverlaySession,
     commandPaletteOpen,
     sshDialogOpen,
@@ -412,13 +419,13 @@ export function App(): ReactElement {
     sessionActions.setDialog,
     bulkDelete.dialog,
     bulkDelete.closeDialog,
+    bulkDelete.selectionActive,
+    bulkDelete.exit,
     deleteSessionCandidate,
     sessionDelete.deleting,
     sessionDelete.cancel,
     sessionActions.deleteTagName,
     sessionActions.setDeleteTagName,
-    sessionActions.contextMenu,
-    sessionActions.setContextMenu,
     aiAssistantOpen,
     settingsOpen,
     sessionDetail.remoteDetail,
@@ -429,11 +436,14 @@ export function App(): ReactElement {
 
   useAppShortcuts({
     platform: RUNTIME_PLATFORM,
+    activePage,
     searchRef: catalog.searchRef,
     navigateToPage,
     displayedResults: catalog.displayedResults,
-    selectedKey: catalog.selectedKey,
+    openSession: sessionDetail.detail,
+    selectedKey: highlightedKey,
     setSelectedKey: catalog.setSelectedKey,
+    bulkSelectionActive: bulkDelete.selectionActive,
     actionStatus: sessionActions.actionStatus,
     anyOverlayOpen,
     modalOverlayOpen,
@@ -452,9 +462,6 @@ export function App(): ReactElement {
         (result) => resumeRouteMessage(result, language),
       );
     }, [language, sessionActions.runAction]),
-    onOpenSession: useCallback((session: SessionSearchResult) => {
-      void sessionDetail.openLocal(session);
-    }, [sessionDetail.openLocal]),
   });
 
   const selectedProject = useMemo(
@@ -510,12 +517,11 @@ export function App(): ReactElement {
   const handleRowRename = useCallback((session: SessionSearchResult) => rowHandlersRef.current.beginRename(session), []);
   const handleRowContextMenu = useCallback((event: ReactMouseEvent, session: SessionSearchResult) => {
     event.preventDefault();
-    catalog.setSelectedKey(session.sessionKey);
     sessionActions.setContextMenu({ x: event.clientX, y: event.clientY, session });
-  }, [catalog.setSelectedKey, sessionActions.setContextMenu]);
+  }, [sessionActions.setContextMenu]);
 
   return (
-    <main className="app" data-theme={resolvedTheme} data-platform={RUNTIME_PLATFORM} onClick={() => sessionActions.setContextMenu(null)}>
+    <main className="app" data-theme={resolvedTheme} data-platform={RUNTIME_PLATFORM}>
       <div className="titlebar-drag" />
       <AppNavigation
         activePage={activePage}
@@ -563,6 +569,7 @@ export function App(): ReactElement {
           searchPlaceholder={searchPlaceholder}
           workbench={workbench}
           catalog={catalog}
+          highlightedKey={highlightedKey}
           sessionTree={sessionTree}
           feeds={feeds}
           skills={skills}
