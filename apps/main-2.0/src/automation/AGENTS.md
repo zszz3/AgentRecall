@@ -1,6 +1,6 @@
 # Automation development
 
-Runtime, Agent and Eval are removed ([ADR 0034](../../../../docs/adr/0034-remove-runtime-agent-eval.md)). This vendored engine now serves the MCP Gateway: the MCP client, built-in MCP servers, and the AgentHub that holds the MCP server list and the local MCP bridge. Read the [MCP spec](../../../../docs/spec/mcp.md) before changing them.
+Runtime, Agent and Eval are removed ([ADR 0034](../../../../docs/adr/0034-remove-runtime-agent-eval.md)). This vendored engine now serves the MCP Gateway: the MCP client, built-in MCP servers, the tool source registry and the local MCP bridge. Read the [MCP spec](../../../../docs/spec/mcp.md) before changing them.
 
 - Keep `src/automation/contracts.ts` as the stable seam for main-process consumers. Do not import engine internals from the renderer outside the MCP page it already hosts.
 - Delete engine code once no production entry point reaches it; `npm run typecheck` runs the reachability check.

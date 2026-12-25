@@ -24,13 +24,44 @@ import type {
 import { SqliteDatabase } from "./database";
 import { SqliteEnvironmentRepository } from "./environment-repository";
 import { SqliteMetadataRepository } from "./metadata-repository";
-import { SqliteRuntimeInvocationRepository } from "./runtime-invocation-repository";
 import { SQLITE_MIGRATIONS } from "./schema";
 import { findSqliteSessionFamily } from "./session-family";
 import { SqliteSessionRepository } from "./session-repository";
 import { SqliteSessionSearchRepository } from "./session-search-repository";
 import { SqliteSessionStatsRepository } from "./session-stats-repository";
 import { SqliteSessionTurnRepository } from "./session-turn-repository";
+
+/** Seeds invocation records as earlier versions with Runtime wrote them. */
+function historicalInvocations(db: SqliteDatabase) {
+  return {
+    async begin(input: {
+      id: string; initiator: "agentrecall"; runtimeId: string; channelId?: string; environmentId?: string; startedAt: number;
+      invocation: { surface: string; role?: string; ownerReference?: Record<string, string> };
+    }) {
+      db.run(
+        `insert into runtime_invocations (id, initiator, surface, role, owner_reference, runtime_id, channel_id, environment_id, status, started_at)
+         values (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
+        input.id, input.initiator, input.invocation.surface, input.invocation.role ?? null, JSON.stringify(input.invocation.ownerReference ?? {}),
+        input.runtimeId, input.channelId ?? null, input.environmentId ?? "local", input.startedAt,
+      );
+    },
+    async bind(id: string, binding: {
+      runtimeId: string; channelId?: string; environmentId?: string; sessionId: string; turnId?: string;
+      relation: "created" | "continued"; boundAt: number;
+    }) {
+      db.run(
+        `insert into runtime_session_bindings (
+           invocation_id, runtime_id, channel_id, environment_id, runtime_session_id, runtime_turn_id, relation, bound_at
+         ) values (?, ?, ?, ?, ?, ?, ?, ?)`,
+        id, binding.runtimeId, binding.channelId ?? "", binding.environmentId ?? "local", binding.sessionId, binding.turnId ?? null,
+        binding.relation, binding.boundAt,
+      );
+    },
+    async finish(id: string, status: "completed", finishedAt: number) {
+      db.run("update runtime_invocations set status = ?, finished_at = ? where id = ?", status, finishedAt, id);
+    },
+  };
+}
 
 interface SessionContractHarness {
   sessions: SessionRepository;
@@ -39,7 +70,7 @@ interface SessionContractHarness {
   stats: SessionStatsRepository;
   metadata: MetadataRepository;
   environments: EnvironmentRepository;
-  invocations: SqliteRuntimeInvocationRepository;
+  invocations: ReturnType<typeof historicalInvocations>;
   findSessionFamily: SessionFamilyFinder;
   setSessionProjectPath(sessionKey: string, projectPath: string): Promise<void>;
   setSessionPinned(sessionKey: string, pinned: boolean): Promise<void>;
@@ -65,7 +96,7 @@ async function createHarness(): Promise<SessionContractHarness> {
     stats: new SqliteSessionStatsRepository(db),
     metadata: new SqliteMetadataRepository(db),
     environments: new SqliteEnvironmentRepository(db),
-    invocations: new SqliteRuntimeInvocationRepository(db),
+    invocations: historicalInvocations(db),
     findSessionFamily: (sessionKey) => findSqliteSessionFamily(db, sessionKey),
     async setSessionProjectPath(sessionKey, projectPath) {
       db.run(

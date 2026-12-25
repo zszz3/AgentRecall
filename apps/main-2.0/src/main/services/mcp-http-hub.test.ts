@@ -52,12 +52,6 @@ describe("Streamable HTTP MCP Hub", () => {
         recordTest: vi.fn(async (value) => value),
         delete: vi.fn(async () => true),
       } as never,
-      runtime: {
-        listConfiguredAgents: vi.fn(() => []),
-        setMcpServers: vi.fn(),
-        updateConfiguredAgents: vi.fn(() => ({ configuredAgents: [] })),
-        flushPersistence: vi.fn(async () => undefined),
-      } as never,
       invokeTool,
     });
     return { module, invokeTool };

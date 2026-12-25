@@ -586,7 +586,6 @@ app.whenReady().then(async () => {
     connectionUrl: () => databaseRuntime?.connectionUrl ?? null,
     userDataPath: app.getPath("userData"),
     homePath: app.getPath("home"),
-    appDataPath: app.getPath("appData"),
     skillLibraryRoot,
     getTeamWorkspaceService: () => teamWorkspaceService,
     getSettings,

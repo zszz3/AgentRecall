@@ -238,24 +238,6 @@ textarea:focus-visible {
   box-shadow: var(--shadow);
 }
 
-.agent-badge {
-  display: inline-flex;
-  align-items: center;
-  min-height: 22px;
-  padding: 0 8px;
-  border-radius: 999px;
-  color: var(--on-accent);
-  font-size: var(--type-xs);
-  font-weight: 600;
-}
-
-.agent-badge.mini {
-  width: fit-content;
-  min-height: 18px;
-  padding: 0 6px;
-  font-size: var(--type-xs);
-}
-
 .agent-context-menu {
   -webkit-app-region: no-drag;
   position: fixed;

@@ -1,7 +1,5 @@
 import { randomUUID } from "node:crypto";
 import type {
-  AppSnapshot,
-  ConfiguredAgent,
   McpCallLogEntry,
   McpCallMode,
   McpHttpHubStatus,
@@ -54,16 +52,8 @@ const MAX_ARGS_SUMMARY_CHARS = 512;
 const MAX_ERROR_SUMMARY_CHARS = 512;
 const SECRET_ARG_KEY_RE = /key|token|secret|passw(?:or)?d|auth|credential|cookie/i;
 
-interface McpRuntimeState {
-  listConfiguredAgents(): ConfiguredAgent[];
-  setMcpServers(servers: McpServerDefinition[]): void;
-  updateConfiguredAgents(agents: ConfiguredAgent[]): AppSnapshot;
-  flushPersistence(): Promise<void>;
-}
-
 interface McpAutomationModuleDependencies {
   registry: Pick<McpRegistryRepository, "list" | "upsert" | "recordTest" | "delete">;
-  runtime: McpRuntimeState;
   builtins?: ManagedMcp[];
   discoverTools?: typeof discoverMcpTools;
   invokeTool?: typeof invokeMcpTool;
@@ -208,7 +198,7 @@ export class McpAutomationModule {
     if (builtin) {
       const saved = await builtin.saveDraft(server);
       if (!saved.enabled) await this.pool.evict(saved.id);
-      await this.publishRegistry();
+      this.emitToolsChanged();
       return this.withRuntimeState(saved);
     }
     const existing = (await this.dependencies.registry.list()).find((item) => item.id === server.id);
@@ -233,7 +223,7 @@ export class McpAutomationModule {
         );
       }
     }
-    await this.publishRegistry();
+    this.emitToolsChanged();
     return this.withRuntimeState(result);
   }
 
@@ -248,12 +238,12 @@ export class McpAutomationModule {
       : (tools: McpToolDefinition[], error?: string) => this.dependencies.registry.recordTest(target, tools, error);
     try {
       const tested = await record(await this.discoverTools(target, connectOptions));
-      await this.publishRegistry();
+      this.emitToolsChanged();
       return this.withRuntimeState(tested);
     } catch (error) {
       await this.pool.evict(target.id);
       const tested = await record(target.tools, error instanceof Error ? error.message : String(error));
-      await this.publishRegistry();
+      this.emitToolsChanged();
       return this.withRuntimeState(tested);
     }
   }
@@ -278,7 +268,7 @@ export class McpAutomationModule {
     if (!existing) throw new Error(`MCP server was not found: ${request.serverId}`);
     this.dependencies.credentials.setSecret(request.serverId, request.kind, request.key, request.value);
     await this.pool.evict(request.serverId);
-    await this.publishRegistry();
+    this.emitToolsChanged();
     return this.withRuntimeState(existing);
   }
 
@@ -290,7 +280,7 @@ export class McpAutomationModule {
     if (!existing) throw new Error(`MCP server was not found: ${request.serverId}`);
     this.dependencies.credentials.deleteSecret(request.serverId, request.kind, request.key);
     await this.pool.evict(request.serverId);
-    await this.publishRegistry();
+    this.emitToolsChanged();
     return this.withRuntimeState(existing);
   }
 
@@ -316,7 +306,7 @@ export class McpAutomationModule {
     if (!existing) throw new Error(`MCP server was not found: ${serverId}`);
     this.dependencies.oauth.revokeServer(serverId);
     await this.pool.evict(serverId);
-    await this.publishRegistry();
+    this.emitToolsChanged();
     return this.withRuntimeState(existing);
   }
 
@@ -330,19 +320,7 @@ export class McpAutomationModule {
     const deleted = await this.dependencies.registry.delete(serverId);
     if (!deleted) return false;
 
-    await this.publishRegistry();
-    const agents = this.dependencies.runtime.listConfiguredAgents().map((agent) => ({
-      ...agent,
-      ...(agent.mcpBindings
-        ? {
-            mcpBindings: agent.mcpBindings.filter(
-              (binding) => binding.serverId !== serverId,
-            ),
-          }
-        : {}),
-    }));
-    this.dependencies.runtime.updateConfiguredAgents(agents);
-    await this.dependencies.runtime.flushPersistence();
+    this.emitToolsChanged();
     return true;
   }
 
@@ -626,11 +604,6 @@ export class McpAutomationModule {
         // Observability listeners must never fail tool execution.
       }
     }
-  }
-
-  private async publishRegistry(): Promise<void> {
-    this.dependencies.runtime.setMcpServers(await this.listWithBuiltin());
-    this.emitToolsChanged();
   }
 
   private emitToolsChanged(): void {

@@ -18,7 +18,7 @@ AgentRecall 自己的 AI 任务（经验卡提炼、AI Skill 探索）使用 [Ag
 
 ## 仍保留的 automation 部分
 
-MCP Gateway 继续使用 automation 引擎中的 MCP 客户端、内置 MCP 服务和 AgentHub 持有的 MCP 服务列表与本机 bridge，见 [MCP 规格](mcp.md)。Skill 页「表现」分区只读已索引会话中的 Skill 触发记录，不依赖 Eval，见 [Skills 规格](skills.md)。
+automation 中只保留 MCP 部分：MCP 客户端、内置 MCP 服务、工具源注册表和本机 bridge。执行 Agent 的 AgentHub、各 Agent 驱动、Codex 协议转换路由及其 SDK 依赖已删除；`app_aux_state` 与 `runtime-channels.json` 不再读写，已有内容保持原样。启动时只把旧版遗留的未完成调用记录标为失败。见 [MCP 规格](mcp.md)。Skill 页「表现」分区只读已索引会话中的 Skill 触发记录，不依赖 Eval，见 [Skills 规格](skills.md)。
 
 ## 验收场景
 
