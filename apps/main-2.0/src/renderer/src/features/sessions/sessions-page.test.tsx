@@ -640,86 +640,104 @@ describe("SessionsPage Codex 2-pane workspace & popover", () => {
     expect(actions.loadMore).toHaveBeenCalledTimes(1);
   });
 
-  it("wires right-click SessionContextMenu actions and omits Favorite and Hide entries", async () => {
-    const onRename = vi.fn();
-    const onAddTag = vi.fn();
-    const onSelectMultiple = vi.fn();
-    const onResume = vi.fn();
-    const onMigrate = vi.fn();
-    const onDelete = vi.fn();
-    const target = session("ctx-1", false);
+  describe("SessionContextMenu", () => {
+    const item = (label: string) => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      .find((element) => element.textContent?.startsWith(label));
+    const topLabels = () => [...document.querySelectorAll('[role="menu"]')[0].querySelectorAll('[role="menuitem"]')].map((element) => element.textContent);
+    const press = (target: Element, key: string) => act(async () => {
+      target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    });
 
-    await act(async () => root.render(
-      <SessionContextMenu
-        state={{ x: 100, y: 100, session: target }}
-        language="en"
-        revealLabel="Finder"
-        showMacActions
-        canResume
-        canOpenApp={false}
-        canMigrate
-        onRename={onRename}
-        onAddTag={onAddTag}
-        onSelectMultiple={onSelectMultiple}
-        onResume={onResume}
-        onResumeIterm={vi.fn()}
-        onOpenApp={vi.fn()}
-        onMigrate={onMigrate}
-        onCopyResume={vi.fn()}
-        onCopyMarkdown={vi.fn()}
-        onExportMarkdown={vi.fn()}
-        onExportJson={vi.fn()}
-        onDelete={onDelete}
-        onReveal={vi.fn()}
-        onClose={vi.fn()}
-      />,
-    ));
+    async function open(overrides: Partial<Parameters<typeof SessionContextMenu>[0]> = {}) {
+      const actions = {
+        onShareTeam: vi.fn(), onRename: vi.fn(), onAddTag: vi.fn(), onSelectMultiple: vi.fn(), onResume: vi.fn(), onResumeIterm: vi.fn(),
+        onOpenApp: vi.fn(), onMigrate: vi.fn(), onCopyResume: vi.fn(), onCopyMarkdown: vi.fn(), onCopyPlain: vi.fn(), onExportMarkdown: vi.fn(),
+        onExportJson: vi.fn(), onDelete: vi.fn(), onReveal: vi.fn(), onClose: vi.fn(),
+      };
+      await act(async () => {
+        root.render(
+          <SessionContextMenu key={Math.random()} state={{ x: 100, y: 100, session: session("ctx", false) }} language="en" revealLabel="Finder"
+            showMacActions canResume canOpenApp canMigrate {...actions} {...overrides} />,
+        );
+      });
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 5)); });
+      return actions;
+    }
 
-    const labels = [...container.querySelectorAll<HTMLButtonElement>(".context-menu button")].map((b) => b.textContent?.trim());
-    expect(labels.some((l) => l?.includes("Favorite") || l?.includes("Unfavorite"))).toBe(false);
-    expect(labels.some((l) => l?.includes("Hide") || l?.includes("Unhide"))).toBe(false);
+    it("keeps everyday actions at the top level and groups the rest", async () => {
+      const actions = await open();
+      expect(topLabels()).toEqual(["Resume in terminal", "Rename…", "Add tag…", "Copy", "Export", "More", "Delete session…"]);
+      await act(async () => item("Rename")!.click());
+      expect(actions.onRename).toHaveBeenCalledTimes(1);
+      expect(actions.onClose).toHaveBeenCalledTimes(1);
 
-    const clickMenu = async (text: string) => {
-      const btn = [...container.querySelectorAll<HTMLButtonElement>(".context-menu button")]
-        .find((b) => b.textContent?.includes(text))!;
-      await act(async () => btn.click());
-    };
-    await clickMenu("Rename");
-    await clickMenu("Add Tag");
-    await clickMenu("Multi-select");
-    await clickMenu("Resume in Terminal");
-    await clickMenu("Migrate to…");
-    await clickMenu("Delete Session");
+      for (const [group, entries] of [
+        ["Copy", ["Terminal command", "Markdown", "Plain text"]],
+        ["Export", ["Markdown (conversation only)", "Markdown (with tool calls)", "JSON"]],
+        ["More", ["Resume in iTerm", "Open native app", "Migrate to…", "Upload to team…", "Show in Finder", "Select multiple"]],
+      ] as const) {
+        await open();
+        await act(async () => item(group)!.click());
+        await vi.waitFor(() => expect(document.querySelectorAll('[role="menu"]')).toHaveLength(2));
+        expect([...document.querySelectorAll('[role="menu"]')[1].querySelectorAll('[role="menuitem"]')].map((element) => element.textContent)).toEqual(entries);
+      }
 
-    expect(onRename).toHaveBeenCalledTimes(1);
-    expect(onAddTag).toHaveBeenCalledTimes(1);
-    expect(onSelectMultiple).toHaveBeenCalledTimes(1);
-    expect(onResume).toHaveBeenCalledTimes(1);
-    expect(onMigrate).toHaveBeenCalledTimes(1);
-    expect(onDelete).toHaveBeenCalledTimes(1);
-  });
+      const exporting = await open();
+      await act(async () => item("Export")!.click());
+      await vi.waitFor(() => expect(item("Markdown (with")).toBeDefined());
+      await act(async () => item("Markdown (with")!.click());
+      expect(exporting.onExportMarkdown).toHaveBeenCalledExactlyOnceWith(true);
+      expect(exporting.onClose).toHaveBeenCalledTimes(1);
+    });
 
-  it("closes the session menu on an outside press, scrolling, or Escape, but not from inside it", async () => {
-    const onClose = vi.fn();
-    const noop = vi.fn();
-    await act(async () => root.render(
-      <SessionContextMenu state={{ x: 1, y: 1, session: session("ctx", false) }} language="en" revealLabel="Finder"
-        showMacActions={false} canResume={false} canOpenApp={false} canMigrate={false} onRename={noop} onAddTag={noop}
-        onSelectMultiple={noop} onResume={noop} onResumeIterm={noop} onOpenApp={noop} onMigrate={noop} onCopyResume={noop}
-        onCopyMarkdown={noop} onExportMarkdown={noop} onExportJson={noop} onDelete={noop} onReveal={noop} onClose={onClose} />,
-    ));
-    const fire = (target: EventTarget, event: Event) => { target.dispatchEvent(event); return event; };
-    fire(container.querySelector(".context-menu button")!, new Event("pointerdown", { bubbles: true }));
-    fire(container.querySelector(".context-menu")!, new Event("scroll"));
-    expect(onClose).not.toHaveBeenCalled();
+    it("keeps unavailable actions visible with the reason", async () => {
+      const target = { ...session("ctx", false), source: "pi-desktop" as const };
+      const actions = await open({ state: { x: 1, y: 1, session: target }, canResume: false, canOpenApp: false, canMigrate: false });
+      for (const [label, reason] of [["Resume", "PI-Desktop sessions cannot be resumed"], ["Delete", "PI-Desktop sessions cannot be deleted"]]) {
+        expect(item(label)!.getAttribute("aria-disabled")).toBe("true");
+        expect(item(label)!.textContent).toContain(reason);
+        await act(async () => item(label)!.click());
+      }
+      expect(actions.onResume).not.toHaveBeenCalled();
+      expect(actions.onDelete).not.toHaveBeenCalled();
+      // Without a way to resume there is no command to copy, so the reason is given only once.
+      await act(async () => item("Copy")!.click());
+      await vi.waitFor(() => expect(item("Plain text")).toBeDefined());
+      expect(item("Terminal command")).toBeUndefined();
+      await act(async () => item("More")!.click());
+      await vi.waitFor(() => expect(item("Migrate")).toBeDefined());
+      expect(item("Migrate")!.textContent).toContain("cannot be migrated");
+      expect(item("Resume in iTerm")).toBeUndefined();
+    });
 
-    fire(document.body, new Event("pointerdown", { bubbles: true }));
-    expect(onClose).toHaveBeenCalledTimes(1);
-    fire(container, new Event("scroll"));
-    expect(onClose).toHaveBeenCalledTimes(2);
-    const escape = fire(document.body, new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-    expect(onClose).toHaveBeenCalledTimes(3);
-    expect(escape.defaultPrevented).toBe(true);
+    it("moves through items with the keyboard and closes on Escape, an outside press, or scrolling", async () => {
+      const actions = await open();
+      const menu = document.querySelector('[role="menu"]')!;
+      await press(menu, "ArrowDown");
+      await vi.waitFor(() => expect(document.activeElement).toBe(item("Resume in terminal")));
+      await press(document.activeElement!, "ArrowDown");
+      await vi.waitFor(() => expect(document.activeElement).toBe(item("Rename")));
+
+      await act(async () => { menu.dispatchEvent(new Event("scroll")); });
+      expect(actions.onClose).not.toHaveBeenCalled();
+      const scrollAt = (left: number) => act(async () => {
+        container.getBoundingClientRect = () => new DOMRect(left, 0, 200, 200);
+        container.dispatchEvent(new Event("scroll"));
+      });
+      // The reading pane scrolls by itself while it loads; only the list under the pointer counts.
+      await scrollAt(300);
+      expect(actions.onClose).not.toHaveBeenCalled();
+      await scrollAt(0);
+      expect(actions.onClose).toHaveBeenCalledTimes(1);
+
+      const escaping = await open();
+      await press(document.querySelector('[role="menu"]')!, "Escape");
+      expect(escaping.onClose).toHaveBeenCalledTimes(1);
+
+      const pressing = await open();
+      await act(async () => { document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse" })); });
+      expect(pressing.onClose).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("marks the row its menu belongs to separately from the open session", async () => {

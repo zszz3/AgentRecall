@@ -75,7 +75,7 @@ export function DetailActions({
       <div className="detail-action-group">
         {canResume ? (
           <button className="primary" onClick={onResume} disabled={actionRunning}>
-            <Play size={12} /> {session.source === "codex-app" ? l("Open in Codex", "在 Codex 中打开") : "Resume"}
+            <Play size={12} /> {session.source === "codex-app" ? l("Open in Codex", "在 Codex 中打开") : l("Resume", "恢复")}
           </button>
         ) : null}
         {canResume && showItermAction ? (
@@ -106,11 +106,11 @@ export function DetailActions({
       </div>
       <div className="detail-action-group">
         {canResume ? (
-          <button onClick={onCopyResume} disabled={actionRunning}>
-            <Copy size={12} /> {l("Copy Cmd", "复制命令")}
+          <button onClick={onCopyResume} disabled={actionRunning} title={l("Copy resume command", "复制恢复命令")}>
+            <Copy size={12} /> {l("Copy Command", "复制命令")}
           </button>
         ) : null}
-        <button onClick={onCopyMarkdown} disabled={actionRunning}>Markdown</button>
+        <button onClick={onCopyMarkdown} disabled={actionRunning} title={l("Copy Markdown", "复制 Markdown")}>{l("Copy MD", "复制 MD")}</button>
         <MenuButton
           label={l("Export Markdown", "导出 Markdown")}
           icon={<Download size={12} />}
@@ -122,9 +122,9 @@ export function DetailActions({
           ]}
         />
         <button onClick={onExportJson} disabled={actionRunning}>
-          <Download size={12} /> {l("Export JSON", "JSON")}
+          <Download size={12} /> {l("Export JSON", "导出 JSON")}
         </button>
-        <button onClick={onCopyPlain} disabled={actionRunning}>{l("Plain Text", "纯文本")}</button>
+        <button onClick={onCopyPlain} disabled={actionRunning} title={l("Copy plain text", "复制纯文本")}>{l("Copy Text", "复制文本")}</button>
       </div>
       {canDelete ? (
         <div className="detail-action-group detail-action-group-end">

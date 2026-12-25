@@ -463,7 +463,7 @@ export function CommandDialog({
 }): ReactElement {
   const inputRef = useRef<HTMLInputElement>(null);
   const l = (en: string, zh: string) => localize(language, en, zh);
-  const matchingTags = dialog.kind === "tag" ? tags.filter((tagName) => tagName.includes(dialog.value.trim())).slice(0, 6) : [];
+  const matchingTags = dialog.kind === "tag" ? tags.filter((tagName) => !isBranchTag(tagName) && tagName.includes(dialog.value.trim())).slice(0, 6) : [];
   const showCursorDefaultControl = dialog.kind === "rename"
     && dialog.session.source === "cursor-agent"
     && Boolean(dialog.session.customTitle);
@@ -511,7 +511,7 @@ export function CommandDialog({
           <div className="tag-suggestions">
             {matchingTags.map((tagName) => (
               <button key={tagName} type="button" onClick={() => onSubmit(tagName)}>
-                {isBranchTag(tagName) ? "" : "#"}{displayTagName(tagName)}
+                #{displayTagName(tagName)}
               </button>
             ))}
           </div>

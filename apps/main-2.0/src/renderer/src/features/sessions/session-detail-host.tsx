@@ -108,7 +108,7 @@ export function SessionDetailHost(props: SessionDetailHostProps): ReactElement {
         resumeInIterm: (session) => void sessionActions.runAction(
           t("Opening iTerm", "正在打开 iTerm"),
           () => window.sessionSearch.resumeSessionInIterm(session.sessionKey),
-          t("Resume command sent to iTerm.", "Resume 命令已发送到 iTerm。"),
+          t("Resume command sent to iTerm.", "恢复命令已发送到 iTerm。"),
         ),
         migrate: onMigrate,
         shareTurns: (session, turnIds) => {
@@ -127,9 +127,9 @@ export function SessionDetailHost(props: SessionDetailHostProps): ReactElement {
         },
         uploadRemote: (session) => void sessionActions.uploadRemoteSession(session),
         copyResume: (session) => void sessionActions.runAction(
-          t("Copying resume command", "正在复制 Resume 命令"),
+          t("Copying resume command", "正在复制恢复命令"),
           () => window.sessionSearch.copyResumeCommand(session.sessionKey),
-          t("Resume command copied.", "Resume 命令已复制。"),
+          t("Resume command copied.", "恢复命令已复制。"),
         ),
         copyMarkdown: (session) => void sessionActions.runAction(
           t("Copying markdown", "正在复制 Markdown"),
@@ -145,9 +145,9 @@ export function SessionDetailHost(props: SessionDetailHostProps): ReactElement {
         ),
         deleteSession: onDeleteSession,
         reveal: (session) => void sessionActions.runAction(
-          `Opening ${revealLabel}`,
+          t(`Opening ${revealLabel}`, `正在打开 ${revealLabel}`),
           () => window.sessionSearch.revealSession(session.sessionKey),
-          `${revealLabel} opened.`,
+          t(`${revealLabel} opened.`, `已打开 ${revealLabel}。`),
         ),
       }}
     />

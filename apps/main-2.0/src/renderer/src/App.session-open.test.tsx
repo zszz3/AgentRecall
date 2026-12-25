@@ -175,6 +175,14 @@ describe("external session opening", () => {
   let root: Root;
   let container: HTMLDivElement;
 
+  /** Dialogs load on demand, so under load they can appear after the click that opened them has settled. */
+  const findButton = (selector: string) => vi.waitFor(async () => {
+    await act(async () => undefined);
+    const button = container.querySelector<HTMLButtonElement>(selector);
+    if (!button) throw new Error(`Missing ${selector}`);
+    return button;
+  });
+
   async function finishRemoteRestore(result: SessionMigrationResult): Promise<void> {
     const sessionsProps = harness.sessionsPage.mock.calls.at(-1)?.[0] as {
       actions: { openRemoteSessions: () => void };
@@ -392,10 +400,10 @@ describe("external session opening", () => {
       root.render(createElement((await import("./App")).App));
     });
 
-    const confirmButton = container.querySelector<HTMLButtonElement>(".bulk-delete-dialog .danger-action");
-    expect(confirmButton?.textContent).toMatch(/Confirm|确认/);
+    const confirmButton = await findButton(".bulk-delete-dialog .danger-action");
+    expect(confirmButton.textContent).toMatch(/Confirm|确认/);
     await act(async () => {
-      confirmButton?.click();
+      confirmButton.click();
       await vi.waitFor(() => expect(harness.previewBulkDelete).toHaveBeenCalledTimes(2));
     });
 
@@ -427,9 +435,10 @@ describe("external session opening", () => {
       .toMatchObject({ contextMenuKey: other.sessionKey, selectedKey: reading.sessionKey });
     expect(harness.setSelectedKey).not.toHaveBeenCalled();
 
-    await act(async () => container.querySelector<HTMLButtonElement>(".context-menu .danger")!.click());
-    expect(container.querySelector(".context-menu")).toBeNull();
-    await act(async () => container.querySelector<HTMLButtonElement>(".delete-session-dialog .dialog-actions button")!.click());
+    await act(async () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].at(-1)!.click());
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+    const cancel = await findButton(".delete-session-dialog .dialog-actions button");
+    await act(async () => cancel.click());
     expect(container.querySelector(".delete-session-dialog")).toBeNull();
     expect(harness.closeLocal).not.toHaveBeenCalled();
   });
