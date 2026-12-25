@@ -1,0 +1,260 @@
+import type { SessionSource } from "./types";
+
+/**
+ * Browser-safe rules of the Observability problem list: which recorded calls count as a problem,
+ * which of them are the same problem, and how a problem reads over a period.
+ */
+
+export type IssueKind =
+  | "cacheLost"
+  | "cacheIdle"
+  | "reread"
+  | "permission"
+  | "timeout"
+  | "editUnread"
+  | "editNoMatch"
+  | "editEmpty"
+  | "taskMissing"
+  | "fileMissing"
+  | "pathDenied"
+  | "appClosed"
+  | "pageClosed"
+  | "pageHidden"
+  | "pageAmbiguous"
+  | "searchEmpty"
+  | "compactFailed"
+  | "arguments"
+  | "other";
+
+/** What `IssueOccurrence.cost` measures: extra US dollars, waited milliseconds or characters read again. */
+export type IssueCostUnit = "usd" | "ms" | "chars";
+
+export interface IssueOccurrence {
+  sessionKey: string;
+  turnId: string;
+  turnIndex: number;
+  /** The tool call to show; null when the Turn made none. */
+  spanId: string | null;
+  at: number;
+  cost: number;
+  /** The model call that paid for its context again; only on cache problems. */
+  modelCall?: { promptTokens: number; cachedTokens: number; gapMs: number };
+}
+
+export interface IssueEvent {
+  harnessId: string;
+  kind: IssueKind;
+  tool: string;
+  signature: string;
+  message: string;
+  occurrence: IssueOccurrence;
+}
+
+export interface ObservabilityIssue {
+  key: string;
+  harnessId: string;
+  kind: IssueKind;
+  /** Set only for `other`, whose title is the tool name. */
+  tool: string | null;
+  /** Recorded text of the latest occurrence; empty for problems that have none. */
+  message: string;
+  /** Chronological. */
+  occurrences: IssueOccurrence[];
+}
+
+export interface ObservabilityIssueReport {
+  issues: ObservabilityIssue[];
+  /** Titles of the sessions the occurrences refer to. */
+  sessionTitles: Record<string, string>;
+  /** Every agent with a main session, whether or not it has problems. */
+  agents: Array<{ harnessId: string; label: string; iconSource: SessionSource }>;
+}
+
+export type ObservabilityIssueScope = "thirtyDay" | "allTime";
+
+export interface ObservabilityIssueStep {
+  spanId: string;
+  name: string;
+  startedAt: number | null;
+  durationMs: number | null;
+  input: string;
+  /** What the tool answered; filled only for the requested call. */
+  result: string;
+  failed: boolean;
+}
+
+export interface ObservabilityIssueSteps {
+  question: string;
+  steps: ObservabilityIssueStep[];
+}
+
+export function issueCostUnit(kind: IssueKind): IssueCostUnit | null {
+  if (kind === "cacheLost" || kind === "cacheIdle") return "usd";
+  if (kind === "timeout") return "ms";
+  return kind === "reread" ? "chars" : null;
+}
+
+const ERROR_KINDS: ReadonlyArray<readonly [RegExp, IssueKind]> = [
+  [/needs approval|permission mode|haven't granted|permission to use .+ denied/iu, "permission"],
+  [/(?<!operation )timed out after|TOOL_TIMEOUT/iu, "timeout"],
+  [/anchors reference lines never displayed|has not been read yet/iu, "editUnread"],
+  [/target content not found|(?:old_string|string to replace).*not found/iu, "editNoMatch"],
+  [/no edits were applied/iu, "editEmpty"],
+  [/\btask not found|teammate .*not found/iu, "taskMissing"],
+  [/file does not exist|^file not found|no such file|path does not exist|cannot read .*not found/iu, "fileMissing"],
+  [/path outside allowed|file access denied/iu, "pathDenied"],
+  [/AgentRecall is not running/u, "appClosed"],
+  [/no browser page is connected|browser guest is not available|no native browser tab/iu, "pageClosed"],
+  [/on screen; switch|sidebar is showing conversation/iu, "pageHidden"],
+  [/matched \d+ elements/iu, "pageAmbiguous"],
+  [/no summary returned/iu, "searchEmpty"],
+  [/compression failed/iu, "compactFailed"],
+  [/invalid arguments|validation failed|ops required|needs "|requires "|must be non-empty|invalid justification|sandbox escalation/iu, "arguments"],
+];
+
+/** The user or the agent ended the call, or a command reported only its exit code. */
+const NOT_A_PROBLEM =
+  /^skipped because|\baborted\b|\bcancell?ed\b|\binterrupted\b|^exit code:? ?\d+\.?$|user (?:has )?(?:rejected|denied|declined)|user doesn't want/iu;
+
+const SHELL_TOOL = /^(?:bash|shell|exec|exec_command|local_shell|powershell|run_command|run_shell_command|terminal|unified_exec)$/iu;
+/** A command prints these about its own files, so they say nothing about how the agent uses the tool. */
+const PRINTED_BY_COMMANDS: ReadonlySet<IssueKind> = new Set(["fileMissing", "other"]);
+
+const MESSAGE_LIMIT = 300;
+const SIGNATURE_LIMIT = 60;
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    // Most recorded results are plain text rather than JSON.
+    return undefined;
+  }
+}
+
+function readable(value: unknown): string {
+  if (typeof value === "string") {
+    if (!/^\s*[{"]/u.test(value)) return value;
+    const parsed = parseJson(value);
+    // An object that no longer parses was cut off while it was stored.
+    return parsed === undefined ? (/^\s*\{/u.test(value) ? "" : value) : readable(parsed);
+  }
+  if (!value || typeof value !== "object") return "";
+  const { error, message, stderr } = value as Record<string, unknown>;
+  return readable(error) || readable(message) || readable(stderr);
+}
+
+/** The call's own arguments, for agents that record a call and its result as one object. */
+export function toolCallParts(input: string): { input: unknown; output: unknown } {
+  const parsed = parseJson(input);
+  if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && "input" in parsed) {
+    const record = parsed as Record<string, unknown>;
+    return { input: record.input, output: record.output };
+  }
+  return { input: parsed ?? input, output: undefined };
+}
+
+/** What a failed tool reported, or an empty string when only its arguments were recorded. */
+export function toolFailureText({ input, output, error }: { input: string; output: string; error: string }): string {
+  const recorded = readable(toolCallParts(input).output) || readable(output);
+  if (recorded) return recorded;
+  if (!/^\s*\{/u.test(error)) return error;
+  if (parseJson(error) !== undefined) return readable(error);
+  // The arguments come first and may quote an error themselves, so the last marker is the tool's.
+  const marker = error.lastIndexOf("\nError: ");
+  return marker >= 0 ? error.slice(marker + "\nError: ".length) : "";
+}
+
+export function classifyToolFailure(tool: string, text: string): Pick<IssueEvent, "kind" | "message" | "signature"> | null {
+  const message = text
+    // Terminal colors.
+    .replace(/\u001b\[[0-9;]*m/gu, "")
+    .replace(/<\/?tool_use_error>/gu, "")
+    .split("\n")
+    .map((line) => line.trim().replace(/^(?:Error:\s*)+/u, "").replace(/^rpc error -?\d+:\s*/u, ""))
+    .find((line) => line && !/^#+ Error$/u.test(line));
+  if (!message || NOT_A_PROBLEM.test(message)) return null;
+  const kind = ERROR_KINDS.find(([pattern]) => pattern.test(message))?.[1] ?? "other";
+  if (SHELL_TOOL.test(tool) && PRINTED_BY_COMMANDS.has(kind)) return null;
+  const signature = kind === "other"
+    ? message
+        .replace(/"[^"]*"/gu, "\"\"")
+        .replace(/[0-9a-f]{8}-[0-9a-f-]{20,}/giu, "#")
+        .replace(/(?:\/[^\s/:"]+){2,}/gu, "/…")
+        .replace(/\d+/gu, "#")
+        .slice(0, SIGNATURE_LIMIT)
+    : "";
+  return { kind, message: message.slice(0, MESSAGE_LIMIT), signature };
+}
+
+/** Something that happened once or twice in a single session is an incident, not a problem of the agent. */
+const MIN_SESSIONS = 2;
+const MIN_OCCURRENCES = 3;
+
+export function groupIssues(events: readonly IssueEvent[]): ObservabilityIssue[] {
+  const groups = new Map<string, ObservabilityIssue>();
+  for (const event of [...events].sort((a, b) => a.occurrence.at - b.occurrence.at)) {
+    const tool = event.kind === "other" ? event.tool : null;
+    const key = JSON.stringify([event.harnessId, event.kind, ...(tool === null ? [] : [tool, event.signature])]);
+    let issue = groups.get(key);
+    if (!issue) {
+      issue = { key, harnessId: event.harnessId, kind: event.kind, tool, message: "", occurrences: [] };
+      groups.set(key, issue);
+    }
+    issue.message = event.message;
+    issue.occurrences.push(event.occurrence);
+  }
+  return [...groups.values()].filter(({ occurrences }) =>
+    occurrences.length >= MIN_OCCURRENCES || new Set(occurrences.map((item) => item.sessionKey)).size >= MIN_SESSIONS);
+}
+
+const DAY_MS = 86_400_000;
+export const ISSUE_TREND_DAYS = 30;
+const TREND_WINDOW_DAYS = 7;
+const TREND_MIN_COUNT = 5;
+const TREND_RATIO = 1.5;
+
+export interface IssueSummary {
+  issue: ObservabilityIssue;
+  /** Occurrences in the chosen range, chronological. */
+  occurrences: IssueOccurrence[];
+  count: number;
+  sessionCount: number;
+  cost: number;
+  lastAt: number;
+  /** Occurrences on each of the last 30 days, oldest first, whatever the range. */
+  daily: number[];
+  previousWeekCount: number;
+  /** Null when the last seven days look like the seven before them. */
+  trend: "new" | "more" | "less" | null;
+}
+
+/** Null when the problem did not occur in the range; `since` null means the whole record. */
+export function summarizeIssue(issue: ObservabilityIssue, since: number | null, now: number): IssueSummary | null {
+  const occurrences = issue.occurrences.filter((item) => since === null || item.at >= since);
+  if (occurrences.length === 0) return null;
+  const daily = Array.from({ length: ISSUE_TREND_DAYS }, () => 0);
+  let lastWeekCount = 0;
+  let previousWeekCount = 0;
+  for (const { at } of issue.occurrences) {
+    const daysAgo = Math.max(0, Math.floor((now - at) / DAY_MS));
+    if (daysAgo < ISSUE_TREND_DAYS) daily[ISSUE_TREND_DAYS - 1 - daysAgo]! += 1;
+    if (daysAgo < TREND_WINDOW_DAYS) lastWeekCount += 1;
+    else if (daysAgo < TREND_WINDOW_DAYS * 2) previousWeekCount += 1;
+  }
+  const isNew = now - issue.occurrences[0]!.at < TREND_WINDOW_DAYS * DAY_MS;
+  return {
+    issue,
+    occurrences,
+    count: occurrences.length,
+    sessionCount: new Set(occurrences.map((item) => item.sessionKey)).size,
+    cost: occurrences.reduce((sum, item) => sum + item.cost, 0),
+    lastAt: occurrences.at(-1)!.at,
+    daily,
+    previousWeekCount,
+    trend: isNew ? "new"
+      : lastWeekCount >= TREND_MIN_COUNT && lastWeekCount > previousWeekCount * TREND_RATIO ? "more"
+        : previousWeekCount >= TREND_MIN_COUNT && lastWeekCount * TREND_RATIO < previousWeekCount ? "less"
+          : null,
+  };
+}

@@ -1,6 +1,7 @@
 import { lazy, useCallback, useState } from "react";
 import type { Dispatch, MouseEvent as ReactMouseEvent, ReactElement, ReactNode, SetStateAction } from "react";
 
+import { isUnansweredTurn } from "../../../../core/agent-observability-report";
 import type { IndexStatus } from "../../../../core/indexer";
 import type { AppSettings } from "../../../../core/platform";
 import type {
@@ -9,7 +10,6 @@ import type {
   SessionMatchHit,
   SessionModelFilter,
   SessionSearchResult,
-  SessionTurnSummary,
 } from "../../../../core/types";
 import type { TeamPushDraft } from "../../../../shared/team-push";
 import type { AppPage } from "../../components/app-navigation";
@@ -28,6 +28,7 @@ import type { useSkillsController } from "../skills/use-skills-controller";
 import type { useWorkbenchOverview } from "../workbench/use-workbench-overview";
 import { WorkbenchPage } from "../workbench/workbench-page";
 import type { useWorkbenchFeeds } from "./use-workbench-feeds";
+import type { TurnFocus } from "../observability/observability-issues";
 
 const TeamWorkspacePage = lazy(() =>
   import("../team-workspace/team-workspace-page").then((module) => ({ default: module.TeamWorkspacePage })));
@@ -195,7 +196,7 @@ export function AppPageHost({
   const handleShareIslandTaskToTeam = useCallback((taskId: string) => {
     void window.sessionSearch.shareIslandTaskToTeam?.(taskId).catch(() => undefined);
   }, []);
-  const turnHit = (turn: SessionTurnSummary): SessionMatchHit => ({
+  const turnHit = (turn: TurnFocus): SessionMatchHit => ({
     messageIndex: turn.sourceMessageIndex ?? 0,
     role: "user",
     timestamp: turn.startedAt ?? "",
@@ -211,12 +212,12 @@ export function AppPageHost({
     }
     void sessionDetail.openLocal(session, hit, spanIds);
   };
-  const openIndexedSessionByKey = (sessionKey: string, focus?: readonly string[] | SessionTurnSummary): void => {
+  const openIndexedSessionByKey = (sessionKey: string, focus?: readonly string[] | TurnFocus): void => {
     void (async () => {
       const session = await window.sessionSearch.getSession(sessionKey);
       if (!session) throw new Error(localize(language, "This Session is no longer indexed. Refresh and try again.", "该会话已不在索引中，请刷新后重试。"));
       const isSpanFocus = Array.isArray(focus);
-      const hit = focus && !isSpanFocus ? turnHit(focus as SessionTurnSummary) : undefined;
+      const hit = focus && !isSpanFocus ? turnHit(focus as TurnFocus) : undefined;
       openTargetSession(session, hit, isSpanFocus ? focus : undefined);
     })().catch(reportSessionDetailError);
   };
@@ -224,7 +225,7 @@ export function AppPageHost({
     void (async () => {
       const session = await window.sessionSearch.getSession(sessionKey);
       if (!session) throw new Error(localize(language, "This Session is no longer indexed. Refresh and try again.", "该会话已不在索引中，请刷新后重试。"));
-      const turn = (await window.sessionSearch.listSessionTurns(sessionKey)).find((item) => item.status === "failed");
+      const turn = (await window.sessionSearch.listSessionTurns(sessionKey)).find(isUnansweredTurn);
       openTargetSession(session, turn ? turnHit(turn) : undefined);
     })().catch(reportSessionDetailError);
   };

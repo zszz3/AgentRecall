@@ -1,28 +1,34 @@
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
+import type { ObservabilityIssueReport, ObservabilityIssueScope, ObservabilityIssueSteps } from "../../core/observability-issues";
 import type { RecentAgentObservability, SessionStats, SessionStatsOptions } from "../../core/types";
 
-export type StatsRequest = { id: number; fresh: boolean } & (
-  | { type: "usage"; options: SessionStatsOptions }
-  | { type: "recent" }
+export type StatsRequest = { id: number } & (
+  | { type: "usage"; options: SessionStatsOptions; fresh: boolean }
+  | { type: "recent"; fresh: boolean }
+  | { type: "issues"; scope: ObservabilityIssueScope }
+  | { type: "issueSteps"; turnId: string; spanId: string | null }
 );
+type StatsResult = SessionStats | RecentAgentObservability | ObservabilityIssueReport | ObservabilityIssueSteps;
 export type StatsResponse = { id: number } & (
-  | { result: SessionStats | RecentAgentObservability }
+  | { result: StatsResult }
   | { error: string }
 );
+/** Steps are only read from a loaded problem list, so they can share its worker. */
+type WorkerLane = "usage" | "recent" | "issues";
 
 interface PendingQuery {
   worker: Worker;
-  resolve(result: SessionStats | RecentAgentObservability): void;
+  resolve(result: StatsResult): void;
   reject(error: Error): void;
 }
 
 const DEFAULT_STATS_WORKER_IDLE_MS = 300_000;
 
-/** The two queries do synchronous SQLite work and must not queue behind one another. */
+/** These queries do synchronous SQLite work, so each lane has a worker and none queues behind another. */
 export class SessionStatsService {
-  private readonly workers = new Map<StatsRequest["type"], Worker>();
-  private readonly idleTimers = new Map<StatsRequest["type"], NodeJS.Timeout>();
+  private readonly workers = new Map<WorkerLane, Worker>();
+  private readonly idleTimers = new Map<WorkerLane, NodeJS.Timeout>();
   private readonly pending = new Map<number, PendingQuery>();
   private nextId = 0;
   private stopping?: Promise<void>;
@@ -41,11 +47,23 @@ export class SessionStatsService {
 
   async getRecentAgentObservability(fresh = false): Promise<RecentAgentObservability> {
     const result = await this.query({ id: ++this.nextId, type: "recent", fresh });
-    if (!("agents" in result)) throw new Error("Unexpected recent agents response.");
+    if (!("agents" in result) || "issues" in result) throw new Error("Unexpected recent agents response.");
     return result;
   }
 
-  private clearIdleTimer(type: StatsRequest["type"]): void {
+  async listObservabilityIssues(scope: ObservabilityIssueScope): Promise<ObservabilityIssueReport> {
+    const result = await this.query({ id: ++this.nextId, type: "issues", scope });
+    if (!("issues" in result)) throw new Error("Unexpected problem list response.");
+    return result;
+  }
+
+  async getObservabilityIssueSteps(target: { turnId: string; spanId: string | null }): Promise<ObservabilityIssueSteps> {
+    const result = await this.query({ id: ++this.nextId, type: "issueSteps", ...target });
+    if (!("steps" in result)) throw new Error("Unexpected steps response.");
+    return result;
+  }
+
+  private clearIdleTimer(type: WorkerLane): void {
     const timer = this.idleTimers.get(type);
     if (timer) {
       clearTimeout(timer);
@@ -60,7 +78,7 @@ export class SessionStatsService {
     return false;
   }
 
-  private scheduleIdleRetire(type: StatsRequest["type"], worker: Worker): void {
+  private scheduleIdleRetire(type: WorkerLane, worker: Worker): void {
     this.clearIdleTimer(type);
     if (this.stopping || this.idleTimeoutMs <= 0 || this.workers.get(type) !== worker || this.hasPendingFor(worker)) {
       return;
@@ -83,17 +101,18 @@ export class SessionStatsService {
     this.idleTimers.set(type, timer);
   }
 
-  private query(request: StatsRequest): Promise<SessionStats | RecentAgentObservability> {
+  private query(request: StatsRequest): Promise<StatsResult> {
+    const lane = request.type === "issueSteps" ? "issues" : request.type;
     return new Promise((resolve, reject) => {
       if (this.stopping) throw new Error("Session statistics stopped.");
-      this.clearIdleTimer(request.type);
-      const worker = this.workers.get(request.type) ?? this.start(request.type);
+      this.clearIdleTimer(lane);
+      const worker = this.workers.get(lane) ?? this.start(lane);
       worker.postMessage(request);
       this.pending.set(request.id, { worker, resolve, reject });
     });
   }
 
-  private start(type: StatsRequest["type"]): Worker {
+  private start(type: WorkerLane): Worker {
     const worker = new Worker(join(this.mainDir, "session-stats-worker.js"), { workerData: this.connectionUrl });
     this.workers.set(type, worker);
     worker.on("message", (response: StatsResponse) => {

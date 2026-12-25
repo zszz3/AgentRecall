@@ -12,6 +12,7 @@ import {
   isLocalSessionEnvironment,
   isSharedSessionSourceDatabase,
 } from "../../core/session-environment";
+import type { ObservabilityIssueReport, ObservabilityIssueScope, ObservabilityIssueSteps } from "../../core/observability-issues";
 import type { SessionStatsService } from "./session-stats-service";
 import { sessionSourceDescriptor } from "../../core/session-sources";
 import type { SessionStore, TraceEventQueryOptions } from "../../core/session-store";
@@ -43,7 +44,8 @@ import { SessionBulkDeleteService } from "./session-bulk-delete-service";
 
 export interface SessionCatalogServiceDependencies {
   store: SessionStore;
-  stats: Pick<SessionStatsService, "getStats" | "getRecentAgentObservability">;
+  stats: Pick<SessionStatsService,
+    "getStats" | "getRecentAgentObservability" | "listObservabilityIssues" | "getObservabilityIssueSteps">;
   listProjects?: (options?: ProjectQueryOptions) => Promise<ProjectSummary[]>;
   visibleSearchOptions(options?: SearchOptions): SearchOptions;
   visibleStatsOptions(options?: SessionStatsOptions): SessionStatsOptions;
@@ -185,6 +187,14 @@ export class SessionCatalogService {
   /** Workbench agent overview: the three most recently used agents, each judged on its own latest sessions. */
   getRecentAgentObservability(fresh = false): Promise<RecentAgentObservability> {
     return this.dependencies.stats.getRecentAgentObservability(fresh);
+  }
+
+  listObservabilityIssues(scope: ObservabilityIssueScope): Promise<ObservabilityIssueReport> {
+    return this.dependencies.stats.listObservabilityIssues(scope);
+  }
+
+  getObservabilityIssueSteps(target: { turnId: string; spanId: string | null }): Promise<ObservabilityIssueSteps> {
+    return this.dependencies.stats.getObservabilityIssueSteps(target);
   }
 
   listTags(options?: TagListOptions): Promise<string[]> {

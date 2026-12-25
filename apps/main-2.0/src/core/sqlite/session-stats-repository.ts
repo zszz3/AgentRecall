@@ -25,15 +25,15 @@ import type {
   SessionStatsTrendBucket,
   SessionStatsTrendGranularity,
 } from "../types";
-import { diagnoseTurns, type DiagnosticTurn } from "../session-observability";
+import { analyzeSessionAnomalies, type DiagnosticTurn } from "../session-observability";
 import { diagnosticColumns, diagnosticFeatures, type DiagnosticColumns } from "./diagnostic-features";
 import type { SqliteDatabase } from "./database";
+import { readModelCalls, sqlStringLiteral } from "./model-calls";
 import { TOKEN_DEDUPE_ORDER_SQL } from "./model-events";
 import {
   nullableIsoValue,
   normalizedTokenUsage,
   numberValue,
-  sqliteReportedContextWindowSql,
   sqliteSessionOriginPredicate,
   timeValue,
 } from "./session-records";
@@ -53,12 +53,6 @@ function parseMcpServerName(toolName: string): string | null {
   }
   const colon = toolName.indexOf(":");
   return colon > 0 ? toolName.slice(0, colon) : null;
-}
-
-function tokenSourceDedupePriority(source: SessionSource): number {
-  if (source === "codex-cli" || source === "claude-cli") return 1;
-  if (source === "codex-app" || source === "claude-app") return 2;
-  return 9;
 }
 
 interface StatsRange {
@@ -1420,99 +1414,11 @@ export class SqliteSessionStatsRepository {
   ): { byHarness: HarnessObservabilityCard[]; calls: RawHarnessCallRecord[]; callLimitReached: boolean } {
     const since = range.since === null ? null : Math.trunc(range.since);
     const until = Math.trunc(range.until);
-    const scopedKeysSql = scopedSessionKeys && scopedSessionKeys.length > 0
-      ? `events.session_key in (${scopedSessionKeys.map(sqlStringLiteral).join(", ")})`
-      : null;
-    const whereClauses = [
-      ...(scopedKeysSql ? [scopedKeysSql] : []),
-      ...(since === null ? [] : ["events.occurred_at >= ? and events.occurred_at <= ?"]),
-      ...tokenPredicates,
-    ];
     const params: SQLInputValue[] = since === null ? [] : [since, until];
-    // When restricted to a handful of sessions (such as Recent Agents), `+events.occurred_at`
-    // prevents SQLite's ORDER BY ... LIMIT heuristic from scanning months of `token_events_time_idx`
-    // backwards across all sessions instead of seeking `token_events_session_time_idx`.
-    const orderBySql = scopedKeysSql ? "+events.occurred_at desc" : "events.occurred_at desc";
-
-    const rawRows = this.database.all<{
-      source: SessionSource;
-      reported_window: number | null;
-      session_key: string;
-      dedupe_key: string | null;
-      occurred_at: number | string;
-      model: string | null;
-      input_tokens: number | string;
-      cached_input_tokens: number | string;
-      cache_creation_input_tokens: number | string;
-      output_tokens: number | string;
-      total_tokens: number | string;
-      is_subagent: number | boolean;
-    }>(
-      `
-        select
-          sessions.source as source,
-          events.session_key as session_key,
-          events.dedupe_key as dedupe_key,
-          events.occurred_at as occurred_at,
-          events.model as model,
-          ${sqliteReportedContextWindowSql("events")} as reported_window,
-          events.input_tokens as input_tokens,
-          events.cached_input_tokens as cached_input_tokens,
-          max(events.cache_creation_input_tokens, 0) as cache_creation_input_tokens,
-          events.output_tokens as output_tokens,
-          events.total_tokens as total_tokens,
-          sessions.is_subagent as is_subagent
-        from token_events events
-        join local_sessions sessions on sessions.session_key = events.session_key
-        ${whereClauses.length > 0 ? `where ${whereClauses.join(" and ")}` : ""}
-        order by ${orderBySql}
-        limit ${callLimit}
-      `,
-      ...params,
-    );
-    if (rawRows.length === 0) return { byHarness: [], calls: [], callLimitReached: false };
-
-    const deduped = new Map<
-      string,
-      {
-        record: RawHarnessCallRecord;
-        totalTokens: number;
-        priority: number;
-      }
-    >();
-
-    for (let index = 0; index < rawRows.length; index += 1) {
-      const row = rawRows[index]!;
-      const key = row.dedupe_key && row.dedupe_key.length > 0 ? row.dedupe_key : `__row_${index}`;
-      const occurredAtMs = timeValue(row.occurred_at);
-      const totalTokens = numberValue(row.total_tokens);
-      const priority = tokenSourceDedupePriority(row.source);
-      const existing = deduped.get(key);
-      if (existing) {
-        const beatsExisting =
-          totalTokens > existing.totalTokens
-          || (totalTokens === existing.totalTokens
-            && (priority < existing.priority
-              || (priority === existing.priority && occurredAtMs < existing.record.occurredAtMs)));
-        if (!beatsExisting) continue;
-      }
-      deduped.set(key, {
-        record: {
-          source: row.source,
-          sessionKey: row.session_key,
-          occurredAtMs,
-          model: row.model,
-          reportedWindow: row.reported_window,
-          inputTokens: numberValue(row.input_tokens),
-          cachedInputTokens: numberValue(row.cached_input_tokens),
-          cacheCreationInputTokens: numberValue(row.cache_creation_input_tokens),
-          outputTokens: numberValue(row.output_tokens),
-          isSubagent: row.is_subagent === true || numberValue(row.is_subagent) === 1,
-        },
-        totalTokens,
-        priority,
-      });
-    }
+    const { calls, limitReached } = readModelCalls(this.database, {
+      since, until, predicates: tokenPredicates, limit: callLimit, sessionKeys: scopedSessionKeys,
+    });
+    if (calls.length === 0) return { byHarness: [], calls: [], callLimitReached: false };
 
     const scopedTurnsSql = scopedSessionKeys && scopedSessionKeys.length > 0
       ? `turns.session_key in (${scopedSessionKeys.map(sqlStringLiteral).join(", ")})`
@@ -1552,11 +1458,10 @@ export class SqliteSessionStatsRepository {
       failedOrErroredTurns: numberValue(row.failed_turns),
     }));
 
-    const calls = [...deduped.values()].map((entry) => entry.record);
     return {
       byHarness: analyzeHarnessObservability(calls, turnHealthRecords),
       calls,
-      callLimitReached: rawRows.length >= callLimit,
+      callLimitReached: limitReached,
     };
   }
 
@@ -1629,7 +1534,8 @@ export class SqliteSessionStatsRepository {
           select
             turns.session_key as session_key,
             count(*) as turn_count,
-            coalesce(sum(case when turns.status = 'failed' then 1 else 0 end), 0) as failed_turns,
+            coalesce(sum(case when turns.status = 'failed' and (turns.error_count = 0 or trim(turns.assistant_text) = '')
+              then 1 else 0 end), 0) as failed_turns,
             coalesce(sum(case when turns.status = 'aborted' then 1 else 0 end), 0) as aborted_turns
           from session_turns turns
           join local_sessions sessions on sessions.session_key = turns.session_key
@@ -1832,11 +1738,8 @@ export class SqliteSessionStatsRepository {
     let turns: DiagnosticTurn[] = [];
     const finishSession = () => {
       if (!current) return;
-      const { diagnostics, largeOutputs } = diagnoseTurns(turns);
-      current.diagnostics = diagnostics;
-      current.largeOutputs = largeOutputs;
-      current.repeatedToolCallCount = current.diagnostics.reduce(
-        (total, finding) => total + (finding.rule === "repeat" ? finding.count - 1 : 0), 0,
+      current.repeatedToolCallCount = analyzeSessionAnomalies(turns).anomalies.reduce(
+        (total, anomaly) => total + (anomaly.rule === "repeat" ? anomaly.count - 1 : 0), 0,
       );
       turns = [];
     };
@@ -2001,8 +1904,4 @@ export class SqliteSessionStatsRepository {
       buckets: firstNonZero === -1 ? [] : buckets.slice(firstNonZero),
     };
   }
-}
-
-function sqlStringLiteral(value: string): string {
-  return `'${value.replaceAll("'", "''")}'`;
 }

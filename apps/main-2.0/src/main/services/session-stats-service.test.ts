@@ -53,3 +53,28 @@ it("hibernates idle stats workers automatically and respawns cleanly on later qu
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it("answers problem lists and their steps from one worker, apart from usage queries", async () => {
+  const root = await mkdtemp(join(tmpdir(), "stats-worker-issues-"));
+  const service = new SessionStatsService(root, "sqlite::memory:");
+  try {
+    await writeFile(join(root, "session-stats-worker.js"), `
+      const { parentPort, threadId } = require('node:worker_threads');
+      parentPort.on('message', request => {
+        if (!request) return parentPort.close();
+        const result = request.type === 'issues' ? { issues: [], sessionTitles: { thread: String(threadId) }, agents: [] }
+          : request.type === 'issueSteps' ? { question: threadId + ':' + request.turnId + ':' + request.spanId, steps: [] }
+            : { total: threadId };
+        parentPort.postMessage({ id: request.id, result });
+      });
+    `);
+    const usage = await service.getStats({});
+    const { sessionTitles } = await service.listObservabilityIssues("thirtyDay");
+    expect(sessionTitles.thread).not.toBe(String(usage.total));
+    const { question } = await service.getObservabilityIssueSteps({ turnId: "turn", spanId: "span" });
+    expect(question).toBe(`${sessionTitles.thread}:turn:span`);
+  } finally {
+    await service.stop();
+    await rm(root, { recursive: true, force: true });
+  }
+});

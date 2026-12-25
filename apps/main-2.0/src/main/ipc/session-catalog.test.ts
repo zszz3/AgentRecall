@@ -20,6 +20,22 @@ test("workbench reads and refreshes use background statistics with desktop visib
   expect(stats.getRecentAgentObservability).toHaveBeenCalledWith(true);
 });
 
+test("lists observability problems and reads the steps around one, rejecting malformed requests", () => {
+  const handlers = new Map<string, (...args: unknown[]) => unknown>();
+  const stats = { listObservabilityIssues: vi.fn(), getObservabilityIssueSteps: vi.fn() };
+  registerSessionCatalogIpc({ handle: (key, listener) => {
+    handlers.set(key, listener as (...args: unknown[]) => unknown);
+  } }, new SessionCatalogService({ stats, store: {} } as unknown as SessionCatalogServiceDependencies));
+  const list = handlers.get("stats:issues")!;
+  const steps = handlers.get("stats:issue-steps")!;
+  list({}, "allTime");
+  expect(stats.listObservabilityIssues).toHaveBeenCalledExactlyOnceWith("allTime");
+  steps({}, { turnId: "turn", spanId: null });
+  expect(stats.getObservabilityIssueSteps).toHaveBeenCalledExactlyOnceWith({ turnId: "turn", spanId: null });
+  expect(() => list({}, "sevenDay")).toThrow(/Invalid input/);
+  expect(() => steps({}, { turnId: "" , spanId: 3 })).toThrow(/Invalid input/);
+});
+
 test("passes the displayed usage window through search and rejects invalid model filters", () => {
   const handlers = new Map<string, (...args: unknown[]) => unknown>();
   const searchSessionPage = vi.fn();

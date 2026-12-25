@@ -15,4 +15,9 @@ export const modelUsageFilterSchema: z.ZodType<SessionModelFilter> = z.strictObj
 
 export const SESSION_CATALOG_IPC = {
   listDetectedSources: defineIpcRequest("sources:detected", z.tuple([sessionOriginSchema])),
+  listObservabilityIssues: defineIpcRequest("stats:issues", z.tuple([z.enum(["thirtyDay", "allTime"])])),
+  getObservabilityIssueSteps: defineIpcRequest("stats:issue-steps", z.tuple([z.strictObject({
+    turnId: z.string().min(1).max(1024),
+    spanId: z.string().min(1).max(1024).nullable(),
+  })])),
 } as const;

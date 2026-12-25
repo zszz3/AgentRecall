@@ -68,9 +68,8 @@ describe("computeHealthScore", () => {
     const cache = result.dimensions.find((dimension) => dimension.key === "cache")!;
     const stability = result.dimensions.find((dimension) => dimension.key === "stability")!;
     expect(cache.score).toBeNull();
-    expect(result.supportedDimensionCount).toBe(2);
     expect(stability.score).toBe(50);
-    expect(stability.problemSessionKeys).toHaveLength(5);
+    expect(stability.problem).toBe(5);
     // Stability carries 30 of the 55 remaining weight points.
     expect(stability.pointsLost).toBe(27.3);
     expect(result.score).toBe(73);

@@ -45,6 +45,7 @@ import type {
   TagListOptions,
 } from "../core/types";
 import { SESSION_CATALOG_IPC } from "../shared/ipc/session-catalog";
+import type { ObservabilityIssueReport, ObservabilityIssueScope, ObservabilityIssueSteps } from "../core/observability-issues";
 import { createAppUpdateApi } from "./app-update";
 import { createAutomationApi } from "./automation";
 import { createQuotaApi } from "./quota";
@@ -116,6 +117,10 @@ const api = {
   getStats: (options?: SessionStatsOptions, fresh = false): Promise<SessionStats> => ipcRenderer.invoke("stats:get", options, fresh),
   getStatsTrend: (options?: SessionStatsOptions): Promise<SessionStatsTrend> => ipcRenderer.invoke("stats:trend", options),
   getRecentAgentObservability: (fresh = false): Promise<RecentAgentObservability> => ipcRenderer.invoke("stats:recent-agents", fresh),
+  listObservabilityIssues: (scope: ObservabilityIssueScope): Promise<ObservabilityIssueReport> =>
+    ipcRenderer.invoke(SESSION_CATALOG_IPC.listObservabilityIssues.channel, scope),
+  getObservabilityIssueSteps: (target: { turnId: string; spanId: string | null }): Promise<ObservabilityIssueSteps> =>
+    ipcRenderer.invoke(SESSION_CATALOG_IPC.getObservabilityIssueSteps.channel, target),
   ...createQuotaApi(ipcRenderer),
   listTags: (options?: TagListOptions): Promise<string[]> => ipcRenderer.invoke("tags:list", options),
   listDetectedSources: (origin: SessionOriginFilter): Promise<SessionSourceFilter[]> =>

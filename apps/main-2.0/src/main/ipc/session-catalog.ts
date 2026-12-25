@@ -57,6 +57,10 @@ export function registerSessionCatalogIpc(
   ipc.handle("stats:get", (_event, options?: SessionStatsOptions, fresh?: boolean) => service.getStats(options, fresh === true));
   ipc.handle("stats:trend", (_event, options?: SessionStatsOptions) => service.getStatsTrend(options));
   ipc.handle("stats:recent-agents", (_event, fresh?: boolean) => service.getRecentAgentObservability(fresh === true));
+  ipc.handle(SESSION_CATALOG_IPC.listObservabilityIssues.channel, (_event, ...input: unknown[]) =>
+    service.listObservabilityIssues(...parseIpcRequest(SESSION_CATALOG_IPC.listObservabilityIssues, input)));
+  ipc.handle(SESSION_CATALOG_IPC.getObservabilityIssueSteps.channel, (_event, ...input: unknown[]) =>
+    service.getObservabilityIssueSteps(...parseIpcRequest(SESSION_CATALOG_IPC.getObservabilityIssueSteps, input)));
   ipc.handle("tags:list", (_event, options?: TagListOptions) => service.listTags(options));
   ipc.handle("projects:list", (_event, options?: ProjectQueryOptions) => service.listProjects(options));
   ipc.handle("tags:by-project", () => service.listTagsByProject());

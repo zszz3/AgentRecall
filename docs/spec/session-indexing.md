@@ -215,21 +215,33 @@ SSH 正文回填的每次批量请求使用该环境的采集限制。按需从�
 
 验证见[快照测试](../../apps/main-2.0/src/main/services/session-stats-snapshots.test.ts)、[线程生命周期测试](../../apps/main-2.0/src/main/services/session-stats-service.test.ts)和[工作台加载测试](../../apps/main-2.0/src/renderer/src/features/workbench/use-workbench-overview.test.tsx)。
 
-## Agent 智能诊断
+## Agent 观测
 
-[统计查询](../../apps/main-2.0/src/core/sqlite/session-stats-repository.ts)在原有观测报告的主会话范围内，按轮次时间过滤非合成轮次，按会话、轮次和调用顺序读取工具记录。子代理仍参与工具统计。诊断随统计请求计算，不另建后台任务或持久化诊断表。报告只带规则、级别、计数、时间和定位证据，不附带命令参数、工具输出和错误原文。完整轨迹按整个会话分析，周期截断可能使跨边界的连续调用只在完整轨迹命中。
+### 问题列表
 
-统计与轨迹预览共用[调用特征](../../apps/main-2.0/src/core/sqlite/diagnostic-features.ts)和[检测规则](../../apps/main-2.0/src/core/session-observability.ts)。健康规则 v3 按稳定、冗余、缓存的相对权重 30、25、20 评分，缺失维度不计入。仅把连续重复执行中首次以后的调用计入冗余。检测比较工具、状态、参数和结果特征，跳过缺少可比结果或参数记录超过 1,024 字符的重复判断。结果特征取输出长度、首尾片段和错误预览，不能证明完整内容一致。编辑循环要求同一目标反复编辑且相同命令的失败特征持续相同。工具集中失败按失败序列或工具失败率判断。静态引用不作为执行证据。
+[问题查询](../../apps/main-2.0/src/core/sqlite/observability-issues-repository.ts)读取普通来源、未隐藏的主会话，由[统计服务](../../apps/main-2.0/src/main/services/session-stats-service.ts)的独立线程执行，不与用量统计互相排队。页面请求最近 30 天或全部时间，今天、7 天和 30 天在同一份结果内筛选。结果包含报错首行、发生时间和定位信息，不建立持久化问题表。单次调用前后的步骤在打开详情时另行读取。
 
-单轮读取文件数、未发生编辑均不作为异常依据。上下文峰值达到 80% 或单次工具输出记录达到 18,000 字符时，按会话汇总到资源洞察。资源指标与上下文压缩次数不参与异常计数、影响汇总或健康评分。同一调用另有失败或重复证据时，仍按对应规则诊断。
+[识别规则](../../apps/main-2.0/src/core/observability-issues.ts)把三类记录当作问题的一次发生：
 
-同一调用只归因一次。重复执行、编辑测试循环、连续失败、工具高失败率按上述顺序使用未归因的证据。已归因调用会截断连续失败段。工具失败率仍以全部调用计算，累计至少四次失败、失败率达到 50% 且至少两次失败尚未归因时，仅把剩余失败按相邻执行片段列出。失败率汇总本身不计为另一次发生。
+- **工具报错**：取工具自己返回的首行文字，不使用调用参数。用户中断、拒绝和只有退出码的结果不计。Shell 类工具只计可识别的外部原因，命令自己打印的报错不计。
+- **重复读取**：同一会话内，参数和已记录内容完全相同的读取，从第二次起计入。已记录内容过短或已损坏的不计。
+- **缓存失效**：与统计共用缓存中断判断，切换模型引起的不计。用量记录只有时间，按时间归入当时所在的轮次，再定位到时间最近的工具调用。轮次内没有工具调用时只定位到轮次。
 
-诊断页按会话、规则、工具集合和是否有失败记录分组。每个命中片段算一次发生，按首个调用归入日期。日期图展示次数，问题列表按筛选后的记录重新计算问题数、最高级别与影响。概览与页签展示所选时间和 Agent 下的全部问题数。索引运行时显示当前批次累计处理量，处理量包含跳过的记录，不作为预计总量。索引完成时间变化后刷新报告。索引失败或未完整更新会提示用户。
+同一 Agent 的同类问题合并为一条，未识别的报错按工具和去除数字、路径、引号内容后的文字合并。影响至少两个会话或发生至少三次才列出，门槛按请求的数据范围计算。趋势固定比较最近 7 天和再往前 7 天。原因无法从记录中确认时，界面明确说明原因未知。
 
-[诊断列表](../../apps/main-2.0/src/renderer/src/features/observability/agent-diagnostics.tsx)按调用 ID 去重输出，合并重叠计时间隔，缺少时间或超过 30 分钟的单次调用不计时。窗口本地存储只记录规则、首尾调用 ID 和反馈选择，不回写会话或同步。存储异常会提示用户，未保存的选择不生效。轨迹中已找不到关联调用时提示检查筛选或刷新诊断。
+忽略选择以问题为单位保存在窗口本地存储，不回写会话或同步。存储异常会提示用户，未保存的选择不生效。
 
-验证见[规则测试](../../apps/main-2.0/src/core/session-observability.test.ts)、[SQLite 契约测试](../../apps/main-2.0/src/core/sqlite/session-contract.test.ts)、[诊断交互](../../apps/main-2.0/src/renderer/src/features/observability/agent-observability-page.test.tsx)和[轨迹定位](../../apps/main-2.0/src/renderer/src/features/session-detail/trajectory-view.test.tsx)。
+验证见[规则测试](../../apps/main-2.0/src/core/observability-issues.test.ts)、[查询测试](../../apps/main-2.0/src/core/sqlite/observability-issues-repository.test.ts)、[页面交互](../../apps/main-2.0/src/renderer/src/features/observability/agent-observability-page.test.tsx)和[轨迹定位](../../apps/main-2.0/src/renderer/src/features/session-detail/trajectory-view.test.tsx)。
+
+### 详细统计与健康评分
+
+[统计查询](../../apps/main-2.0/src/core/sqlite/session-stats-repository.ts)按轮次时间过滤非合成轮次，按会话、轮次和调用顺序读取工具记录。子代理仍参与工具统计。周期截断可能使跨边界的连续调用只在完整轨迹命中。轮次状态为失败、且没有工具报错或没有给出回答时，才计为失败轮次；工具报错后仍答完的轮次不计。
+
+工作台的健康评分按稳定、冗余、缓存的相对权重 30、25、20 计算，缺失维度不计入。冗余只计入连续重复执行中首次以后的调用。上下文峰值、输出大小与压缩次数不参与评分。
+
+轨迹的异常标记与冗余统计共用[调用特征](../../apps/main-2.0/src/core/sqlite/diagnostic-features.ts)和[检测规则](../../apps/main-2.0/src/core/session-observability.ts)。检测比较工具、状态、参数和结果特征，跳过缺少可比结果或参数记录超过 1,024 字符的重复判断。结果特征取输出长度、首尾片段和错误预览，不能证明完整内容一致。编辑循环要求同一目标反复编辑且相同命令的失败特征持续相同。同一调用只归因一次，重复执行、编辑测试循环、连续失败、工具高失败率按上述顺序使用未归因的证据。工具失败率以全部调用计算，累计至少四次失败、失败率达到 50% 且至少两次失败尚未归因时才列出。静态引用不作为执行证据。
+
+验证见[规则测试](../../apps/main-2.0/src/core/session-observability.test.ts)和[SQLite 契约测试](../../apps/main-2.0/src/core/sqlite/session-contract.test.ts)。
 
 ## 会话阅读缓存
 
