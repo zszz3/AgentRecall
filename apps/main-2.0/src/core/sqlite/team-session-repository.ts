@@ -18,6 +18,7 @@ import type { SqliteDatabase } from "./database";
 import { sanitizeSessionJsonValue } from "./session-records";
 import { SqliteSessionRepository } from "./session-repository";
 import { SqliteSessionTurnRepository } from "./session-turn-repository";
+import { readTurnToolText } from "./span-payload";
 
 const scopedId = (...parts: string[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 const teamSessionKey = (key: string, record: number) => `team:${key}:${record}`;
@@ -167,7 +168,6 @@ export class SqliteTeamSessionRepository {
       ordinal: number | null;
       search_text: string | null;
       tool_names: string | null;
-      tool_text: string | null;
     }>(
       `
         with catalog_hits as (
@@ -182,7 +182,14 @@ export class SqliteTeamSessionRepository {
                 and (
                   turns.search_text like ? escape '\\'
                   or turns.tool_names like ? escape '\\'
-                  or (? = 1 and turns.tool_text like ? escape '\\')
+                  or (? = 1 and exists (
+                    select 1 from trace_spans spans
+                    where spans.turn_id = turns.id and (
+                      spans.error like ? escape '\\'
+                      or payload_text(spans.input) like ? escape '\\'
+                      or payload_text(spans.output) like ? escape '\\'
+                    )
+                  ))
                 )
               order by sessions.session_key, turns.turn_index
               limit 1
@@ -202,8 +209,7 @@ export class SqliteTeamSessionRepository {
               and earlier.turn_index < turns.turn_index
           ) as ordinal,
           turns.search_text,
-          turns.tool_names,
-          turns.tool_text
+          turns.tool_names
         from catalog_hits
         left join session_turns turns on turns.id = catalog_hits.matched_turn_id
         where json_extract(catalog_hits.item, '$.title') like ? escape '\\'
@@ -215,6 +221,8 @@ export class SqliteTeamSessionRepository {
       pattern,
       pattern,
       includeTools ? 1 : 0,
+      pattern,
+      pattern,
       pattern,
       scope,
       pattern,
@@ -229,7 +237,7 @@ export class SqliteTeamSessionRepository {
         const item = parseJson<TeamSharedSession>(row.item);
         if (row.matched_turn_id === null || row.matched_session_key === null) return item;
         const textParts = includeTools
-          ? [row.search_text, row.tool_names, row.tool_text]
+          ? [row.search_text, row.tool_names, readTurnToolText(this.database, row.matched_turn_id)]
           : [row.search_text, row.tool_names];
         const combined = textParts.filter((part): part is string => part !== null).join("\n");
         const record = Number(row.matched_session_key.split(":")[2]);
@@ -359,7 +367,6 @@ export class SqliteTeamSessionRepository {
               abortReason: turn.abortReason ?? null,
               userText: turn.messages.filter((message) => message.role === "user").map((message) => message.content).join("\n"),
               assistantText: turn.messages.filter((message) => message.role === "assistant").map((message) => message.content).join("\n"),
-              toolText: turn.spans.map((span) => [span.name, JSON.stringify(span.input), JSON.stringify(span.output), span.error].filter(Boolean).join(" ")).join("\n"),
               searchText: turn.messages.map((message) => message.content).join("\n"),
               inputTokens: turn.inputTokens,
               outputTokens: turn.outputTokens,

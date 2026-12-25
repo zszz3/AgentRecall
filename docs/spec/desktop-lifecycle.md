@@ -42,6 +42,12 @@ CLI 和 Gateway MCP 可在 Dock「退出」或 ⌘Q 完全结束 Electron 后搜
 
 验证：[Host 生命周期测试](../../apps/main-2.0/src/main/session-backend-host.test.ts)、[客户端并发/维护测试](../../apps/main-2.0/scripts/session-backend-client.test.mjs)、[桌面租约测试](../../apps/main-2.0/src/main/session-backend-client.test.ts)、[真实 Node/SQLite 隔离验收](../../apps/main-2.0/scripts/session-backend-smoke.mjs)。
 
+### 存储整理
+
+升级后，[Host](../../apps/main-2.0/src/main/session-backend-host.ts)每 30 秒检查一次是否空闲。没有请求和索引时，在索引线程中按每步约 0.5 秒压缩旧的工具内容；有请求到达即暂停，桌面是否连接不影响这一步。归还磁盘空间需要重写整个文件，期间其他连接不能写入，因此只在没有桌面租约时执行一次。此时搜索的索引刷新和桌面 attach 等待其完成，停止请求返回冲突。
+
+可用磁盘空间少于数据量的 2.2 倍或整理出错时写入后台日志，本次运行不再重试，下次启动后台时继续。整理未完成不影响搜索、阅读和索引。
+
 ## 更新对象
 
 [AppUpdateStatus](../../apps/main-2.0/src/core/app-update-types.ts)包含 currentVersion、developmentBuild、checkedAt、fromCache、updateAvailable、manifest 和 error。缓存结果与刚刚联网检查不同；error 非空不能解释为已经确认没有更新。

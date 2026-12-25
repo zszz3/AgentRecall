@@ -23,6 +23,7 @@ import {
   optionalTimeMs,
   stringArrayValue,
 } from "./session-records";
+import { readTurnToolText } from "./span-payload";
 
 interface SqliteCardRow extends Record<string, unknown> {
   id: string;
@@ -147,7 +148,7 @@ export class SqliteMemoryCardRepository {
       started_at: number;
       user_len: number;
       assistant_len: number;
-      tool_len: number;
+      index_fingerprint: string | null;
     }>(
       `
         select
@@ -157,7 +158,7 @@ export class SqliteMemoryCardRepository {
           turns.started_at,
           length(turns.user_text) as user_len,
           length(turns.assistant_text) as assistant_len,
-          length(turns.tool_text) as tool_len
+          turns.index_fingerprint
         from session_turns turns
         join local_sessions sessions on sessions.session_key = turns.session_key
         left join memory_extraction_state state on state.session_key = turns.session_key
@@ -175,7 +176,7 @@ export class SqliteMemoryCardRepository {
       const turnIndex = Number(row.turn_index);
       entry.entries.push({
         turnIndex,
-        part: `${turnIndex}:${row.status}:${row.user_len}:${row.assistant_len}:${row.tool_len}`,
+        part: `${turnIndex}:${row.status}:${row.user_len}:${row.assistant_len}:${row.index_fingerprint ?? ""}`,
       });
       if (row.status === "running") entry.running = true;
       if (Number(row.started_at) > entry.latestAt) entry.latestAt = Number(row.started_at);
@@ -263,15 +264,15 @@ export class SqliteMemoryCardRepository {
     );
     if (!row) return null;
     const turns = this.database.all<{
+      id: string;
       turn_index: number;
       started_at: number | string | null;
       user_text: string;
       assistant_text: string;
-      tool_text: string;
       tool_names: string;
     }>(
       `
-        select turns.turn_index, turns.started_at, turns.user_text, turns.assistant_text, turns.tool_text, turns.tool_names
+        select turns.id, turns.turn_index, turns.started_at, turns.user_text, turns.assistant_text, turns.tool_names
         from session_turns turns
         left join memory_extraction_state state on state.session_key = turns.session_key
         where turns.session_key = ?
@@ -293,7 +294,7 @@ export class SqliteMemoryCardRepository {
         startedAt: isoValue(turn.started_at),
         userText: turn.user_text,
         assistantText: turn.assistant_text,
-        toolText: turn.tool_text,
+        toolText: readTurnToolText(this.database, turn.id),
         toolNames: stringArrayValue(turn.tool_names),
       })),
     };

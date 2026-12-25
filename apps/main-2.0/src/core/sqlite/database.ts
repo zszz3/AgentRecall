@@ -6,6 +6,7 @@ import type {
   SQLInputValue,
   StatementSync,
 } from "node:sqlite";
+import { payloadText } from "./span-payload";
 
 const moduleRequire = createRequire(import.meta.url);
 const { DatabaseSync } = moduleRequire("node:sqlite") as {
@@ -160,6 +161,7 @@ export class SqliteDatabase implements SqliteQueryable {
         db.exec("PRAGMA synchronous = NORMAL");
         db.exec(`PRAGMA journal_size_limit = ${DEFAULT_WAL_JOURNAL_SIZE_LIMIT_BYTES}`);
       }
+      db.function("payload_text", { deterministic: true, directOnly: true }, payloadText);
     } catch (error) {
       try {
         db.close();

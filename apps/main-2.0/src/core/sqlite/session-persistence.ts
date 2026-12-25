@@ -40,6 +40,7 @@ import {
   sanitizeSessionText,
   tokenUsageFromEvents,
 } from "./session-records";
+import { packSpanPayload, packTracePayload } from "./span-payload";
 
 function branchTagName(branch: string | null | undefined): string | null {
   const normalized = branch?.trim();
@@ -72,6 +73,7 @@ function insertRawEvents(
   `;
   for (const rawEvent of events) {
     const event = sanitizeSessionJsonValue(rawEvent);
+    const payload = JSON.stringify(event.payload);
     tx.run(
       sql,
       sessionKey,
@@ -80,7 +82,7 @@ function insertRawEvents(
       event.kind,
       event.role ?? null,
       optionalTimeMs(event.occurredAt),
-      JSON.stringify(event.payload),
+      event.kind === "trace" ? packTracePayload(payload, event.payload.eventType) : payload,
       event.indexFingerprint,
     );
   }
@@ -183,11 +185,11 @@ function insertTurns(
     insert into session_turns (
       id, session_key, turn_index, source_message_index, source_turn_id, synthetic, status,
       started_at, ended_at, duration_ms, time_to_first_token_ms, abort_reason,
-      user_text, assistant_text, tool_text, search_text,
+      user_text, assistant_text, search_text,
       input_tokens, output_tokens, cached_input_tokens, cache_creation_input_tokens, reasoning_output_tokens,
       total_tokens, estimated_cost_usd, models, error_count, tool_names, derivation_version, index_fingerprint
     )
-    values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `;
   const messageSql = `
     insert into turn_messages (
@@ -198,9 +200,9 @@ function insertTurns(
   const spanSql = `
     insert into trace_spans (
       id, turn_id, parent_span_id, span_index, kind, name, status,
-      started_at, ended_at, call_id, input, output, error, attributes
+      started_at, ended_at, call_id, input, output, error, attributes, payload_summary
     )
-    values (?, ?, null, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    values (?, ?, null, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `;
   const spanParentSql = "update trace_spans set parent_span_id = ? where id = ?";
   const spanParents: Array<{ id: string; parentSpanId: string }> = [];
@@ -222,7 +224,6 @@ function insertTurns(
       turn.abortReason ?? null,
       turn.userText,
       turn.assistantText,
-      turn.toolText,
       turn.searchText,
       turn.inputTokens,
       turn.outputTokens,
@@ -253,6 +254,7 @@ function insertTurns(
       if (span.parentSpanId) {
         spanParents.push({ id: span.id, parentSpanId: span.parentSpanId });
       }
+      const payload = packSpanPayload(span.input ?? null, span.output ?? null, span.error ?? null);
       tx.run(
         spanSql,
         span.id,
@@ -264,10 +266,11 @@ function insertTurns(
         optionalTimeMs(span.startedAt),
         optionalTimeMs(span.endedAt),
         span.callId ?? null,
-        span.input === null || span.input === undefined ? null : JSON.stringify(span.input),
-        span.output === null || span.output === undefined ? null : JSON.stringify(span.output),
+        payload.input,
+        payload.output,
         span.error ?? null,
         JSON.stringify(span.attributes),
+        payload.summary,
       );
     }
   }

@@ -128,3 +128,24 @@ it("hibernates the worker after idle timeout on clean runs while preserving it w
   const errSecond = await backoffService.run({}, false, handlers());
   expect(errSecond.total).toBe(errFirst.total);
 });
+
+it("runs compaction on the index worker and makes a refresh wait for it", async () => {
+  const service = createService(`
+    import { parentPort } from "node:worker_threads";
+    let busy = false;
+    parentPort.on("message", (request) => {
+      if (busy) return parentPort.postMessage({ type: "error", requestId: request.requestId, error: "overlap" });
+      busy = true;
+      setTimeout(() => {
+        busy = false;
+        parentPort.postMessage(request.type === "compact"
+          ? { type: "compacted", requestId: request.requestId, state: request.reclaimSpace ? "done" : "space" }
+          : { type: "result", requestId: request.requestId, status: ${JSON.stringify(status)} });
+      }, 50);
+    });
+  `);
+  const compaction = service.compact(false);
+  await expect(service.run({}, false, handlers())).resolves.toEqual(status);
+  await expect(compaction).resolves.toBe("space");
+  await expect(service.compact(true)).resolves.toBe("done");
+});

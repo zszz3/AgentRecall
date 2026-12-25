@@ -59,6 +59,18 @@ Session 页提交非空查询后可展开「相似会话 · 仅本机」。此�
 
 本地索引执行归属独立常驻 Node 后台，桌面与 CLI/Gateway MCP 共用现有数据库和游标。搜索与读取前等待增量刷新，刷新报告失败时不把旧索引当作本次完整成功。它不改变源文件或搬迁历史数据。桌面未连接时每十分钟自动扫描。进程、租约和明确停止见 [生命周期规格](desktop-lifecycle.md#常驻搜索后台)。
 
+## 工具内容的存储
+
+工具输入输出只保存在 `trace_spans`（按轮次阅读）和 `session_raw_events`（导出、同步和 Codex 增量解析）。团队搜索的“包含工具输出”和经验卡提炼从 `trace_spans` 读取文本，轮次表不另存副本。
+
+- 超过 1,024 字符的工具输入输出、超过 256 字符的轨迹事件以 deflate 压缩后写入原列，类型为 BLOB；较短或压缩后不变小的内容保持 JSON 文本。读取统一经过[载荷编解码](../../apps/main-2.0/src/core/sqlite/span-payload.ts)，不截断或改写内容。
+- 含压缩内容的工具记录同时写入 `payload_summary`：比较特征、文件路径、输出长度和两段 300 字符预览。轨迹列表和诊断统计只读摘要，不解压；取值与对文本执行的 SQL 表达式一致。
+- Codex 轮次生命周期事件和含上下文窗口的事件始终保持文本，供 SQL 条件和部分索引使用。对其他轨迹事件使用 JSON 函数前必须判断 `typeof(payload) = 'text'`。
+- 迁移 21 只改表结构。旧行保持可读，由[存储整理](../../apps/main-2.0/src/core/sqlite/storage-compaction.ts)从新到旧分批压缩，每批与 `storage_compaction` 中的进度同一事务提交，中断后续做。全部压缩后执行一次 `VACUUM` 归还磁盘空间，随后校验全文索引，行号不匹配时重建。调度见[桌面生命周期](desktop-lifecycle.md#存储整理)。
+- 早于迁移 21 的版本不能读写升级后的数据库。
+
+验证见[存储整理测试](../../apps/main-2.0/src/core/sqlite/storage-compaction.test.ts)。决策见 [ADR 0038](../adr/0038-packed-tool-payloads.md)。
+
 ## 失败和兼容
 
 - 本地 Codex 同时发现旧的 JSONL 和同一 Codex 目录下的 `thread_history_1.sqlite`、`state_5.sqlite`。分页会话从状态库取得身份、标题和项目，从历史库按原始 ordinal 读取 Turn 与条目快照，再复用 Codex 解析器；即使没有 `sessions/` 或原始 JSONL，也能索引。两库均以只读方式打开，每个线程在一个读事务内取得 Turn 和条目，释放事务后才向索引器交付。
