@@ -5,7 +5,10 @@ import { Check } from "lucide-react";
 export interface MenuItem {
   key: string;
   label: string;
+  /** Second line under the label. */
   hint?: string;
+  /** Number of things behind the item, shown at its end. */
+  count?: number;
   icon?: ReactNode;
   danger?: boolean;
   disabled?: boolean;
@@ -142,6 +145,7 @@ export function MenuButton({ label, icon, text, items, disabled = false, classNa
               >
                 {item.icon}
                 <span>{item.label}</span>
+                {item.count === undefined ? null : <span className="ui-menu-count">{item.count.toLocaleString()}</span>}
                 {item.hint ? <small>{item.hint}</small> : null}
                 {item.checked ? <Check className="ui-menu-check" size={14} aria-hidden="true" /> : null}
               </button>

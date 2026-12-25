@@ -45,12 +45,16 @@
 
 .ui-menu button > svg { color: var(--ink-muted); }
 .ui-menu button > span { grid-column: 2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ui-menu button > .agent-icon { grid-column: 1; }
+.ui-menu button > .ui-menu-count { grid-column: 3; grid-row: 1; color: var(--ink-faint); font-size: var(--type-xs); font-variant-numeric: tabular-nums; }
 .ui-menu button > small { grid-column: 2; color: var(--ink-faint); font-size: var(--type-xs); }
 .ui-menu button:hover:not(:disabled),
 .ui-menu button:focus-visible { background: var(--hover); color: var(--ink); outline: none; }
 .ui-menu button:disabled { opacity: 0.45; cursor: default; }
 .ui-menu button > .ui-menu-check { grid-column: 3; grid-row: 1; color: var(--ink); }
 .ui-menu button[role="menuitemradio"] { grid-template-columns: 16px minmax(0, 1fr) 14px; }
+.ui-menu button[role="menuitemradio"]:has(> .ui-menu-count) { grid-template-columns: 16px minmax(0, 1fr) auto 14px; }
+.ui-menu button:has(> .ui-menu-count) > .ui-menu-check { grid-column: 4; }
 .ui-menu-section { padding: var(--space-2) var(--space-2) 2px; color: var(--ink-faint); font-size: var(--type-xs); }
 .ui-menu-section:first-child { padding-top: 2px; }
 .ui-menu button.danger,

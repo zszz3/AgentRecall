@@ -4,6 +4,7 @@ import type {
   ObservabilitySessionRow,
   ObservabilityToolStat,
   SessionSource,
+  SessionTurnSummary,
 } from "./types";
 
 /**
@@ -11,7 +12,6 @@ import type {
  * filtered session rows so totals agree across KPIs, tables and charts.
  */
 
-export const HEALTH_RULE_VERSION = "v3";
 /** Sessions with fewer turns say too little about how an agent runs. */
 export const HEALTH_MIN_TURNS = 3;
 /** How many of its latest qualifying sessions each recently used agent is judged on. */
@@ -26,6 +26,14 @@ export const HEALTH_DIMENSIONS: ReadonlyArray<{ key: HealthDimensionKey; weight:
   { key: "redundancy", weight: 25 },
   { key: "cache", weight: 20 },
 ];
+
+/**
+ * True when an error left the Turn without an answer. Turns are also recorded as failed when any
+ * tool call failed, even if the agent recovered; `errorTurnCount` applies the same rule in SQL.
+ */
+export function isUnansweredTurn(turn: Pick<SessionTurnSummary, "status" | "errorCount" | "assistantPreview">): boolean {
+  return turn.status === "failed" && (turn.errorCount === 0 || turn.assistantPreview.trim() === "");
+}
 
 /** Returns null when the session's source does not record the data the dimension needs. */
 export function judgeSessionDimension(
@@ -62,7 +70,6 @@ export interface HealthDimensionResult {
   score: number | null;
   /** Points this dimension costs the total score; null when the dimension is excluded. */
   pointsLost: number | null;
-  problemSessionKeys: string[];
 }
 
 export interface HealthScoreResult {
@@ -70,7 +77,6 @@ export interface HealthScoreResult {
   /** Null when no qualifying session could be judged on any dimension. */
   score: number | null;
   dimensions: HealthDimensionResult[];
-  supportedDimensionCount: number;
 }
 
 export function computeHealthScore(rows: readonly ObservabilitySessionRow[]): HealthScoreResult {
@@ -79,19 +85,15 @@ export function computeHealthScore(rows: readonly ObservabilitySessionRow[]): He
     let good = 0;
     let tolerable = 0;
     let problem = 0;
-    const problemSessionKeys: string[] = [];
     for (const row of qualified) {
       const verdict = judgeSessionDimension(row, key);
       if (verdict === "good") good += 1;
       else if (verdict === "tolerable") tolerable += 1;
-      else if (verdict === "problem") {
-        problem += 1;
-        problemSessionKeys.push(row.sessionKey);
-      }
+      else if (verdict === "problem") problem += 1;
     }
     const judged = good + tolerable + problem;
     const score = judged > 0 ? Math.round(((good + tolerable / 2) / judged) * 100) : null;
-    return { key, weight, good, tolerable, problem, score, pointsLost: null, problemSessionKeys };
+    return { key, weight, good, tolerable, problem, score, pointsLost: null };
   });
   const supported = dimensions.filter((dimension) => dimension.score !== null);
   const weightSum = supported.reduce((sum, dimension) => sum + dimension.weight, 0);
@@ -106,7 +108,6 @@ export function computeHealthScore(rows: readonly ObservabilitySessionRow[]): He
     qualifiedSessionCount: qualified.length,
     score: weighted !== null ? Math.round(weighted) : null,
     dimensions,
-    supportedDimensionCount: supported.length,
   };
 }
 
@@ -133,8 +134,6 @@ export interface AgentSummary {
   peakFillP90: number;
   nearWindowCount: number;
   compactionsPerSession: number;
-  turnCount: number;
-  errorTurnCount: number;
   hasToolData: boolean;
   hasToolDurations: boolean;
   cacheBreakCount: number;
@@ -178,8 +177,6 @@ function summarizeAgent(
     peakFillP90: quantile(rows.map((row) => row.peakFillPercent), 0.9),
     nearWindowCount: rows.filter((row) => row.peakFillPercent >= NEAR_WINDOW_FILL_PERCENT).length,
     compactionsPerSession: rows.reduce((sum, row) => sum + row.compactionCount, 0) / rows.length,
-    turnCount: rows.reduce((sum, row) => sum + row.turnCount, 0),
-    errorTurnCount: rows.reduce((sum, row) => sum + row.errorTurnCount, 0),
     hasToolData: scopedTools.length > 0,
     hasToolDurations: scopedTools.some((tool) => tool.timedCallCount > 0),
     cacheBreakCount: rows.reduce((sum, row) => sum + row.cacheBreaks.length, 0),
@@ -201,20 +198,13 @@ export interface McpServerSummary {
 }
 
 export type FindingSeverity = "high" | "medium" | "low";
-export type FindingAction =
-  | { kind: "show-tools"; tab: "tools" | "mcp" }
-  | { kind: "open-session"; sessionKey: string }
-  | { kind: "show-cache-breaks" }
-  /** harnessId null means every agent in the current scope. */
-  | { kind: "filter-dimension"; harnessId: string | null; dimension: HealthDimensionKey };
-
 export type Finding =
-  | { id: string; severity: FindingSeverity; kind: "tool-errors"; toolName: string; errorCount: number; callCount: number; action: FindingAction }
-  | { id: string; severity: FindingSeverity; kind: "mcp-slow"; server: string; p95Ms: number; callCount: number; action: FindingAction }
-  | { id: string; severity: FindingSeverity; kind: "subagent-heavy"; title: string; subagentCount: number; sharePercent: number; action: FindingAction }
-  | { id: string; severity: FindingSeverity; kind: "low-cache"; label: string; cacheHitPercent: number; action: FindingAction }
-  | { id: string; severity: FindingSeverity; kind: "repeated-calls"; count: number; total: number; action: FindingAction }
-  | { id: string; severity: FindingSeverity; kind: "cache-breaks"; count: number; extraCostUsd: number; action: FindingAction };
+  | { id: string; severity: FindingSeverity; kind: "tool-errors"; toolName: string; errorCount: number; callCount: number }
+  | { id: string; severity: FindingSeverity; kind: "mcp-slow"; server: string; p95Ms: number; callCount: number }
+  | { id: string; severity: FindingSeverity; kind: "subagent-heavy"; title: string; subagentCount: number; sharePercent: number }
+  | { id: string; severity: FindingSeverity; kind: "low-cache"; label: string; cacheHitPercent: number }
+  | { id: string; severity: FindingSeverity; kind: "repeated-calls"; count: number; total: number }
+  | { id: string; severity: FindingSeverity; kind: "cache-breaks"; count: number; extraCostUsd: number };
 
 const SEVERITY_ORDER: Record<FindingSeverity, number> = { high: 0, medium: 1, low: 2 };
 
@@ -245,8 +235,6 @@ export interface ObservabilityReport {
     costUsd: number;
     subagentCostUsd: number;
     cacheHitPercent: number | null;
-    turnCount: number;
-    errorTurnCount: number;
     nearWindowCount: number;
     compactionsPerSession: number;
   };
@@ -302,8 +290,6 @@ export function buildObservabilityReport(
     costUsd: agents.reduce((sum, agent) => sum + agent.costUsd, 0),
     subagentCostUsd: agents.reduce((sum, agent) => sum + agent.subagentCostUsd, 0),
     cacheHitPercent: reportsCache && promptTokens > 0 ? Math.round((cachedPromptTokens / promptTokens) * 100) : null,
-    turnCount: agents.reduce((sum, agent) => sum + agent.turnCount, 0),
-    errorTurnCount: agents.reduce((sum, agent) => sum + agent.errorTurnCount, 0),
     nearWindowCount: agents.reduce((sum, agent) => sum + agent.nearWindowCount, 0),
     compactionsPerSession: sessions.length > 0
       ? sessions.reduce((sum, row) => sum + row.compactionCount, 0) / sessions.length
@@ -394,7 +380,6 @@ function buildFindings(
       kind: "cache-breaks",
       count: cacheBreaks.length,
       extraCostUsd: cacheBreakExtraUsd,
-      action: { kind: "show-cache-breaks" },
     });
   }
   for (const tool of tools) {
@@ -408,7 +393,6 @@ function buildFindings(
       toolName: tool.name,
       errorCount: tool.errorCount,
       callCount: tool.callCount,
-      action: { kind: "show-tools", tab: tool.mcpServer ? "mcp" : "tools" },
     });
   }
   for (const server of mcpServers) {
@@ -420,7 +404,6 @@ function buildFindings(
       server: server.server,
       p95Ms: server.slowestP95Ms,
       callCount: server.callCount,
-      action: { kind: "show-tools", tab: "mcp" },
     });
   }
   for (const agent of agents) {
@@ -431,10 +414,9 @@ function buildFindings(
       kind: "low-cache",
       label: agent.label,
       cacheHitPercent: agent.cacheHitPercent,
-      action: { kind: "filter-dimension", harnessId: agent.harnessId, dimension: "cache" },
     });
   }
-  // Same qualification as the health score, so the linked table filter shows exactly these sessions.
+  // Same qualification as the health score.
   const qualified = sessions.filter((row) => row.turnCount >= HEALTH_MIN_TURNS);
   const repeatedSessions = qualified.filter((row) => judgeSessionDimension(row, "redundancy") === "problem");
   if (repeatedSessions.length > 0) {
@@ -444,7 +426,6 @@ function buildFindings(
       kind: "repeated-calls",
       count: repeatedSessions.length,
       total: qualified.length,
-      action: { kind: "filter-dimension", harnessId: null, dimension: "redundancy" },
     });
   }
   const heavySubagent = [...sessions]
@@ -463,7 +444,6 @@ function buildFindings(
       title: heavySubagent.row.title,
       subagentCount: heavySubagent.row.subagentCount,
       sharePercent: Math.round(heavySubagent.share * 100),
-      action: { kind: "open-session", sessionKey: heavySubagent.row.sessionKey },
     });
   }
   return findings

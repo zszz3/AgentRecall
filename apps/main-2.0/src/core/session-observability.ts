@@ -3,8 +3,6 @@ import { canonicalModelName, lookupModelPrice } from "./model-pricing";
 import type { SessionContextComponents } from "./session-context-components";
 import { tracePresentation } from "./trace-presentation";
 import type {
-  AgentDiagnostic,
-  DiagnosticEvidence,
   SessionContextSample,
   SessionTraceSpan,
   SessionTurnDetail,
@@ -12,7 +10,6 @@ import type {
 
 const CHARS_PER_TOKEN_ESTIMATE = 3.8;
 const PAYLOAD_WALK_CHAR_CAP = 320_000;
-const LARGE_OUTPUT_CHARS = 18_000;
 const CACHE_TTL_EXPIRY_MS = 5 * 60 * 1_000;
 
 export type SessionAnomalyKind = "doom_loop" | "error_storm";
@@ -20,7 +17,7 @@ export type SessionAnomalySeverity = "critical" | "warning";
 
 export interface SessionAnomaly {
   id: string;
-  rule: AgentDiagnostic["rule"];
+  rule: "repeat" | "editRetry" | "errors";
   kind: SessionAnomalyKind;
   severity: SessionAnomalySeverity;
   /** Short target or tool signature (e.g. "Bash · npm test" or "Read · gateway-protocol.ts"). */
@@ -32,8 +29,6 @@ export interface SessionAnomaly {
   primarySpanId: string | null;
   turnIds: string[];
   spanIds: string[];
-  /** Separate runs in a tool-wide rate finding. The rate itself is not an occurrence. */
-  failureRuns?: string[][];
   /** Repeat count, edit cycles or distinct failing calls. */
   count: number;
   /** Estimated tokens wasted or injected by this anomaly. */
@@ -572,24 +567,17 @@ export function analyzeSessionAnomalies(
     errIdx = endIdx;
   }
 
-  const statsByTool = new Map<string, { total: number; failed: number; runs: FlatToolCall[][] }>();
-  let previous: FlatToolCall | undefined;
+  const statsByTool = new Map<string, { total: number; failed: number; uncovered: FlatToolCall[] }>();
   for (const call of flatCalls) {
-    const entry = statsByTool.get(call.span.name) ?? { total: 0, failed: 0, runs: [] };
+    const entry = statsByTool.get(call.span.name) ?? { total: 0, failed: 0, uncovered: [] };
     entry.total += 1;
     if (call.failed) entry.failed += 1;
-    if (unclaimedFailure(call)) {
-      if (previous?.span.name !== call.span.name) entry.runs.push([]);
-      entry.runs.at(-1)!.push(call);
-      previous = call;
-    } else {
-      previous = undefined;
-    }
+    if (unclaimedFailure(call)) entry.uncovered.push(call);
     statsByTool.set(call.span.name, entry);
   }
   for (const [toolName, stat] of statsByTool.entries()) {
     // The rate uses all executions, but only unclaimed failures supply evidence and impact.
-    const uncovered = stat.runs.flat();
+    const { uncovered } = stat;
     if (stat.failed >= 4 && stat.failed / stat.total >= 0.5 && uncovered.length >= 2) {
       const first = uncovered[0]!;
       const ratePct = Math.round((stat.failed / stat.total) * 100);
@@ -604,7 +592,6 @@ export function analyzeSessionAnomalies(
         primarySpanId: first.span.id,
         turnIds: [...new Set(uncovered.map((item) => item.turn.id))],
         spanIds: uncovered.map((item) => item.span.id),
-        failureRuns: stat.runs.map((run) => run.map((item) => item.span.id)),
         count: uncovered.length,
         estimatedTokens: Math.round(
           uncovered.reduce((sum, item) => sum + item.outputChars, 0) / CHARS_PER_TOKEN_ESTIMATE,
@@ -655,58 +642,6 @@ export function analyzeSessionAnomalies(
     byTurnId,
     bySpanId,
     healthScore,
-  };
-}
-
-/** Keep payloads, paths and error text out of the cross-session report. */
-export function diagnoseTurns(turns: readonly DiagnosticTurn[]) {
-  const largeOutputs: DiagnosticEvidence[] = [];
-  const { anomalies, bySpanId } = analyzeSessionAnomalies(turns);
-  const evidence = new Map<string, DiagnosticEvidence>();
-  const times = new Map<string, number>();
-  for (const turn of turns) {
-    for (const span of turn.spans) {
-      const outputChars = outputSize(span);
-      const large = outputChars >= LARGE_OUTPUT_CHARS && isExecutableToolSpan(span);
-      if (!large && !bySpanId.has(span.id)) continue;
-      const startedAt = parseTimestampMs(span.startedAt);
-      times.set(span.id, startedAt ?? parseTimestampMs(turn.startedAt) ?? 0);
-      const item = {
-        spanId: span.id, turnId: turn.id, turnIndex: turn.turnIndex, tool: span.name,
-        failed: isSpanFailed(span), startedAt, endedAt: parseTimestampMs(span.endedAt),
-        outputChars,
-      };
-      evidence.set(span.id, item);
-      if (large) largeOutputs.push(item);
-    }
-  }
-  const diagnostics: AgentDiagnostic[] = [];
-  for (const { rule, severity, count, spanIds, failureRuns } of anomalies) {
-    for (const ids of failureRuns ?? [spanIds]) {
-      diagnostics.push({
-        rule, severity, count: failureRuns ? ids.length : count, occurredAt: times.get(ids[0]!)!,
-        evidence: ids.map((id) => evidence.get(id)!),
-      });
-    }
-  }
-  return { diagnostics, largeOutputs };
-}
-
-export function diagnosticImpact(findings: readonly AgentDiagnostic[]) {
-  const spans = new Map<string, DiagnosticEvidence>();
-  for (const finding of findings) for (const item of finding.evidence) spans.set(item.spanId, item);
-  const intervals = [];
-  let chars = 0;
-  for (const item of spans.values()) {
-    chars += item.outputChars;
-    const { startedAt, endedAt } = item;
-    if (startedAt !== null && endedAt !== null && endedAt >= startedAt && endedAt - startedAt <= 1_800_000) {
-      intervals.push({ start: startedAt, end: endedAt });
-    }
-  }
-  return {
-    tokens: chars ? Math.round(chars / CHARS_PER_TOKEN_ESTIMATE) : null,
-    duration: intervals.length ? mergeIntervals(intervals, 0).reduce((ms, i) => ms + i.end - i.start, 0) : null,
   };
 }
 

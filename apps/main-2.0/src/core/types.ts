@@ -800,25 +800,6 @@ export interface ObservabilityCacheBreak {
   extraCostUsd: number;
 }
 
-export interface DiagnosticEvidence {
-  spanId: string;
-  turnId: string;
-  turnIndex: number;
-  tool: string;
-  failed: boolean;
-  startedAt: number | null;
-  endedAt: number | null;
-  outputChars: number;
-}
-
-export interface AgentDiagnostic {
-  rule: "repeat" | "editRetry" | "errors";
-  severity: "critical" | "warning";
-  occurredAt: number;
-  count: number;
-  evidence: DiagnosticEvidence[];
-}
-
 /** One main session active in the observed period; its subagents are merged into it. */
 export interface ObservabilitySessionRow {
   sessionKey: string;
@@ -853,12 +834,11 @@ export interface ObservabilitySessionRow {
   /** Main plus subagent cost split by canonical model, summing to `estimatedCostUsd + subagentCostUsd`. */
   costByModel: Array<{ model: string; costUsd: number }>;
   turnCount: number;
+  /** Turns that ended in an error without an answer; a tool error the agent recovered from does not count. */
   errorTurnCount: number;
   interruptedTurnCount: number;
   toolCallCount: number;
   toolErrorCount: number;
-  largeOutputs?: DiagnosticEvidence[];
-  diagnostics?: AgentDiagnostic[];
   /** Calls after the first in diagnosed consecutive repeat runs. */
   repeatedToolCallCount: number;
   subagentCount: number;

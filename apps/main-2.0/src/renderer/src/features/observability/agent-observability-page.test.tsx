@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { IssueKind, IssueOccurrence, ObservabilityIssue, ObservabilityIssueReport, ObservabilityIssueSteps } from "../../../../core/observability-issues";
 import type { ObservabilityCacheBreak, ObservabilitySessionRow, SessionStats, SessionStatsPeriod, SessionTurnSummary } from "../../../../core/types";
 import type { DiagnosticProgress, DiagnosticReport, DiagnosticTarget } from "../../../../shared/ipc/model-diagnostics";
 import { AgentObservabilityPage } from "./agent-observability-page";
@@ -113,27 +114,38 @@ const sampleSessions = [
   }),
 ];
 
-async function renderPage(
-  loadStats: (period: SessionStatsPeriod) => Promise<SessionStats>,
-  onOpenSessionByKey = vi.fn(),
-  onOpenFailedTurn = vi.fn(),
-  loadSessionTurns: (sessionKey: string) => Promise<SessionTurnSummary[]> = async () => [],
-) {
+type PageProps = Partial<Parameters<typeof AgentObservabilityPage>[0]>;
+
+async function renderPage(props: PageProps = {}) {
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
+  await rerenderPage(props);
+  return host;
+}
+
+async function rerenderPage(props: PageProps) {
   await act(async () => {
     root!.render(
       <AgentObservabilityPage
         language="zh"
-        onOpenSessionByKey={onOpenSessionByKey}
-        onOpenFailedTurn={onOpenFailedTurn}
-        loadStats={loadStats}
-        loadSessionTurns={loadSessionTurns}
+        onOpenSessionByKey={vi.fn()}
+        onOpenFailedTurn={vi.fn()}
+        loadIssues={async () => issueReport([])}
+        loadIssueSteps={async () => ({ question: "", steps: [] })}
+        loadStats={async () => statsWith([])}
+        loadSessionTurns={async () => []}
+        {...props}
       />,
     );
   });
-  return host;
+}
+
+/** Opens the page on its charts and tables. */
+async function renderStatistics(loadStats: (period: SessionStatsPeriod) => Promise<SessionStats>, props: PageProps = {}) {
+  const page = await renderPage({ ...props, loadStats });
+  await act(async () => buttonWithText(page, "详细统计").click());
+  return page;
 }
 
 function buttonWithText(container: HTMLElement, text: string): HTMLButtonElement {
@@ -146,116 +158,248 @@ function sessionTitles(container: HTMLElement): string[] {
   return [...container.querySelectorAll(".obs-session-title")].map((node) => node.textContent ?? "");
 }
 
-describe("AgentObservabilityPage", () => {
-  it("shows resource insights without counting them as issues and can open a large output", async () => {
-    const open = vi.fn();
-    const row = sessionRow({ peakFillPercent: 80, largeOutputs: [{
-      spanId: "big", turnId: "turn", turnIndex: 0, tool: "Read", failed: false,
-      startedAt: 1000, endedAt: 2000, outputChars: 52_000,
-    }] });
-    const page = await renderPage(async () => statsWith([row]), open);
-    const tab = buttonWithText(page, "智能诊断");
-    expect(tab.textContent).toBe("智能诊断");
-    await act(async () => tab.click());
-    expect(page.textContent).toContain("未发现异常");
-    expect(page.querySelector(".diag-row")).toBeNull();
-    expect(page.querySelector(".diag-resources")?.textContent).toContain("上下文峰值 80%");
-    await act(async () => buttonWithText(page, "大输出").click());
-    expect(open).toHaveBeenCalledWith(row.sessionKey, ["big"]);
+const DAY = 86_400_000;
+
+function occurrence(sessionKey: string, daysAgo: number, overrides: Partial<IssueOccurrence> = {}): IssueOccurrence {
+  return {
+    sessionKey, turnId: `${sessionKey}:turn`, turnIndex: 4, spanId: `${sessionKey}:${daysAgo}`,
+    at: Date.now() - daysAgo * DAY, cost: 0, ...overrides,
+  };
+}
+
+function issue(kind: IssueKind, occurrences: IssueOccurrence[], overrides: Partial<ObservabilityIssue> = {}): ObservabilityIssue {
+  const harnessId = overrides.harnessId ?? "pi-desktop";
+  return { key: `${harnessId}:${kind}`, harnessId, kind, tool: null, message: `${kind} message`, occurrences: occurrences.sort((a, b) => a.at - b.at), ...overrides };
+}
+
+function issueReport(issues: ObservabilityIssue[]): ObservabilityIssueReport {
+  return {
+    issues,
+    sessionTitles: { "pi:a": "排查构建", "pi:b": "重写登录" },
+    agents: [
+      { harnessId: "antigravity", label: "Antigravity", iconSource: "antigravity" },
+      { harnessId: "codex", label: "Codex", iconSource: "codex-cli" },
+      { harnessId: "pi-desktop", label: "PI-Desktop", iconSource: "pi-desktop" },
+    ],
+  };
+}
+
+const timeouts = () => issue("timeout", [
+  occurrence("pi:a", 10, { cost: 60_000 }),
+  occurrence("pi:a", 3, { cost: 240_000 }),
+  occurrence("pi:a", 2, { cost: 60_000 }),
+  occurrence("pi:b", 1, { cost: 120_000 }),
+], { message: "bash timed out after 240000ms" });
+const cacheLosses = () => issue("cacheLost", [occurrence("pi:a", 4, { cost: 1.5 }), occurrence("pi:b", 5, { cost: 2 })], { message: "", harnessId: "antigravity" });
+const denied = () => issue("permission", Array.from({ length: 5 }, (_, index) => occurrence("pi:a", 20 + index)), { harnessId: "codex" });
+
+const rows = (page: HTMLElement) => [...page.querySelectorAll<HTMLButtonElement>(".issue-row")];
+const rowTitles = (page: HTMLElement) => rows(page).map((row) => row.querySelector("strong")?.textContent);
+
+async function choose(page: HTMLElement, menu: string, item: string) {
+  await act(async () => page.querySelector<HTMLButtonElement>(`button[title="${menu}"]`)!.click());
+  await act(async () => buttonWithText(document.querySelector<HTMLElement>("[role=menu]")!, item).click());
+}
+
+async function type(input: HTMLInputElement, value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+describe("Problem list", () => {
+  it("lists what happened in the chosen range and reads the record again only for all time", async () => {
+    const loadIssues = vi.fn(async () => issueReport([timeouts(), cacheLosses(), denied()]));
+    const loadStats = vi.fn(async () => statsWith([]));
+    const page = await renderPage({ loadIssues, loadStats });
+
+    expect(rowTitles(page)).toEqual(["命令超时", "缓存突然失效"]);
+    expect(page.textContent).toContain("2 个问题");
+    const [timeout, cache] = rows(page);
+    expect(timeout!.textContent).toContain("PI-Desktop");
+    expect(timeout!.textContent).toContain("bash timed out after 240000ms");
+    expect([...timeout!.querySelectorAll(".issue-number")].map((cell) => cell.textContent)).toEqual(["3", "2", "7 分钟"]);
+    expect([...cache!.querySelectorAll(".issue-number")].map((cell) => cell.textContent)).toEqual(["2", "2", "$3.50"]);
+
+    await act(async () => buttonWithText(page, "30 天").click());
+    expect(rowTitles(page)).toEqual(["命令超时", "缓存突然失效", "命令被权限模式拦下"]);
+    await act(async () => buttonWithText(page, "今天").click());
+    expect(rows(page)).toHaveLength(0);
+    expect(page.textContent).toContain("这段时间没有发现问题");
+    expect(loadIssues).toHaveBeenCalledExactlyOnceWith("thirtyDay");
+    await act(async () => buttonWithText(page, "全部").click());
+    expect(loadIssues).toHaveBeenLastCalledWith("allTime");
+    expect(rows(page)).toHaveLength(3);
+    expect(loadStats).not.toHaveBeenCalled();
   });
 
-  it("groups by session and tool, filters individual days and opens only the chosen occurrence", async () => {
-    const open = vi.fn();
-    const day = new Date(2026, 11, 21, 12).getTime();
-    const failure = (key: string, when: number, tool = "shell") => ({
-      rule: "errors" as const, severity: "warning" as const, occurredAt: when, count: 3,
-      evidence: [1, 2, 3].map((index) => ({
-        spanId: key + index, turnId: key, turnIndex: index, tool, failed: true,
-        startedAt: when, endedAt: when + 100, outputChars: 380,
-      })),
-    });
-    const page = await renderPage(async () => statsWith([
-      sessionRow({ diagnostics: [failure("a", day), failure("b", day + 86400000), failure("c", day, "Read")] }),
-      sessionRow({ sessionKey: "other", diagnostics: [failure("d", day)] }),
-    ]), open);
-    expect(page.textContent).toContain("3 个问题，发生 4 次");
-    await act(async () => buttonWithText(page, "智能诊断 · 3").click());
-    expect(page.querySelectorAll(".diag-row")).toHaveLength(3);
-    const summary = page.querySelector("summary.diag-row") as HTMLElement;
-    expect(summary.textContent).toContain("发生 2 次");
-    await act(async () => summary.click());
-    const episodes = page.querySelectorAll<HTMLButtonElement>(".diag-episode");
-    expect(episodes).toHaveLength(2);
-    await act(async () => episodes[1]!.click());
-    await act(async () => buttonWithText(page, "查看完整轨迹").click());
-    expect(open).toHaveBeenCalledWith("claude:s1", ["a1", "a2", "a3"]);
-    await act(async () => buttonWithText(page.querySelector(".diag-days")!, "12-22").click());
-    expect(page.querySelectorAll(".diag-row")).toHaveLength(1);
-    expect(page.querySelector(".diag-row")?.textContent).toContain("shell");
-    expect(page.querySelector(".diag-center")?.textContent).toContain("发生 1 次");
+  it("narrows by agent, type and text, and sorts", async () => {
+    const page = await renderPage({ loadIssues: async () => issueReport([timeouts(), cacheLosses(), denied()]) });
+    await act(async () => buttonWithText(page, "30 天").click());
+
+    await choose(page, "排序", "次数最多");
+    expect(rowTitles(page)).toEqual(["命令被权限模式拦下", "命令超时", "缓存突然失效"]);
+    await choose(page, "Agent", "Antigravity");
+    expect(rowTitles(page)).toEqual(["缓存突然失效"]);
+    await choose(page, "Agent", "所有 Agent");
+    await choose(page, "问题类型", "命令超时");
+    expect(rowTitles(page)).toEqual(["命令超时"]);
+    await choose(page, "问题类型", "所有类型");
+    await type(page.querySelector<HTMLInputElement>("input[type=search]")!, "重写登录");
+    expect(rowTitles(page)).toEqual(["命令超时", "缓存突然失效"]);
+    await type(page.querySelector<HTMLInputElement>("input[type=search]")!, "没有这个");
+    expect(page.textContent).toContain("没有符合条件的问题");
+    await act(async () => buttonWithText(page, "清除筛选").click());
+    expect(rows(page)).toHaveLength(3);
+  });
+
+  it("shows the agent chosen on the Workbench even when it has no problems", async () => {
+    const loadIssues = async () => issueReport([timeouts(), denied()]);
+    const page = await renderPage({ loadIssues, focusRequest: { harnessId: "antigravity", requestId: 1 } });
+    expect(page.querySelector('button[title="Agent"]')?.textContent).toContain("Antigravity");
+    expect(rows(page)).toHaveLength(0);
+
+    await act(async () => buttonWithText(page, "详细统计").click());
+    await rerenderPage({ loadIssues, focusRequest: { harnessId: "pi-desktop", requestId: 2 } });
+    expect(rowTitles(page)).toEqual(["命令超时"]);
+  });
+
+  it("remembers an ignored problem until it is brought back from the filter", async () => {
+    const props = { loadIssues: async () => issueReport([timeouts(), cacheLosses()]) };
+    const page = await renderPage(props);
+    await act(async () => rows(page)[0]!.click());
+    await act(async () => buttonWithText(page, "忽略这个问题").click());
+    await act(async () => buttonWithText(page, "返回问题列表").click());
+    expect(rowTitles(page)).toEqual(["缓存突然失效"]);
+
+    act(() => root!.unmount());
+    root = createRoot(host!);
+    await rerenderPage(props);
+    expect(rowTitles(page)).toEqual(["缓存突然失效"]);
+    await choose(page, "问题类型", "已忽略");
+    expect(rowTitles(page)).toEqual(["命令超时"]);
+    await act(async () => rows(page)[0]!.click());
+    await act(async () => buttonWithText(page, "取消忽略").click());
+    await act(async () => buttonWithText(page, "返回问题列表").click());
+    await choose(page, "问题类型", "所有类型");
+    expect(rows(page)).toHaveLength(2);
+  });
+
+  it("says when ignoring could not be saved instead of hiding the problem", async () => {
+    vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => { throw new Error("quota"); } });
+    const page = await renderPage({ loadIssues: async () => issueReport([timeouts()]) });
+    await act(async () => rows(page)[0]!.click());
+    await act(async () => buttonWithText(page, "忽略这个问题").click());
+    expect(page.querySelector("[role=alert]")?.textContent).toContain("没有保存");
+    await act(async () => buttonWithText(page, "返回问题列表").click());
+    expect(rows(page)).toHaveLength(1);
+  });
+
+  it("shows a retryable error and keeps the list while a refresh fails", async () => {
+    const loadIssues = vi.fn()
+      .mockRejectedValueOnce(new Error("database is busy"))
+      .mockResolvedValueOnce(issueReport([timeouts()]))
+      .mockRejectedValueOnce(new Error("still busy"));
+    const page = await renderPage({ loadIssues });
+    expect(page.querySelector("[role=alert]")?.textContent).toContain("database is busy");
+    await act(async () => buttonWithText(page, "重试").click());
+    expect(rows(page)).toHaveLength(1);
+    await act(async () => page.querySelector<HTMLButtonElement>('button[aria-label="刷新"]')!.click());
+    expect(page.querySelector("[role=alert]")?.textContent).toContain("still busy");
+    expect(rows(page)).toHaveLength(1);
   });
 
   it("shows provisional counts while indexing and reloads on completion rather than every batch", async () => {
-    const loadStats = vi.fn(async () => statsWith(sampleSessions));
-    const page = await renderPage(loadStats);
-    const renderStatus = async (running: boolean, total: number, error: string | null = null) => {
-      await act(async () => root!.render(<AgentObservabilityPage language="zh"
-        indexStatus={{ running, total, indexed: total, skipped: 0, lastIndexedAt: running ? null : 12, error }}
-        loadStats={loadStats} onOpenSessionByKey={vi.fn()} onOpenFailedTurn={vi.fn()} />));
-    };
-    await renderStatus(true, 2);
-    expect(page.textContent).toContain("当前统计尚不完整");
-    await act(async () => buttonWithText(page, "智能诊断").click());
+    const loadIssues = vi.fn(async () => issueReport([timeouts()]));
+    const page = await renderPage({ loadIssues });
+    const renderStatus = (running: boolean, total: number, error: string | null = null) => rerenderPage({
+      loadIssues,
+      indexStatus: { running, total, indexed: total, skipped: 0, lastIndexedAt: running ? null : 12, error },
+    });
     await renderStatus(true, 8);
+    expect(page.textContent).toContain("当前统计尚不完整");
     expect(page.textContent).toContain("已处理 8 条");
-    const previous = loadStats.mock.calls.length;
+    const previous = loadIssues.mock.calls.length;
     await renderStatus(true, 10);
-    expect(loadStats).toHaveBeenCalledTimes(previous);
+    expect(loadIssues).toHaveBeenCalledTimes(previous);
     await renderStatus(false, 11);
-    expect(loadStats).toHaveBeenCalledTimes(previous + 1);
+    expect(loadIssues).toHaveBeenCalledTimes(previous + 1);
     expect(page.textContent).not.toContain("当前统计尚不完整");
     await renderStatus(false, 11, "internal error");
     expect(page.textContent).toContain("索引未完整更新");
     expect(page.textContent).not.toContain("internal error");
   });
+});
 
-  it("filters diagnostics, remembers reversible feedback and opens the exact evidence", async () => {
-    const open = vi.fn();
-    const row = sessionRow({ diagnostics: [{
-      rule: "repeat", severity: "critical", occurredAt: Date.now(), count: 3,
-      evidence: ["a", "b", "c"].map((spanId) => ({
-        spanId, turnId: "turn", turnIndex: 1, tool: "shell", failed: true,
-        startedAt: 1000, endedAt: 2000, outputChars: 380,
-      })),
-    }] });
-    const page = await renderPage(async () => statsWith([row]), open);
-    const click = async (text: string) => act(async () => buttonWithText(page, text).click());
-    await click("智能诊断");
-    expect(page.querySelector(".diag-days")?.textContent).toContain("1");
-    expect(page.querySelector(".diag-center")?.textContent).toContain("≈300");
-    await click("疑似无效重复执行");
-    expect(page.querySelector('.diag-distribution button[aria-pressed="true"]')?.textContent).toContain("疑似无效");
-    const select = page.querySelector<HTMLSelectElement>('select[aria-label="严重程度"]')!;
-    await act(async () => { select.value = "warning"; select.dispatchEvent(new Event("change", { bubbles: true })); });
-    expect(page.querySelector(".diag-row")).toBeNull();
-    await act(async () => { select.value = ""; select.dispatchEvent(new Event("change", { bubbles: true })); });
-    await click("疑似无效重复执行 · shell");
-    expect(page.querySelectorAll(".diag-evidence")).toHaveLength(3);
-    await click("标记误报");
-    await act(async () => page.querySelector<HTMLButtonElement>('button[aria-label="关闭"]')!.click());
-    await click("Agent 概览");
-    await click("智能诊断");
-    expect(page.querySelector(".diag-row")).toBeNull();
-    await click("查看误报");
-    await click("疑似无效重复执行 · shell");
-    await act(async () => buttonWithText(page.querySelector("dialog")!, "标记误报").click());
-    await click("查看完整轨迹");
-    expect(open).toHaveBeenCalledWith(row.sessionKey, ["a", "b", "c"]);
+describe("Problem detail", () => {
+  const step = (spanId: string, input: string, extra: Partial<ObservabilityIssueSteps["steps"][number]> = {}) =>
+    ({ spanId, name: "Bash", startedAt: Date.now() - DAY, durationMs: 1_500, input, result: "", failed: false, ...extra });
+
+  it("opens at the latest occurrence, walks through the others and opens the chosen one in its trajectory", async () => {
+    const onOpenSessionByKey = vi.fn();
+    const loadIssueSteps = vi.fn(async ({ spanId }: { spanId: string | null }) => ({
+      question: "把构建跑通",
+      steps: [step("before", "git status"), step(spanId!, `run ${spanId}`, { failed: true, durationMs: 240_000, result: "bash timed out" })],
+    }));
+    const page = await renderPage({ loadIssues: async () => issueReport([timeouts()]), loadIssueSteps, onOpenSessionByKey });
+    await act(async () => rows(page)[0]!.click());
+
+    expect(page.textContent).toContain("第 3 / 3 次");
+    expect(page.querySelector(".issue-nav")?.textContent).toContain("重写登录第 5 轮 · ");
+    expect(page.textContent).toContain("把构建跑通");
+    const hit = () => page.querySelector<HTMLElement>(".issue-step.is-hit")!;
+    expect(hit().textContent).toContain("run pi:b:1");
+    expect(hit().textContent).toContain("bash timed out");
+    expect(page.querySelector<HTMLButtonElement>('button[aria-label="下一次"]')!.disabled).toBe(true);
+
+    await act(async () => page.querySelector<HTMLButtonElement>('button[aria-label="上一次"]')!.click());
+    expect(loadIssueSteps).toHaveBeenLastCalledWith({ turnId: "pi:a:turn", spanId: "pi:a:2" });
+    expect(hit().textContent).toContain("run pi:a:2");
+    await act(async () => buttonWithText(page, "在轨迹中打开").click());
+    expect(onOpenSessionByKey).toHaveBeenLastCalledWith("pi:a", ["pi:a:2", "pi:a:3"]);
+
+    await act(async () => buttonWithText(page, "4 分钟").click());
+    expect(page.textContent).toContain("第 1 / 3 次");
+    await act(async () => buttonWithText(page.querySelector(".issue-sessions")!, "重写登录").click());
+    expect(page.textContent).toContain("第 3 / 3 次");
   });
 
+  it("explains a model call that paid for its context again and falls back to its turn without tool calls", async () => {
+    const onOpenSessionByKey = vi.fn();
+    const modelCall = { promptTokens: 350_000, cachedTokens: 0, gapMs: 3 * 3_600_000 };
+    const idle = issue("cacheIdle", [occurrence("pi:a", 2, { cost: 1.2, spanId: null, modelCall }), occurrence("pi:b", 3, { cost: 1, modelCall })], { message: "" });
+    const page = await renderPage({ loadIssues: async () => issueReport([idle]), onOpenSessionByKey });
+    await act(async () => rows(page)[0]!.click());
+    const call = page.querySelector(".issue-model-call")!.textContent;
+    expect(call).toContain("$1.20");
+    expect(call).toContain("完全没有命中缓存");
+    expect(call).toContain("3 小时");
+    await act(async () => buttonWithText(page, "在轨迹中打开").click());
+    expect(onOpenSessionByKey).toHaveBeenCalledWith("pi:a", { id: "pi:a:turn", turnIndex: 4, sourceMessageIndex: null, startedAt: null });
+  });
+
+  it("ignores steps of an occurrence the reader already left and lets a failed read be retried", async () => {
+    let finishLatest: (steps: ObservabilityIssueSteps) => void = () => undefined;
+    const loadIssueSteps = vi.fn()
+      .mockImplementationOnce(() => new Promise<ObservabilityIssueSteps>((resolve) => { finishLatest = resolve; }))
+      .mockRejectedValueOnce(new Error("locked"))
+      .mockResolvedValueOnce({ question: "", steps: [step("pi:a:2", "second")] });
+    const page = await renderPage({ loadIssues: async () => issueReport([timeouts()]), loadIssueSteps });
+    await act(async () => rows(page)[0]!.click());
+    await act(async () => page.querySelector<HTMLButtonElement>('button[aria-label="上一次"]')!.click());
+    await act(async () => finishLatest({ question: "", steps: [step("pi:b:1", "stale")] }));
+    expect(page.textContent).not.toContain("stale");
+    expect(page.querySelector("[role=alert]")?.textContent).toContain("读取步骤失败");
+    await act(async () => buttonWithText(page.querySelector("[role=alert]")!, "重试").click());
+    expect(page.querySelector(".issue-step.is-hit")?.textContent).toContain("second");
+  });
+});
+
+describe("Detailed statistics", () => {
   it("scopes sections to the agent and links the context histogram to the session table", async () => {
     const onOpenSessionByKey = vi.fn();
-    const page = await renderPage(async () => statsWith(sampleSessions), onOpenSessionByKey);
+    const page = await renderStatistics(async () => statsWith(sampleSessions), { onOpenSessionByKey });
 
     expect(page.textContent).toContain("3 个主会话");
     expect(page.textContent).toContain("$10.00");
@@ -327,11 +471,9 @@ describe("AgentObservabilityPage", () => {
     const turns = [turn(0, 0, "先看看目录"), turn(1, 20, "继续优化演示链路"), turn(2, 40, "跑一下测试")];
     const loadSessionTurns = vi.fn(async () => turns);
     const onOpenSessionByKey = vi.fn();
-    const page = await renderPage(
+    const page = await renderStatistics(
       async () => statsWith([sessionRow({ title: "Costly session", cacheBreaks: [lostCache(25, 2), lostCache(30, 1), lostCache(45, 0.5)] })]),
-      onOpenSessionByKey,
-      vi.fn(),
-      loadSessionTurns,
+      { onOpenSessionByKey, loadSessionTurns },
     );
     const card = page.querySelector<HTMLElement>(".obs-cache-breaks")!;
 
@@ -354,7 +496,10 @@ describe("AgentObservabilityPage", () => {
   it("opens a session at its failed turns from the failure count", async () => {
     const onOpenSessionByKey = vi.fn();
     const onOpenFailedTurn = vi.fn();
-    const page = await renderPage(async () => statsWith([sessionRow({ sessionKey: "claude:broken", errorTurnCount: 2 }), sessionRow({ sessionKey: "claude:fine" })]), onOpenSessionByKey, onOpenFailedTurn);
+    const page = await renderStatistics(
+      async () => statsWith([sessionRow({ sessionKey: "claude:broken", errorTurnCount: 2 }), sessionRow({ sessionKey: "claude:fine" })]),
+      { onOpenSessionByKey, onOpenFailedTurn },
+    );
 
     const counts = page.querySelectorAll<HTMLButtonElement>(".obs-failed-turns");
     expect(counts).toHaveLength(1);
@@ -371,7 +516,7 @@ describe("AgentObservabilityPage", () => {
             resolveSevenDay = resolve;
           })
         : Promise.resolve(statsWith([sessionRow({ title: "Today session" })], period)));
-    const page = await renderPage(loadStats);
+    const page = await renderStatistics(loadStats);
 
     await act(async () => buttonWithText(page, "今天").click());
     expect(sessionTitles(page)).toEqual(["Today session"]);
@@ -384,7 +529,7 @@ describe("AgentObservabilityPage", () => {
     const loadStats = vi.fn()
       .mockRejectedValueOnce(new Error("database is busy"))
       .mockResolvedValueOnce(statsWith(sampleSessions));
-    const page = await renderPage(loadStats);
+    const page = await renderStatistics(loadStats);
 
     expect(page.querySelector("[role=alert]")?.textContent).toContain("database is busy");
     await act(async () => buttonWithText(page, "重试").click());
@@ -420,11 +565,11 @@ describe("Model diagnostics", () => {
 
   it("requires cost consent, compares the same test set only and keeps failed channels retryable", async () => {
     const api = bridge();
-    const page = await renderPage(async () => statsWith([]));
+    const page = await renderPage();
     expect(api.getModelDiagnostics).not.toHaveBeenCalled();
     await act(async () => buttonWithText(page, "模型检测").click());
     expect(buttonWithText(page, "模型检测").classList.contains("is-active")).toBe(true);
-    expect(buttonWithText(page, "Agent 概览").getAttribute("aria-pressed")).toBe("false");
+    expect(buttonWithText(page, "详细统计").getAttribute("aria-pressed")).toBe("false");
     await act(async () => buttonWithText(page, "检测全部").click());
     const dialog = page.querySelector("dialog")!;
     expect(dialog.textContent).toContain("66 次");
@@ -452,7 +597,7 @@ describe("Model diagnostics", () => {
   it("shows progress and cancels a pending check when leaving, without resetting the report period", async () => {
     const api = bridge();
     api.runModelDiagnostics.mockReturnValue(new Promise(() => undefined));
-    const page = await renderPage(async (period) => statsWith(sampleSessions, period));
+    const page = await renderPage();
     await act(async () => buttonWithText(page, "今天").click());
     await act(async () => buttonWithText(page, "模型检测").click());
     await act(async () => buttonWithText(page, "检测全部").click());
@@ -460,7 +605,7 @@ describe("Model diagnostics", () => {
     await act(async () => api.onModelDiagnosticProgress.mock.calls[0][0]({ targetId: first.id, completed: 2, total: 66, phase: "ability" }));
     expect(page.querySelector("[role=status]")?.textContent).toContain("2 / 66");
     expect(page.querySelector("[role=status]")?.textContent).toContain("能力");
-    await act(async () => buttonWithText(page, "Agent 概览").click());
+    await act(async () => buttonWithText(page, "详细统计").click());
     expect(api.cancelModelDiagnostics).toHaveBeenCalledTimes(1);
     expect(api.onModelDiagnosticProgress.mock.results[0].value).toHaveBeenCalledTimes(1);
     expect(buttonWithText(page, "今天").getAttribute("aria-pressed")).toBe("true");

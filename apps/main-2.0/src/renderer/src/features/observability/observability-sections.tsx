@@ -2,16 +2,10 @@ import { useMemo, useRef, useState } from "react";
 import type { ReactElement, ReactNode } from "react";
 import { ArrowRight, ChevronDown } from "lucide-react";
 import {
-  HEALTH_DIMENSIONS,
-  HEALTH_MIN_TURNS,
-  HEALTH_RULE_VERSION,
-  healthGrade,
   type AgentSummary,
   type AttributionRow,
   type Finding,
-  type FindingAction,
   type HealthDimensionKey,
-  type HealthScoreResult,
   type ObservabilityReport,
   type ReportCacheBreak,
 } from "../../../../core/agent-observability-report";
@@ -158,12 +152,6 @@ export function KpiGrid({ report, language }: { report: ObservabilityReport; lan
       tone: totals.cacheHitPercent !== null && totals.cacheHitPercent < 60 ? "warn" : undefined,
     },
     {
-      label: l("Turn failure rate", "轮次失败率"),
-      value: formatRate(totals.errorTurnCount, totals.turnCount),
-      sub: l(`${totals.errorTurnCount} / ${totals.turnCount} turns`, `${totals.errorTurnCount} / ${totals.turnCount} 轮`),
-      tone: totals.turnCount > 0 && totals.errorTurnCount / totals.turnCount >= 0.05 ? "danger" : undefined,
-    },
-    {
       label: l("Near context limit", "接近上下文上限"),
       value: formatRate(totals.nearWindowCount, totals.sessionCount),
       sub: l(
@@ -254,239 +242,6 @@ export function findingText(finding: Finding, language: LanguageMode): { categor
   }
 }
 
-function findingActionLabel(action: FindingAction, language: LanguageMode): string {
-  const l = (en: string, zh: string) => localize(language, en, zh);
-  switch (action.kind) {
-    case "filter-dimension":
-      return l("View sessions", "查看会话");
-    case "show-tools":
-      return action.tab === "mcp" ? l("View MCP", "查看 MCP") : l("View tools", "查看工具");
-    case "open-session":
-      return l("Open session", "打开会话");
-    case "show-cache-breaks":
-      return l("See calls", "查看调用");
-  }
-}
-
-export function FindingsCard({
-  findings,
-  language,
-  onAction,
-}: {
-  findings: readonly Finding[];
-  language: LanguageMode;
-  onAction: (action: FindingAction) => void;
-}): ReactElement {
-  const l = (en: string, zh: string) => localize(language, en, zh);
-  const severityLabel = { high: l("High", "高"), medium: l("Medium", "中"), low: l("Low", "低") } as const;
-  return (
-    <Card index={3} title={<>{l("Findings", "异常与建议")}<span className="obs-count">{findings.length}</span></>}>
-      {findings.length === 0 ? (
-        <p className="obs-empty-line">{l("Nothing stands out in this period.", "这段时间没有明显问题。")}</p>
-      ) : (
-        <ul className="obs-findings">
-          {findings.map((finding) => {
-            const { category, text } = findingText(finding, language);
-            return (
-              <li key={finding.id}>
-                <span className="obs-pill" data-severity={finding.severity}>{severityLabel[finding.severity]}</span>
-                <span className="obs-finding-cat">{category}</span>
-                <span className="obs-finding-text">{text}</span>
-                <button type="button" className="obs-link" onClick={() => onAction(finding.action)}>
-                  {findingActionLabel(finding.action, language)}
-                  <ArrowRight size={12} aria-hidden="true" />
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-    </Card>
-  );
-}
-
-function healthRulesTitle(language: LanguageMode): string {
-  return localize(
-    language,
-    [
-      `Rules ${HEALTH_RULE_VERSION}. Each main session with ≥ ${HEALTH_MIN_TURNS} turns is judged good / tolerable / problem per dimension.`,
-      "Dimension score = (good + tolerable ÷ 2) ÷ judged × 100; total = weighted average (stability 30, redundancy 25, cache 20).",
-      "Stability: no failed or interrupted turns and tool errors < 5% is good; ≤ 1 failed turn and tool errors < 15% is tolerable.",
-      "Context use, compactions and output size do not affect the score.",
-      "Redundancy: consecutive duplicate calls with matching results < 5% is good; < 15% is tolerable.",
-      "Cache: cache hit after the first call ≥ 85% is good; ≥ 60% is tolerable.",
-      "Dimensions the source cannot measure are skipped.",
-    ].join("\n"),
-    [
-      `规则 ${HEALTH_RULE_VERSION}：每个 ≥${HEALTH_MIN_TURNS} 轮的主会话在每个维度上判为 良好 / 可接受 / 有问题。`,
-      "维度分 =（良好 + 可接受 ÷ 2）÷ 判定数 × 100；总分 = 加权平均（稳定 30、冗余 25、缓存 20）。",
-      "稳定：无失败或中断轮次且工具报错 <5% 为良好；失败 ≤1 轮且工具报错 <15% 为可接受。",
-      "上下文占用、压缩次数和输出大小不影响评分。",
-      "冗余：参数和结果特征相同的连续重复调用 <5% 为良好，<15% 为可接受。",
-      "缓存：首轮之后的缓存命中 ≥85% 为良好，≥60% 为可接受。",
-      "来源测不到的维度不计入。",
-    ].join("\n"),
-  );
-}
-
-function ScoreValue({ health, language, large = false }: { health: HealthScoreResult; language: LanguageMode; large?: boolean }): ReactElement {
-  if (health.score === null) {
-    return <span className="obs-score is-none">{large ? localize(language, "Not enough sessions", "样本不足") : "—"}</span>;
-  }
-  return <span className={`obs-score${large ? " is-large" : ""}`} data-grade={healthGrade(health.score)}>{health.score}</span>;
-}
-
-export function HealthCard({
-  agents,
-  agentOrder,
-  language,
-  onShowProblems,
-}: {
-  agents: readonly AgentSummary[];
-  agentOrder: readonly string[];
-  language: LanguageMode;
-  onShowProblems: (harnessId: string, dimension: HealthDimensionKey) => void;
-}): ReactElement {
-  const l = (en: string, zh: string) => localize(language, en, zh);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const selected = agents.find((agent) => agent.harnessId === selectedId) ?? agents[0];
-  const gradeWord = (score: number) => {
-    const grade = healthGrade(score);
-    if (grade === "good") return l("Good", "良好");
-    return grade === "average" ? l("Needs work", "需改进") : l("Poor", "较差");
-  };
-  return (
-    <Card
-      index={4}
-      title={
-        <>
-          {l("Agent checkup", "Agent 体检")}
-          <span className="obs-rule-badge" title={healthRulesTitle(language)} tabIndex={0}>
-            {l(`Rules ${HEALTH_RULE_VERSION}`, `规则 ${HEALTH_RULE_VERSION}`)}
-          </span>
-        </>
-      }
-    >
-      {!selected ? (
-        <p className="obs-empty-line">{l("No sessions to score.", "没有可评分的会话。")}</p>
-      ) : (
-        <div className={`obs-health${agents.length > 1 ? "" : " is-single"}`}>
-          {agents.length > 1 ? (
-          <ul className="obs-health-agents">
-            {agents.map((agent) => (
-              <li key={agent.harnessId}>
-                <button
-                  type="button"
-                  aria-pressed={agent === selected}
-                  className={agent === selected ? "is-active" : undefined}
-                  onClick={() => setSelectedId(agent.harnessId)}
-                >
-                  <span className="obs-agent-name">
-                    <i className="obs-dot" style={{ background: agentColor(agent.harnessId, agentOrder) }} />
-                    {agent.label}
-                  </span>
-                  <span className="obs-health-meta">
-                    {l(`${agent.health.qualifiedSessionCount} scored`, `${agent.health.qualifiedSessionCount} 个计分`)}
-                    {agent.health.supportedDimensionCount < HEALTH_DIMENSIONS.length ? (
-                      <span className="obs-chip">
-                        {`${agent.health.supportedDimensionCount}/${HEALTH_DIMENSIONS.length} ${l("dims", "项")}`}
-                      </span>
-                    ) : null}
-                  </span>
-                  <ScoreValue health={agent.health} language={language} />
-                </button>
-              </li>
-            ))}
-          </ul>
-          ) : null}
-          <div className="obs-health-detail">
-            <div className="obs-health-head">
-              <ScoreValue health={selected.health} language={language} large />
-              <span className="obs-muted">
-                {selected.health.score !== null ? `${gradeWord(selected.health.score)} · ` : ""}
-                {l(
-                  `${selected.health.qualifiedSessionCount} of ${selected.sessionCount} sessions scored (≥ ${HEALTH_MIN_TURNS} turns)`,
-                  `${selected.sessionCount} 个会话中 ${selected.health.qualifiedSessionCount} 个计分（≥${HEALTH_MIN_TURNS} 轮）`,
-                )}
-              </span>
-              {(() => {
-                const issue = agentTopIssue(selected, language);
-                if (selected.health.score === null) {
-                  return (
-                    <span className="obs-health-verdict">
-                      {l(
-                        `No session of ${HEALTH_MIN_TURNS}+ turns to score yet`,
-                        `还没有 ${HEALTH_MIN_TURNS} 轮以上的会话，暂不打分`,
-                      )}
-                    </span>
-                  );
-                }
-                return (
-                  <span className="obs-health-verdict">
-                    {issue
-                      ? l(`Most points lost on ${issue.label}: ${issue.hint}`, `主要扣分在「${issue.label}」：${issue.hint}`)
-                      : l("No dimension loses points.", "各项都没有扣分。")}
-                  </span>
-                );
-              })()}
-              <span className="obs-legend">
-                <span><i data-verdict="good" />{l("Good", "良好")}</span>
-                <span><i data-verdict="tolerable" />{l("Tolerable", "可接受")}</span>
-                <span><i data-verdict="problem" />{l("Problem", "有问题")}</span>
-              </span>
-            </div>
-            {selected.health.dimensions.map((dimension) => {
-              const judged = dimension.good + dimension.tolerable + dimension.problem;
-              return (
-                <div key={dimension.key} className="obs-dim-row">
-                  <span className="obs-dim-name" title={dimensionHint(dimension.key, language)}>
-                    {dimensionLabel(dimension.key, language)}
-                    <em>{`${dimension.weight}%`}</em>
-                    <small>{dimensionHint(dimension.key, language)}</small>
-                  </span>
-                  {dimension.score === null ? (
-                    <span className="obs-dim-none">{l("Not recorded by this agent", "该 Agent 没有记录这项数据")}</span>
-                  ) : (
-                    <span className="obs-stack" role="img" aria-label={`${dimension.good} / ${dimension.tolerable} / ${dimension.problem}`}>
-                      {(["good", "tolerable", "problem"] as const).map((verdict) =>
-                        dimension[verdict] > 0 ? (
-                          <span key={verdict} data-verdict={verdict} style={{ flexGrow: dimension[verdict] / judged }}>
-                            {dimension[verdict]}
-                          </span>
-                        ) : null,
-                      )}
-                    </span>
-                  )}
-                  <span className="obs-dim-score">
-                    {dimension.score === null ? (
-                      <strong className="obs-muted">—</strong>
-                    ) : (
-                      <strong data-grade={healthGrade(dimension.score)}>{dimension.score}</strong>
-                    )}
-                    {dimension.pointsLost !== null && dimension.pointsLost > 0 ? (
-                      <em>{`−${dimension.pointsLost}`}</em>
-                    ) : null}
-                    {dimension.problem > 0 ? (
-                      <button
-                        type="button"
-                        className="obs-link"
-                        onClick={() => onShowProblems(selected.harnessId, dimension.key)}
-                      >
-                        {l(`View ${dimension.problem}`, `看 ${dimension.problem} 个`)}
-                        <ArrowRight size={11} aria-hidden="true" />
-                      </button>
-                    ) : null}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-    </Card>
-  );
-}
-
 export function AgentTable({
   report,
   agentOrder,
@@ -514,7 +269,6 @@ export function AgentTable({
               <th>{l("Peak fill P90", "峰值填充 P90")}</th>
               <th>{l("Sessions ≥ 80%", "≥80% 会话")}</th>
               <th>{l("Compactions / session", "压缩 / 会话")}</th>
-              <th>{l("Failure rate", "失败率")}</th>
             </tr>
           </thead>
           <tbody>
@@ -537,9 +291,6 @@ export function AgentTable({
                 </td>
                 <td>{`${agent.nearWindowCount} (${formatRate(agent.nearWindowCount, agent.sessionCount)})`}</td>
                 <td>{agent.compactionsPerSession.toFixed(1)}</td>
-                <td data-tone={agent.turnCount > 0 && agent.errorTurnCount / agent.turnCount >= 0.05 ? "danger" : undefined}>
-                  {formatRate(agent.errorTurnCount, agent.turnCount)}
-                </td>
               </tr>
             ))}
           </tbody>
@@ -556,7 +307,6 @@ export function AgentTable({
                 <td className="obs-muted">—</td>
                 <td>{`${totals.nearWindowCount} (${formatRate(totals.nearWindowCount, totals.sessionCount)})`}</td>
                 <td>{totals.compactionsPerSession.toFixed(1)}</td>
-                <td>{formatRate(totals.errorTurnCount, totals.turnCount)}</td>
               </tr>
             </tfoot>
           ) : null}
@@ -699,20 +449,15 @@ export function AttributionCard({
   );
 }
 
-export type ToolsTab = "tools" | "mcp";
-
 export function ToolsCard({
   report,
   language,
-  tab,
-  onTabChange,
 }: {
   report: ObservabilityReport;
   language: LanguageMode;
-  tab: ToolsTab;
-  onTabChange: (tab: ToolsTab) => void;
 }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
+  const [tab, setTab] = useState<"tools" | "mcp">("tools");
   const hasTimings = report.tools.some((tool) => tool.timedCallCount > 0);
   return (
     <Card
@@ -721,7 +466,7 @@ export function ToolsCard({
       extra={
         <Tabs
           value={tab}
-          onChange={onTabChange}
+          onChange={setTab}
           label={l("Tool view", "工具视图")}
           options={[
             { value: "tools", label: l("Tools", "工具") },
@@ -877,7 +622,7 @@ function cacheBreakCauseLabel(cause: CacheBreakCause, language: LanguageMode): s
     case "model-switch":
       return localize(language, "Model switched", "切换模型");
     case "prefix-changed":
-      return localize(language, "Prefix rewritten", "前缀改动");
+      return localize(language, "Suddenly lost", "突然失效");
   }
 }
 

@@ -1,0 +1,275 @@
+import type { SQLInputValue } from "node:sqlite";
+import { normalizeHarnessFamily, summarizeSessionPromptCalls, type RawHarnessCallRecord } from "../harness-observability";
+import {
+  classifyToolFailure,
+  groupIssues,
+  toolCallParts,
+  toolFailureText,
+  type IssueEvent,
+  type ObservabilityIssueReport,
+  type ObservabilityIssueScope,
+  type ObservabilityIssueStep,
+  type ObservabilityIssueSteps,
+} from "../observability-issues";
+import type { SessionSource } from "../types";
+import type { SqliteDatabase } from "./database";
+import { readModelCalls } from "./model-calls";
+import { numberValue, sqliteSessionOriginPredicate } from "./session-records";
+import { unpackPayload, type StoredPayload } from "./span-payload";
+
+const THIRTY_DAYS_MS = 30 * 86_400_000;
+const MAX_MODEL_CALLS = 250_000;
+/** Shorter results cost too little to be worth pointing out. */
+const MIN_REREAD_CHARS = 200;
+const STEPS_BEFORE = 5;
+const STEPS_AFTER = 3;
+const STEP_INPUT_CHARS = 200;
+const REQUESTED_STEP_CHARS = 2_000;
+
+const MAIN_SESSIONS = [
+  "sessions.is_subagent = 0",
+  "sessions.hidden = 0",
+  sqliteSessionOriginPredicate("ordinary")!,
+];
+
+const SPAN_LOCATION = `
+  turns.session_key, turns.id as turn_id, turns.turn_index, sessions.source, spans.id, spans.name,
+  coalesce(spans.started_at, turns.started_at, turns.ended_at, sessions.started_at) as at`;
+
+type SpanLocation = {
+  session_key: string;
+  turn_id: string;
+  turn_index: number;
+  source: SessionSource;
+  id: string;
+  name: string;
+  at: number;
+};
+
+type SpanPayload = {
+  input: StoredPayload | null;
+  output: StoredPayload | null;
+};
+
+type SpanTiming = {
+  recorded_ms: number | string | null;
+  started_at: number | null;
+  ended_at: number | null;
+};
+
+const SPAN_TIMING = "spans.attributes ->> '$.durationMs' as recorded_ms, spans.started_at, spans.ended_at";
+const REPORTED_ERROR = `substr(case when spans.payload_summary is null then spans.output ->> '$.text'
+  else spans.payload_summary ->> '$.outputPreview' end, 1, 6) = 'Error:'`;
+
+function spanDuration({ recorded_ms: recorded, started_at: start, ended_at: end }: SpanTiming): number | null {
+  if (recorded !== null) return numberValue(recorded);
+  return start !== null && end !== null && end >= start ? end - start : null;
+}
+
+/** Loaders wrap plain text as `{ "text": … }`; other payloads keep their recorded JSON. */
+function storedText(value: StoredPayload | null): string {
+  if (value === null) return "";
+  const json = unpackPayload(value);
+  const parsed = JSON.parse(json) as Record<string, unknown>;
+  return typeof parsed.text === "string" ? parsed.text : json;
+}
+
+function firstText(value: unknown, keys: readonly string[]): string | null {
+  if (!value || typeof value !== "object") return null;
+  const record = value as Record<string, unknown>;
+  for (const key of keys) if (typeof record[key] === "string" && record[key]) return record[key];
+  return null;
+}
+
+const PATH_KEYS = ["file_path", "path", "Path", "filePath", "target_file", "AbsolutePath"] as const;
+
+const DESCRIBING_KEYS = ["command", "CommandLine", "cmd", "query", "url", ...PATH_KEYS] as const;
+/** Finds the same fields in arguments that were cut off while they were stored and no longer parse. */
+const DESCRIBING_FIELD = new RegExp(`"(?:${DESCRIBING_KEYS.join("|")})"\\s*:\\s*("(?:[^"\\\\]|\\\\.)*")`, "u");
+
+/** The part of a call's arguments that tells it apart from the calls around it. */
+function describeInput(text: string): string {
+  const { input } = toolCallParts(text);
+  if (typeof input !== "string") return firstText(input, DESCRIBING_KEYS) ?? JSON.stringify(input) ?? "";
+  const field = DESCRIBING_FIELD.exec(input);
+  return field ? JSON.parse(field[1]!) as string : input;
+}
+
+function locate(row: SpanLocation, cost: number): IssueEvent["occurrence"] {
+  return {
+    sessionKey: row.session_key, turnId: row.turn_id, turnIndex: numberValue(row.turn_index), spanId: row.id,
+    at: numberValue(row.at), cost,
+  };
+}
+
+/** Finds the recurring problems of each agent in its ordinary main sessions. */
+export class SqliteObservabilityIssuesRepository {
+  constructor(private readonly database: SqliteDatabase) {}
+
+  async list(scope: ObservabilityIssueScope, now = Date.now()): Promise<ObservabilityIssueReport> {
+    const since = scope === "allTime" ? null : Math.trunc(now - THIRTY_DAYS_MS);
+    const issues = groupIssues([...this.failures(since), ...this.rereads(since), ...this.lostCaches(since, Math.trunc(now))]);
+    const sessionKeys = new Set(issues.flatMap((issue) => issue.occurrences.map((item) => item.sessionKey)));
+    const titles = this.database.all<{ session_key: string; title: string }>(
+      `select session_key, coalesce(nullif(trim(custom_title), ''), nullif(trim(original_title), ''), nullif(trim(first_question), ''), raw_id) as title
+       from local_sessions where session_key in (select value from json_each(?))`,
+      JSON.stringify([...sessionKeys]),
+    );
+    const sources = this.database.all<{ source: SessionSource }>(
+      `select distinct source from local_sessions sessions where ${MAIN_SESSIONS.join(" and ")}`,
+    );
+    const agents = new Map(sources.map(({ source }) => {
+      const { id, label, iconSource } = normalizeHarnessFamily(source);
+      return [id, { harnessId: id, label, iconSource }] as const;
+    }));
+    return {
+      issues,
+      sessionTitles: Object.fromEntries(titles.map((row) => [row.session_key, row.title])),
+      agents: [...agents.values()].sort((a, b) => a.label.localeCompare(b.label)),
+    };
+  }
+
+  /** The calls around one call of a Turn, in order. */
+  async steps({ turnId, spanId }: { turnId: string; spanId: string | null }): Promise<ObservabilityIssueSteps> {
+    const turn = this.database.get<{ user_text: string }>("select user_text from session_turns where id = ?", turnId);
+    const near = (condition: string, order: string, limit: number) => this.database.all<SpanPayload & SpanTiming & {
+      id: string; name: string; status: string; error: string | null; span_index: number;
+    }>(
+      `select spans.id, spans.name, spans.status, spans.input, spans.output, spans.error, spans.span_index, ${SPAN_TIMING}
+       from trace_spans spans
+       where spans.turn_id = ? and spans.kind = 'tool'
+         and spans.span_index ${condition} (select span_index from trace_spans where id = ? and turn_id = spans.turn_id)
+       order by spans.span_index ${order} limit ${limit}`,
+      turnId, spanId,
+    );
+    const rows = spanId === null ? [] : [...near("<", "desc", STEPS_BEFORE).reverse(), ...near(">=", "asc", STEPS_AFTER + 1)];
+    return {
+      question: turn?.user_text.slice(0, STEP_INPUT_CHARS) ?? "",
+      steps: rows.map((row): ObservabilityIssueStep => {
+        const requested = row.id === spanId;
+        const input = storedText(row.input);
+        const output = requested ? storedText(row.output) : "";
+        const failed = row.status === "failed" || output.startsWith("Error:");
+        return {
+          spanId: row.id,
+          name: row.name,
+          startedAt: row.started_at,
+          durationMs: spanDuration(row),
+          input: describeInput(input).slice(0, requested ? REQUESTED_STEP_CHARS : STEP_INPUT_CHARS),
+          result: requested && failed ? toolFailureText({ input, output, error: row.error ?? "" }).slice(0, REQUESTED_STEP_CHARS) : "",
+          failed,
+        };
+      }),
+    };
+  }
+
+  private spans<T extends object>(columns: string, condition: string, since: number | null): Iterable<SpanLocation & T> {
+    const params: SQLInputValue[] = since === null ? [] : [since];
+    return this.database.iterate<SpanLocation & T>(
+      `select ${SPAN_LOCATION}, ${columns}
+       from session_turns turns
+       join local_sessions sessions on sessions.session_key = turns.session_key
+       join trace_spans spans on spans.turn_id = turns.id
+       where spans.kind = 'tool' and ${MAIN_SESSIONS.join(" and ")} and (${condition})
+         ${since === null ? "" : "and coalesce(turns.started_at, turns.ended_at, sessions.started_at) >= ?"}
+       order by turns.session_key, turns.turn_index, spans.span_index`,
+      ...params,
+    );
+  }
+
+  private *failures(since: number | null): Iterable<IssueEvent> {
+    const rows = this.spans<SpanPayload & SpanTiming & { error: string | null }>(
+      `spans.input, spans.output, spans.error, ${SPAN_TIMING}`,
+      `spans.status = 'failed' or ${REPORTED_ERROR}`,
+      since,
+    );
+    for (const row of rows) {
+      const failure = classifyToolFailure(row.name, toolFailureText({
+        input: storedText(row.input), output: storedText(row.output), error: row.error ?? "",
+      }));
+      if (!failure) continue;
+      const cost = failure.kind === "timeout" ? spanDuration(row) ?? 0 : 0;
+      yield { harnessId: normalizeHarnessFamily(row.source).id, tool: row.name, ...failure, occurrence: locate(row, cost) };
+    }
+  }
+
+  private *rereads(since: number | null): Iterable<IssueEvent> {
+    // Equal payloads are stored with equal lengths, so only calls that share both are worth unpacking.
+    const candidates = new Map<string, SpanLocation[]>();
+    const reads = this.spans<{ input_size: number; output_size: number | null }>(
+      "length(spans.input) as input_size, length(spans.output) as output_size",
+      "lower(spans.name) in ('read', 'read_file', 'view_file') and spans.status <> 'failed'",
+      since,
+    );
+    for (const row of reads) {
+      const key = JSON.stringify([row.session_key, row.input_size, row.output_size]);
+      const rows = candidates.get(key);
+      if (rows) rows.push(row);
+      else candidates.set(key, [row]);
+    }
+    for (const rows of candidates.values()) {
+      if (rows.length < 2) continue;
+      const seen = new Set<string>();
+      for (const row of rows) {
+        const span = this.database.get<SpanPayload>("select input, output from trace_spans where id = ?", row.id)!;
+        const input = storedText(span.input);
+        const parts = toolCallParts(input);
+        const recorded = typeof parts.output === "string" ? parts.output : JSON.stringify(parts.output) ?? "";
+        const content = storedText(span.output) || recorded;
+        if (content.length < MIN_REREAD_CHARS) continue;
+        const request = JSON.stringify([input, content]);
+        if (!seen.has(request)) {
+          seen.add(request);
+          continue;
+        }
+        yield {
+          harnessId: normalizeHarnessFamily(row.source).id, kind: "reread", tool: row.name, signature: "",
+          message: (firstText(parts.input, PATH_KEYS) ?? "").split(/[\\/]/u).slice(-2).join("/"),
+          occurrence: locate(row, content.length),
+        };
+      }
+    }
+  }
+
+  private *lostCaches(since: number | null, now: number): Iterable<IssueEvent> {
+    const { calls } = readModelCalls(this.database, { since, until: now, predicates: MAIN_SESSIONS, limit: MAX_MODEL_CALLS });
+    const bySession = new Map<string, RawHarnessCallRecord[]>();
+    for (const call of calls) {
+      const list = bySession.get(call.sessionKey);
+      if (list) list.push(call);
+      else bySession.set(call.sessionKey, [call]);
+    }
+    for (const [sessionKey, sessionCalls] of bySession) {
+      // Switching models starts a new cache by design.
+      const breaks = summarizeSessionPromptCalls(sessionCalls).cacheBreaks.filter((entry) => entry.cause !== "model-switch");
+      if (breaks.length === 0) continue;
+      const turns = this.database.all<{ id: string; turn_index: number; started_at: number | null }>(
+        "select id, turn_index, started_at from session_turns where session_key = ? order by turn_index desc", sessionKey,
+      );
+      const spansByTurn = new Map<string, Array<{ id: string; started_at: number }>>();
+      for (const entry of breaks) {
+        // Usage records carry only a time: the call belongs to the last Turn that had started by then.
+        const turn = turns.find((item) => item.started_at !== null && item.started_at <= entry.occurredAtMs) ?? turns.at(-1);
+        if (!turn) continue;
+        let spans = spansByTurn.get(turn.id);
+        if (!spans) {
+          spans = this.database.all<{ id: string; started_at: number }>(
+            "select id, started_at from trace_spans where turn_id = ? and kind = 'tool' and started_at is not null order by span_index", turn.id,
+          );
+          spansByTurn.set(turn.id, spans);
+        }
+        const distance = (span: { started_at: number }) => Math.abs(span.started_at - entry.occurredAtMs);
+        const nearest = spans.reduce<(typeof spans)[number] | null>((best, span) => best && distance(best) <= distance(span) ? best : span, null);
+        yield {
+          harnessId: normalizeHarnessFamily(sessionCalls[0]!.source).id,
+          kind: entry.cause === "idle-expired" ? "cacheIdle" : "cacheLost",
+          tool: "", signature: "", message: "",
+          occurrence: {
+            sessionKey, turnId: turn.id, turnIndex: turn.turn_index, spanId: nearest?.id ?? null, at: entry.occurredAtMs, cost: entry.extraCostUsd,
+            modelCall: { promptTokens: entry.promptTokens, cachedTokens: entry.cachedTokens, gapMs: entry.gapMs },
+          },
+        };
+      }
+    }
+  }
+}
