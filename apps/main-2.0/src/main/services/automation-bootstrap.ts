@@ -183,7 +183,6 @@ export function createConfiguredAutomationService(deps: {
   connectionUrl: () => string | null;
   userDataPath: string;
   homePath: string;
-  appDataPath: string;
   skillLibraryRoot: string;
   getTeamWorkspaceService: () => TeamWorkspaceService | null;
   getSettings: () => AppSettings;
@@ -238,8 +237,6 @@ export function createConfiguredAutomationService(deps: {
   return new NativeAutomationService({
     database: deps.database,
     userDataPath: deps.userDataPath,
-    homePath: deps.homePath,
-    appDataPath: deps.appDataPath,
     mcpHub: {
       enabled: true,
       port: hubConfig.port,

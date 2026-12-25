@@ -108,7 +108,7 @@ Skills、Provider、MCP 管理是支撑这条线的资产配置。Eval 和 Runti
 
 ### 阶段二：Runtime 补漏和扩充 ACP
 
-- **增加可用的 ACP Runtime。** 现在走 ACP 的有 Hermes、OpenCode、OpenClaw 三个。它们共用一个 ACP 客户端，但每个各有一组驱动文件，Runtime 的 id 是写死的封闭列表（[runtime-catalog.ts](../../apps/main-2.0/src/automation/engine/shared/runtime-catalog.ts)），另有模型列表、预设、本机配置导入、设置表单等处按 id 分支。照这个方式每加一个要改十几个文件。改成一个通用的 ACP 驱动加一张「已知 Agent」表（每个 Agent 一条：命令名和进入 ACP 模式的参数），表写在代码里，用户不填任何东西。两个前提：
+- **增加可用的 ACP Runtime。** 现在走 ACP 的有 Hermes、OpenCode、OpenClaw 三个。它们共用一个 ACP 客户端，但每个各有一组驱动文件，Runtime 的 id 是写死的封闭列表（`runtime-catalog.ts`，已删除），另有模型列表、预设、本机配置导入、设置表单等处按 id 分支。照这个方式每加一个要改十几个文件。改成一个通用的 ACP 驱动加一张「已知 Agent」表（每个 Agent 一条：命令名和进入 ACP 模式的参数），表写在代码里，用户不填任何东西。两个前提：
   - 通用 ACP 驱动的一次性调用也要走 ACP。现有三个的一次性调用用的是各自 CLI 的私有命令（`opencode run`、`hermes chat --query`、`openclaw agent`），不是 ACP，而 Eval 和下一条的 subagent 用的正是一次性调用。
   - 先补上工具白名单，否则每多一个 ACP Runtime 就多一个能绕过工具开关的入口。
 - **把本机可用的 Agent 开放成 subagent。** 自动检测本机装了哪些 Agent，每个只有两个状态：能否调通、是否启用。启用的通过 MCP Gateway 开放，调用方的 Agent 可以把一段任务交给另一个 Agent 执行并拿回结果。AgentRecall 只做单次转交，不做编排，这是和已移除的 Agent Team、Workflow 的界线，需要在 Runtime 规格和一条新 ADR 里写明。现有七个 Runtime 都已有一次性调用，所以这一条不依赖上一条，可以先做。待定的设计点：
@@ -117,7 +117,7 @@ Skills、Provider、MCP 管理是支撑这条线的资产配置。Eval 和 Runti
   - 运行时长：MCP 客户端对单次工具调用有时限，长任务可能要拆成「启动」和「取结果」两个工具。
   - 防止互相调用：subagent 自己也可能配了 AgentRecall 的 MCP，需要限制转交深度。
   - 只在桌面运行时可用：调用 Runtime 的能力在桌面主进程，独立的搜索后台不能启动 Agent。
-- **ACP 驱动补上工具白名单。** [runtime-mcp.ts](../../apps/main-2.0/src/automation/engine/main/hub/runtime/executor/runtime-mcp.ts) 里，Codex 和 Claude 的 MCP 配置都按白名单限制工具，`acpMcpServers` 只取了服务器配置，没有读白名单。走 ACP 的 Runtime 能调用被禁用的工具。这是缺陷，建议不等阶段一，单独修。
+- **ACP 驱动补上工具白名单。** `runtime-mcp.ts`（已删除） 里，Codex 和 Claude 的 MCP 配置都按白名单限制工具，`acpMcpServers` 只取了服务器配置，没有读白名单。走 ACP 的 Runtime 能调用被禁用的工具。这是缺陷，建议不等阶段一，单独修。
 - **Runtime 启动的 Agent 默认带只读检索工具。** 现在它们只拿到手动绑定的 MCP，查不到历史会话和经验卡。这一条来自上一轮讨论，本次没有重新核对代码。
 
 ### 应用连接（方向已定，设计未定）

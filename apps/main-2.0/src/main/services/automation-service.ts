@@ -1,11 +1,4 @@
-import { AgentHub } from "../../automation/engine/main/hub/agent-hub";
-import type { AgentHubPersistedStore } from "../../automation/engine/main/hub/persisted/persisted-store";
-import { SqliteAppStore } from "../../automation/engine/main/hub/persisted/sqlite-store";
-import {
-  startCodexChatRouter,
-  setCodexChatRouterBaseUrl,
-  type CodexChatRouterServer,
-} from "../../automation/engine/main/bridges/codex-chat-router";
+import path from "node:path";
 import {
   startMcpBridge,
   type McpBridgeServer,
@@ -18,7 +11,6 @@ import type {
   ManagedMcp,
 } from "../../automation/engine/main/mcp-builtin-server";
 import type { AutomationHealth } from "../../shared/ipc/automation";
-import { resolveAutomationPaths, type AutomationPaths } from "./automation-paths";
 import type { SqliteDatabase } from "../../core/sqlite/database";
 import { SqliteRuntimeInvocationRepository } from "../../core/sqlite/runtime-invocation-repository";
 import type { McpRegistryRepository } from "../../core/storage/repositories";
@@ -43,8 +35,6 @@ import type {
 export interface AutomationServiceOptions {
   database: SqliteDatabase;
   userDataPath: string;
-  homePath: string;
-  appDataPath: string;
   mcpHub?: {
     enabled?: boolean;
     port?: number;
@@ -63,30 +53,21 @@ export interface AutomationServiceOptions {
 }
 
 interface AutomationServiceDependencies {
-  hub?: AgentHub;
   registry?: McpRegistryRepository;
   startBridge?: typeof startMcpBridge;
   startHttpHub?: typeof startMcpHttpHub;
-  startRouter?: typeof startCodexChatRouter;
-  setRouterBaseUrl?: typeof setCodexChatRouterBaseUrl;
 }
 
 export class NativeAutomationService {
-  readonly paths: AutomationPaths;
   readonly mcp: McpAutomationModule;
-  private readonly hubInstance: AgentHub;
   private readonly runtimeInvocations: SqliteRuntimeInvocationRepository;
-  private readonly appStore: AgentHubPersistedStore;
   private readonly registryInstance: McpRegistryRepository;
   private readonly startBridgeService: typeof startMcpBridge;
   private readonly startHttpHubService: typeof startMcpHttpHub;
-  private readonly startRouterService: typeof startCodexChatRouter;
-  private readonly setRouterBaseUrl: typeof setCodexChatRouterBaseUrl;
   private unsubscribeMcpTools: (() => void) | undefined;
   private bridge: McpBridgeServer | undefined;
   private mcpHttpHub: McpHttpHubServer | undefined;
   private mcpHttpHubError: string | undefined;
-  private router: CodexChatRouterServer | undefined;
   private initializePromise: Promise<void> | undefined;
   private shutdownPromise: Promise<void> | undefined;
   private shutdownRequested = false;
@@ -96,24 +77,12 @@ export class NativeAutomationService {
     private readonly options: AutomationServiceOptions,
     dependencies: AutomationServiceDependencies = {},
   ) {
-    this.paths = resolveAutomationPaths(options.userDataPath);
     this.runtimeInvocations = new SqliteRuntimeInvocationRepository(options.database);
-    this.hubInstance = dependencies.hub ?? new AgentHub(
-      {},
-      undefined,
-      undefined,
-      undefined,
-      this.runtimeInvocations,
-    );
-    this.appStore = new SqliteAppStore(options.database, this.paths.fileStoragePath);
     this.registryInstance = dependencies.registry ?? new SqliteMcpRegistryStore(options.database);
     this.startBridgeService = dependencies.startBridge ?? startMcpBridge;
     this.startHttpHubService = dependencies.startHttpHub ?? startMcpHttpHub;
-    this.startRouterService = dependencies.startRouter ?? startCodexChatRouter;
-    this.setRouterBaseUrl = dependencies.setRouterBaseUrl ?? setCodexChatRouterBaseUrl;
     this.mcp = new McpAutomationModule({
       registry: this.registryInstance,
-      runtime: this.hubInstance,
       hubStatus: () => this.mcpHubStatus(),
       ...(options.mcpCredentials ? { credentials: options.mcpCredentials } : {}),
       ...(options.mcpOAuth ? { oauth: options.mcpOAuth } : {}),
@@ -147,14 +116,9 @@ export class NativeAutomationService {
   }
 
   private async initializeInternal(): Promise<void> {
-    await this.hubInstance.loadModelChannels(this.paths.channelsPath);
-    await this.hubInstance.loadPersistedState(this.appStore);
-    this.hubInstance.setMcpServers(await this.registryInstance.list());
     await this.runtimeInvocations.recoverPending(Date.now());
-    this.router = await this.startRouterService({ channels: () => this.hubInstance.snapshot().channels });
-    this.setRouterBaseUrl(this.router.baseUrl);
     this.bridge = await this.startBridgeService({
-      discoveryPath: this.paths.discoveryPath,
+      discoveryPath: path.join(this.options.userDataPath, "automation-mcp-bridge.json"),
       gateway: {
         searchTools: (body) => this.mcp.searchGatewayTools(gatewaySearchRequest(body)),
         getTool: (body) => this.mcp.getGatewayTool(gatewayGetRequest(body)),
@@ -189,7 +153,6 @@ export class NativeAutomationService {
         this.mcpHttpHubError = error instanceof Error ? error.message : String(error);
       }
     }
-    await this.hubInstance.initialize();
   }
 
   private buildGatewayDirectHandlers(defaultClientLabel: string) {
@@ -278,13 +241,11 @@ export class NativeAutomationService {
 
   private async shutdownInternal(): Promise<void> {
     await this.initializePromise?.catch(() => undefined);
-    await this.hubInstance.shutdown();
     this.unsubscribeMcpTools?.();
     this.unsubscribeMcpTools = undefined;
     await this.mcpHttpHub?.stop();
     await this.mcp.close();
     await this.bridge?.stop();
-    await this.router?.stop();
     this.registryInstance.close();
     this.healthState = { state: "stopped" };
   }

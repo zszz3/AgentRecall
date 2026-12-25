@@ -1,8 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { RuntimeInvocationRecorder } from "../../automation/engine/main/agents/runtime/runtime-invocation-recorder";
-import type { PersistedAppStateV5 } from "../../automation/engine/main/hub/persisted/agent-hub-persistence";
-import type { AgentHubPersistedStore } from "../../automation/engine/main/hub/persisted/persisted-store";
-import { SqliteAppStore } from "../../automation/engine/main/hub/persisted/sqlite-store";
 import { SqliteMcpRegistryStore } from "../../automation/engine/main/sqlite-mcp-registry-store";
 import type {
   EnvironmentRepository,
@@ -22,15 +18,14 @@ import { SqliteSearchHistoryStore } from "./search-history-store";
 interface LightweightHarness {
   environments: EnvironmentRepository;
   metadata: MetadataRepository;
-  runtimeInvocations: RuntimeInvocationRecorder & { recoverPending(finishedAt: number): Promise<number> };
+  runtimeInvocations: SqliteRuntimeInvocationRepository;
   savedSearches: SavedSearchRepository;
   searchHistory: SearchHistoryRepository;
   mcpRegistry: McpRegistryRepository;
-  appStore: AgentHubPersistedStore;
   seedSession(sessionKey: string, environmentId?: string): Promise<void>;
   countSessions(environmentId: string): Promise<number>;
   getInvocationStatus(id: string): Promise<{ status: string; error: string | null } | null>;
-  getBindingBoundAt(invocationId: string, sessionId: string): Promise<{ turnId: string | null; relation: string; boundAt: number } | null>;
+  seedInvocation(id: string, status: string): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -44,7 +39,6 @@ async function createSqliteHarness(): Promise<LightweightHarness> {
     savedSearches: new SqliteSavedSearchStore(database),
     searchHistory: new SqliteSearchHistoryStore(database),
     mcpRegistry: new SqliteMcpRegistryStore(database),
-    appStore: new SqliteAppStore(database),
     async seedSession(sessionKey: string, environmentId = "local") {
       database.run(
         `INSERT INTO sessions (
@@ -72,15 +66,13 @@ async function createSqliteHarness(): Promise<LightweightHarness> {
       );
       return row ? { status: row.status, error: row.error } : null;
     },
-    async getBindingBoundAt(invocationId: string, sessionId: string) {
-      const row = database.get<{ runtime_turn_id: string | null; relation: string; bound_at: number }>(
-        `SELECT runtime_turn_id, relation, bound_at
-         FROM runtime_session_bindings
-         WHERE invocation_id = ? AND runtime_session_id = ?`,
-        invocationId,
-        sessionId,
+    async seedInvocation(id: string, status: string) {
+      database.run(
+        `INSERT INTO runtime_invocations (id, initiator, surface, runtime_id, status, started_at)
+         VALUES (?, 'agentrecall', 'evaluation', 'codex', ?, 1000)`,
+        id,
+        status,
       );
-      return row ? { turnId: row.runtime_turn_id, relation: row.relation, boundAt: Number(row.bound_at) } : null;
     },
     close: () => database.close(),
   };
@@ -229,41 +221,9 @@ describe("SQLite lightweight storage contract", () => {
     ]);
   });
 
-  it("RuntimeInvocationRepository: lifecycle, binding upsert conflict rules, and pending recovery", async () => {
-    await harness.runtimeInvocations.begin({
-      id: "inv-stale",
-      initiator: "agentrecall",
-      invocation: { surface: "evaluation", role: "subject", ownerReference: { runId: "r1" } },
-      runtimeId: "codex",
-      startedAt: 1_000,
-    });
-    await harness.runtimeInvocations.begin({
-      id: "inv-done",
-      initiator: "agentrecall",
-      invocation: { surface: "agent", role: "task", ownerReference: { taskId: "t1" } },
-      runtimeId: "claude",
-      startedAt: 2_000,
-    });
-    await harness.runtimeInvocations.bind("inv-done", {
-      runtimeId: "claude",
-      sessionId: "sess-1",
-      turnId: "turn-a",
-      relation: "created",
-      boundAt: 2_500,
-    });
-    await harness.runtimeInvocations.bind("inv-done", {
-      runtimeId: "claude",
-      sessionId: "sess-1",
-      relation: "continued",
-      boundAt: 2_100,
-    });
-    await expect(harness.getBindingBoundAt("inv-done", "sess-1")).resolves.toEqual({
-      turnId: "turn-a",
-      relation: "continued",
-      boundAt: 2_100,
-    });
-
-    await harness.runtimeInvocations.finish("inv-done", "completed", 3_000);
+  it("RuntimeInvocationRepository: settles invocations an earlier version left pending", async () => {
+    await harness.seedInvocation("inv-stale", "pending");
+    await harness.seedInvocation("inv-done", "completed");
     await expect(harness.runtimeInvocations.recoverPending(4_000)).resolves.toBe(1);
     await expect(harness.getInvocationStatus("inv-done")).resolves.toEqual({ status: "completed", error: null });
     await expect(harness.getInvocationStatus("inv-stale")).resolves.toEqual({
@@ -347,71 +307,5 @@ describe("SQLite lightweight storage contract", () => {
     expect(ok.lastError).toBeUndefined();
     expect(await harness.mcpRegistry.delete("playwright")).toBe(true);
     expect(await harness.mcpRegistry.list()).toEqual([]);
-  });
-
-  it("AppStore: round-trips v5 state, chats, messages, events, and runtime sessions", async () => {
-    expect(await harness.appStore.load()).toBeUndefined();
-
-    const payload = {
-      version: 5,
-      activeChatId: "chat-1",
-      workDir: "/workspace",
-      configuredAgents: [{ id: "a1", name: "Agent 1" }],
-      sessions: [{
-        id: "chat-1",
-        title: "Investigate SQLite",
-        configuredAgentId: "a1",
-        modelId: "m1",
-        channelId: "ch1",
-        runtimeState: { state: "idle" },
-        runtimeConversation: { runtimeId: "codex", sessionId: "prov-1" },
-        createdAt: 1_000,
-        updatedAt: 2_000,
-      }],
-      messages: [{
-        id: "msg-1",
-        chatId: "chat-1",
-        role: "assistant",
-        content: "Ready",
-        local: true,
-        timestamp: 1_500,
-      }],
-      events: [{
-        id: "evt-1",
-        chatId: "chat-1",
-        messageId: "msg-1",
-        type: "meta",
-        content: "done",
-        metadata: { ok: true },
-        timestamp: 1_600,
-      }],
-    } as unknown as PersistedAppStateV5;
-
-    await harness.appStore.save(payload);
-    const loaded = await harness.appStore.load() as Record<string, unknown>;
-    expect(loaded).toMatchObject({
-      version: 5,
-      activeChatId: "chat-1",
-      workDir: "/workspace",
-      configuredAgents: [{ id: "a1", name: "Agent 1" }],
-      sessions: [{
-        id: "chat-1",
-        title: "Investigate SQLite",
-        channelId: "ch1",
-        runtimeState: { state: "idle" },
-        runtimeConversation: { runtimeId: "codex", sessionId: "prov-1" },
-      }],
-      messages: [{
-        id: "msg-1",
-        chatId: "chat-1",
-        local: true,
-      }],
-      events: [{
-        id: "evt-1",
-        metadata: { ok: true },
-      }],
-    });
-
-    await expect(harness.appStore.save({ ...payload, version: 4 as never })).rejects.toThrow(/version 5/);
   });
 });

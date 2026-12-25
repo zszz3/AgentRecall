@@ -26,7 +26,6 @@ const productionEntries = [
   "src/cli/index.ts",
 ];
 const testSupportModules = new Set([
-  "src/automation/engine/main/platform/test-cli-fixtures.ts",
   "src/core/sqlite/test-session-store.ts",
 ].map(resolveAppPath));
 

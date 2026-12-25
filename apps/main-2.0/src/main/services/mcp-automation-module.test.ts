@@ -33,12 +33,6 @@ function moduleFixture(items: McpServerDefinition[]) {
       recordTest: vi.fn(),
       delete: vi.fn(async () => true),
     } as never,
-    runtime: {
-      listConfiguredAgents: vi.fn(() => []),
-      setMcpServers: vi.fn(),
-      updateConfiguredAgents: vi.fn(() => ({ configuredAgents: [] })),
-      flushPersistence: vi.fn(async () => undefined),
-    } as never,
     invokeTool,
   });
   return { module, invokeTool };
@@ -163,12 +157,6 @@ describe("McpAutomationModule catalog refresh", () => {
         recordTest,
         delete: vi.fn(),
       } as never,
-      runtime: {
-        listConfiguredAgents: vi.fn(() => []),
-        setMcpServers: vi.fn(),
-        updateConfiguredAgents: vi.fn(),
-        flushPersistence: vi.fn(),
-      } as never,
       discoverTools: discoverTools as never,
     });
 
@@ -195,12 +183,6 @@ describe("McpAutomationModule catalog refresh", () => {
         recordTest,
         delete: vi.fn(),
       } as never,
-      runtime: {
-        listConfiguredAgents: vi.fn(() => []),
-        setMcpServers: vi.fn(),
-        updateConfiguredAgents: vi.fn(),
-        flushPersistence: vi.fn(),
-      } as never,
       discoverTools: vi.fn(async () => { throw new Error("offline"); }) as never,
     });
 
@@ -225,12 +207,6 @@ describe("McpAutomationModule catalog refresh", () => {
         upsert: vi.fn(),
         recordTest,
         delete: vi.fn(),
-      } as never,
-      runtime: {
-        listConfiguredAgents: vi.fn(() => []),
-        setMcpServers: vi.fn(),
-        updateConfiguredAgents: vi.fn(),
-        flushPersistence: vi.fn(),
       } as never,
       discoverTools: vi.fn(async () => { throw new Error("offline"); }) as never,
     });
@@ -265,12 +241,6 @@ describe("McpAutomationModule connection pool lifecycle", () => {
           stored = stored.filter((item) => item.id !== id);
           return true;
         }),
-      } as never,
-      runtime: {
-        listConfiguredAgents: vi.fn(() => []),
-        setMcpServers: vi.fn(),
-        updateConfiguredAgents: vi.fn(() => ({ configuredAgents: [] })),
-        flushPersistence: vi.fn(async () => undefined),
       } as never,
       discoverTools: discoverTools as never,
       pool,

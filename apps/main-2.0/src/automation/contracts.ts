@@ -5,7 +5,6 @@
  * protocol types. Engine-internal paths remain free to follow upstream layout
  * without leaking that layout across the rest of AgentRecall.
  */
-export type * from "./engine/shared/types";
 export type {
   McpCallLogEntry,
   McpCallMode,

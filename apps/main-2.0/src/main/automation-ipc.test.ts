@@ -19,15 +19,6 @@ function setup(builtins?: FakeBuiltin[]) {
   const ipc = {
     handle: vi.fn((channel: string, handler: (...args: any[]) => unknown) => handlers.set(channel, handler)),
   };
-  const hub = {
-    updateConfiguredAgents: vi.fn((value) => ({ configuredAgents: value })),
-    setMcpServers: vi.fn(),
-    flushPersistence: vi.fn(async () => undefined),
-    listConfiguredAgents: vi.fn(() => [{
-      id: "agent-1", name: "Agent", description: "", runtimeAgentId: "codex", channelId: "codex-openai",
-      modelId: "default", tags: [], mcpBindings: [{ serverId: "docs", toolAllowlist: [] }], createdAt: 1, updatedAt: 1,
-    }]),
-  };
   const registry = {
     upsert: vi.fn(async (value) => value),
     list: vi.fn(async (): Promise<McpServerDefinition[]> => []),
@@ -41,7 +32,6 @@ function setup(builtins?: FakeBuiltin[]) {
   const discoverTools = vi.fn(async () => []);
   const mcp = new McpAutomationModule({
     registry: registry as never,
-    runtime: hub as never,
     builtins: (builtins ?? []) as never,
     discoverTools,
     clients: mcpClients,
@@ -52,7 +42,7 @@ function setup(builtins?: FakeBuiltin[]) {
   } as unknown as NativeAutomationService;
   const dispose = registerAutomationIpc({ ipc: ipc as never, service, send });
   const invoke = (channel: string, ...args: unknown[]) => handlers.get(channel)?.({}, ...args);
-  return { handlers, invoke, hub, registry, service, discoverTools, mcpClients, send, dispose };
+  return { handlers, invoke, registry, service, discoverTools, mcpClients, send, dispose };
 }
 
 describe("registerAutomationIpc", () => {
@@ -147,17 +137,15 @@ describe("registerAutomationIpc", () => {
     );
   });
 
-  it("refreshes runtime MCP state and removes stale Agent bindings after deletion", async () => {
-    const { invoke, hub, registry } = setup();
+  it("deletes a tool source and announces the changed tool list", async () => {
+    const { invoke, registry, service } = setup();
+    const toolsChanged = vi.fn();
+    service.mcp.onToolsChanged(toolsChanged);
 
     await expect(invoke(AUTOMATION_CHANNELS.mcpDelete, "docs")).resolves.toBe(true);
 
     expect(registry.delete).toHaveBeenCalledWith("docs");
-    expect(hub.setMcpServers).toHaveBeenCalledWith([]);
-    expect(hub.updateConfiguredAgents).toHaveBeenCalledWith([
-      expect.objectContaining({ id: "agent-1", mcpBindings: [] }),
-    ]);
-    expect(hub.flushPersistence).toHaveBeenCalledOnce();
+    expect(toolsChanged).toHaveBeenCalledOnce();
   });
 
   it("updates an external MCP client connection through the main-process boundary", async () => {
