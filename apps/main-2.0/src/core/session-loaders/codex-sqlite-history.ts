@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as zlib from "node:zlib";
@@ -91,6 +92,7 @@ export interface CodexSqliteHistory {
   skipped?: boolean;
   archived?: boolean;
   rows: unknown[];
+  /** Version of this thread alone: `size` starts from a content hash because all threads share one database file. */
   stat: { mtimeMs: number; size: number };
 }
 
@@ -193,27 +195,28 @@ export function* readCodexSqliteHistory(
     requireColumns(history, "thread_turns", ["thread_id", "turn_id", "rollout_ordinal", "status", "started_at", "completed_at"]);
     requireColumns(history, "thread_items", ["thread_id", "turn_id", "item_id", "rollout_ordinal", "created_at_ms", "item_json"]);
     requireColumns(history, "thread_history_projection_state", ["thread_id", "next_rollout_byte_offset"]);
-    const stats = [filePath, filePath + "-wal", statePath, statePath + "-wal"].flatMap((filename) => {
-      try { return [fs.statSync(filename)]; }
-      catch (error) {
-        // An idle database has no WAL; a checkpoint can remove it during discovery.
-        if ((error as NodeJS.ErrnoException).code === "ENOENT" && filename.endsWith("-wal")) return [];
-        throw error;
-      }
-    });
-    const stat = {
-      mtimeMs: Math.max(...stats.map((value) => value.mtimeMs)),
-      size: stats.reduce((sum, value) => sum + value.size, 0),
-    };
     const threads = state.prepare(
       "SELECT * FROM threads WHERE history_mode = 'paginated'"
       + (rawId === undefined ? "" : " AND archived = 0 AND id = ?"),
     ).all(...(rawId === undefined ? [] : [rawId]));
     const turnsQuery = history.prepare("SELECT * FROM thread_turns WHERE thread_id = ? ORDER BY rollout_ordinal");
-    const projectionQuery = history.prepare("SELECT next_rollout_byte_offset FROM thread_history_projection_state WHERE thread_id = ?");
+    const projectionQuery = history.prepare("SELECT * FROM thread_history_projection_state WHERE thread_id = ?");
     const itemsQuery = history.prepare(
       "SELECT * FROM thread_items WHERE thread_id = ? ORDER BY rollout_ordinal, item_id",
     );
+    const contentHash = (id: string, metadata: unknown[]): number => {
+      const hash = createHash("sha256").update(JSON.stringify(metadata));
+      const projection = projectionQuery.get(id);
+      hash.update(JSON.stringify(projection ?? null));
+      for (const turn of turnsQuery.iterate(id)) hash.update(JSON.stringify(turn));
+      // Older Codex versions advance the projection without renewing the items revision.
+      if (typeof projection?.items_revision !== "string"
+        || projection.items_revision_byte_offset !== projection.next_rollout_byte_offset) {
+        for (const item of itemsQuery.iterate(id)) hash.update(JSON.stringify(item));
+      }
+      // 48 bits leave room to add rollout sizes within the safe integer range.
+      return hash.digest().readUIntBE(0, 6);
+    };
     for (const thread of threads) {
       const id = text(thread.id);
       if (!id) throw new Error("A Codex history thread has no ID.");
@@ -235,12 +238,14 @@ export function* readCodexSqliteHistory(
         forked_from_ordinal_exclusive: thread.forked_from_ordinal_exclusive,
       };
       const rows: unknown[] = [{ type: "session_meta", timestamp: timestamp(createdAt), payload }];
-      const snapshot = { filePath, rawId: id, rolloutPath: text(thread.rollout_path), updatedAt: timestamp(updatedAt), projectionOffset: null, rows, stat };
+      const snapshot = { filePath, rawId: id, rolloutPath: text(thread.rollout_path), updatedAt: timestamp(updatedAt), projectionOffset: null, rows, stat: { mtimeMs: updatedAt, size: 0 } };
       if (number(thread.archived) !== 0 || isGuardianReview) {
         // Suppress surviving rollout files too, without marking this thread as indexed.
         yield { ...snapshot, archived: true };
         continue;
       }
+      // Hashed before the content is read, so a concurrent write is picked up by the next scan.
+      snapshot.stat.size = contentHash(id, [rows, updatedAt]);
       // Include the compressed sibling in freshness even for indexes built before header support.
       const rollout = snapshot.rolloutPath;
       const candidate = rollout.endsWith(".jsonl") && !fs.existsSync(rollout) ? rollout + ".zst" : rollout;
@@ -248,7 +253,7 @@ export function* readCodexSqliteHistory(
         ? fs.statSync(candidate, { throwIfNoEntry: false }) : undefined;
       if (compressed) {
         snapshot.rolloutPath = candidate;
-        snapshot.stat = { size: stat.size + compressed.size, mtimeMs: Math.max(stat.mtimeMs, compressed.mtimeMs) };
+        snapshot.stat = { size: snapshot.stat.size + compressed.size, mtimeMs: Math.max(updatedAt, compressed.mtimeMs) };
       }
       if (shouldSkip?.(snapshot)) {
         yield { ...snapshot, skipped: true };
