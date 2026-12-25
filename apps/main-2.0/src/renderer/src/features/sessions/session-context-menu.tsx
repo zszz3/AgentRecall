@@ -83,9 +83,6 @@ export function SessionContextMenu({
   const remote = isRemoteSession(session);
   const cached = session.sourceAvailable === false;
   const sourceLabel = SOURCE_LABEL[session.source];
-  const resumeUnavailable = canResume
-    ? undefined
-    : l(`${sourceLabel} sessions cannot be resumed`, `暂不支持恢复 ${sourceLabel} 会话`);
 
   const more: ContextMenuAction[] = [
     ...(canResume && showMacActions && session.source !== "codex-app"
@@ -126,7 +123,7 @@ export function SessionContextMenu({
             ? l("Open in Codex", "在 Codex 中打开")
             : canResume ? l("Resume in terminal", "在终端恢复") : l("Resume", "恢复"),
           icon: <Play size={ICON_SIZE} />,
-          unavailable: resumeUnavailable,
+          unavailable: canResume ? undefined : l(`${sourceLabel} sessions cannot be resumed`, `暂不支持恢复 ${sourceLabel} 会话`),
           onSelect: onResume,
         },
         { key: "rename", label: l("Rename…", "重命名…"), icon: <Pencil size={ICON_SIZE} />, onSelect: onRename },
@@ -135,7 +132,7 @@ export function SessionContextMenu({
         {
           key: "copy", label: l("Copy", "复制"), icon: <Copy size={ICON_SIZE} />,
           items: [
-            { key: "copy-command", label: l("Resume command", "恢复命令"), unavailable: resumeUnavailable, onSelect: onCopyResume },
+            ...(canResume ? [{ key: "copy-command", label: l("Terminal command", "终端命令"), onSelect: onCopyResume }] : []),
             { key: "copy-markdown", label: "Markdown", onSelect: onCopyMarkdown },
             { key: "copy-plain", label: l("Plain text", "纯文本"), onSelect: onCopyPlain },
           ],

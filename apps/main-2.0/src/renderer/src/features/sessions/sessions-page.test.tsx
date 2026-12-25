@@ -672,7 +672,7 @@ describe("SessionsPage Codex 2-pane workspace & popover", () => {
       expect(actions.onClose).toHaveBeenCalledTimes(1);
 
       for (const [group, entries] of [
-        ["Copy", ["Resume command", "Markdown", "Plain text"]],
+        ["Copy", ["Terminal command", "Markdown", "Plain text"]],
         ["Export", ["Markdown (conversation only)", "Markdown (with tool calls)", "JSON"]],
         ["More", ["Resume in iTerm", "Open native app", "Migrate to…", "Upload to team…", "Show in Finder", "Select multiple"]],
       ] as const) {
@@ -700,6 +700,10 @@ describe("SessionsPage Codex 2-pane workspace & popover", () => {
       }
       expect(actions.onResume).not.toHaveBeenCalled();
       expect(actions.onDelete).not.toHaveBeenCalled();
+      // Without a way to resume there is no command to copy, so the reason is given only once.
+      await act(async () => item("Copy")!.click());
+      await vi.waitFor(() => expect(item("Plain text")).toBeDefined());
+      expect(item("Terminal command")).toBeUndefined();
       await act(async () => item("More")!.click());
       await vi.waitFor(() => expect(item("Migrate")).toBeDefined());
       expect(item("Migrate")!.textContent).toContain("cannot be migrated");
