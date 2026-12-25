@@ -745,10 +745,13 @@ function findCacheBreaks(stream: readonly PricedStreamCall[]): ObservabilityCach
     const cause = prev.model !== curr.model
       ? "model-switch"
       : gapMs >= FIVE_MINUTES_MS ? "idle-expired" : "prefix-changed";
-    const rates = resolveEffectiveRates(curr.model);
-    // Anthropic-style caches re-write the missed prefix at the cache-write premium; others bill plain input.
-    const paidPerM = rates.isAnthropicStyleCache ? rates.cacheWrite5mPerM : rates.inputPerM;
+    const rate = lookupModelPrice(curr.model);
     const lost = expected - Math.min(curr.cached, expected);
+    // The missed prefix costs what the call was billed: a premium for the part written back to the cache, plain input for the rest.
+    const rewritten = Math.min(lost, curr.wrote);
+    const extraCostUsd = rate
+      ? (rewritten * (rate.cacheWrite ?? rate.input) + (lost - rewritten) * rate.input - lost * (rate.cacheRead ?? rate.input)) / 1_000_000
+      : 0;
     breakIndexes.add(i);
     breaks.push({
       callIndex: i + 1,
@@ -762,7 +765,7 @@ function findCacheBreaks(stream: readonly PricedStreamCall[]): ObservabilityCach
       expectedCachedTokens: expected,
       costUsd: curr.costUsd,
       typicalCostUsd: null,
-      extraCostUsd: (lost * Math.max(0, paidPerM - rates.cacheReadPerM)) / 1_000_000,
+      extraCostUsd,
     });
   }
   if (breaks.length === 0) return breaks;
