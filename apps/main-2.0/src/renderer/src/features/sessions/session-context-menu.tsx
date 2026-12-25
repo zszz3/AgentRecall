@@ -14,7 +14,7 @@ import {
   Trash2,
 } from "lucide-react";
 import type { ContextMenuState } from "../../app-types";
-import { useClampedContextMenuStyle } from "../../context-menu-position";
+import { useContextMenu } from "../../context-menu-position";
 import { localize, type LanguageMode } from "../../language";
 import {
   isRemoteSession,
@@ -47,6 +47,7 @@ export function SessionContextMenu({
   onExportJson,
   onDelete,
   onReveal,
+  onClose,
 }: {
   state: ContextMenuState;
   language: LanguageMode;
@@ -69,9 +70,10 @@ export function SessionContextMenu({
   onExportJson(): void;
   onDelete(): void;
   onReveal(): void;
+  onClose(): void;
 }): ReactElement {
   const l = (en: string, zh: string): string => localize(language, en, zh);
-  const menu = useClampedContextMenuStyle(state);
+  const menu = useContextMenu(state, onClose);
   const localOnlyDisabled = isRemoteSession(state.session);
   const canDelete = canDeleteSessionLocally(state.session);
   const revealTitle = localOnlyDisabled
@@ -88,12 +90,7 @@ export function SessionContextMenu({
         ? remoteMigrationTitle(language)
         : unsupportedMigrationTitle(language);
   return (
-    <div
-      ref={menu.ref}
-      className="context-menu"
-      style={menu.style}
-      onClick={(event) => event.stopPropagation()}
-    >
+    <div ref={menu.ref} className="context-menu" style={menu.style}>
       <button onClick={onRename}>
         <Clipboard size={14} /> {l("Rename", "重命名")}
       </button>

@@ -30,6 +30,8 @@ const harness = vi.hoisted(() => ({
   setOpenSession: vi.fn(),
   searchAllMatching: vi.fn(async () => [] as SessionSearchResult[]),
   openLocal: vi.fn(),
+  closeLocal: vi.fn(),
+  selectedKey: null as string | null,
   setSelectedKey: vi.fn(),
   workbenchPage: vi.fn((_props: unknown) => null),
   appNavigation: vi.fn((_props: unknown) => null),
@@ -63,7 +65,7 @@ vi.mock("./features/sessions/use-session-detail", () => ({
     matchedTurnId: null,
     matchedMessageIndex: null,
     openLocal: harness.openLocal,
-    closeLocal: vi.fn(),
+    closeLocal: harness.closeLocal,
     openRemote: vi.fn(),
     closeRemote: vi.fn(),
     refreshLocal: harness.refreshLocal,
@@ -92,7 +94,7 @@ vi.mock("./features/sessions/use-session-catalog", () => ({
     setLiveStatus: vi.fn(),
     sessionTotalCount: 0,
     displayedResults: [],
-    selectedKey: null,
+    selectedKey: harness.selectedKey,
     setSelectedKey: harness.setSelectedKey,
     selected: null,
     searchRef: { current: null },
@@ -313,6 +315,26 @@ describe("external session opening", () => {
     expect(sourceValues()).toEqual(["all", "claude", "codex", ...OPTIONAL_SESSION_SOURCE_DESCRIPTORS.map(({ id }) => id)]);
   });
 
+  it("moves the highlight apart from the open session while multi-selecting and leaves with Escape", async () => {
+    harness.detail = { sessionKey: "codex:reading", source: "codex-cli", displayTitle: "Reading" } as SessionSearchResult;
+    harness.selectedKey = "codex:b";
+    await act(async () => root.render(createElement((await import("./App")).App)));
+    const page = () => harness.sessionsPage.mock.calls.at(-1)?.[0] as {
+      model: { selectedKey: string | null; bulkSelectionActive: boolean; bulkSelectedKeys: ReadonlySet<string> };
+      actions: { startBulkSelection: () => void; selectBulkSessions: (keys: string[]) => void };
+    };
+    expect(page().model.selectedKey).toBe("codex:reading");
+    await act(async () => page().actions.startBulkSelection());
+    expect(page().model.selectedKey).toBe("codex:b");
+    await act(async () => page().actions.selectBulkSessions(["codex:a", "codex:b"]));
+    expect([...page().model.bulkSelectedKeys]).toEqual(["codex:a", "codex:b"]);
+    await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true })));
+    expect(page().model.bulkSelectionActive).toBe(false);
+    expect(page().model.bulkSelectedKeys.size).toBe(0);
+    harness.detail = null;
+    harness.selectedKey = null;
+  });
+
   it("rechecks the currently open session before final bulk deletion", async () => {
     const session = {
       sessionKey: "codex:bulk-delete-target",
@@ -386,6 +408,30 @@ describe("external session opening", () => {
       openSessionKey: session.sessionKey,
     }));
     expect(container.querySelector(".bulk-delete-dialog input")).not.toBeNull();
+  });
+
+  it("keeps the session being read when deleting another one is cancelled", async () => {
+    const reading = { sessionKey: "codex:reading", source: "codex-cli", displayTitle: "Reading" } as SessionSearchResult;
+    const other = { ...reading, sessionKey: "codex:other", displayTitle: "Other", tags: [], environmentKind: "local" } as unknown as SessionSearchResult;
+    harness.detail = reading;
+    harness.getLiveSessions.mockResolvedValue({ sessions: [], error: null });
+    harness.previewBulkDelete.mockReturnValue(new Promise(() => undefined));
+    await act(async () => root.render(createElement((await import("./App")).App)));
+    harness.setSelectedKey.mockClear();
+    harness.closeLocal.mockClear();
+    const { actions } = harness.sessionsPage.mock.calls.at(-1)?.[0] as {
+      actions: { openContextMenu: (event: unknown, session: SessionSearchResult) => void };
+    };
+    await act(async () => actions.openContextMenu({ preventDefault: vi.fn(), clientX: 1, clientY: 1 }, other));
+    expect((harness.sessionsPage.mock.calls.at(-1)?.[0] as { model: unknown }).model)
+      .toMatchObject({ contextMenuKey: other.sessionKey, selectedKey: reading.sessionKey });
+    expect(harness.setSelectedKey).not.toHaveBeenCalled();
+
+    await act(async () => container.querySelector<HTMLButtonElement>(".context-menu .danger")!.click());
+    expect(container.querySelector(".context-menu")).toBeNull();
+    await act(async () => container.querySelector<HTMLButtonElement>(".delete-session-dialog .dialog-actions button")!.click());
+    expect(container.querySelector(".delete-session-dialog")).toBeNull();
+    expect(harness.closeLocal).not.toHaveBeenCalled();
   });
 
   it("finishes a remote restore after a delayed launching progress event", async () => {

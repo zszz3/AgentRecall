@@ -1,4 +1,5 @@
-import { BrowserWindow, globalShortcut } from "electron";
+import { app, BrowserWindow, globalShortcut, Menu } from "electron";
+import { textContextMenuTemplate } from "./text-context-menu";
 import { MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, type WindowBoundsController } from "./window-bounds";
 
 export interface MainWindowControllerOptions {
@@ -61,6 +62,12 @@ export function createMainWindowController(options: MainWindowControllerOptions)
     });
     mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     mainWindow.webContents.on("will-navigate", (event) => event.preventDefault());
+
+    const window = mainWindow;
+    window.webContents.on("context-menu", (_event, params) => {
+      const template = textContextMenuTemplate(params, app.getLocale().startsWith("zh"));
+      if (template.length > 0) Menu.buildFromTemplate(template).popup({ window });
+    });
 
     options.windowBounds.attach(mainWindow);
     mainWindow.on("ready-to-show", () => mainWindow?.show());

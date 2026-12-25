@@ -53,6 +53,7 @@ export const SessionRow = memo(function SessionRow({
   onOpenMatch,
   onRename,
   onContextMenu,
+  menuOpen = false,
   bulkSelectionActive = false,
   bulkSelected = false,
   onToggleBulk,
@@ -68,9 +69,12 @@ export const SessionRow = memo(function SessionRow({
   onOpenMatch: (session: SessionSearchResult, hit: SessionMatchHit) => void;
   onRename: (session: SessionSearchResult) => void;
   onContextMenu: (event: ReactMouseEvent, session: SessionSearchResult) => void;
+  /** This row owns the open context menu. */
+  menuOpen?: boolean;
   bulkSelectionActive?: boolean;
   bulkSelected?: boolean;
-  onToggleBulk?: (sessionKey: string) => void;
+  /** `range` extends the selection from the session ticked last. */
+  onToggleBulk?: (sessionKey: string, range: boolean) => void;
 }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
   const matchHits = session.matchHits ?? [];
@@ -108,9 +112,13 @@ export const SessionRow = memo(function SessionRow({
   const manualTags = session.tags.filter((tagName) => !isBranchTag(tagName));
   return (
     <article
-      className={`session-row ${selected ? "selected" : ""} ${bulkSelectionActive ? "bulk-selecting" : ""}`}
+      className={`session-row ${selected ? "selected" : ""} ${bulkSelectionActive ? "bulk-selecting" : ""} ${menuOpen ? "menu-open" : ""}`}
       data-session-key={session.sessionKey}
-      onClick={() => {
+      onClick={(event) => {
+        if (bulkSelectionActive && onToggleBulk) {
+          onToggleBulk(session.sessionKey, event.shiftKey);
+          return;
+        }
         onSelect(session.sessionKey);
         onOpen(session);
       }}
@@ -121,8 +129,7 @@ export const SessionRow = memo(function SessionRow({
           className="session-bulk-checkbox"
           type="checkbox"
           checked={bulkSelected}
-          onChange={() => onToggleBulk(session.sessionKey)}
-          onClick={(event) => event.stopPropagation()}
+          readOnly
           aria-label={l("Select session", "选择会话")}
         />
       ) : null}
@@ -223,6 +230,7 @@ export const SessionRow = memo(function SessionRow({
                   className="search-match-hit"
                   key={hit.messageIndex}
                   onClick={(event) => {
+                    if (bulkSelectionActive) return;
                     event.stopPropagation();
                     onOpenMatch(session, hit);
                   }}

@@ -69,6 +69,8 @@ export const SearchBox = forwardRef<
         }}
         onKeyDown={(event) => {
           if (event.key === "Escape") {
+            // Leaving the search box is one step back; the page must not also act on this key.
+            event.preventDefault();
             setFocused(false);
             event.currentTarget.blur();
           } else if (!event.metaKey && !event.ctrlKey && event.key === "Enter") {

@@ -671,6 +671,7 @@ describe("SessionsPage Codex 2-pane workspace & popover", () => {
         onExportJson={vi.fn()}
         onDelete={onDelete}
         onReveal={vi.fn()}
+        onClose={vi.fn()}
       />,
     ));
 
@@ -696,6 +697,65 @@ describe("SessionsPage Codex 2-pane workspace & popover", () => {
     expect(onResume).toHaveBeenCalledTimes(1);
     expect(onMigrate).toHaveBeenCalledTimes(1);
     expect(onDelete).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes the session menu on an outside press, scrolling, or Escape, but not from inside it", async () => {
+    const onClose = vi.fn();
+    const noop = vi.fn();
+    await act(async () => root.render(
+      <SessionContextMenu state={{ x: 1, y: 1, session: session("ctx", false) }} language="en" revealLabel="Finder"
+        showMacActions={false} canResume={false} canOpenApp={false} canMigrate={false} onRename={noop} onAddTag={noop}
+        onSelectMultiple={noop} onResume={noop} onResumeIterm={noop} onOpenApp={noop} onMigrate={noop} onCopyResume={noop}
+        onCopyMarkdown={noop} onExportMarkdown={noop} onExportJson={noop} onDelete={noop} onReveal={noop} onClose={onClose} />,
+    ));
+    const fire = (target: EventTarget, event: Event) => { target.dispatchEvent(event); return event; };
+    fire(container.querySelector(".context-menu button")!, new Event("pointerdown", { bubbles: true }));
+    fire(container.querySelector(".context-menu")!, new Event("scroll"));
+    expect(onClose).not.toHaveBeenCalled();
+
+    fire(document.body, new Event("pointerdown", { bubbles: true }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    fire(container, new Event("scroll"));
+    expect(onClose).toHaveBeenCalledTimes(2);
+    const escape = fire(document.body, new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(onClose).toHaveBeenCalledTimes(3);
+    expect(escape.defaultPrevented).toBe(true);
+  });
+
+  it("marks the row its menu belongs to separately from the open session", async () => {
+    const model = createModel();
+    model.selected = model.sessions[0];
+    model.selectedKey = "ordinary";
+    model.contextMenuKey = "agentrecall";
+    await act(async () => root.render(<SessionsPage model={model} actions={createActions()} />));
+    const row = (key: string) => container.querySelector(`[data-session-key="${key}"]`)!.classList;
+    expect([row("ordinary").contains("selected"), row("ordinary").contains("menu-open")]).toEqual([true, false]);
+    expect([row("agentrecall").contains("selected"), row("agentrecall").contains("menu-open")]).toEqual([false, true]);
+  });
+
+  it("ticks sessions by clicking anywhere on the row while multi-selecting and extends with Shift", async () => {
+    window.localStorage.setItem("agent-recall-sessions-group-mode", "flat");
+    const actions = createActions();
+    const model = createModel();
+    model.sessions = ["a", "b", "c", "d"].map((key) => session(key, false));
+    model.sessions[1].matchHits = [{ messageIndex: 0, role: "user", timestamp: "", snippet: "hit", matchedTerms: [] }];
+    model.bulkSelectionActive = true;
+    model.bulkSelectedKeys = new Set(["d", "a"]);
+    await act(async () => root.render(<SessionsPage model={model} actions={actions} />));
+    const click = (selector: string, init: MouseEventInit = {}) => act(async () => {
+      container.querySelector(selector)!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ...init }));
+    });
+    await click('[data-session-key="b"]');
+    await click('[data-session-key="c"] .session-bulk-checkbox');
+    await click('[data-session-key="b"] .search-match-hit');
+    expect(vi.mocked(actions.toggleBulkSession).mock.calls).toEqual([["b"], ["c"], ["b"]]);
+    expect(actions.openSession).not.toHaveBeenCalled();
+    expect(actions.openMatch).not.toHaveBeenCalled();
+
+    // The range starts at the session ticked last and follows the order shown.
+    await click('[data-session-key="c"]', { shiftKey: true });
+    expect(actions.selectBulkSessions).toHaveBeenCalledExactlyOnceWith(["a", "b", "c"]);
+    expect(actions.toggleBulkSession).toHaveBeenCalledTimes(3);
   });
 });
 
@@ -739,6 +799,8 @@ function createModel(): SessionsPageModel {
     aiAssistantOpen: false,
     remoteSessionsOpen: false,
     selected: null,
+    selectedKey: null,
+    contextMenuKey: null,
     sessions: [session("ordinary", false), session("agentrecall", true)],
     hasMore: false,
     loadingMore: false,
@@ -823,6 +885,7 @@ function createActions(): SessionsPageActions {
     loadMore: vi.fn(),
     startBulkSelection: vi.fn(),
     toggleBulkSession: vi.fn(),
+    selectBulkSessions: vi.fn(),
     toggleLoadedSelection: vi.fn(),
     exitBulkSelection: vi.fn(),
     selectAllMatching: vi.fn(),

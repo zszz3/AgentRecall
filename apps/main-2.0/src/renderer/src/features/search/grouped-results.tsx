@@ -24,6 +24,7 @@ export const GroupedResults = memo(function GroupedResults({
   onOpenMatch,
   onRename,
   onContextMenu,
+  contextMenuKey = null,
   bulkSelectionActive = false,
   bulkSelectedKeys = EMPTY_BULK_SELECTED_KEYS,
   onToggleBulk,
@@ -39,9 +40,10 @@ export const GroupedResults = memo(function GroupedResults({
   onOpenMatch: (session: SessionSearchResult, hit: SessionMatchHit) => void;
   onRename: (session: SessionSearchResult) => void;
   onContextMenu: (event: ReactMouseEvent, session: SessionSearchResult) => void;
+  contextMenuKey?: string | null;
   bulkSelectionActive?: boolean;
   bulkSelectedKeys?: ReadonlySet<string>;
-  onToggleBulk?: (sessionKey: string) => void;
+  onToggleBulk?: (sessionKey: string, range: boolean) => void;
 }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
   const groups = useMemo(
@@ -76,6 +78,7 @@ export const GroupedResults = memo(function GroupedResults({
             onOpenMatch={onOpenMatch}
             onRename={onRename}
             onContextMenu={onContextMenu}
+            menuOpen={session.sessionKey === contextMenuKey}
             bulkSelectionActive={bulkSelectionActive}
             bulkSelected={bulkSelectedKeys.has(session.sessionKey)}
             onToggleBulk={onToggleBulk}
@@ -123,6 +126,7 @@ export const GroupedResults = memo(function GroupedResults({
                     onOpenMatch={onOpenMatch}
                     onRename={onRename}
                     onContextMenu={onContextMenu}
+                    menuOpen={session.sessionKey === contextMenuKey}
                     bulkSelectionActive={bulkSelectionActive}
                     bulkSelected={bulkSelectedKeys.has(session.sessionKey)}
                     onToggleBulk={onToggleBulk}

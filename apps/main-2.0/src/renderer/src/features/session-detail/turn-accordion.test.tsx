@@ -292,4 +292,29 @@ describe("large Turn list virtualization", () => {
     await act(async () => root.render(<TurnAccordion sessionKey="another-session" turns={turns} loading={false} matchedTurnId={null} matchedMessageIndex={null} showTools query="" language="zh" onLoadTurn={onLoadTurn} onShareTurns={onShare} />));
     expect(container.querySelector('input[type="checkbox"]')).toBeNull();
   });
+
+  it("offers to copy the text selected in a Turn and closes its menu when the list moves", async () => {
+    const turns = manyTurns(2);
+    const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+    await act(async () => root.render(<TurnAccordion sessionKey="copy" turns={turns} loading={false} matchedTurnId={null} matchedMessageIndex={null} showTools query="" language="zh" onLoadTurn={async () => null} onShareTurns={vi.fn()} />));
+    const card = (id: string) => container.querySelector<HTMLElement>(`[data-turn-id="${id}"]`)!;
+    const rightClick = (id: string) => act(async () => card(id).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
+    const items = () => [...container.querySelectorAll<HTMLButtonElement>(".context-menu button")];
+    const range = document.createRange();
+    range.selectNodeContents(card("turn-0").querySelector("strong")!);
+    document.getSelection()!.removeAllRanges();
+    document.getSelection()!.addRange(range);
+
+    await rightClick("turn-1");
+    expect(items().map((item) => item.textContent)).toEqual(["多选轮次…"]);
+    await rightClick("turn-0");
+    expect(items().map((item) => item.textContent?.trim())).toEqual(["复制", "多选轮次…"]);
+    await act(async () => items()[0].click());
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("user turn-0");
+    expect(items()).toEqual([]);
+
+    await rightClick("turn-1");
+    await act(async () => { container.querySelector(".turn-list")!.dispatchEvent(new Event("scroll")); });
+    expect(items()).toEqual([]);
+  });
 });

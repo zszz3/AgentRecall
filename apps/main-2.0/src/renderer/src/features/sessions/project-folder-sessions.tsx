@@ -112,6 +112,7 @@ export function ProjectFolderTree({
   onOpenMatch,
   onRenameSession,
   onContextMenu,
+  contextMenuKey,
   bulkSelectionActive,
   bulkSelectedKeys,
   onToggleBulk,
@@ -145,9 +146,10 @@ export function ProjectFolderTree({
   onOpenMatch: (session: SessionSearchResult, hit: SessionMatchHit) => void;
   onRenameSession: (session: SessionSearchResult) => void;
   onContextMenu: (event: ReactMouseEvent, session: SessionSearchResult) => void;
+  contextMenuKey: string | null;
   bulkSelectionActive: boolean;
   bulkSelectedKeys: ReadonlySet<string>;
-  onToggleBulk: (sessionKey: string) => void;
+  onToggleBulk: (sessionKey: string, range: boolean) => void;
 }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
   const [visibleRegularCount, setVisibleRegularCount] = useState(INITIAL_VISIBLE_PROJECTS);
@@ -459,6 +461,7 @@ export function ProjectFolderTree({
                     onOpenMatch={onOpenMatch}
                     onRename={onRenameSession}
                     onContextMenu={onContextMenu}
+                    menuOpen={session.sessionKey === contextMenuKey}
                     bulkSelectionActive={bulkSelectionActive}
                     bulkSelected={bulkSelectedKeys.has(session.sessionKey)}
                     onToggleBulk={onToggleBulk}
