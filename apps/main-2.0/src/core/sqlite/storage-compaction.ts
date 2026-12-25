@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { SqliteDatabase, SqliteQueryable } from "./database";
+import { resetHanIndex } from "./han-search";
 import { packSpanPayload, packTracePayload, RAW_EVENT_PACK_MIN_LENGTH, SPAN_PACK_MIN_LENGTH } from "./span-payload";
 
 /** What is left: rows to pack, free pages to return to the file system, or nothing. */
@@ -75,6 +76,7 @@ function reclaimFreePages(database: SqliteDatabase): void {
       database.exec(`INSERT INTO ${table}(${table}) VALUES ('rebuild')`);
     }
   }
+  resetHanIndex(database);
   database.exec("PRAGMA wal_checkpoint(TRUNCATE)");
 }
 

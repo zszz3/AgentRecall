@@ -5,7 +5,8 @@ import { searchSessions } from "../../bin/agent-recall-mcp.mjs";
 
 describe("UI and MCP query contract", () => {
   it.each([
-    ["", []], ["ab AND ab 中 x", ["ab"]], ['"中" "a" "retry timeout"', ["中", "a", "retry timeout"]],
+    ["", []], ["ab AND ab 中 x", ["ab", "中"]], ['"中" "a" "retry timeout"', ["中", "a", "retry timeout"]],
+    ['搜 "搜" 𠀀 7 a', ["搜", "𠀀"]],
     ['"AND" and', []], ["😀 🐱猫", ["🐱猫"]], [String.raw`a_b 25% C:\tmp`, ["a_b", "25%", String.raw`C:\tmp`]],
   ] as const)("keeps parsing and literal SQL escaping aligned for %s", async (query, expected) => {
     expect(parseSearchClauses(query)).toEqual(expected);

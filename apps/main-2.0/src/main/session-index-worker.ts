@@ -2,6 +2,7 @@ import path from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
 import { syncDefaultSessionsInBatches } from "../core/indexer";
 import { redactConnectionText } from "../core/sqlite/database";
+import { indexPendingHanTurns } from "../core/sqlite/han-search";
 import { compactStorage } from "../core/sqlite/storage-compaction";
 import { SessionStore } from "../core/session-store";
 import { SessionIndexFailures } from "../core/session-index-failures";
@@ -53,6 +54,7 @@ port.on("message", (request: SessionIndexWorkerRequest) => {
         },
         onEnvironmentsChanged: () => emit({ type: "environments-changed", requestId: request.requestId }),
       });
+      await indexPendingHanTurns(database);
       return { type: "result", requestId: request.requestId, status };
     } finally {
       await store.close();
