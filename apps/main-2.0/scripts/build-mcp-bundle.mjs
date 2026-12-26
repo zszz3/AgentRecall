@@ -15,6 +15,7 @@ await build({
     path.join(root, "src", "mcp", "migration-entry.ts"),
     path.join(root, "src", "mcp", "skill-entry.ts"),
     path.join(root, "src", "mcp", "gateway-entry.ts"),
+    path.join(root, "src", "automation", "engine", "mcp", "server.ts"),
   ],
   outdir,
   // Keep the installed binary contract flat even with entries outside src/mcp.

@@ -3,27 +3,18 @@
 // Claude Code / Codex can recall "how did I solve X before" from past sessions
 // and manage them (tag, favorite, visibility).
 //
-// The query and write functions below are exported and SDK-free so they can be
-// unit tested; the MCP wiring is loaded lazily in runServer().
+// Search and reading go through the shared session backend, like the Gateway.
+// The other functions below are exported and SDK-free so they can be unit
+// tested; the MCP wiring is loaded lazily in runServer().
 
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const MAX_RESULTS = 50;
-const MAX_MESSAGES = 200;
-
 export const SESSION_MCP_DESCRIPTIONS = {
-  searchSessions: "按关键词检索历史 AI 编程会话（如 Claude Code、Codex）。会匹配标题、首个问题、对话正文和 AI 摘要，用于回顾以前如何解决某个问题。",
-  searchQuery: "要检索的关键词。",
   sourceFilter: "可选的来源筛选，例如 claude-cli 或 codex-cli。",
-  projectFilter: "可选的项目路径子串筛选。",
-  resultLimit50: "最多返回 1～50 条，默认 20 条。",
-  getSession: "根据 sessionKey 获取单个会话的元数据、AI 摘要和消息。从 offset（默认 0）开始返回；长会话可把响应中的 nextOffset 作为下一次 offset 继续分页。",
   sessionKey: "search_sessions 返回的 sessionKey。",
-  maxMessages: "最多返回 1～200 条消息，默认 40 条。",
-  messageOffset: "开始读取的消息序号，默认 0；继续分页时使用上次返回的 nextOffset。",
   latestSessions: "按修改时间倒序获取最近活跃的会话，用于查找当前会话或最近的 Codex、Claude 会话，无需预先知道 sessionKey。迁移最近会话时，先调用本工具取得 sessionKey，再调用 migrate_session。可按 source 和 projectPath 筛选。",
   latestProjectFilter: "可选的项目路径子串筛选。",
   resultLimit20: "最多返回 1～20 条，默认 5 条。",
@@ -67,20 +58,6 @@ function clamp(value, fallback, max) {
   return Math.min(Math.floor(n), max);
 }
 
-export function cleanUserMessageContent(text) {
-  const source = String(text ?? "");
-  const wrappedQuery = /<system_notification\b/iu.test(source)
-    ? source.match(/<user_query>\s*([\s\S]*?)\s*<\/user_query>/iu)?.[1]
-    : undefined;
-  const cleaned = (wrappedQuery ?? source)
-    .replace(/<(?:subagent_notification|task-notification)\b[^>]*>[\s\S]*?<\/(?:subagent_notification|task-notification)>\s*/giu, "")
-    .trim();
-  if (/^Perform any necessary follow-up actions in response to the subagent completion above\.\s*If no follow-up work is needed, no further action is required\./iu.test(cleaned)) {
-    return "";
-  }
-  return cleaned;
-}
-
 function toResult(row) {
   return {
     sessionKey: row.session_key,
@@ -97,172 +74,37 @@ const RESULT_COLUMNS = `
   s.first_question, s.custom_title, s.ai_summary
 `;
 
-function fts5Phrase(term) {
-  return `"${String(term).replaceAll('"', '""')}"`;
-}
-
-export async function openSqliteMcpDatabase(databaseUrl) {
+function databaseFilePath(databaseUrl) {
   const trimmed = String(databaseUrl ?? "").trim();
   const filePath = trimmed.toLowerCase().startsWith("sqlite:")
     ? trimmed.slice("sqlite:".length)
     : trimmed;
   if (!filePath) throw new Error("SQLite database path is missing.");
+  return filePath;
+}
+
+/** The search backend opens a fixed file name inside its data directory, so any other name would search a different database. */
+export function backendDataDirectory(databaseUrl) {
+  const filePath = path.resolve(databaseFilePath(databaseUrl));
+  if (path.basename(filePath) !== "agent-recall.sqlite") {
+    throw new Error(`会话搜索只支持名为 agent-recall.sqlite 的数据库，当前为 ${filePath}。请修改 AGENT_RECALL_DATABASE_URL 后重试。`);
+  }
+  return path.dirname(filePath);
+}
+
+export async function openSqliteMcpDatabase(databaseUrl) {
+  const filePath = databaseFilePath(databaseUrl);
   const { DatabaseSync } = await import("node:sqlite");
   const sqlite = new DatabaseSync(filePath, { enableForeignKeyConstraints: true, timeout: 10_000 });
   sqlite.exec("PRAGMA busy_timeout = 10000");
   sqlite.exec("PRAGMA foreign_keys = ON");
   sqlite.prepare("SELECT 1").get();
-  let hasSshSearch = false;
   return {
     kind: "sqlite",
     sqlite,
-    // Standalone MCP can open a database before the desktop has upgraded it.
-    get hasSshSearch() {
-      hasSshSearch ||= Boolean(sqlite.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ssh_search_messages'").get());
-      return hasSshSearch;
-    },
     async end() {
       sqlite.close();
     },
-  };
-}
-
-export async function searchSessions(db, { query = "", source = "", project = "", limit = 20 } = {}) {
-  const { parseSearchClauses, escapeLike } = await import("../out/mcp/session-search-query.js");
-  const cap = clamp(limit, 20, MAX_RESULTS);
-  const q = String(query || "").trim();
-  const terms = q ? parseSearchClauses(q) : [];
-
-  const filters = ["s.team_snapshot_key IS NULL"];
-  const params = [];
-  if (source) {
-    filters.push("s.source = ?");
-    params.push(source);
-  }
-  if (project) {
-    filters.push("lower(s.project_path) LIKE lower(?) ESCAPE '\\'");
-    params.push(`%${escapeLike(project)}%`);
-  }
-  if (terms.length > 0) {
-    const searchable = "lower(concat_ws(' ', t.search_text, s.original_title, s.first_question, s.custom_title, s.ai_summary))";
-    for (const term of terms) {
-      let predicate;
-      const likePattern = `%${escapeLike(term)}%`;
-      if ([...term].length >= 3) {
-        const phrase = fts5Phrase(term);
-        predicate = `((t.rowid IN (SELECT rowid FROM session_turns_fts WHERE session_turns_fts MATCH ?) OR s.rowid IN (SELECT rowid FROM sessions_fts WHERE sessions_fts MATCH ?)) AND ${searchable} LIKE lower(?) ESCAPE '\\')`;
-        params.push(phrase, phrase, likePattern);
-        if (db.hasSshSearch) {
-          predicate += " OR s.session_key IN (SELECT b.session_key FROM ssh_search_fts JOIN ssh_search_messages b ON b.rowid = ssh_search_fts.rowid WHERE ssh_search_fts MATCH ?)";
-          params.push(phrase);
-        }
-      } else {
-        predicate = `${searchable} LIKE lower(?) ESCAPE '\\'`;
-        params.push(likePattern);
-        if (db.hasSshSearch) {
-          predicate += " OR s.session_key IN (SELECT session_key FROM ssh_search_messages WHERE content LIKE ? ESCAPE '\\')";
-          params.push(likePattern);
-        }
-      }
-      filters.push(`(${predicate})`);
-    }
-    params.push(cap);
-    const rows = db.sqlite.prepare(
-      `SELECT ${RESULT_COLUMNS}
-         FROM sessions s
-         LEFT JOIN session_turns t ON t.session_key = s.session_key
-           ${db.hasSshSearch ? "AND (s.ssh_search_digest IS NULL OR (s.file_mtime_ms = s.content_indexed_mtime_ms AND s.file_size = s.content_indexed_size))" : ""}
-        WHERE ${filters.join(" AND ")}
-        GROUP BY s.session_key
-        ORDER BY s.file_mtime_ms DESC
-        LIMIT ?`,
-    ).all(...params);
-    return rows.map(toResult);
-  }
-  params.push(cap);
-  const rows = db.sqlite.prepare(
-    `SELECT ${RESULT_COLUMNS}
-       FROM sessions s
-      WHERE ${filters.join(" AND ")}
-      ORDER BY s.file_mtime_ms DESC
-      LIMIT ?`,
-  ).all(...params);
-  return rows.map(toResult);
-}
-
-export async function getSession(db, { sessionKey, maxMessages = 40, offset = 0 } = {}) {
-  if (!sessionKey) return null;
-  const cap = clamp(maxMessages, 40, MAX_MESSAGES);
-  const start = Number.isFinite(offset) && offset > 0 ? Math.floor(offset) : 0;
-
-  const row = db.sqlite.prepare(
-    `SELECT ${RESULT_COLUMNS}, ${db.hasSshSearch
-      ? "s.ssh_search_digest IS NOT NULL AND (s.file_mtime_ms != s.content_indexed_mtime_ms OR s.file_size != s.content_indexed_size)"
-      : "0"} AS read_ssh_text
-       FROM sessions s
-      WHERE s.team_snapshot_key IS NULL AND s.session_key = ?`,
-  ).get(sessionKey);
-  if (!row) return null;
-  const hasInjectedNoise = !row.read_ssh_text && Boolean(db.sqlite.prepare(
-    `SELECT 1
-       FROM turn_messages m
-       JOIN session_turns t ON t.id = m.turn_id
-      WHERE t.session_key = ? AND m.role = 'user'
-        AND (
-          instr(lower(m.content), '<subagent_notification') > 0
-          OR instr(lower(m.content), '<task-notification') > 0
-          OR instr(lower(m.content), '<system_notification') > 0
-          OR lower(ltrim(m.content)) LIKE
-            'perform any necessary follow-up actions in response to the subagent completion above.%'
-        )
-      LIMIT 1`,
-  ).get(sessionKey));
-  let totalMessages;
-  let page;
-  if (row.read_ssh_text) {
-    totalMessages = Number(db.sqlite.prepare("SELECT count(*) AS n FROM ssh_search_messages WHERE session_key = ?").get(sessionKey).n);
-    page = db.sqlite.prepare("SELECT role, content FROM ssh_search_messages WHERE session_key = ? ORDER BY message_index LIMIT ? OFFSET ?")
-      .all(sessionKey, cap, start);
-  } else if (hasInjectedNoise) {
-    const messages = db.sqlite.prepare(
-      `SELECT m.role, m.content
-         FROM turn_messages m
-         JOIN session_turns t ON t.id = m.turn_id
-        WHERE t.session_key = ?
-        ORDER BY t.turn_index, m.message_index`,
-    ).all(sessionKey)
-      .map((message) => ({
-        role: message.role,
-        content: message.role === "user" ? cleanUserMessageContent(message.content) : message.content,
-      }))
-      .filter((message) => message.role !== "user" || message.content);
-    totalMessages = messages.length;
-    page = messages.slice(start, start + cap);
-  } else {
-    const totalRow = db.sqlite.prepare(
-      `SELECT count(*) AS n
-         FROM turn_messages m
-         JOIN session_turns t ON t.id = m.turn_id
-        WHERE t.session_key = ?`,
-    ).get(sessionKey);
-    totalMessages = Number(totalRow?.n ?? 0);
-    page = db.sqlite.prepare(
-      `SELECT m.role, m.content
-         FROM turn_messages m
-         JOIN session_turns t ON t.id = m.turn_id
-        WHERE t.session_key = ?
-        ORDER BY t.turn_index, m.message_index
-        LIMIT ? OFFSET ?`,
-    ).all(sessionKey, cap, start);
-  }
-  const nextOffset = start + page.length < totalMessages ? start + page.length : null;
-  return {
-    ...toResult(row),
-    totalMessages,
-    offset: start,
-    returned: page.length,
-    nextOffset,
-    messages: page,
   };
 }
 
@@ -484,34 +326,40 @@ async function runServer() {
     );
   }
 
+  const { callMcpTool, mcpToolDefinitions, serializeGatewayResult } = await import("../out/mcp/server.js");
+  const callBackend = (name) => async (args, extra) => {
+    process.env.AGENT_RECALL_USER_DATA_DIR = backendDataDirectory(databaseUrl);
+    return { content: [{ type: "text", text: serializeGatewayResult(name, await callMcpTool(name, args, extra._meta)) }] };
+  };
+  const describeTool = (name) => mcpToolDefinitions().find((tool) => tool.name === name).description;
+
   server.registerTool(
     "search_sessions",
     {
-      description: SESSION_MCP_DESCRIPTIONS.searchSessions,
+      description: describeTool("search_sessions"),
       inputSchema: {
-        query: z.string().describe(SESSION_MCP_DESCRIPTIONS.searchQuery).optional(),
+        query: z.string().max(1000).optional(),
         source: z.string().describe(SESSION_MCP_DESCRIPTIONS.sourceFilter).optional(),
-        project: z.string().describe(SESSION_MCP_DESCRIPTIONS.projectFilter).optional(),
-        limit: z.number().describe(SESSION_MCP_DESCRIPTIONS.resultLimit50).optional(),
+        project: z.string().optional(),
+        limit: z.number().int().min(1).max(50).optional(),
       },
     },
-    async (args) => jsonContent(await searchSessions(db, args)),
+    callBackend("search_sessions"),
   );
 
   server.registerTool(
     "get_session",
     {
-      description: SESSION_MCP_DESCRIPTIONS.getSession,
+      description: describeTool("get_session"),
       inputSchema: {
-        sessionKey: z.string().describe(SESSION_MCP_DESCRIPTIONS.sessionKey),
-        maxMessages: z.number().describe(SESSION_MCP_DESCRIPTIONS.maxMessages).optional(),
-        offset: z.number().describe(SESSION_MCP_DESCRIPTIONS.messageOffset).optional(),
+        sessionKey: z.string().min(1).describe(SESSION_MCP_DESCRIPTIONS.sessionKey),
+        turnIndex: z.number().int().min(0).optional(),
+        indexVersion: z.string().min(1).max(128).optional(),
+        maxMessages: z.number().int().min(1).max(200).optional(),
+        offset: z.number().int().min(0).optional(),
       },
     },
-    async (args) => {
-      const result = await getSession(db, args);
-      return result ? jsonContent(result) : { content: [{ type: "text", text: "Session not found." }], isError: true };
-    },
+    callBackend("get_session"),
   );
 
   server.registerTool(

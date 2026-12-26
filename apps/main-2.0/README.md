@@ -70,7 +70,7 @@ WorkBuddy 首版是只读本地来源，可搜索、查看和导出会话中的�
 
 ## MCP 工具
 
-应用为 Codex 和 Claude Code 提供统一的 `agent-recall` MCP Gateway，内置会话与 Skill 检索，并按需代理外部 STDIO / HTTP MCP 服务；连接方式见[使用指南](../../docs/v2/guide.md#4-通过-mcp-gateway-使用工具)。安装包还附带独立的 stdio MCP 服务器 `agent-recall-mcp`，可搜索、读取历史会话，并管理标签、收藏、可见性和跨 Agent 迁移。应用首次打开后会写入权限受限的连接指针（`~/.agent-recall-v2/database-url`），独立服务据此读取同一个本地 SQLite 数据库；也可用 `AGENT_RECALL_DATABASE_URL` 环境变量指定。
+应用为 Codex 和 Claude Code 提供统一的 `agent-recall` MCP Gateway，内置会话与 Skill 检索，并按需代理外部 STDIO / HTTP MCP 服务；连接方式见[使用指南](../../docs/v2/guide.md#4-通过-mcp-gateway-使用工具)。安装包还附带独立的 stdio MCP 服务器 `agent-recall-mcp`，可搜索、读取历史会话，并管理标签、收藏、可见性和跨 Agent 迁移。应用首次打开后会写入权限受限的连接指针（`~/.agent-recall-v2/database-url`），独立服务据此使用同一个本地 SQLite 数据库，搜索和读取会话时与 Gateway 共用搜索后台；也可用 `AGENT_RECALL_DATABASE_URL` 环境变量指定。
 
 ## Skills 与数字资产
 
