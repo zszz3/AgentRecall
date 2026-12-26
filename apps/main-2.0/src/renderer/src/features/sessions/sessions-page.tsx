@@ -91,6 +91,7 @@ export interface SessionsPageModel {
   searchRef: RefObject<HTMLInputElement | null>;
   searchPlaceholder: string;
   query: string;
+  modelUsage: SearchOptions["modelUsage"];
   activeScopeFilters: SessionScopeFilter[];
   liveStatus: LiveStatusFilter;
   customDateRange: Pick<SessionDailyTokenUsage, "dayStart" | "dayEndExclusive"> | null;
@@ -219,6 +220,7 @@ export function SessionsPage({
 
   const activeFilterCount = useMemo(() => {
     let count = 0;
+    if (model.modelUsage) count++;
     if (model.environmentId !== "all") count++;
     if (model.projectPath) count++;
     if (model.tag) count++;
@@ -232,6 +234,7 @@ export function SessionsPage({
     model.dateRange,
     model.environmentId,
     model.liveStatus,
+    model.modelUsage,
     model.origin,
     model.projectPath,
     model.source,
@@ -635,6 +638,7 @@ export function SessionsPage({
                 onToggleProjectTag={actions.toggleProjectTag}
                 onDeleteTag={actions.deleteTag}
                 activeTag={model.tag}
+                modelUsage={model.modelUsage}
                 seedSessions={model.sessions}
                 selectedKey={model.selectedKey}
                 selectedSession={model.selected}

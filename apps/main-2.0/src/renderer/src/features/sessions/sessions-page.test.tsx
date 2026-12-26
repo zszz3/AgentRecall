@@ -4,11 +4,13 @@ import { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SavedSearch } from "../../../../core/storage/types";
-import type { ProjectSummary, SearchOptions, SessionEnvironment } from "../../../../core/types";
+import type { ProjectSummary, SearchOptions, SessionEnvironment, SessionModelFilter } from "../../../../core/types";
 import { customDateRangeFromInputs, naturalDateRange } from "./date-presets";
 import { SessionContextMenu } from "./session-context-menu";
 import { buildSessionScopeFilters } from "./session-scope-filters";
 import { SessionsPage, type SessionsPageActions, type SessionsPageModel } from "./sessions-page";
+
+const modelUsage: SessionModelFilter = { model: "gpt-5", range: { period: "sevenDay", since: 0, until: 604800000 } };
 
 describe("SessionsPage Codex 2-pane workspace & popover", () => {
   let container: HTMLDivElement;
@@ -35,17 +37,21 @@ describe("SessionsPage Codex 2-pane workspace & popover", () => {
     vi.unstubAllGlobals();
   });
 
-  it("shows the workbench model and period as a removable filter outside the keyword box", async () => {
+  it("shows a removable workbench model and period even with no other filters", async () => {
     const model = createModel();
+    model.origin = "ordinary";
+    model.modelUsage = modelUsage;
     const clearModelUsage = vi.fn();
     model.activeScopeFilters = buildSessionScopeFilters({
       language: "en", environment: null, project: null, tag: undefined,
-      modelUsage: { model: "gpt-5", range: { period: "sevenDay", since: 0, until: 604800000 } },
+      modelUsage,
       clearModelUsage, clearEnvironment: vi.fn(), clearProject: vi.fn(), clearTag: vi.fn(),
     });
     await act(async () => root.render(<SessionsPage model={model} actions={createActions()} />));
     const chip = container.querySelector<HTMLButtonElement>(".sessions-filter-chip")!;
+    expect(chip).not.toBeNull();
     expect(chip.textContent).toContain("gpt-5 · 7D");
+    expect(container.querySelector(".sessions-view-badge")?.textContent).toBe("1");
     expect(container.querySelector<HTMLInputElement>(".searchbox input")?.value).toBe("");
     await act(async () => chip.click());
     expect(clearModelUsage).toHaveBeenCalledOnce();
@@ -487,6 +493,7 @@ describe("SessionsPage Codex 2-pane workspace & popover", () => {
       origin: "ordinary",
       originCounts: { ordinary: 28, agentRecall: 0, automatic: 0, all: 28 },
       sessionTotalCount: 28,
+      modelUsage,
       expandedTreeProjects: expanded,
       sidebarTree: [{
         environment: localEnv,
@@ -509,7 +516,7 @@ describe("SessionsPage Codex 2-pane workspace & popover", () => {
     model = { ...model, expandedTreeProjects: new Set(expanded) };
     await act(async () => root.render(<SessionsPage model={model} actions={actions} />));
     await vi.waitFor(() => expect(searchSessionPage).toHaveBeenCalledWith(
-      expect.objectContaining({ projectPath: "/Users/dev/agentrecall" }),
+      expect.objectContaining({ projectPath: mainProject.path, modelUsage, offset: 0 }),
     ));
     expect(container.textContent).toContain("SQLite Speedup");
 
@@ -529,7 +536,13 @@ describe("SessionsPage Codex 2-pane workspace & popover", () => {
 
     const folderMoreBtn = container.querySelector<HTMLButtonElement>(".project-folder-more")!;
     expect(folderMoreBtn.textContent).toContain("Show more (20)");
+    searchSessionPage.mockRejectedValueOnce(new Error("unavailable"));
     await act(async () => folderMoreBtn.click());
+    expect(container.textContent).toContain("Paper Thread 4");
+    await act(async () => buttonByLabel(container, "Retry loading sessions").click());
+    expect(searchSessionPage).toHaveBeenLastCalledWith(expect.objectContaining({
+      projectPath: olderProject.path, modelUsage, offset: 8,
+    }));
     await vi.waitFor(() => expect(container.textContent).toContain("Paper Thread 8"));
 
     const folderLessBtn = container.querySelector<HTMLButtonElement>(".project-folder-less")!;
@@ -553,6 +566,82 @@ describe("SessionsPage Codex 2-pane workspace & popover", () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(filterInput, "paper");
     await act(async () => filterInput.dispatchEvent(new Event("input", { bubbles: true })));
     expect([...container.querySelectorAll(".project-folder-name")].map((n) => n.textContent)).toEqual(["paper"]);
+  });
+
+  it("never presents old project rows as results for a new model or time window", async () => {
+    const model: SessionsPageModel = {
+      ...createModel(),
+      sessions: [],
+      expandedTreeProjects: new Set(["local:/workspace"]),
+      sidebarTree: [{ environment: null, projects: [{
+        path: "/workspace", label: "Workspace", labelKind: "path", labelSuffix: null, tags: [],
+        sessionCount: 3, environmentId: "local", environmentLabel: "Local", createdAt: 0, lastActivityAt: 1,
+      }] }],
+    };
+    const page = (key: string) => ({ sessions: [session(key, false)], totalCount: 1, hasMore: false });
+    let fail!: (error: Error) => void;
+    const searchSessionPage = vi.fn(async (_options: SearchOptions) => page("new-window"))
+      .mockResolvedValueOnce(page("first-model"))
+      .mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }))
+      .mockResolvedValueOnce(page("second-model"));
+    Object.assign(window.sessionSearch, { searchSessionPage });
+    const actions = createActions();
+    const render = (filter: SessionModelFilter) => act(async () => {
+      root.render(<SessionsPage model={{ ...model, modelUsage: filter }} actions={actions} />);
+    });
+    const rows = () => [...container.querySelectorAll(".session-row")].map((row) => row.getAttribute("data-session-key"));
+
+    await render(modelUsage);
+    expect(rows()).toEqual(["first-model"]);
+    const next = { ...modelUsage, model: "gpt-5-mini" };
+    await render(next);
+    expect(rows()).toEqual([]);
+    expect(container.textContent).toContain("Loading sessions");
+    await act(async () => fail(new Error("unavailable")));
+    expect(rows()).toEqual([]);
+    expect(container.textContent).not.toContain("No matching sessions");
+    await act(async () => buttonByLabel(container, "Retry loading sessions").click());
+    expect(searchSessionPage).toHaveBeenLastCalledWith(expect.objectContaining({ modelUsage: next, offset: 0 }));
+    expect(rows()).toEqual(["second-model"]);
+
+    await render({ ...next, range: { ...next.range, since: 1, until: 604800001 } });
+    expect(rows()).toEqual(["new-window"]);
+  });
+
+  it("keeps project rows while an index refresh loads or fails, and retries from the first page", async () => {
+    const model: SessionsPageModel = {
+      ...createModel(),
+      sessions: [],
+      modelUsage,
+      expandedTreeProjects: new Set(["local:/workspace"]),
+      sidebarTree: [{ environment: null, projects: [{
+        path: "/workspace", label: "Workspace", labelKind: "path", labelSuffix: null, tags: [],
+        sessionCount: 1, environmentId: "local", environmentLabel: "Local", createdAt: 0, lastActivityAt: 1,
+      }] }],
+    };
+    const page = (key: string) => ({ sessions: [session(key, false)], totalCount: 1, hasMore: false });
+    let fail!: (error: Error) => void;
+    const searchSessionPage = vi.fn(async (_options: SearchOptions) => page("after-refresh"))
+      .mockResolvedValueOnce(page("before-refresh"))
+      .mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+    Object.assign(window.sessionSearch, { searchSessionPage });
+    const actions = createActions();
+    const render = (lastIndexedAt: number) => act(async () => {
+      const indexStatus = { running: false, indexed: 1, skipped: 0, total: 1, lastIndexedAt, error: null };
+      root.render(<SessionsPage model={{ ...model, indexStatus }} actions={actions} />);
+    });
+    const rows = () => [...container.querySelectorAll(".session-row")].map((row) => row.getAttribute("data-session-key"));
+
+    await render(1);
+    expect(rows()).toEqual(["before-refresh"]);
+    await render(2);
+    expect(searchSessionPage).toHaveBeenCalledTimes(2);
+    expect(rows()).toEqual(["before-refresh"]);
+    await act(async () => fail(new Error("unavailable")));
+    expect(rows()).toEqual(["before-refresh"]);
+    await act(async () => buttonByLabel(container, "Retry loading sessions").click());
+    expect(searchSessionPage).toHaveBeenLastCalledWith(expect.objectContaining({ modelUsage, offset: 0 }));
+    expect(rows()).toEqual(["after-refresh"]);
   });
 
   it("renders active filter chips, bulk selection bar, infinite load-more button, and estimated API costs", async () => {
@@ -809,6 +898,7 @@ function createModel(): SessionsPageModel {
     searchRef: createRef<HTMLInputElement>(),
     searchPlaceholder: "Search sessions",
     query: "",
+    modelUsage: undefined,
     activeScopeFilters: [],
     liveStatus: "all",
     customDateRange: null,

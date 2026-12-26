@@ -294,6 +294,7 @@ export function AppPageHost({
               searchRef: catalog.searchRef,
               searchPlaceholder,
               query: catalog.query,
+              modelUsage: catalog.modelUsage,
               activeScopeFilters,
               liveStatus: catalog.liveStatus,
               customDateRange: catalog.customDateRange,
