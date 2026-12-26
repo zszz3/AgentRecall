@@ -88,6 +88,29 @@ describe("SqliteObservabilityIssuesRepository", () => {
     expect(issues[0]!.occurrences[0]!.cost).toBe(file("2").length);
   });
 
+  it("tells why an agent that records its changes lost the cache, and points at the subagent it happened in", async () => {
+    const start = now - 86_400_000;
+    const call = (id: string, minute: number, cachedInputTokens: number, extra: Partial<TokenUsageEvent> = {}): TokenUsageEvent => ({
+      timestamp: start + minute * MINUTE, dedupeKey: `${id}-${minute}`, model: "claude-opus-5-6",
+      inputTokens: 100_000 - cachedInputTokens, cachedInputTokens, outputTokens: 10, cacheCreationInputTokens: 0, reasoningOutputTokens: 0, totalTokens: 100_010, ...extra,
+    });
+    for (const id of ["a", "b"]) {
+      await addSession(id, [{ tool: "Bash", input: "{}", output: "ok" }, { tool: "Task", input: "{}", output: "ok" }, { tool: "Bash", input: "{}", output: "ok" }], {
+        sessionKey: `pi-desktop:${id}`, source: "pi-desktop",
+        tokens: [
+          call(id, 1, 95_000), call(id, 2, 0, { contextChange: { toolsAdded: 7, toolNames: ["Browser"] } }), call(id, 3, 95_000),
+          call(id, 4, 0), call(id, 5, 95_000), call(id, 6, 90_000, { conversationId: `${id}-1` }), call(id, 7, 20_000, { conversationId: `${id}-1` }),
+        ],
+      });
+    }
+    const lost = (await repository.list("thirtyDay", now)).issues.find((issue) => issue.kind === "cacheLost")!;
+    const inFirst = lost.occurrences.filter((item) => item.sessionKey === "pi-desktop:a");
+    expect(inFirst.map((item) => [item.modelCall!.cause, item.modelCall!.isSubagent])).toEqual([["tools", false], ["server", false], ["unknown", true]]);
+    expect(inFirst[0]!.modelCall!.change).toEqual({ toolsAdded: 7, toolNames: ["Browser"] });
+    const around = await repository.steps(inFirst[2]!);
+    expect(around.steps.find((step) => step.spanId === inFirst[2]!.spanId)?.name).toBe("Task");
+  });
+
   it("places a lost cache at the tool call that followed it and shows the steps around it", async () => {
     const start = now - 86_400_000;
     const call = (minute: number, cachedInputTokens: number, model = "claude-opus-5-5"): TokenUsageEvent => ({
@@ -103,8 +126,9 @@ describe("SqliteObservabilityIssuesRepository", () => {
     const lost = issues.find((issue) => issue.kind === "cacheLost")!;
     expect(lost.message).toBe("");
     const inFirst = lost.occurrences.filter((item) => item.sessionKey === "claude:a");
-    expect(inFirst).toHaveLength(3);
+    expect(inFirst.map((item) => item.modelCall!.cause)).toEqual(["start", "start", "start", "model"]);
     expect(inFirst[0]).toMatchObject({ turnIndex: 0, modelCall: { promptTokens: 100_000, cachedTokens: 0, gapMs: 2 * MINUTE } });
+    expect(inFirst[3]!.modelCall).toMatchObject({ previousModel: "claude-opus-5-5", model: "claude-sonnet-5" });
     expect(inFirst[0]!.cost).toBeGreaterThan(0);
 
     const around = await repository.steps({ turnId: inFirst[0]!.turnId, spanId: inFirst[0]!.spanId });

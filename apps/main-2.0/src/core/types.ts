@@ -376,12 +376,28 @@ export interface TokenUsage {
   estimatedCostUsd?: number | null;
 }
 
+/** What the agent changed at the start of its request since the previous model call, by name only. */
+export interface ModelCallChange {
+  toolsAdded?: number;
+  toolsRemoved?: number;
+  /** Names of the first added tools. */
+  toolNames?: string[];
+  /** Changed parts of the system prompt, as the source names them. */
+  sections?: string[];
+  /** The same model is now reached through another provider. */
+  provider?: boolean;
+}
+
 export interface TokenUsageEvent extends TokenUsage {
   timestamp: number;
   dedupeKey: string;
   sourceTurnId?: string | null;
   /** Raw model identifier recorded by the source for this call, when available. */
   model?: string | null;
+  /** The subagent conversation this call belongs to when the source stores it inside its parent session. */
+  conversationId?: string;
+  /** Present only when the source records that something changed. */
+  contextChange?: ModelCallChange;
 }
 
 export interface IndexedSession {
@@ -774,19 +790,26 @@ export interface HarnessObservabilityCard {
 
 /**
  * Why a call lost the cache its predecessor had built, checked in this order: a different model never
- * shares a cache, a gap of five minutes or more outlives the shortest provider cache lifetime, and any
- * other loss means the harness rewrote part of the prompt prefix.
+ * shares a cache, a gap longer than the lifetime observed for that agent and model lets it expire, and any
+ * other loss happened mid-conversation.
  */
 export type CacheBreakCause = "model-switch" | "idle-expired" | "prefix-changed";
 
 /** A main-conversation call whose cached prefix collapsed although its prompt did not shrink. */
 export interface ObservabilityCacheBreak {
-  /** 1-based position in the session's main conversation stream. */
+  /** 1-based position in its conversation. */
   callIndex: number;
   occurredAtMs: number;
   /** Time since the previous main-conversation call. */
   gapMs: number;
   cause: CacheBreakCause;
+  /** The inline subagent conversation the call belongs to; null for the session's own. */
+  conversationId: string | null;
+  contextChange: ModelCallChange | null;
+  /** Tokens of the previous prompt and reply that are missing from this prompt. */
+  removedTokens: number;
+  /** How long this agent and model have been keeping their cache. */
+  lifetimeMs: number;
   model: string | null;
   previousModel: string | null;
   promptTokens: number;

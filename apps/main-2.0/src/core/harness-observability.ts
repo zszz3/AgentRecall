@@ -9,6 +9,7 @@ import type {
   HarnessCompactionTune,
   HarnessCacheTtlTune,
   SessionSource,
+  ModelCallChange,
   ObservabilityCacheBreak,
 } from "./types";
 
@@ -102,6 +103,9 @@ export interface RawHarnessCallRecord {
   cacheCreationInputTokens: number;
   outputTokens: number;
   isSubagent: boolean;
+  /** Set for calls of a subagent whose record is part of this session. */
+  conversationId?: string | null;
+  contextChange?: ModelCallChange | null;
 }
 
 export interface RawHarnessTurnHealthRecord {
@@ -729,9 +733,75 @@ const CACHE_BREAK_MIN_PREVIOUS_PROMPT = 10_000;
 const CACHE_BREAK_MIN_KEPT_RATIO = 0.7;
 const CACHE_BREAK_MAX_HIT_RATIO = 0.5;
 
-type PricedStreamCall = StreamCall & { costUsd: number };
+type PricedStreamCall = StreamCall & {
+  costUsd: number;
+  /** As recorded: channels and effort levels of one model have separate caches. */
+  rawModel: string | null;
+  conversationId: string | null;
+  contextChange: ModelCallChange | null;
+};
 
-function findCacheBreaks(stream: readonly PricedStreamCall[]): ObservabilityCacheBreak[] {
+/** Providers keep a prompt cache for one of these lifetimes after its last use. */
+const SHORT_CACHE_LIFETIME_MS = FIVE_MINUTES_MS;
+const LONG_CACHE_LIFETIME_MS = ONE_HOUR_MS;
+const CACHE_LIFETIME_MIN_SAMPLES = 5;
+/** Reply tokens are counted by different tokenizers; smaller differences are not missing content. */
+const REMOVED_CONTENT_MIN_TOKENS = 100;
+
+/** Cache lifetime per agent and recorded model name. */
+export type CacheLifetimes = ReadonlyMap<string, number>;
+
+function cacheLifetimeKey(source: SessionSource, model: string | null): string {
+  return `${normalizeHarnessFamily(source).id}\u0000${model ?? ""}`;
+}
+
+function groupByConversation<T extends { conversationId?: string | null }>(calls: readonly T[]): Map<string | null, T[]> {
+  const groups = new Map<string | null, T[]>();
+  for (const call of calls) {
+    const key = call.conversationId ?? null;
+    const group = groups.get(key);
+    if (group) group.push(call);
+    else groups.set(key, [call]);
+  }
+  return groups;
+}
+
+function promptTokensOf(call: RawHarnessCallRecord): number {
+  return Math.max(0, call.inputTokens) + Math.max(0, call.cachedInputTokens) + Math.max(0, call.cacheCreationInputTokens);
+}
+
+/**
+ * Tells the short and the long lifetime apart from what happened when each agent and model was used
+ * again after more than the short but less than the long one. The lifetime is a setting of the agent
+ * and the channel that no source records.
+ */
+export function observeCacheLifetimes(sessions: Iterable<readonly RawHarnessCallRecord[]>): CacheLifetimes {
+  const returns = new Map<string, { survived: number; total: number }>();
+  for (const calls of sessions) {
+    for (const conversation of groupByConversation([...calls].sort((a, b) => a.occurredAtMs - b.occurredAtMs)).values()) {
+      for (let i = 1; i < conversation.length; i += 1) {
+        const prev = conversation[i - 1]!;
+        const curr = conversation[i]!;
+        const gapMs = curr.occurredAtMs - prev.occurredAtMs;
+        const prevPrompt = promptTokensOf(prev);
+        const prompt = promptTokensOf(curr);
+        if (gapMs < SHORT_CACHE_LIFETIME_MS || gapMs >= LONG_CACHE_LIFETIME_MS || prev.model !== curr.model || curr.contextChange) continue;
+        if (prevPrompt < CACHE_BREAK_MIN_PREVIOUS_PROMPT || prompt < prevPrompt * CACHE_BREAK_MIN_KEPT_RATIO) continue;
+        const key = cacheLifetimeKey(curr.source, curr.model);
+        const entry = returns.get(key) ?? { survived: 0, total: 0 };
+        entry.total += 1;
+        if (curr.cachedInputTokens >= Math.min(prevPrompt, prompt) * CACHE_BREAK_MAX_HIT_RATIO) entry.survived += 1;
+        returns.set(key, entry);
+      }
+    }
+  }
+  return new Map([...returns].map(([key, { survived, total }]) => [
+    key, total >= CACHE_LIFETIME_MIN_SAMPLES && survived * 2 >= total ? LONG_CACHE_LIFETIME_MS : SHORT_CACHE_LIFETIME_MS,
+  ]));
+}
+
+/** `stream` is one conversation in chronological order. */
+function findCacheBreaks(stream: readonly PricedStreamCall[], source: SessionSource, lifetimes: CacheLifetimes): ObservabilityCacheBreak[] {
   const breaks: ObservabilityCacheBreak[] = [];
   const breakIndexes = new Set<number>();
   for (let i = 1; i < stream.length; i += 1) {
@@ -742,9 +812,10 @@ function findCacheBreaks(stream: readonly PricedStreamCall[]): ObservabilityCach
     const expected = Math.min(prev.prompt, curr.prompt);
     if (curr.cached >= expected * CACHE_BREAK_MAX_HIT_RATIO) continue;
     const gapMs = Math.max(0, curr.occurredAtMs - prev.occurredAtMs);
-    const cause = prev.model !== curr.model
+    const lifetimeMs = lifetimes.get(cacheLifetimeKey(source, curr.rawModel)) ?? SHORT_CACHE_LIFETIME_MS;
+    const cause = prev.rawModel !== curr.rawModel
       ? "model-switch"
-      : gapMs >= FIVE_MINUTES_MS ? "idle-expired" : "prefix-changed";
+      : gapMs >= lifetimeMs ? "idle-expired" : "prefix-changed";
     const rate = lookupModelPrice(curr.model);
     const lost = expected - Math.min(curr.cached, expected);
     // The missed prefix costs what the call was billed: a premium for the part written back to the cache, plain input for the rest.
@@ -752,14 +823,19 @@ function findCacheBreaks(stream: readonly PricedStreamCall[]): ObservabilityCach
     const extraCostUsd = rate
       ? (rewritten * (rate.cacheWrite ?? rate.input) + (lost - rewritten) * rate.input - lost * (rate.cacheRead ?? rate.input)) / 1_000_000
       : 0;
+    const missing = prev.prompt + prev.output - curr.prompt;
     breakIndexes.add(i);
     breaks.push({
       callIndex: i + 1,
       occurredAtMs: curr.occurredAtMs,
       gapMs,
       cause,
-      model: curr.model,
-      previousModel: prev.model,
+      conversationId: curr.conversationId,
+      contextChange: curr.contextChange,
+      removedTokens: missing >= REMOVED_CONTENT_MIN_TOKENS ? missing : 0,
+      lifetimeMs,
+      model: curr.rawModel,
+      previousModel: prev.rawModel,
       promptTokens: curr.prompt,
       cachedTokens: curr.cached,
       expectedCachedTokens: expected,
@@ -783,6 +859,7 @@ function findCacheBreaks(stream: readonly PricedStreamCall[]): ObservabilityCach
 export function summarizeSessionPromptCalls(
   calls: readonly RawHarnessCallRecord[],
   maxSparklinePoints = 32,
+  lifetimes: CacheLifetimes = new Map(),
 ): SessionPromptStreamSummary {
   const sorted = [...calls].sort((a, b) => a.occurredAtMs - b.occurredAtMs);
   const modelCounts = new Map<string, number>();
@@ -824,10 +901,14 @@ export function summarizeSessionPromptCalls(
       output: Math.max(0, call.outputTokens),
       model: modelKey,
       costUsd: breakdown?.totalUsd ?? 0,
+      rawModel: call.model,
+      conversationId: call.conversationId ?? null,
+      contextChange: call.contextChange ?? null,
     });
   }
 
-  const stream = filterMainConversationCalls(rawStream);
+  const conversations = groupByConversation(rawStream);
+  const stream = filterMainConversationCalls(conversations.get(null) ?? []);
   let peak: StreamCall | null = null;
   let compactionCount = 0;
   const growths: number[] = [];
@@ -897,7 +978,11 @@ export function summarizeSessionPromptCalls(
     steadyCacheHitPercent,
     promptTokens,
     cachedPromptTokens,
-    cacheBreaks: reportsCacheReads ? findCacheBreaks(stream) : [],
+    cacheBreaks: reportsCacheReads
+      ? [...conversations.values()]
+          .flatMap((conversation) => findCacheBreaks(filterMainConversationCalls(conversation), sorted[0]!.source, lifetimes))
+          .sort((a, b) => a.occurredAtMs - b.occurredAtMs)
+      : [],
     estimatedCostUsd: costSum,
     costByModel,
     lastCallAtMs,

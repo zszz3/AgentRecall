@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { cleanTitle, isMeaningfulUserMessage } from "../format-adapters";
-import type { LoadedSession, SessionMessage, SessionTraceStatus, TokenUsageEvent } from "../types";
+import type { LoadedSession, ModelCallChange, SessionMessage, SessionTraceStatus, TokenUsageEvent } from "../types";
 import {
   createIndexedSession,
   messageFromParts,
@@ -104,12 +104,51 @@ function usageOperations(usage: Record<string, unknown>): Record<string, unknown
   return [usage];
 }
 
+const MAX_CHANGED_TOOL_NAMES = 5;
+
+/** Which parts of the request a system record changes, without its prompt text and tool schemas. */
+function systemRecordChange(modelSystem: unknown): ModelCallChange | null {
+  let record: unknown;
+  try {
+    record = JSON.parse(stringField(modelSystem, "messageJson"));
+  } catch {
+    // Older records carry no payload; without one there is nothing to name.
+    return null;
+  }
+  const toolsAdded = unknownField(record, "toolsAdded");
+  const toolsRemoved = unknownField(record, "toolsRemoved");
+  const added = Array.isArray(toolsAdded) ? toolsAdded : [];
+  const removed = Array.isArray(toolsRemoved) ? toolsRemoved.length : 0;
+  // Every Skill is its own section (`skill:<id>`); which one changed does not matter here.
+  const sections = [...new Set(Object.keys(objectField(record, "sections") ?? {}).map((name) => name.split(":", 1)[0]!))];
+  if (added.length === 0 && removed === 0 && sections.length === 0) return null;
+  return {
+    ...(added.length > 0 ? { toolsAdded: added.length, toolNames: added.map((tool) => stringField(tool, "name")).filter(Boolean) } : {}),
+    ...(removed > 0 ? { toolsRemoved: removed } : {}),
+    ...(sections.length > 0 ? { sections } : {}),
+  };
+}
+
+function mergeChanges(left: ModelCallChange | null, right: ModelCallChange | null): ModelCallChange | null {
+  if (!left || !right) return left ?? right;
+  const toolsAdded = (left.toolsAdded ?? 0) + (right.toolsAdded ?? 0);
+  const toolsRemoved = (left.toolsRemoved ?? 0) + (right.toolsRemoved ?? 0);
+  const sections = [...new Set([...left.sections ?? [], ...right.sections ?? []])];
+  return {
+    ...(toolsAdded > 0 ? { toolsAdded, toolNames: [...left.toolNames ?? [], ...right.toolNames ?? []] } : {}),
+    ...(toolsRemoved > 0 ? { toolsRemoved } : {}),
+    ...(sections.length > 0 ? { sections } : {}),
+    ...(left.provider || right.provider ? { provider: true } : {}),
+  };
+}
+
 function putUsageEvents(
   entries: Map<string, TokenUsageEvent>,
   usage: Record<string, unknown>,
   fallbackKey: string,
   fallbackModel: string,
   timestamp: number,
+  { conversationId, contextChange }: Pick<TokenUsageEvent, "conversationId" | "contextChange"> = {},
 ): void {
   for (const [index, record] of usageOperations(usage).entries()) {
     const reasoning = Math.max(0, numberField(record, "reasoningTokens"));
@@ -130,6 +169,9 @@ function putUsageEvents(
       ),
       ...(model ? { model } : {}),
       ...(cost !== null ? { estimatedCostUsd: cost } : {}),
+      ...(conversationId ? { conversationId } : {}),
+      // Later requests of the same row already ran with the change.
+      ...(contextChange && index === 0 ? { contextChange } : {}),
     });
   }
 }
@@ -191,14 +233,40 @@ function readPiDesktopTranscript(filePath: string, sessionModel: string): PiDesk
 
   const messages: SessionMessage[] = [];
   const tokenEvents = new Map<string, TokenUsageEvent>();
+  const lastRoute = new Map<string, { model: string; provider: string }>();
+  let hasStartingPrompt = false;
+  let pendingChange: ModelCallChange | null = null;
   for (const [id, row] of rows) {
     const meta = objectField(row, "meta");
-    if (unknownField(meta, "modelSystem") || stringField(meta, "status") === "streaming") continue;
+    const modelSystem = unknownField(meta, "modelSystem");
+    if (modelSystem) {
+      // The first record is the prompt the session starts with, not a change to it.
+      if (hasStartingPrompt) pendingChange = mergeChanges(pendingChange, systemRecordChange(modelSystem));
+      hasStartingPrompt = true;
+      continue;
+    }
+    if (stringField(meta, "status") === "streaming") continue;
     const role = stringField(row, "role");
     const createdAt = timestampString(unknownField(row, "createdAt"));
     const usage = objectField(meta, "usage");
     if (usage) {
-      putUsageEvents(tokenEvents, usage, id, stringField(meta, "modelId").trim() || sessionModel, timestampMs(createdAt));
+      const conversationId = isSubagentRow(meta) ? stringField(meta, "parentToolCallId") : "";
+      const model = stringField(meta, "modelId").trim() || sessionModel;
+      const provider = stringField(meta, "providerId");
+      const previous = lastRoute.get(conversationId);
+      lastRoute.set(conversationId, { model, provider });
+      let change: ModelCallChange | null = previous?.model === model && provider && previous.provider && previous.provider !== provider
+        ? { provider: true }
+        : null;
+      if (!conversationId) {
+        change = mergeChanges(pendingChange, change);
+        pendingChange = null;
+      }
+      if (change?.toolNames) change = { ...change, toolNames: change.toolNames.slice(0, MAX_CHANGED_TOOL_NAMES) };
+      putUsageEvents(tokenEvents, usage, id, model, timestampMs(createdAt), {
+        ...(conversationId ? { conversationId } : {}),
+        ...(change ? { contextChange: change } : {}),
+      });
     }
     // Inline Task-subagent rows are billed to this session but are not part of its conversation.
     if (isSubagentRow(meta)) continue;

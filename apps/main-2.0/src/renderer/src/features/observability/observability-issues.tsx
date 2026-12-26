@@ -4,7 +4,9 @@ import { ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, Search } from "lucid
 import { formatMessageTime } from "../../../../core/format-session";
 import {
   ISSUE_TREND_DAYS,
+  summarizeCacheLossCauses,
   summarizeIssue,
+  type CacheLossCause,
   type IssueKind,
   type IssueOccurrence,
   type IssueSummary,
@@ -13,11 +15,13 @@ import {
   type ObservabilityIssueSteps,
 } from "../../../../core/observability-issues";
 import type { SessionStatsPeriod, SessionTurnSummary } from "../../../../core/types";
-import { formatTokenCount } from "../../format-count";
 import { localize, type LanguageMode } from "../../language";
 import { MenuButton, type MenuItem } from "../../ui/menu";
 import { AgentIcon } from "../sessions/agent-icon";
 import {
+  cacheLossCauseExplanation,
+  cacheLossCauseLabel,
+  describeModelCall,
   formatCharacters,
   formatIssueCost,
   formatWait,
@@ -112,10 +116,11 @@ export function ObservabilityIssues({ report, loadedAt, period, language, harnes
   const ignoredCount = ofAgent.length - active.length;
   const needle = query.trim().toLowerCase();
   const shown = (kind === "ignored" ? ofAgent.filter(({ issue }) => ignored.has(issue.key)) : active)
-    .filter(({ issue, occurrences }) => {
+    .filter((summary) => {
+      const { issue, occurrences } = summary;
       if (kind !== null && kind !== "ignored" && issue.kind !== kind) return false;
       if (!needle) return true;
-      return [issueTitle(issue, language), issueSubtitle(issue, language).text].some((text) => text.toLowerCase().includes(needle))
+      return [issueTitle(issue, language), issueSubtitle(summary, language).text].some((text) => text.toLowerCase().includes(needle))
         || occurrences.some((item) => report.sessionTitles[item.sessionKey]?.toLowerCase().includes(needle));
     })
     .sort(compareBy(sort));
@@ -274,7 +279,7 @@ function IssueRow({ summary, agent, period, now, language, onSelect }: {
 }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
   const { issue, count, sessionCount, cost, lastAt, daily, trend } = summary;
-  const subtitle = issueSubtitle(issue, language);
+  const subtitle = issueSubtitle(summary, language);
   const trends = { new: l("New", "新出现"), more: l("More", "变多了"), less: l("Fewer", "变少了") } as const;
   return (
     <button type="button" className="issue-row" data-issue={issue.key} onClick={onSelect}>
@@ -337,7 +342,7 @@ function IssueDetail({ summary, title, agent, sessionTitles, firstAt, now, perio
     );
   }
   const { issue, count, sessionCount, cost, daily, previousWeekCount, occurrences, lastAt } = summary;
-  const subtitle = issueSubtitle(issue, language);
+  const subtitle = issueSubtitle(summary, language);
   const costLabel = issueCostLabel(issue.kind, language);
   return (
     <div className="issue-detail">
@@ -389,7 +394,7 @@ function IssueDetail({ summary, title, agent, sessionTitles, firstAt, now, perio
   );
 }
 
-function IssueOccurrences({ issue, occurrences, sessionTitles, language, trend, facts, footer, loadSteps, onOpenSession }: {
+function IssueOccurrences({ issue, occurrences: allOccurrences, sessionTitles, language, trend, facts, footer, loadSteps, onOpenSession }: {
   issue: IssueSummary["issue"];
   occurrences: readonly IssueOccurrence[];
   sessionTitles: Record<string, string>;
@@ -401,6 +406,14 @@ function IssueOccurrences({ issue, occurrences, sessionTitles, language, trend, 
   onOpenSession: (sessionKey: string, focus: readonly string[] | TurnFocus) => void;
 }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
+  const causes = useMemo(() => summarizeCacheLossCauses(allOccurrences), [allOccurrences]);
+  const [cause, setCause] = useState<CacheLossCause | null>(null);
+  // A refresh can drop the last occurrence of the chosen cause.
+  const activeCause = causes.some((entry) => entry.cause === cause) ? cause : null;
+  const occurrences = useMemo(
+    () => activeCause === null ? allOccurrences : allOccurrences.filter((item) => item.modelCall?.cause === activeCause),
+    [activeCause, allOccurrences],
+  );
   const last = occurrences.length - 1;
   // Kept by identity, so a refresh that finds newer occurrences does not move the reader.
   const [currentKey, setCurrentKey] = useState(() => occurrenceKey(occurrences[last]!));
@@ -472,9 +485,27 @@ function IssueOccurrences({ issue, occurrences, sessionTitles, language, trend, 
         <IssueSteps state={state?.key === stepsKey ? state : null} issue={issue} occurrence={current} language={language} onRetry={() => setAttempt((value) => value + 1)} />
       </div>
       <aside className="issue-side">
+        {causes.length > 0 ? (
+          <section className="issue-sessions issue-causes">
+            <h3>{l("Causes", "原因")}</h3>
+            {causes.map((entry) => (
+              <button key={entry.cause} type="button" aria-pressed={activeCause === entry.cause}
+                title={activeCause === entry.cause ? l("Show every cause", "显示所有原因") : l("Show only this cause", "只看这种原因")}
+                onClick={() => setCause(activeCause === entry.cause ? null : entry.cause)}>
+                <span>{cacheLossCauseLabel(entry.cause, language)}</span>
+                <small>
+                  {l(`${entry.count}×`, `${entry.count} 次`)}
+                  {entry.cost > 0 ? ` · ${formatIssueCost(issue.kind, entry.cost, language)}` : ""}
+                </small>
+              </button>
+            ))}
+          </section>
+        ) : null}
         <section>
-          <h3>{l("What happened", "怎么回事")}</h3>
-          <p>{issueExplanation(issue.kind, language)}</p>
+          <h3>{current.modelCall?.cause
+            ? l(`This time: ${cacheLossCauseLabel(current.modelCall.cause, language)}`, `这一次：${cacheLossCauseLabel(current.modelCall.cause, language)}`)
+            : l("What happened", "怎么回事")}</h3>
+          <p>{current.modelCall?.cause ? cacheLossCauseExplanation(current.modelCall.cause, language) : issueExplanation(issue.kind, language)}</p>
         </section>
         <section>
           <dl>
@@ -535,14 +566,8 @@ function IssueSteps({ state, issue, occurrence, language, onRetry }: {
   const callRow = modelCall ? (
     <div key="model-call" className="issue-step issue-model-call">
       <span>{time(occurrence.at)}</span>
-      <b>{l("Model call", "模型调用")}</b>
-      <span>
-        {l(
-          `Sent ${formatTokenCount(modelCall.promptTokens)} tokens of context, ${modelCall.cachedTokens > 0 ? `only ${formatTokenCount(modelCall.cachedTokens)}` : "none"} of them from cache. `,
-          `带着 ${formatTokenCount(modelCall.promptTokens)} token 上下文，${modelCall.cachedTokens > 0 ? `只有 ${formatTokenCount(modelCall.cachedTokens)} ` : "完全没有"}命中缓存。`,
-        )}
-        {l(`The previous call was ${formatWait(modelCall.gapMs, language)} earlier.`, `距上一次调用 ${formatWait(modelCall.gapMs, language)}。`)}
-      </span>
+      <b>{modelCall.isSubagent ? l("Subagent", "子代理") : l("Model call", "模型调用")}</b>
+      <span>{describeModelCall(modelCall, language)}</span>
       <span>{cost > 0 ? `+${formatIssueCost(issue.kind, cost, language)}` : l("No price", "没有价格")}</span>
     </div>
   ) : null;

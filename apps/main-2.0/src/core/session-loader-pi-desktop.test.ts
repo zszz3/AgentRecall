@@ -112,6 +112,43 @@ function seedStore(dataDir: string): void {
 }
 
 describe("PI-Desktop sessions", () => {
+  it("ties each model call to its conversation and to what the agent changed before it", () => {
+    const home = tempHome();
+    const dataDir = path.join(home, ".pi-desktop");
+    createDatabase(dataDir);
+    const reply = (id: string, providerId: string, meta: Record<string, unknown> = {}) => message(id, "assistant", [{ type: "text", text: id }], {
+      status: "complete", modelId: "model-a", providerId, usage: usage(`op-${id}`, 100, 5, { modelId: "model-a", providerId }), ...meta,
+    });
+    const system = (id: string, change: Record<string, unknown>) => message(id, "system", [], {
+      modelSystem: { version: 1, messageJson: JSON.stringify({ role: "system", content: "private prompt", timestamp: 1, ...change }) },
+    });
+    const tools = (...names: string[]) => names.map((name) => ({ name, description: "private description", parameters: {} }));
+    writeTranscript(dataDir, "main", [
+      message("m1", "user", [{ type: "text", text: "Start" }]),
+      system("m2", { sections: { runtime: "a", "skill:one": "b" }, toolsAdded: tools("Read", "Bash") }),
+      reply("m3", "north"),
+      system("m4", { toolsAdded: tools("Browser", "Computer") }),
+      system("m5", { sections: { context: "AGENTS.md changed", "skill:two": "c" }, toolsRemoved: [{ name: "Bash" }] }),
+      reply("m6", "north", { agentName: "explore", parentToolCallId: "call-1" }),
+      reply("m7", "north"),
+      reply("m8", "south"),
+      message("m9", "system", [], { modelSystem: { version: 1, messageJson: "not json" } }),
+      reply("m10", "south"),
+    ]);
+
+    const loaded = loadDefaultSessions({ homeDir: home, includePiDesktop: true }).find((item) => item.session.rawId === "main")!;
+    const calls = Object.fromEntries(loaded.tokenEvents!.map((event) => [event.dedupeKey, [event.conversationId, event.contextChange]]));
+    expect(calls).toEqual({
+      // The first system record describes the starting point rather than a change.
+      "op-m3": [undefined, undefined],
+      "op-m6": ["call-1", undefined],
+      "op-m7": [undefined, { toolsAdded: 2, toolNames: ["Browser", "Computer"], toolsRemoved: 1, sections: ["context", "skill"] }],
+      "op-m8": [undefined, { provider: true }],
+      "op-m10": [undefined, undefined],
+    });
+    expect(JSON.stringify(loaded.tokenEvents)).not.toContain("private");
+  });
+
   it("indexes the packaged store's own sessions with conversation, traces and per-request usage", () => {
     const home = tempHome();
     const dataDir = path.join(home, ".pi-desktop");

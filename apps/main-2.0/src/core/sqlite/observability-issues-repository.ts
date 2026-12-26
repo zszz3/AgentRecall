@@ -1,8 +1,14 @@
 import type { SQLInputValue } from "node:sqlite";
-import { normalizeHarnessFamily, summarizeSessionPromptCalls, type RawHarnessCallRecord } from "../harness-observability";
+import {
+  normalizeHarnessFamily,
+  observeCacheLifetimes,
+  summarizeSessionPromptCalls,
+  type RawHarnessCallRecord,
+} from "../harness-observability";
 import {
   classifyToolFailure,
   groupIssues,
+  inferCacheLossCause,
   toolCallParts,
   toolFailureText,
   type IssueEvent,
@@ -25,6 +31,9 @@ const STEPS_BEFORE = 5;
 const STEPS_AFTER = 3;
 const STEP_INPUT_CHARS = 200;
 const REQUESTED_STEP_CHARS = 2_000;
+
+/** Sources whose loader reports `contextChange`. */
+const RECORDS_CONTEXT_CHANGES: ReadonlySet<SessionSource> = new Set(["pi-desktop"]);
 
 const MAIN_SESSIONS = [
   "sessions.is_subagent = 0",
@@ -239,17 +248,29 @@ export class SqliteObservabilityIssuesRepository {
       if (list) list.push(call);
       else bySession.set(call.sessionKey, [call]);
     }
+    const lifetimes = observeCacheLifetimes(bySession.values());
     for (const [sessionKey, sessionCalls] of bySession) {
-      // Switching models starts a new cache by design.
-      const breaks = summarizeSessionPromptCalls(sessionCalls).cacheBreaks.filter((entry) => entry.cause !== "model-switch");
+      const { source } = sessionCalls[0]!;
+      const breaks = summarizeSessionPromptCalls(sessionCalls, undefined, lifetimes).cacheBreaks;
       if (breaks.length === 0) continue;
       const turns = this.database.all<{ id: string; turn_index: number; started_at: number | null }>(
         "select id, turn_index, started_at from session_turns where session_key = ? order by turn_index desc", sessionKey,
       );
       const spansByTurn = new Map<string, Array<{ id: string; started_at: number }>>();
+      const launchers = new Map<string, { id: string; turn_id: string } | undefined>();
       for (const entry of breaks) {
+        const { conversationId } = entry;
+        if (conversationId !== null && !launchers.has(conversationId)) {
+          // The subagent's own calls are not indexed; the tool call that started it is.
+          launchers.set(conversationId, this.database.get<{ id: string; turn_id: string }>(
+            `select spans.id, spans.turn_id from session_turns turns join trace_spans spans on spans.turn_id = turns.id
+             where turns.session_key = ? and spans.kind = 'tool' and spans.call_id = ?`, sessionKey, conversationId,
+          ));
+        }
+        const launcher = conversationId === null ? undefined : launchers.get(conversationId);
         // Usage records carry only a time: the call belongs to the last Turn that had started by then.
-        const turn = turns.find((item) => item.started_at !== null && item.started_at <= entry.occurredAtMs) ?? turns.at(-1);
+        const turn = turns.find((item) => launcher ? item.id === launcher.turn_id : item.started_at !== null && item.started_at <= entry.occurredAtMs)
+          ?? turns.at(-1);
         if (!turn) continue;
         let spans = spansByTurn.get(turn.id);
         if (!spans) {
@@ -260,13 +281,19 @@ export class SqliteObservabilityIssuesRepository {
         }
         const distance = (span: { started_at: number }) => Math.abs(span.started_at - entry.occurredAtMs);
         const nearest = spans.reduce<(typeof spans)[number] | null>((best, span) => best && distance(best) <= distance(span) ? best : span, null);
+        const isIdle = entry.cause === "idle-expired";
         yield {
-          harnessId: normalizeHarnessFamily(sessionCalls[0]!.source).id,
-          kind: entry.cause === "idle-expired" ? "cacheIdle" : "cacheLost",
+          harnessId: normalizeHarnessFamily(source).id,
+          kind: isIdle ? "cacheIdle" : "cacheLost",
           tool: "", signature: "", message: "",
           occurrence: {
-            sessionKey, turnId: turn.id, turnIndex: turn.turn_index, spanId: nearest?.id ?? null, at: entry.occurredAtMs, cost: entry.extraCostUsd,
-            modelCall: { promptTokens: entry.promptTokens, cachedTokens: entry.cachedTokens, gapMs: entry.gapMs },
+            sessionKey, turnId: turn.id, turnIndex: turn.turn_index, spanId: launcher?.id ?? nearest?.id ?? null, at: entry.occurredAtMs, cost: entry.extraCostUsd,
+            modelCall: {
+              promptTokens: entry.promptTokens, cachedTokens: entry.cachedTokens, gapMs: entry.gapMs, lifetimeMs: entry.lifetimeMs,
+              model: entry.model, previousModel: entry.previousModel, isSubagent: conversationId !== null,
+              cause: isIdle ? null : inferCacheLossCause(entry, RECORDS_CONTEXT_CHANGES.has(source)),
+              change: entry.contextChange, removedTokens: entry.removedTokens,
+            },
           },
         };
       }

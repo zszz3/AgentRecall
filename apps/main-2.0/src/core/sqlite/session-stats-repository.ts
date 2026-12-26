@@ -2,6 +2,7 @@ import type { SQLInputValue } from "node:sqlite";
 import {
   analyzeHarnessObservability,
   normalizeHarnessFamily,
+  observeCacheLifetimes,
   summarizeSessionPromptCalls,
   type RawHarnessCallRecord,
   type RawHarnessTurnHealthRecord,
@@ -1585,8 +1586,9 @@ export class SqliteSessionStatsRepository {
         else subagentsByParentRawId.set(sub.parent_session_id, [sub]);
       }
 
+      const cacheLifetimes = observeCacheLifetimes(mainCallsBySession.values());
       for (const meta of metaRows) {
-        const summary = summarizeSessionPromptCalls(mainCallsBySession.get(meta.session_key) ?? []);
+        const summary = summarizeSessionPromptCalls(mainCallsBySession.get(meta.session_key) ?? [], undefined, cacheLifetimes);
         if (summary.peakPromptTokens <= 0) continue;
         mainKeySet.add(meta.session_key);
         const family = normalizeHarnessFamily(meta.source);
