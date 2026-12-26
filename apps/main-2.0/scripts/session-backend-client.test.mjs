@@ -214,6 +214,12 @@ test("desktop attach and CLI report missing search support from the backend runt
   assert.match(JSON.parse(output).error.message, /FTS5.*trigram.*Node.js/);
 });
 
+test("an unwritable data directory reaches the caller as its own diagnostic", async (context) => {
+  const f = await fixture(context);
+  await writeFile(path.join(f.packagePath, "out", "main", "session-backend-entry.js"), `process.send({ code: "BACKEND_DATA_ACCESS", message: "EPERM data directory" }); process.exitCode = 1;`);
+  await assert.rejects(requestSessionBackend("search", {}, f.options), { code: "BACKEND_DATA_ACCESS", message: "EPERM data directory" });
+});
+
 test("the backend prefers the bundled runtime and falls back when it cannot run", async (context) => {
   const f = await fixture(context);
   // The startup diagnostic carries the runtime that executed the entry.

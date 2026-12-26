@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { UnsupportedSqliteSearchError } from "./services/sqlite-storage";
 import { createSessionBackend } from "./session-backend-core";
-import { startSessionBackendHost } from "./session-backend-host";
+import { SessionBackendDataAccessError, startSessionBackendHost } from "./session-backend-host";
 import { redactConnectionText } from "../core/sqlite/database";
 
 async function main(): Promise<void> {
@@ -36,8 +36,9 @@ async function main(): Promise<void> {
 
 void main().catch((error: unknown) => {
   console.error(redactConnectionText(error instanceof Error ? error.message : String(error)));
-  if (error instanceof UnsupportedSqliteSearchError && process.connected) {
-    process.send?.({ code: "UNSUPPORTED_SQLITE_SEARCH", message: error.message });
+  if (process.connected) {
+    if (error instanceof UnsupportedSqliteSearchError) process.send?.({ code: "UNSUPPORTED_SQLITE_SEARCH", message: error.message });
+    else if (error instanceof SessionBackendDataAccessError) process.send?.({ code: "BACKEND_DATA_ACCESS", message: error.message });
   }
   process.exitCode = 1;
 });

@@ -12,6 +12,7 @@ const lockfile = require("proper-lockfile");
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 const START_TIMEOUT_MS = 120_000;
 const UNREACHABLE = new Set(["ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH"]);
+const STARTUP_DIAGNOSTICS = new Set(["UNSUPPORTED_SQLITE_SEARCH", "BACKEND_DATA_ACCESS"]);
 
 const SEARCH_PROBE = `new (require("node:sqlite").DatabaseSync)(":memory:").exec("CREATE VIRTUAL TABLE probe USING fts5(text, tokenize='trigram')")`;
 
@@ -301,10 +302,10 @@ async function requestSessionBackend(action, body = {}, options = {}) {
         } finally {
           fs.closeSync(logFd);
         }
-        // Only forward the backend's runtime diagnostic. Its log can contain unrelated private data.
+        // Only forward the backend's own startup diagnostics. Its log can contain unrelated private data.
         let startupError;
         child.once("message", (detail) => {
-          if (detail?.code === "UNSUPPORTED_SQLITE_SEARCH" && typeof detail.message === "string") {
+          if (STARTUP_DIAGNOSTICS.has(detail?.code) && typeof detail.message === "string") {
             startupError = Object.assign(new Error(detail.message), { code: detail.code });
           }
         });
