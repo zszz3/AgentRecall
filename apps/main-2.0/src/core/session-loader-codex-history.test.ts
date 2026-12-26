@@ -203,6 +203,59 @@ describe("Codex SQLite paginated history", () => {
     expect(f.db.prepare("SELECT count(*) AS count FROM thread_items").get()?.count).toBe(3);
   });
 
+  it("reindexes only the threads whose own history changed in the shared database", async () => {
+    const f = fixture();
+    f.db.exec("ALTER TABLE thread_history_projection_state ADD COLUMN items_revision TEXT;"
+      + "ALTER TABLE thread_history_projection_state ADD COLUMN items_revision_byte_offset INTEGER");
+    const project = f.db.prepare("UPDATE thread_history_projection_state SET next_rollout_byte_offset = ?, items_revision = ?, items_revision_byte_offset = ? WHERE thread_id = ?");
+    const setText = (id: string, text: string) => f.db.prepare("UPDATE thread_items SET item_json = ? WHERE thread_id = ? AND item_id = 'answer'")
+      .run(JSON.stringify({ type: "agentMessage", id: "answer", text }), id);
+    for (const id of ["one", "two", "three"]) {
+      const insertThread = f.db.prepare("INSERT INTO thread_history_projection_state(thread_id, next_rollout_byte_offset, next_rollout_ordinal, items_revision, items_revision_byte_offset) VALUES (?, 10, 1, 'r1', 10)");
+      f.state.prepare("INSERT INTO threads(id,rollout_path,created_at,updated_at,source,cwd,title,history_mode,archived,originator) VALUES (?,'',100,110,'appServer',?,?,'paginated',0,'Codex Desktop')")
+        .run(id, path.join(f.home, "project"), "Title " + id);
+      f.db.prepare("INSERT INTO thread_turns VALUES (?, 'turn-1', 1, 'completed', 100, 110, 10000, NULL)").run(id);
+      insertThread.run(id);
+      f.item(id, 2, { type: "userMessage", id: "question", content: [{ type: "text", text: "question " + id }] });
+      f.item(id, 3, { type: "agentMessage", id: "answer", text: "original " + id });
+    }
+    const store = createInMemoryStore();
+    cleanup.push(() => store.close());
+    const sync = () => syncDefaultSessionsInBatches(store, { loadOptions: { homeDir: f.home } });
+    expect(await sync()).toMatchObject({ indexed: 3, error: null });
+
+    f.db.exec("CREATE TABLE unrelated (value); INSERT INTO unrelated VALUES (randomblob(9000))");
+    f.state.exec("CREATE TABLE unrelated (value); INSERT INTO unrelated VALUES (randomblob(9000))");
+    expect(await sync()).toMatchObject({ indexed: 0, skipped: 3, error: null });
+
+    setText("one", "revised");
+    project.run(20, "r2", 20, "one");
+    expect(await sync()).toMatchObject({ indexed: 1, skipped: 2, error: null });
+    expect(await store.searchSessions({ query: "revised" })).toHaveLength(1);
+
+    // An older writer advances only the projection; later edits of equal length must still be found.
+    project.run(30, "r1", 10, "two");
+    setText("two", "legacy aa");
+    expect(await sync()).toMatchObject({ indexed: 1, skipped: 2, error: null });
+    setText("two", "legacy bb");
+    expect(await sync()).toMatchObject({ indexed: 1, skipped: 2, error: null });
+    expect(await store.searchSessions({ query: "legacy bb" })).toHaveLength(1);
+
+    f.state.exec("UPDATE threads SET title = 'Renamed' WHERE id = 'three'");
+    expect(await sync()).toMatchObject({ indexed: 1, skipped: 2, error: null });
+    expect(await store.getSession("codex:three")).toMatchObject({ originalTitle: "Renamed" });
+
+    // Rollback removes items and renews the revision.
+    f.db.exec("DELETE FROM thread_items WHERE thread_id = 'one' AND item_id = 'answer'");
+    project.run(25, "r3", 25, "one");
+    expect(await sync()).toMatchObject({ indexed: 1, skipped: 2, error: null });
+    expect(await store.searchSessions({ query: "revised" })).toHaveLength(0);
+
+    f.state.exec("UPDATE threads SET archived = 1 WHERE id = 'two'");
+    expect(await sync()).toMatchObject({ indexed: 0, skipped: 2, error: null });
+    expect(await store.getSession("codex:two")).toBeNull();
+  });
+
   it("retains failed, interrupted and running turns with their original identities", () => {
     const f = fixture();
     for (const status of ["failed", "interrupted", "inProgress"]) {
