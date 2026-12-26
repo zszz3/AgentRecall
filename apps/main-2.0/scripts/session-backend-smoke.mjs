@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { access, mkdir, mkdtemp, readFile, writeFile, appendFile, rm } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, writeFile, appendFile, rm, symlink } from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -124,6 +124,23 @@ export async function runSessionBackendSmoke(packagePath) {
     for (const query of ["搜", "搜索"]) {
       const matches = (await tool("search_sessions", { query })).sessions;
       assert.ok(matches.some(item => item.sessionKey === fresh[0].sessionKey));
+    }
+    // npm installs the command through a link, so start it the same way.
+    const linkedBin = path.join(root, "linked-bin");
+    await symlink(path.join(packagePath, "bin"), linkedBin, "junction");
+    const standalone = new Client({ name: "standalone-smoke", version: "1" });
+    try {
+      await standalone.connect(new StdioClientTransport({ command: process.execPath, args: [path.join(linkedBin, "agent-recall-mcp.mjs")],
+        env: { ...env, AGENT_RECALL_USER_DATA_DIR: path.join(root, "other"), AGENT_RECALL_DATABASE_URL: `sqlite:${path.join(data, "agent-recall.sqlite")}` }, stderr: "pipe" }));
+      for (const [name, args] of [["search_sessions", { query: "搜索" }], ["get_session", { sessionKey: fresh[0].sessionKey }]]) {
+        const response = await standalone.callTool({ name, arguments: args });
+        assert.ok(!response.isError, JSON.stringify(response));
+        const { indexVersion: _own, ...own } = JSON.parse(response.content[0].text);
+        const { indexVersion: _gateway, ...gateway } = await tool(name, args);
+        assert.deepEqual(own, gateway);
+      }
+    } finally {
+      await standalone.close();
     }
     const read = await tool("get_session", { sessionKey: fresh[0].sessionKey });
     assert.ok(read.messages.some((item) => item.content.includes("freshappendfixture")));

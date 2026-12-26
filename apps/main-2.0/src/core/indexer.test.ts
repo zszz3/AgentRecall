@@ -6,7 +6,7 @@ import { zstdCompressSync } from "node:zlib";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import { indexMigratedSessionFile, syncDefaultSessionsInBatches, syncLoadedSessionsInBatches, type IndexStatus } from "./indexer";
-import { SqliteDatabase, toSqliteConnectionUrl } from "./sqlite/database";
+import { SqliteDatabase } from "./sqlite/database";
 import { SQLITE_MIGRATIONS } from "./sqlite/schema";
 import { createInMemoryStore } from "./sqlite/test-session-store";
 import { writeMigratedSession } from "./session-migration-writers";
@@ -14,10 +14,6 @@ import { SessionStore } from "./session-store";
 import { SessionIndexFailures } from "./session-index-failures";
 import type { SessionLoadOptions } from "./session-loader";
 import type { IndexedSession, LoadedSession, MigrationTarget, PortableSession, SessionSource } from "./types";
-
-// The V2 MCP binary is intentionally standalone and has no TypeScript declarations.
-// @ts-expect-error -- untyped .mjs binary
-import { openSqliteMcpDatabase, searchSessions as searchMcpSessions } from "../../bin/agent-recall-mcp.mjs";
 
 const require = createRequire(import.meta.url);
 const { DatabaseSync } = require("node:sqlite") as { DatabaseSync: typeof DatabaseSyncType };
@@ -311,14 +307,6 @@ describe("indexer", () => {
     await expect(store.searchSessions({ query: marker, limit: 10 })).resolves.toEqual([
       expect.objectContaining({ sessionKey: oversized.session.sessionKey }),
     ]);
-    const mcpDb = await openSqliteMcpDatabase(toSqliteConnectionUrl(dbPath));
-    try {
-      await expect(searchMcpSessions(mcpDb, { query: marker, limit: 10 })).resolves.toEqual([
-        expect.objectContaining({ sessionKey: oversized.session.sessionKey }),
-      ]);
-    } finally {
-      await mcpDb.end();
-    }
   }, 30_000);
 
   it("yields when the time budget is exhausted before the batch limit", async () => {
