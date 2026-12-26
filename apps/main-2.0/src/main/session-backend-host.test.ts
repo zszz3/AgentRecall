@@ -5,6 +5,7 @@ import { request as httpRequest } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startSessionBackendHost, type SessionBackend } from "./session-backend-host";
 import { AUTO_INDEX_REFRESH_INTERVAL_MS, STORAGE_COMPACTION_IDLE_INTERVAL_MS } from "../core/refresh-policy";
+import { defaultSettings } from "../core/platform";
 import { SqliteDatabase } from "../core/sqlite/database";
 import { SessionStore } from "../core/session-store";
 import { createSessionBackend } from "./session-backend-core";
@@ -131,6 +132,69 @@ describe("session backend host", () => {
     run.mockClear();
     await host.call("get", { sessionKey, indexVersion: healthy.body.indexVersion });
     expect(run).toHaveBeenCalledOnce();
+  });
+
+  it("answers from the existing index only when a slow refresh cannot change the outcome silently", async () => {
+    const { options } = await fixture();
+    const { userDataPath } = options;
+    const database = await openInitializedSqliteDatabase(resolveSqliteDatabasePath(userDataPath));
+    const store = new SessionStore(database, Promise.resolve());
+    const add = (rawId: string) => store.upsertIndexedSession({
+      sessionKey: `codex-cli:${rawId}`, rawId, source: "codex-cli", projectPath: "/repo", filePath: `/fixture/${rawId}.jsonl`,
+      originalTitle: rawId, firstQuestion: rawId, timestamp: 1000, fileMtimeMs: 1, fileSize: 1, prUrl: null, prNumber: null,
+    }, [{ role: "user", content: rawId, timestamp: "2026-01-01T00:00:00Z", index: 0 }]);
+    const ok = { running: false, indexed: 0, skipped: 1, total: 1, lastIndexedAt: 1000, error: null };
+    const run = vi.spyOn(LocalSessionIndexService.prototype, "run").mockResolvedValue(ok);
+    const slow = () => {
+      const gate = deferred<typeof ok>();
+      run.mockImplementationOnce(() => gate.promise);
+      return gate;
+    };
+    const settled = (promise: Promise<unknown>) => Promise.race([
+      promise.then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 700)),
+    ]);
+    try {
+      await add("existing");
+      const host = await start({ ...options, createBackend: () => createSessionBackend({
+        userDataPath, homeDir: userDataPath, workerPath: path.join(userDataPath, "unused.js"),
+      }) });
+      const search = (query: string) => host.call("search", { query });
+
+      let gate = slow();
+      const first = search("existing");
+      expect(await settled(first)).toBe(false);
+      gate.resolve(ok);
+      expect((await first).body).not.toHaveProperty("warning");
+
+      gate = slow();
+      const stale = await search("existing");
+      expect(stale).toMatchObject({ status: 200, body: { sessions: [{ sessionKey: "codex-cli:existing" }], warning: expect.stringContaining("索引仍在更新") } });
+      expect(stale.body).not.toHaveProperty("indexVersion");
+      const missing = search("arriving");
+      expect(await settled(missing)).toBe(false);
+      await add("arriving");
+      gate.resolve(ok);
+      expect((await missing).body).toMatchObject({ sessions: [{ sessionKey: "codex-cli:arriving" }] });
+
+      gate = slow();
+      expect((await search("existing")).status).toBe(200);
+      gate.resolve({ ...ok, error: "Unknown index failure" } as never);
+      await vi.waitFor(async () => expect((await host.call("status")).body.indexStatus).toMatchObject({ error: "Unknown index failure" }));
+      gate = slow();
+      const afterFailure = search("existing");
+      expect(await settled(afterFailure)).toBe(false);
+      gate.resolve(ok);
+      expect((await afterFailure).status).toBe(200);
+
+      await fs.writeFile(path.join(userDataPath, "config.json"), JSON.stringify({ includeDeepSeekCli: !defaultSettings.includeDeepSeekCli }));
+      gate = slow();
+      const toggled = search("existing");
+      expect(await settled(toggled)).toBe(false);
+      gate.resolve(ok);
+      expect((await toggled).body).not.toHaveProperty("warning");
+    } finally {
+      await store.close();
+    }
   });
 
   it("reuses only a current local search hit and rechecks permissions, the file and the index", async () => {
