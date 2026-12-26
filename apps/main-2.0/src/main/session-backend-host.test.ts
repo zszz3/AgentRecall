@@ -2,6 +2,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { request as httpRequest } from "node:http";
+import lockfile from "proper-lockfile";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startSessionBackendHost, type SessionBackend } from "./session-backend-host";
 import { AUTO_INDEX_REFRESH_INTERVAL_MS, STORAGE_COMPACTION_IDLE_INTERVAL_MS } from "../core/refresh-policy";
@@ -255,6 +256,16 @@ describe("session backend host", () => {
     await host.stop();
     const replacement = await start(options);
     expect((await replacement.call("status")).status).toBe(200);
+  });
+
+  it("reports an unwritable data directory instead of another owner", async () => {
+    const { options } = await fixture();
+    vi.spyOn(lockfile, "lock").mockRejectedValueOnce(Object.assign(new Error("denied"), { code: "EPERM" }));
+    const error = await startSessionBackendHost(options).then(() => null, (reason: Error) => reason);
+    expect(error?.message).toContain("EPERM");
+    expect(error?.message).toContain(options.userDataPath);
+    expect(error?.message).not.toContain("already owned");
+    expect(options.createBackend).not.toHaveBeenCalled();
   });
 
   it("authenticates and bounds HTTP input/output without exposing backend errors", async () => {

@@ -35,6 +35,9 @@ const MAX_BODY_BYTES = 32 * 1024;
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 const HOST = "127.0.0.1";
 
+/** The runtime cannot create files in the data directory, as opposed to another backend owning it. */
+export class SessionBackendDataAccessError extends Error {}
+
 export class SessionBackendRequestError extends Error {
   constructor(readonly statusCode: number, message: string) {
     super(message);
@@ -133,8 +136,13 @@ export async function startSessionBackendHost(options: SessionBackendHostOptions
         stopAfterLockLoss?.();
       },
     });
-  } catch {
-    throw new Error("Session backend is already owned by another process or its owner lock is unavailable.");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ELOCKED") throw new Error("Session backend is already owned by another process.", { cause: error });
+    throw new SessionBackendDataAccessError(
+      `搜索后台无法写入数据目录 ${options.userDataPath}（${code ?? "未知错误"}）。请检查该目录的权限和磁盘空间，以及运行程序 ${process.execPath} 是否被系统限制写入。`,
+      { cause: error },
+    );
   }
 
   const token = randomBytes(32).toString("hex");
