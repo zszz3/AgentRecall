@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   classifyToolFailure,
   groupIssues,
+  inferCacheLossCause,
+  summarizeCacheLossCauses,
   summarizeIssue,
   toolFailureText,
   type IssueEvent,
@@ -119,5 +121,33 @@ describe("summarizeIssue", () => {
     expect(trend([...repeat(3, 2), ...repeat(6, 10)])).toBe("less");
     expect(trend([...repeat(6, 2), ...repeat(5, 10)])).toBeNull();
     expect(trend(repeat(6, 20))).toBeNull();
+  });
+});
+
+describe("cache loss causes", () => {
+  const lost = { cause: "prefix-changed" as const, cachedTokens: 0, removedTokens: 0, contextChange: null };
+
+  it.each([
+    ["a model switch before anything else", { cause: "model-switch" as const, contextChange: { toolsAdded: 1 } }, true, "model"],
+    ["another provider", { contextChange: { provider: true } }, true, "provider"],
+    ["loaded tools", { contextChange: { toolsAdded: 2, toolNames: ["A", "B"] } }, true, "tools"],
+    ["activated tools", { contextChange: { sections: ["tool_activation"] } }, true, "tools"],
+    ["changed instructions", { cachedTokens: 9_000, contextChange: { sections: ["context"] } }, true, "instructions"],
+    ["removed history behind an intact start", { cachedTokens: 9_000, removedTokens: 4_000 }, true, "history"],
+    ["nothing changed, yet even the start was missed", { removedTokens: 4_000 }, true, "server"],
+    ["the same from an agent that records no changes", {}, false, "start"],
+    ["an intact start and no other trace", { cachedTokens: 9_000 }, true, "unknown"],
+  ])("names %s", (_name, entry, recordsChanges, cause) => {
+    expect(inferCacheLossCause({ ...lost, ...entry }, recordsChanges)).toBe(cause);
+  });
+
+  it("adds up occurrences and cost per cause, most frequent first", () => {
+    const occurrence = (cause: "tools" | "server", cost: number) => ({
+      ...event().occurrence, cost, modelCall: { cause } as never,
+    });
+    expect(summarizeCacheLossCauses([occurrence("tools", 5), occurrence("server", 1), occurrence("server", 2), event().occurrence])).toEqual([
+      { cause: "server", count: 2, cost: 3 },
+      { cause: "tools", count: 1, cost: 5 },
+    ]);
   });
 });

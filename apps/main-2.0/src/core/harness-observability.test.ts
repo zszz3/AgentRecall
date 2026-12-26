@@ -3,6 +3,7 @@ import {
   analyzeHarnessObservability,
   buildContextTreemapTiles,
   buildSessionContextWaffle,
+  observeCacheLifetimes,
   summarizeSessionPromptCalls,
   type RawHarnessCallRecord,
 } from "./harness-observability";
@@ -266,5 +267,56 @@ describe("harness-observability", () => {
 
     const noCacheData = summarizeSessionPromptCalls([call(0, 40_000, 0), call(1, 42_000, 0), call(2, 44_000, 0)]);
     expect(noCacheData.cacheBreaks).toEqual([]);
+  });
+
+  const cachedCall = (minute: number, prompt: number, cached: number, overrides: Partial<RawHarnessCallRecord> = {}): RawHarnessCallRecord => ({
+    source: "pi-desktop", sessionKey: "pi-desktop:s1", occurredAtMs: Date.parse("2026-12-08T09:00:00.000Z") + minute * 60_000,
+    model: "claude-opus-5-6", inputTokens: prompt - cached, cachedInputTokens: cached, cacheCreationInputTokens: 0, outputTokens: 500, isSubagent: false, ...overrides,
+  });
+
+  it("compares a call only with the previous call of its own conversation", () => {
+    const subagent = { conversationId: "call-1" };
+    const summary = summarizeSessionPromptCalls([
+      cachedCall(0, 40_000, 0),
+      cachedCall(1, 41_000, 40_000),
+      cachedCall(2, 12_000, 0, subagent),
+      cachedCall(3, 42_000, 41_000),
+      cachedCall(4, 13_000, 11_000, subagent),
+      cachedCall(5, 14_000, 2_000, subagent),
+      cachedCall(6, 43_000, 42_000),
+    ]);
+    expect(summary.cacheBreaks).toMatchObject([{ conversationId: "call-1", callIndex: 3, gapMs: 60_000, cachedTokens: 2_000 }]);
+    expect(summary.compactionCount).toBe(0);
+    expect(summary.latestPromptTokens).toBe(43_000);
+    expect(summary.callCount).toBe(7);
+  });
+
+  it("keeps what changed before a lost cache and how much earlier content is gone", () => {
+    const change = { toolsAdded: 1, toolNames: ["Browser"] };
+    const [tools, removed] = summarizeSessionPromptCalls([
+      cachedCall(0, 40_000, 0),
+      cachedCall(1, 42_000, 0, { contextChange: change }),
+      cachedCall(2, 43_000, 42_000),
+      cachedCall(3, 38_000, 9_000),
+    ]).cacheBreaks;
+    expect(tools).toMatchObject({ contextChange: change, removedTokens: 0 });
+    // The previous call sent 43,000 tokens and its 500-token reply should have been added to them.
+    expect(removed).toMatchObject({ contextChange: null, removedTokens: 5_500 });
+  });
+
+  it("learns from the record how long each agent and model keeps its cache", () => {
+    const returns = (model: string, survived: number, lost: number) => Array.from({ length: survived + lost }, (_, index) => [
+      cachedCall(0, 40_000, 0, { model }),
+      cachedCall(20, 41_000, index < survived ? 40_000 : 0, { model }),
+    ]);
+    const lifetimes = observeCacheLifetimes([...returns("hour", 6, 1), ...returns("minutes", 1, 6), ...returns("rare", 2, 0)]);
+    const cause = (model: string, minutes: number) => summarizeSessionPromptCalls(
+      [cachedCall(0, 40_000, 0, { model }), cachedCall(1, 40_500, 40_000, { model }), cachedCall(1 + minutes, 41_000, 0, { model })], 32, lifetimes,
+    ).cacheBreaks.map((entry) => [entry.cause, entry.lifetimeMs / 60_000]);
+    expect(cause("hour", 20)).toEqual([["prefix-changed", 60]]);
+    expect(cause("hour", 61)).toEqual([["idle-expired", 60]]);
+    expect(cause("minutes", 20)).toEqual([["idle-expired", 5]]);
+    // Too few returns to tell, so the shorter lifetime is assumed.
+    expect(cause("rare", 20)).toEqual([["idle-expired", 5]]);
   });
 });

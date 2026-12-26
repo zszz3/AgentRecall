@@ -1601,4 +1601,15 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
       END`,
     ],
   },
+  {
+    version: 23,
+    name: "Record subagent conversations and prompt changes with model calls",
+    statements: [
+      "ALTER TABLE token_events ADD COLUMN conversation_id TEXT",
+      "ALTER TABLE token_events ADD COLUMN context_change TEXT",
+      // PI-Desktop is the only source that records them; read its local transcripts once more.
+      `UPDATE sessions SET content_indexed_mtime_ms = 0
+        WHERE source = 'pi-desktop' AND storage_environment_id = 'local' AND team_snapshot_key IS NULL`,
+    ],
+  },
 ];

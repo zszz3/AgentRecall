@@ -155,6 +155,31 @@ describe("SqliteDatabase & schema", () => {
       ]);
   });
 
+  it("rereads only local PI-Desktop transcripts to learn what changed before each model call", async () => {
+    const dbPath = makeTempDbPath();
+    const legacy = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS.filter(({ version }) => version < 23) });
+    openDbs.push(legacy);
+    await legacy.initialize();
+    for (const [key, source, storage] of [["pi", "pi-desktop", "local"], ["pi-remote", "pi-desktop", "ssh-devbox"], ["codex", "codex-cli", "local"]]) {
+      legacy.run(`INSERT INTO sessions (
+        session_key, raw_id, source, environment_id, storage_environment_id, project_path, file_path,
+        original_title, first_question, started_at, file_mtime_ms, file_size, indexed_at, content_indexed_mtime_ms
+      ) VALUES (?, ?, ?, 'local', ?, '', '/example.jsonl', 'Kept title', '', 100, 100, 42, 100, 100)`, key, key, source, storage);
+    }
+    legacy.run("INSERT INTO token_events (session_key, dedupe_key, occurred_at) VALUES ('pi', 'call', 100)");
+    await legacy.close();
+
+    const db = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS });
+    openDbs.push(db);
+    await db.initialize();
+    expect(db.all("SELECT session_key, content_indexed_mtime_ms FROM sessions ORDER BY session_key")).toEqual([
+      { session_key: "codex", content_indexed_mtime_ms: 100 },
+      { session_key: "pi", content_indexed_mtime_ms: 0 },
+      { session_key: "pi-remote", content_indexed_mtime_ms: 100 },
+    ]);
+    expect(db.all("SELECT conversation_id, context_change FROM token_events")).toEqual([{ conversation_id: null, context_change: null }]);
+  });
+
   it.each(["main v4", "preview v5"])("retries experience card extractions blocked by model setup after $startingVersion", async (startingVersion) => {
     const dbPath = makeTempDbPath();
     const migrations = SQLITE_MIGRATIONS.slice(0, 4);

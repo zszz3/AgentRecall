@@ -650,9 +650,9 @@ export async function upsertIndexedSession(
       insert into token_events (
         session_key, dedupe_key, occurred_at, input_tokens, output_tokens,
         cached_input_tokens, cache_creation_input_tokens, reasoning_output_tokens, total_tokens,
-        source_turn_id, model, estimated_cost_usd
+        source_turn_id, model, estimated_cost_usd, conversation_id, context_change
       )
-      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       on conflict (session_key, dedupe_key) do update set
         occurred_at = excluded.occurred_at,
         input_tokens = excluded.input_tokens,
@@ -663,7 +663,9 @@ export async function upsertIndexedSession(
         total_tokens = excluded.total_tokens,
         source_turn_id = excluded.source_turn_id,
         model = excluded.model,
-        estimated_cost_usd = excluded.estimated_cost_usd
+        estimated_cost_usd = excluded.estimated_cost_usd,
+        conversation_id = excluded.conversation_id,
+        context_change = excluded.context_change
       where token_events.occurred_at is not excluded.occurred_at
         or token_events.input_tokens is not excluded.input_tokens
         or token_events.output_tokens is not excluded.output_tokens
@@ -674,6 +676,8 @@ export async function upsertIndexedSession(
         or token_events.source_turn_id is not excluded.source_turn_id
         or token_events.model is not excluded.model
         or token_events.estimated_cost_usd is not excluded.estimated_cost_usd
+        or token_events.conversation_id is not excluded.conversation_id
+        or token_events.context_change is not excluded.context_change
     `;
     for (const event of persistedTokenEvents) {
       tx.run(
@@ -690,6 +694,8 @@ export async function upsertIndexedSession(
         event.sourceTurnId ?? null,
         event.model,
         event.estimatedCostUsd,
+        event.conversationId ?? null,
+        event.contextChange ? JSON.stringify(event.contextChange) : null,
       );
     }
 
@@ -830,9 +836,9 @@ export async function upsertIndexedSessionSummary(
             insert into token_events (
               session_key, dedupe_key, occurred_at, input_tokens, output_tokens,
               cached_input_tokens, cache_creation_input_tokens, reasoning_output_tokens, total_tokens,
-              source_turn_id, model, estimated_cost_usd
+              source_turn_id, model, estimated_cost_usd, conversation_id, context_change
             )
-            values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           `,
           session.sessionKey,
           event.dedupeKey,
@@ -846,6 +852,8 @@ export async function upsertIndexedSessionSummary(
           event.sourceTurnId ?? null,
           event.model,
           event.estimatedCostUsd,
+          event.conversationId ?? null,
+          event.contextChange ? JSON.stringify(event.contextChange) : null,
         );
       }
     }

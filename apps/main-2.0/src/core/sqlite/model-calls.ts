@@ -1,6 +1,6 @@
 import type { SQLInputValue } from "node:sqlite";
 import type { RawHarnessCallRecord } from "../harness-observability";
-import type { SessionSource } from "../types";
+import type { ModelCallChange, SessionSource } from "../types";
 import type { SqliteDatabase } from "./database";
 import { numberValue, sqliteReportedContextWindowSql, timeValue } from "./session-records";
 
@@ -49,6 +49,8 @@ export function readModelCalls(
     dedupe_key: string | null;
     occurred_at: number | string;
     model: string | null;
+    conversation_id: string | null;
+    context_change: string | null;
     input_tokens: number | string;
     cached_input_tokens: number | string;
     cache_creation_input_tokens: number | string;
@@ -63,6 +65,8 @@ export function readModelCalls(
         events.dedupe_key as dedupe_key,
         events.occurred_at as occurred_at,
         events.model as model,
+        events.conversation_id as conversation_id,
+        events.context_change as context_change,
         ${sqliteReportedContextWindowSql("events")} as reported_window,
         events.input_tokens as input_tokens,
         events.cached_input_tokens as cached_input_tokens,
@@ -108,6 +112,8 @@ export function readModelCalls(
         sessionKey: row.session_key,
         occurredAtMs,
         model: row.model,
+        conversationId: row.conversation_id,
+        contextChange: row.context_change === null ? null : JSON.parse(row.context_change) as ModelCallChange,
         reportedWindow: row.reported_window,
         inputTokens: numberValue(row.input_tokens),
         cachedInputTokens: numberValue(row.cached_input_tokens),

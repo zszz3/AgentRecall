@@ -1,4 +1,4 @@
-import type { SessionSource } from "./types";
+import type { ModelCallChange, ObservabilityCacheBreak, SessionSource } from "./types";
 
 /**
  * Browser-safe rules of the Observability problem list: which recorded calls count as a problem,
@@ -29,6 +29,28 @@ export type IssueKind =
 /** What `IssueOccurrence.cost` measures: extra US dollars, waited milliseconds or characters read again. */
 export type IssueCostUnit = "usd" | "ms" | "chars";
 
+/**
+ * Why a model call paid for its context again although its cache should still have been there.
+ * `server` and `start` both mean that not even the unchanging start of the request was reused;
+ * only agents that record their own changes let the two be told apart.
+ */
+export type CacheLossCause = "model" | "provider" | "tools" | "instructions" | "history" | "server" | "start" | "unknown";
+
+export interface IssueModelCall {
+  promptTokens: number;
+  cachedTokens: number;
+  gapMs: number;
+  lifetimeMs: number;
+  model: string | null;
+  previousModel: string | null;
+  /** The call was made by a subagent recorded inside this session. */
+  isSubagent: boolean;
+  /** Null when the cache simply outlived its time. */
+  cause: CacheLossCause | null;
+  change: ModelCallChange | null;
+  removedTokens: number;
+}
+
 export interface IssueOccurrence {
   sessionKey: string;
   turnId: string;
@@ -38,7 +60,7 @@ export interface IssueOccurrence {
   at: number;
   cost: number;
   /** The model call that paid for its context again; only on cache problems. */
-  modelCall?: { promptTokens: number; cachedTokens: number; gapMs: number };
+  modelCall?: IssueModelCall;
 }
 
 export interface IssueEvent {
@@ -206,6 +228,31 @@ export function groupIssues(events: readonly IssueEvent[]): ObservabilityIssue[]
   }
   return [...groups.values()].filter(({ occurrences }) =>
     occurrences.length >= MIN_OCCURRENCES || new Set(occurrences.map((item) => item.sessionKey)).size >= MIN_SESSIONS);
+}
+
+export function inferCacheLossCause(
+  { cause, contextChange, cachedTokens, removedTokens }: Pick<ObservabilityCacheBreak, "cause" | "contextChange" | "cachedTokens" | "removedTokens">,
+  recordsChanges: boolean,
+): CacheLossCause {
+  if (cause === "model-switch") return "model";
+  if (contextChange?.provider) return "provider";
+  // Tool definitions come first in a request; `tool_activation` is PI-Desktop's list of usable tools.
+  if (contextChange?.toolsAdded || contextChange?.toolsRemoved || contextChange?.sections?.includes("tool_activation")) return "tools";
+  if (contextChange?.sections?.length) return "instructions";
+  if (cachedTokens > 0) return removedTokens > 0 ? "history" : "unknown";
+  return recordsChanges ? "server" : "start";
+}
+
+export function summarizeCacheLossCauses(occurrences: readonly IssueOccurrence[]): Array<{ cause: CacheLossCause; count: number; cost: number }> {
+  const causes = new Map<CacheLossCause, { cause: CacheLossCause; count: number; cost: number }>();
+  for (const { modelCall, cost } of occurrences) {
+    if (!modelCall?.cause) continue;
+    const entry = causes.get(modelCall.cause) ?? { cause: modelCall.cause, count: 0, cost: 0 };
+    entry.count += 1;
+    entry.cost += cost;
+    causes.set(modelCall.cause, entry);
+  }
+  return [...causes.values()].sort((a, b) => b.count - a.count || b.cost - a.cost);
 }
 
 const DAY_MS = 86_400_000;

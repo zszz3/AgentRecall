@@ -1539,6 +1539,12 @@ button.obs-hist-col:hover {
 }
 
 .issue-sessions > button:not(.obs-link):hover { background: var(--hover); }
+
+.issue-causes > button[aria-pressed="true"] {
+  background: var(--brand-soft);
+  color: var(--accent-indigo);
+}
+
 .issue-sessions > [aria-current] > span { font-weight: 600; }
 
 .issue-sessions span {

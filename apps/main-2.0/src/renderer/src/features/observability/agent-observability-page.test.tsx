@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { IssueKind, IssueOccurrence, ObservabilityIssue, ObservabilityIssueReport, ObservabilityIssueSteps } from "../../../../core/observability-issues";
+import type { IssueKind, IssueModelCall, IssueOccurrence, ObservabilityIssue, ObservabilityIssueReport, ObservabilityIssueSteps } from "../../../../core/observability-issues";
 import type { ObservabilityCacheBreak, ObservabilitySessionRow, SessionStats, SessionStatsPeriod, SessionTurnSummary } from "../../../../core/types";
 import type { DiagnosticProgress, DiagnosticReport, DiagnosticTarget } from "../../../../shared/ipc/model-diagnostics";
 import { AgentObservabilityPage } from "./agent-observability-page";
@@ -190,7 +190,14 @@ const timeouts = () => issue("timeout", [
   occurrence("pi:a", 2, { cost: 60_000 }),
   occurrence("pi:b", 1, { cost: 120_000 }),
 ], { message: "bash timed out after 240000ms" });
-const cacheLosses = () => issue("cacheLost", [occurrence("pi:a", 4, { cost: 1.5 }), occurrence("pi:b", 5, { cost: 2 })], { message: "", harnessId: "antigravity" });
+const modelCall = (overrides: Partial<IssueModelCall>): IssueModelCall => ({
+  promptTokens: 350_000, cachedTokens: 0, gapMs: 20_000, lifetimeMs: 3_600_000, model: "claude-opus-5-6", previousModel: "claude-opus-5-6",
+  isSubagent: false, cause: "server", change: null, removedTokens: 0, ...overrides,
+});
+const cacheLosses = () => issue("cacheLost", [
+  occurrence("pi:a", 4, { cost: 1.5, modelCall: modelCall({}) }),
+  occurrence("pi:b", 5, { cost: 2, modelCall: modelCall({ cause: "tools", change: { toolsAdded: 7, toolNames: ["Browser", "Computer"] } }) }),
+], { message: "", harnessId: "antigravity" });
 const denied = () => issue("permission", Array.from({ length: 5 }, (_, index) => occurrence("pi:a", 20 + index)), { harnessId: "codex" });
 
 const rows = (page: HTMLElement) => [...page.querySelectorAll<HTMLButtonElement>(".issue-row")];
@@ -214,7 +221,7 @@ describe("Problem list", () => {
     const loadStats = vi.fn(async () => statsWith([]));
     const page = await renderPage({ loadIssues, loadStats });
 
-    expect(rowTitles(page)).toEqual(["命令超时", "缓存突然失效"]);
+    expect(rowTitles(page)).toEqual(["命令超时", "缓存中途失效"]);
     expect(page.textContent).toContain("2 个问题");
     const [timeout, cache] = rows(page);
     expect(timeout!.textContent).toContain("PI-Desktop");
@@ -223,7 +230,7 @@ describe("Problem list", () => {
     expect([...cache!.querySelectorAll(".issue-number")].map((cell) => cell.textContent)).toEqual(["2", "2", "$3.50"]);
 
     await act(async () => buttonWithText(page, "30 天").click());
-    expect(rowTitles(page)).toEqual(["命令超时", "缓存突然失效", "命令被权限模式拦下"]);
+    expect(rowTitles(page)).toEqual(["命令超时", "缓存中途失效", "命令被权限模式拦下"]);
     await act(async () => buttonWithText(page, "今天").click());
     expect(rows(page)).toHaveLength(0);
     expect(page.textContent).toContain("这段时间没有发现问题");
@@ -239,15 +246,15 @@ describe("Problem list", () => {
     await act(async () => buttonWithText(page, "30 天").click());
 
     await choose(page, "排序", "次数最多");
-    expect(rowTitles(page)).toEqual(["命令被权限模式拦下", "命令超时", "缓存突然失效"]);
+    expect(rowTitles(page)).toEqual(["命令被权限模式拦下", "命令超时", "缓存中途失效"]);
     await choose(page, "Agent", "Antigravity");
-    expect(rowTitles(page)).toEqual(["缓存突然失效"]);
+    expect(rowTitles(page)).toEqual(["缓存中途失效"]);
     await choose(page, "Agent", "所有 Agent");
     await choose(page, "问题类型", "命令超时");
     expect(rowTitles(page)).toEqual(["命令超时"]);
     await choose(page, "问题类型", "所有类型");
     await type(page.querySelector<HTMLInputElement>("input[type=search]")!, "重写登录");
-    expect(rowTitles(page)).toEqual(["命令超时", "缓存突然失效"]);
+    expect(rowTitles(page)).toEqual(["命令超时", "缓存中途失效"]);
     await type(page.querySelector<HTMLInputElement>("input[type=search]")!, "没有这个");
     expect(page.textContent).toContain("没有符合条件的问题");
     await act(async () => buttonWithText(page, "清除筛选").click());
@@ -271,12 +278,12 @@ describe("Problem list", () => {
     await act(async () => rows(page)[0]!.click());
     await act(async () => buttonWithText(page, "忽略这个问题").click());
     await act(async () => buttonWithText(page, "返回问题列表").click());
-    expect(rowTitles(page)).toEqual(["缓存突然失效"]);
+    expect(rowTitles(page)).toEqual(["缓存中途失效"]);
 
     act(() => root!.unmount());
     root = createRoot(host!);
     await rerenderPage(props);
-    expect(rowTitles(page)).toEqual(["缓存突然失效"]);
+    expect(rowTitles(page)).toEqual(["缓存中途失效"]);
     await choose(page, "问题类型", "已忽略");
     expect(rowTitles(page)).toEqual(["命令超时"]);
     await act(async () => rows(page)[0]!.click());
@@ -361,22 +368,60 @@ describe("Problem detail", () => {
 
     await act(async () => buttonWithText(page, "4 分钟").click());
     expect(page.textContent).toContain("第 1 / 3 次");
-    await act(async () => buttonWithText(page.querySelector(".issue-sessions")!, "重写登录").click());
+    await act(async () => buttonWithText(page.querySelector(".issue-sessions:not(.issue-causes)")!, "重写登录").click());
     expect(page.textContent).toContain("第 3 / 3 次");
   });
 
-  it("explains a model call that paid for its context again and falls back to its turn without tool calls", async () => {
+  it("says how long the cache lasts when it expired, and falls back to the turn without tool calls", async () => {
     const onOpenSessionByKey = vi.fn();
-    const modelCall = { promptTokens: 350_000, cachedTokens: 0, gapMs: 3 * 3_600_000 };
-    const idle = issue("cacheIdle", [occurrence("pi:a", 2, { cost: 1.2, spanId: null, modelCall }), occurrence("pi:b", 3, { cost: 1, modelCall })], { message: "" });
+    const expired = modelCall({ gapMs: 3 * 3_600_000, cause: null });
+    const idle = issue("cacheIdle", [occurrence("pi:a", 2, { cost: 1.2, spanId: null, modelCall: expired }), occurrence("pi:b", 3, { cost: 1, modelCall: expired })], { message: "" });
     const page = await renderPage({ loadIssues: async () => issueReport([idle]), onOpenSessionByKey });
+    expect(rowTitles(page)).toEqual(["离开太久，缓存过期"]);
     await act(async () => rows(page)[0]!.click());
     const call = page.querySelector(".issue-model-call")!.textContent;
     expect(call).toContain("$1.20");
     expect(call).toContain("完全没有命中缓存");
-    expect(call).toContain("3 小时");
+    expect(call).toContain("距上一次调用 3 小时，缓存大约能留 1 小时");
+    expect(page.querySelector(".issue-causes")).toBeNull();
     await act(async () => buttonWithText(page, "在轨迹中打开").click());
     expect(onOpenSessionByKey).toHaveBeenCalledWith("pi:a", { id: "pi:a:turn", turnIndex: 4, sourceMessageIndex: null, startedAt: null });
+  });
+
+  it("sums lost caches up by cause, narrows to one cause and explains each call by its own", async () => {
+    const lost = issue("cacheLost", [
+      occurrence("pi:a", 5, { cost: 2, modelCall: modelCall({ cause: "tools", change: { toolsAdded: 7, toolNames: ["Browser", "Computer"] } }) }),
+      occurrence("pi:a", 4, { cost: 1, modelCall: modelCall({}) }),
+      occurrence("pi:b", 3, { cost: 4, modelCall: modelCall({ isSubagent: true }) }),
+      occurrence("pi:b", 2, { cost: 1, modelCall: modelCall({ cause: "history", cachedTokens: 24_000, removedTokens: 12_000 }) }),
+      occurrence("pi:b", 1, { cost: 1, modelCall: modelCall({ cause: "model", previousModel: "claude-opus-5-5" }) }),
+    ], { message: "" });
+    const page = await renderPage({ loadIssues: async () => issueReport([lost]) });
+    // The most frequent cause leads the row; the rest stay countable.
+    expect(rows(page)[0]!.textContent).toContain("疑似服务端丢失 2 次");
+    await act(async () => rows(page)[0]!.click());
+
+    const causes = () => [...page.querySelectorAll<HTMLButtonElement>(".issue-causes button")];
+    expect(causes().map((button) => button.textContent)).toEqual(["疑似服务端丢失2 次 · $5.00", "加载了工具1 次 · $2.00", "历史内容被删改1 次 · $1.00", "换了模型1 次 · $1.00"]);
+    const call = () => page.querySelector(".issue-model-call")!.textContent!;
+    const explanation = () => page.querySelector(".issue-side")!.textContent!;
+    expect(call()).toContain("从 claude-opus-5-5 换成了 claude-opus-5-6");
+    expect(explanation()).toContain("新模型没有之前的缓存");
+
+    await act(async () => causes()[0]!.click());
+    expect(causes()[0]!.getAttribute("aria-pressed")).toBe("true");
+    expect(page.textContent).toContain("第 2 / 2 次");
+    expect(call()).toContain("子代理");
+    expect(explanation()).toContain("看不到它们的日志");
+    expect(page.querySelectorAll(".issue-sessions:not(.issue-causes) button")).toHaveLength(2);
+
+    await act(async () => causes()[1]!.click());
+    expect(page.textContent).toContain("第 1 / 1 次");
+    expect(call()).toContain("加载了 7 个工具（Browser、Computer 等）");
+    await act(async () => causes()[2]!.click());
+    expect(call()).toContain("少了约 12K token");
+    await act(async () => causes()[2]!.click());
+    expect(page.textContent).toContain("/ 5 次");
   });
 
   it("ignores steps of an occurrence the reader already left and lets a failed read be retried", async () => {
@@ -439,6 +484,10 @@ describe("Detailed statistics", () => {
       occurredAtMs: at(minute),
       gapMs: 10 * 60_000,
       cause: "idle-expired",
+      conversationId: null,
+      contextChange: null,
+      removedTokens: 0,
+      lifetimeMs: 5 * 60_000,
       model: "claude-opus-5-5",
       previousModel: "claude-opus-5-5",
       promptTokens: 80_000,
