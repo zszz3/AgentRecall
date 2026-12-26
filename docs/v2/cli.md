@@ -204,7 +204,7 @@ agent-recall backend status --json
 agent-recall backend stop
 ```
 
-本机范围的 Gateway MCP `search_sessions` / `get_session` 也使用同一后台。即使从 Dock 选择「退出」或 ⌘Q 完全退出桌面，查询也能自动启动无窗口后台、更新增量索引并返回结果，不打开桌面。沿用已有索引、历史会话和来源设置，无需搬迁数据。首次启动及补齐索引需要等待。启动后常驻，不因闲置、完全退出桌面或 MCP 断开而退出。没有桌面连接时每十分钟刷新一次本地索引，桌面连接时沿用桌面刷新流程。搜索与读取前默认即时补齐，[MCP 读取](agent-search.md#mcp-中的对应操作)可以复用刚才的索引。
+本机范围的 Gateway MCP `search_sessions` / `get_session` 也使用同一后台。即使从 Dock 选择「退出」或 ⌘Q 完全退出桌面，查询也能自动启动无窗口后台、更新增量索引并返回结果，不打开桌面。沿用已有索引、历史会话和来源设置，无需搬迁数据。首次启动及补齐索引需要等待。启动后常驻，不因闲置、完全退出桌面或 MCP 断开而退出。没有桌面连接时每十分钟刷新一次本地索引，桌面连接时沿用桌面刷新流程。搜索与读取前默认即时补齐，[刷新较慢时搜索可先返回现有结果](../spec/knowledge-search.md#索引更新较慢时的本机搜索)，[MCP 读取](agent-search.md#mcp-中的对应操作)可以复用刚才的索引。
 
 MCP 使用当前安装配置生成的 Gateway 入口（`out/mcp/gateway-entry.js`）。单独配置的 `agent-recall-mcp` 使用同一后台搜索和读取会话，数据库文件名须为 `agent-recall.sqlite`；标签、收藏、可见性和迁移仍直接操作本地数据库。
 

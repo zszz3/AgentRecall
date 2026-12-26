@@ -36,6 +36,9 @@ const readInput = z.object({
   turnIndex: z.number().int().min(0).max(200000).optional(),
 }).strict();
 
+/** How long a search waits for the refresh before answering from the existing index. */
+const SEARCH_REFRESH_WAIT_MS = 300;
+
 interface SearchVersion {
   id: string;
   dataVersion: number;
@@ -130,6 +133,8 @@ export async function createSessionBackend(options: { userDataPath: string; home
     let stopping: Promise<void> | null = null;
     let lastSearch: SearchVersion | undefined;
     let refreshGeneration = 0;
+    /** Sources covered by the last usable refresh. Unset until one succeeds, and after a failure. */
+    let indexedSources: string | undefined;
     const dataVersion = () => ownedDatabase.get<{ data_version: number }>("pragma data_version")!.data_version;
     const runIndex = async (retryFailures: boolean): Promise<IndexStatus> => {
       if (stopped) throw new Error("搜索后台正在退出，请重试。");
@@ -155,11 +160,18 @@ export async function createSessionBackend(options: { userDataPath: string; home
       refreshGeneration++;
       return coordinator.request(() => runIndex(retryFailures));
     };
-    const refreshForRead = async () => {
-      const { error, failedSessions, total } = await refresh();
-      if (!error) return {};
+    const refreshForRead = async (settings: AppSettings) => {
+      let status: IndexStatus;
+      try { status = await refresh(); }
+      catch (error) { indexedSources = undefined; throw error; }
+      const { error, failedSessions, total } = status;
       // Unchanged sessions count toward total even when no new rows were written.
-      if (!failedSessions || failedSessions >= total) throw new Error(`索引未完成：${error}`);
+      if (error && (!failedSessions || failedSessions >= total)) {
+        indexedSources = undefined;
+        throw new Error(`索引未完成：${error}`);
+      }
+      indexedSources = enabledSources(settings);
+      if (!error) return {};
       // Detailed diagnostics may include local paths. Keep them in the index status.
       return { warning: `${failedSessions} 条会话未能更新索引，结果可能不完整。请在桌面端查看索引状态并重试。` };
     };
@@ -173,8 +185,21 @@ export async function createSessionBackend(options: { userDataPath: string; home
         const args = parsed.data;
         const settings = await readSessionBackendSettings(options.userDataPath);
         await assertSessionToolEnabled(options.userDataPath, settings, "search_sessions");
-        const pending = refreshForRead();
+        const canUseExistingIndex = indexedSources === enabledSources(settings);
+        const pending = refreshForRead(settings);
         const generation = refreshGeneration;
+        if (canUseExistingIndex) {
+          let timer: NodeJS.Timeout | undefined;
+          const late = await Promise.race([
+            pending.then(() => false),
+            new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(true), SEARCH_REFRESH_WAIT_MS); }),
+          ]).finally(() => clearTimeout(timer));
+          if (late) {
+            const existing = await searchLocalKnowledge(store, args);
+            // An empty result could be a session the refresh has yet to index, so only hits return early.
+            if (existing.sessions.length) return { ...existing, warning: "索引仍在更新，结果可能缺少最近的内容。需要最新内容时请稍后重试。" };
+          }
+        }
         const notice = await pending;
         const version = dataVersion();
         const result = await searchLocalKnowledge(store, args);
@@ -216,7 +241,7 @@ export async function createSessionBackend(options: { userDataPath: string; home
           if (version === lastSearch && version.dataVersion === dataVersion()) return { session, messages };
         };
         const reused = args.indexVersion ? await reuse() : undefined;
-        const notice = reused ? {} : await refreshForRead();
+        const notice = reused ? {} : await refreshForRead(settings);
         const session = reused?.session ?? await readSession();
         const messages = reused?.messages ?? await readMessages();
         return { ...notice, sessionKey: session.sessionKey, title: session.displayTitle, source: session.source, project: session.projectPath,
