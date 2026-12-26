@@ -7,7 +7,7 @@
 // The other functions below are exported and SDK-free so they can be unit
 // tested; the MCP wiring is loaded lazily in runServer().
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -446,7 +446,8 @@ async function runServer() {
   await server.connect(new StdioServerTransport());
 }
 
-if (process.argv[1] && process.argv[1] === fileURLToPath(import.meta.url)) {
+// npm links the command on macOS and Linux, while import.meta.url is already resolved.
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   runServer().catch((error) => {
     process.stderr.write(`agent-recall MCP server failed: ${error instanceof Error ? error.message : String(error)}\n`);
     process.exit(1);

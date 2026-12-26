@@ -9,6 +9,7 @@ import { promisify } from "node:util";
 import { zstdCompressSync } from "node:zlib";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { symlink } from "node:fs/promises";
 
 const execute = promisify(execFile);
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -125,9 +126,12 @@ export async function runSessionBackendSmoke(packagePath) {
       const matches = (await tool("search_sessions", { query })).sessions;
       assert.ok(matches.some(item => item.sessionKey === fresh[0].sessionKey));
     }
+    // npm installs the command through a link, so start it the same way.
+    const linkedBin = path.join(root, "linked-bin");
+    await symlink(path.join(packagePath, "bin"), linkedBin, "junction");
     const standalone = new Client({ name: "standalone-smoke", version: "1" });
     try {
-      await standalone.connect(new StdioClientTransport({ command: process.execPath, args: [path.join(packagePath, "bin", "agent-recall-mcp.mjs")],
+      await standalone.connect(new StdioClientTransport({ command: process.execPath, args: [path.join(linkedBin, "agent-recall-mcp.mjs")],
         env: { ...env, AGENT_RECALL_USER_DATA_DIR: path.join(root, "other"), AGENT_RECALL_DATABASE_URL: `sqlite:${path.join(data, "agent-recall.sqlite")}` }, stderr: "pipe" }));
       for (const [name, args] of [["search_sessions", { query: "搜索" }], ["get_session", { sessionKey: fresh[0].sessionKey }]]) {
         const response = await standalone.callTool({ name, arguments: args });
