@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import * as os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { getAdapter } from "./format-adapters";
 import { syncDefaultSessionsInBatches } from "./indexer";
 import { loadDefaultSessions } from "./session-loader";
@@ -556,6 +556,28 @@ describe("Antigravity sessions", () => {
     }
     await store.close();
   });
+
+  it("parses a run without messages again only after one of its files changes", () => {
+    const root = fixture();
+    const paths = antigravityPaths(root, CONVERSATION_ID);
+    const toolOnly = { step_index: 0, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-09-15T07:00:00Z", content: "" };
+    writeTranscript(paths.transcript, [toolOnly]);
+    const read = vi.spyOn(fs, "readFileSync");
+    const load = () => {
+      read.mockClear();
+      const loaded = loadDefaultSessions({ homeDir: root, includeAntigravity: true }).filter((item) => item.session.source === "antigravity");
+      return { loaded: loaded.length, parsed: read.mock.calls.some(([file]) => file === paths.transcript) };
+    };
+    try {
+      expect(load().loaded).toBe(0);
+      expect(load()).toEqual({ loaded: 0, parsed: false });
+      writeTranscript(paths.transcript, [toolOnly, { ...toolOnly, step_index: 1, content: "Finished" }]);
+      expect(load().loaded).toBe(1);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
   it("passes the antigravity source through warm-index skip checks", () => {
     const root = fixture();
     const paths = antigravityPaths(root, CONVERSATION_ID);

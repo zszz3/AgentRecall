@@ -693,6 +693,10 @@ export function loadAntigravitySessionRows(
   };
 }
 
+// Tool-only subagent runs hold no message, so they never reach the index and its
+// freshness check. Remember their file revisions to avoid parsing them every pass.
+const messagelessRevisions = new Map<string, string>();
+
 // Desktop Antigravity and the `agy` CLI share the same brain layout, transcript
 // format, and step database; only the root directory and source id differ.
 export function* loadAntigravitySessionsIterator(root: string, options: SessionLoadOptions): Generator<LoadedSession> {
@@ -718,13 +722,21 @@ export function* loadAntigravitySessionsIterator(root: string, options: SessionL
     // database stays in WAL mode while Antigravity is open, and a commit then
     // lands in the sidecar and leaves the database mtime untouched, so that file
     // joins the check as well.
-    const dependencyMtimeMs = Math.max(
-      safeStat(conversationDb).mtimeMs,
-      safeStat(`${conversationDb}-wal`).mtimeMs,
-      safeStat(path.join(root, "annotations", `${entry.name}.pbtxt`)).mtimeMs,
-    );
+    const dependencies = [
+      conversationDb,
+      `${conversationDb}-wal`,
+      path.join(root, "annotations", `${entry.name}.pbtxt`),
+    ].map(safeStat);
+    const dependencyMtimeMs = Math.max(...dependencies.map((file) => file.mtimeMs));
     if (shouldSkipFile(options, transcriptPath, stat, dependencyMtimeMs, source)) continue;
+    const revision = [stat, ...dependencies].map((file) => `${file.mtimeMs}:${file.size}`).join("|");
+    if (messagelessRevisions.get(transcriptPath) === revision) continue;
     const loaded = loadAntigravitySessionRows(transcriptPath, entry.name, stat, source, readJsonl(transcriptPath), readAntigravitySidecars(root, entry.name));
-    if (loaded) yield loaded;
+    if (loaded) {
+      messagelessRevisions.delete(transcriptPath);
+      yield loaded;
+    } else {
+      messagelessRevisions.set(transcriptPath, revision);
+    }
   }
 }

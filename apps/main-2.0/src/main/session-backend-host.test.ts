@@ -120,12 +120,13 @@ describe("session backend host", () => {
     expect(await host.call("get", { sessionKey })).toMatchObject({ status: 200, body: { sessionKey, warning: result.body.warning } });
 
     run.mockResolvedValueOnce(ok);
+    await host.call("refresh");
     const healthy = await search();
     expect(healthy).toMatchObject({ status: 200, body: { sessions: [{ sessionKey }] } });
     expect(healthy.body).not.toHaveProperty("warning");
 
     run.mockResolvedValueOnce({ ...partial, total: 1, skipped: 1 });
-    expect((await search()).status).toBe(500);
+    expect((await host.call("search", { query: "absent" })).status).toBe(500);
     run.mockResolvedValueOnce({ ...ok, error: "Unknown index failure" });
     expect((await search()).status).toBe(500);
     run.mockRejectedValueOnce(new Error("Worker unavailable"));
@@ -135,7 +136,7 @@ describe("session backend host", () => {
     expect(run).toHaveBeenCalledOnce();
   });
 
-  it("answers from the existing index only when a slow refresh cannot change the outcome silently", async () => {
+  it("answers hits before refreshing and waits whenever the index cannot be trusted", async () => {
     const { options } = await fixture();
     const { userDataPath } = options;
     const database = await openInitializedSqliteDatabase(resolveSqliteDatabasePath(userDataPath));
@@ -154,6 +155,9 @@ describe("session backend host", () => {
     const settled = (promise: Promise<unknown>) => Promise.race([
       promise.then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 700)),
     ]);
+    let elapsed = 0;
+    const now = performance.now.bind(performance);
+    vi.spyOn(performance, "now").mockImplementation(() => now() + elapsed);
     try {
       await add("existing");
       const host = await start({ ...options, createBackend: () => createSessionBackend({
@@ -167,16 +171,25 @@ describe("session backend host", () => {
       gate.resolve(ok);
       expect((await first).body).not.toHaveProperty("warning");
 
+      run.mockClear();
+      expect((await search("existing")).body.sessions).toHaveLength(1);
+      expect(run).not.toHaveBeenCalled();
+
+      elapsed += 6_000;
       gate = slow();
-      const stale = await search("existing");
-      expect(stale).toMatchObject({ status: 200, body: { sessions: [{ sessionKey: "codex-cli:existing" }], warning: expect.stringContaining("索引仍在更新") } });
-      expect(stale.body).not.toHaveProperty("indexVersion");
+      const early = await search("existing");
+      expect(early).toMatchObject({ status: 200, body: { sessions: [{ sessionKey: "codex-cli:existing" }], indexUpdatedAt: expect.any(String) } });
+      expect(early.body).not.toHaveProperty("warning");
+      await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+      expect((await search("existing")).status).toBe(200);
+      expect(run).toHaveBeenCalledOnce();
       const missing = search("arriving");
       expect(await settled(missing)).toBe(false);
       await add("arriving");
       gate.resolve(ok);
       expect((await missing).body).toMatchObject({ sessions: [{ sessionKey: "codex-cli:arriving" }] });
 
+      elapsed += 6_000;
       gate = slow();
       expect((await search("existing")).status).toBe(200);
       gate.resolve({ ...ok, error: "Unknown index failure" } as never);

@@ -135,8 +135,8 @@ export async function runSessionBackendSmoke(packagePath) {
       for (const [name, args] of [["search_sessions", { query: "搜索" }], ["get_session", { sessionKey: fresh[0].sessionKey }]]) {
         const response = await standalone.callTool({ name, arguments: args });
         assert.ok(!response.isError, JSON.stringify(response));
-        const { indexVersion: _own, ...own } = JSON.parse(response.content[0].text);
-        const { indexVersion: _gateway, ...gateway } = await tool(name, args);
+        const { indexVersion: _own, indexUpdatedAt: _ownTime, ...own } = JSON.parse(response.content[0].text);
+        const { indexVersion: _gateway, indexUpdatedAt: _gatewayTime, ...gateway } = await tool(name, args);
         assert.deepEqual(own, gateway);
       }
     } finally {
