@@ -54,8 +54,19 @@ function packTraceEvents(tx: SqliteQueryable, fromRowid: number): Batch {
   return { lowest: rows.at(-1)?.rowid ?? null };
 }
 
+function pragmaNumber(database: SqliteDatabase, name: string): number {
+  return Number(Object.values(database.get(`pragma ${name}`)!)[0]);
+}
+
+/** Windows cannot truncate a file another connection maps, and SQLite reports that VACUUM as a success. */
+function hasUnusedTail(database: SqliteDatabase): boolean {
+  if (database.filePath === ":memory:") return false;
+  const usedBytes = pragmaNumber(database, "page_count") * pragmaNumber(database, "page_size");
+  return fs.statSync(database.filePath).size > usedBytes * 1.25;
+}
+
 function reclaimFreePages(database: SqliteDatabase): void {
-  const pragma = (name: string) => Number(Object.values(database.get(`pragma ${name}`)!)[0]);
+  const pragma = (name: string) => pragmaNumber(database, name);
   const liveBytes = (pragma("page_count") - pragma("freelist_count")) * pragma("page_size");
   if (database.filePath !== ":memory:") {
     // VACUUM builds a full copy and then writes it through the WAL.
@@ -78,6 +89,7 @@ function reclaimFreePages(database: SqliteDatabase): void {
   }
   resetHanIndex(database);
   database.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  if (hasUnusedTail(database)) throw new Error("Another connection kept the session index file from shrinking.");
 }
 
 /**
@@ -104,7 +116,8 @@ export function compactStorage(
       });
     }
   }
-  if (nextRowid("space") === undefined) return "done";
+  // Earlier versions could record this step as finished without shrinking the file.
+  if (nextRowid("space") === undefined && !hasUnusedTail(database)) return "done";
   if (!options.reclaimSpace) return "space";
   reclaimFreePages(database);
   database.run("delete from storage_compaction where step = 'space'");

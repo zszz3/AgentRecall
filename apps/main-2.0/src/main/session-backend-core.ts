@@ -264,7 +264,9 @@ export async function createSessionBackend(options: { userDataPath: string; home
           throw error;
         }
       },
-      compact: (reclaimSpace) => ownedIndexer.compact(reclaimSpace),
+      compact: (reclaimSpace) => reclaimSpace
+        ? ownedDatabase.withoutMemoryMap(() => ownedIndexer.compact(true))
+        : ownedIndexer.compact(false),
       close: () => {
         stopped = true;
         stopping ??= (async () => {

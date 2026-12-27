@@ -287,6 +287,16 @@ export class SqliteDatabase implements SqliteQueryable {
     }
   }
 
+  /** Keeps this connection from mapping the file while another one shrinks it, which Windows would block. */
+  async withoutMemoryMap<T>(run: () => Promise<T>): Promise<T> {
+    this.exec("PRAGMA mmap_size = 0");
+    try {
+      return await run();
+    } finally {
+      if (!this.closed) this.exec(`PRAGMA mmap_size = ${DEFAULT_MMAP_SIZE_BYTES}`);
+    }
+  }
+
   async close(): Promise<void> {
     if (this.closePromise) return this.closePromise;
     this.closed = true;

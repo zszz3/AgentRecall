@@ -175,6 +175,30 @@ describe("storage compaction", () => {
     expect(compactStorage(database, { budgetMs: 60_000, reclaimSpace: false })).toBe("space");
   });
 
+  it("shrinks a file that an earlier run left oversized once other connections stop mapping it", async () => {
+    const { database, expected } = await upgraded();
+    expect(compactStorage(database, { budgetMs: 60_000, reclaimSpace: true })).toBe("done");
+    const file = path.join(directory, "test.sqlite");
+    const compacted = fs.statSync(file).size;
+    await database.close();
+    fs.truncateSync(file, compacted + 4_000_000);
+
+    const reader = await open();
+    await readAll(reader);
+    const writer = await open();
+    expect(compactStorage(writer, { budgetMs: 60_000, reclaimSpace: false })).toBe("space");
+    if (process.platform === "win32") {
+      expect(() => compactStorage(writer, { budgetMs: 60_000, reclaimSpace: true })).toThrow(/kept the session index file from shrinking/);
+      expect(compactStorage(writer, { budgetMs: 60_000, reclaimSpace: false })).toBe("space");
+    }
+    await reader.withoutMemoryMap(async () => {
+      await readAll(reader);
+      expect(compactStorage(writer, { budgetMs: 60_000, reclaimSpace: true })).toBe("done");
+    });
+    expect(fs.statSync(file).size).toBeLessThan(compacted + 1_000_000);
+    expect(await readAll(reader)).toEqual(expected);
+  });
+
   it("has nothing to do for a new database", async () => {
     expect(compactStorage(await open(), { budgetMs: 0, reclaimSpace: true })).toBe("done");
   });
