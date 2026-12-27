@@ -88,7 +88,7 @@ export function mcpToolDefinitions(): McpToolDefinition[] {
     },
     {
       name: "search_sessions",
-      description: "排查报错或动手修改前，先查过去如何解决同类问题。本机结果先给 cards：从过往会话提炼的经验与决策（问题、做法、试过无效的做法、来源会话、轮次和日期），再给 sessions：多个词可分布在同一会话的不同轮次，带命中轮次的 turnIndex 和片段。当前会话排在最后。团队结果带命中轮次。用 get_session 读取原文。",
+      description: "排查报错或动手修改前，先查过去如何解决同类问题。本机结果先给 cards：从过往会话提炼的经验与决策（问题、做法、试过无效的做法、来源会话、轮次和日期），再给 sessions：多个词可分布在同一会话的不同轮次，带命中轮次的 turnIndex 和片段。当前会话排在最后。本机结果的 indexUpdatedAt 是索引更新时间，之后写入的内容可能还搜不到。团队结果带命中轮次。用 get_session 读取原文。",
       inputSchema: objectSchema({
         query: { type: "string", maxLength: 1000, description: "优先用报错原文、函数名或几个关键词。用英文双引号匹配连续短语。" },
         scope: { type: "string", enum: ["local", "team"], default: "local" },
