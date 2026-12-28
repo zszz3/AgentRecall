@@ -78,6 +78,7 @@ export interface McpClientManager {
 interface McpClientPreferenceStore {
   codex?: boolean;
   claude?: boolean;
+  omp?: boolean;
   cursor?: boolean;
   gemini?: boolean;
   opencode?: boolean;
@@ -149,7 +150,7 @@ export function createMcpClientManager(deps: {
       }
       const nextTransport = request.transport
         ?? transports[request.clientId]
-        ?? (request.clientId === "codex" || request.clientId === "claude" ? "stdio" : "http");
+        ?? (request.clientId === "codex" || request.clientId === "claude" || request.clientId === "omp" ? "stdio" : "http");
 
       if (request.allowedServerIds !== undefined) {
         const allowed = { ...(preferenceStore.get("allowedServerIds") ?? {}) };

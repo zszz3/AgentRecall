@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const require = createRequire(import.meta.url);
 const childProcess = require("node:child_process") as typeof import("node:child_process");
@@ -141,6 +141,14 @@ describe("setup-mcp Codex config", () => {
 });
 
 describe("setup-mcp client connections", () => {
+  // omp exports this to the shells it starts; it would point these tests at the real config.
+  beforeEach(() => {
+    vi.stubEnv("PI_CODING_AGENT_DIR", undefined);
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it("detects common CLI install locations without requiring an existing config", () => {
     const home = mkdtempSync(path.join(os.tmpdir(), "agent-recall-client-detection-"));
     const previous = {
@@ -221,7 +229,77 @@ describe("setup-mcp client connections", () => {
     }
   });
 
-  it("configures and removes Streamable HTTP Hub entries for all 7 supported clients", () => {
+  it("connects Oh My Pi over STDIO or HTTP, lifts its denylist and leaves other servers alone", () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), "agent-recall-omp-client-"));
+    const previous = {
+      testHome: process.env.AGENT_RECALL_TEST_HOME,
+      bridge: process.env.AGENT_RECALL_MCP_BRIDGE,
+    };
+    const hub = { url: "http://127.0.0.1:4326/mcp", token: "secret-token-123" };
+    const configPath = path.join(home, ".omp", "agent", "mcp.json");
+    const setEnabled = setClientEnabled as unknown as (id: string, enabled: boolean, opts: unknown) => void;
+    const connections = clientConnections as unknown as (
+      prefs: Record<string, boolean>,
+      homeDir: string,
+      opts?: { transports: Record<string, string> },
+    ) => { clients: Array<{ clientId: string; enabled: boolean; configured: boolean; transport: string }> };
+    const omp = (prefs: Record<string, boolean>, transports: Record<string, string> = {}) =>
+      connections(prefs, home, { transports }).clients.find((client) => client.clientId === "omp");
+    const readConfig = () => JSON.parse(readFileSync(configPath, "utf8"));
+    try {
+      process.env.AGENT_RECALL_TEST_HOME = home;
+      process.env.AGENT_RECALL_MCP_BRIDGE = "/data/automation-mcp-bridge.json";
+      mkdirSync(path.dirname(configPath), { recursive: true });
+      writeFileSync(configPath, JSON.stringify({
+        mcpServers: { other: { command: "x" } },
+        disabledServers: ["agent-recall", "unwanted"],
+      }));
+
+      expect(omp({})).toMatchObject({ enabled: false, configured: false, transport: "stdio" });
+
+      setEnabled("omp", true, { homeDir: home, transport: "stdio", hub });
+      expect(readConfig()).toEqual({
+        mcpServers: {
+          other: { command: "x" },
+          "agent-recall": {
+            type: "stdio",
+            command: expect.any(String),
+            args: [expect.stringContaining("gateway-entry.js")],
+            env: { AGENT_RECALL_MCP_BRIDGE: "/data/automation-mcp-bridge.json" },
+          },
+        },
+        disabledServers: ["unwanted"],
+      });
+      expect(omp({ omp: true })).toMatchObject({ enabled: true, configured: true, transport: "stdio" });
+      expect(omp({ omp: true }, { omp: "http" })?.configured).toBe(false);
+
+      setEnabled("omp", true, { homeDir: home, transport: "http", hub });
+      expect(readConfig().mcpServers["agent-recall"]).toEqual({
+        type: "http",
+        url: "http://127.0.0.1:4326/mcp/omp",
+        headers: { Authorization: "Bearer secret-token-123" },
+      });
+      expect(omp({ omp: true })).toMatchObject({ configured: true, transport: "http" });
+
+      // Turned off inside omp: the entry is still there but omp does not load it.
+      const connected = readConfig();
+      writeFileSync(configPath, JSON.stringify({ ...connected, disabledServers: ["agent-recall"] }));
+      expect(omp({ omp: true })?.configured).toBe(false);
+      writeFileSync(configPath, JSON.stringify({
+        mcpServers: { "agent-recall": { ...connected.mcpServers["agent-recall"], enabled: false }, other: { command: "x" } },
+      }));
+      expect(omp({ omp: true })?.configured).toBe(false);
+
+      setEnabled("omp", false, { homeDir: home });
+      expect(readConfig()).toEqual({ mcpServers: { other: { command: "x" } } });
+    } finally {
+      restoreEnvironment("AGENT_RECALL_TEST_HOME", previous.testHome);
+      restoreEnvironment("AGENT_RECALL_MCP_BRIDGE", previous.bridge);
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("configures and removes Streamable HTTP Hub entries for the clients that default to HTTP and for Codex and Claude Code", () => {
     const home = mkdtempSync(path.join(os.tmpdir(), "agent-recall-http-hub-clients-"));
     const previous = {
       testHome: process.env.AGENT_RECALL_TEST_HOME,

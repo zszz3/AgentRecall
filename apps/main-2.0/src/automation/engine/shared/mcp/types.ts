@@ -133,6 +133,7 @@ export interface AgentMcpBinding {
 export type McpExternalClientId =
   | "codex"
   | "claude"
+  | "omp"
   | "cursor"
   | "gemini"
   | "opencode"

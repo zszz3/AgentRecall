@@ -44,7 +44,7 @@ agent-recall --update
 
 1. 如果只想搜索历史会话，打开 **Session**，点击 **更新索引**。Claude Code、Codex 和全部可选来源默认启用。
 2. 如果不想索引某些编码 Agent 的会话，在 **设置 → 可选来源** 中关闭对应来源。
-3. 如果要从 Codex 或 Claude Code 使用 AgentRecall 工具，打开 **MCP** 连接客户端。
+3. 如果要从 Codex、Claude Code 或 Oh My Pi 使用 AgentRecall 工具，打开 **MCP** 连接客户端。
 4. 如果要使用 AI 找会话、Memory 经验卡或 AI 探索 Skill，在 **网关 → 模型网关** 中导入或添加一个模型服务（无需开启本地网关端口即可直接供 AgentRecall 内置功能使用）。
 
 应用启动后会常驻菜单栏或系统托盘。默认终端、全局快捷键、主题和语言都可以在设置中调整。
@@ -226,7 +226,7 @@ Codex 压缩后的历史日志也支持搜索和分页。使用较旧 Python 的
 
 MCP 页面右上角在两个视图之间切换：**工具源** 管理 AgentRecall Gateway 开放的工具；**Agent 与团队** 列出各个 Agent 自己配置的 MCP 服务和团队 MCP（见下文）。AgentRecall 为 Codex 和 Claude Code 各维护一个名为 `agent-recall` 的 Gateway 配置。AgentRecall 需要保持运行，Gateway 才能访问页面中已启用的工具。
 
-点击页面右上角的 **连接客户端**，可以在弹窗中查看 Codex、Claude Code 的检测状态、配置文件路径，并单独连接或断开。连接即表示信任 AgentRecall Gateway：Codex 和 Claude Code 调用它开放的工具时不会重复请求批准；断开时会同时移除 Gateway 和这项信任。应用启动时会修复已启用且已检测到的客户端配置；手动断开后不会在下次启动时自动重连。修改连接后需重启对应客户端。
+点击页面右上角的 **连接客户端**，可以在弹窗中查看 Codex、Claude Code、Oh My Pi 等客户端的检测状态、配置文件路径，并单独连接或断开。Oh My Pi 需要手动打开一次，工具审批沿用它自己的设置。连接即表示信任 AgentRecall Gateway：Codex 和 Claude Code 调用它开放的工具时不会重复请求批准；断开时会同时移除 Gateway 和这项信任。应用启动时会修复已启用且已检测到的客户端配置；手动断开后不会在下次启动时自动重连。修改连接后需重启对应客户端。
 
 ### 两层工具入口
 
@@ -247,7 +247,7 @@ Gateway 对外固定开放七个工具：
 
 ### 查看 Agent 与团队的 MCP
 
-**Agent 与团队** 视图读取 Claude Code、Codex、Gemini CLI、Qwen Code、OpenCode、Cursor 和 ZCode 的用户级配置，以及有会话记录的本机项目里的 `.mcp.json`、`.codex/config.toml` 等项目配置；同一个服务在多处配置时只列一次，详情里列出所有配置位置。页面只读：点 **用编辑器打开** 修改配置文件。环境变量和请求头只显示名称，疑似密钥的参数值显示为 `[redacted]`。团队 MCP 也列在这里，可以 **加为工具源**，编辑请到团队空间。
+**Agent 与团队** 视图读取 Claude Code、Codex、Oh My Pi、Gemini CLI、Qwen Code、OpenCode、Cursor 和 ZCode 的用户级配置，以及有会话记录的本机项目里的 `.mcp.json`、`.codex/config.toml` 等项目配置；同一个服务在多处配置时只列一次，详情里列出所有配置位置。页面只读：点 **用编辑器打开** 修改配置文件。环境变量和请求头只显示名称，疑似密钥的参数值显示为 `[redacted]`。团队 MCP 也列在这里，可以 **加为工具源**，编辑请到团队空间。
 
 ## 5. Memory 经验卡
 

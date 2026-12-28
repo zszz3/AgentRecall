@@ -175,7 +175,7 @@ export function ConfiguredMcpCatalog({ language, switcher, onOpenTeamSpace, team
   if (!current) {
     detail = <EmptyState
       title={catalog === null ? l("Looking for MCP servers…", "正在查找 MCP 服务…") : l("No MCP servers", "没有 MCP 服务")}
-      description={l("AgentRecall reads the MCP settings of Claude Code, Codex, Gemini CLI, Qwen Code, OpenCode, Cursor and ZCode, and the MCP files in projects with Sessions.", "AgentRecall 会读取 Claude Code、Codex、Gemini CLI、Qwen Code、OpenCode、Cursor 和 ZCode 的 MCP 配置，以及有会话的项目里的 MCP 配置文件。")}
+      description={l("AgentRecall reads the MCP settings of Claude Code, Codex, Oh My Pi, Gemini CLI, Qwen Code, OpenCode, Cursor and ZCode, and the MCP files in projects with Sessions.", "AgentRecall 会读取 Claude Code、Codex、Oh My Pi、Gemini CLI、Qwen Code、OpenCode、Cursor 和 ZCode 的 MCP 配置，以及有会话的项目里的 MCP 配置文件。")}
     />;
   } else if (current.selection.kind === "agent") {
     const server = current.selection.server;
