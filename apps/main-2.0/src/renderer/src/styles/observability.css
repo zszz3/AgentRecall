@@ -1199,8 +1199,7 @@ button.obs-hist-col:hover {
   font-size: var(--type-xs);
 }
 
-.issue-copy > small,
-.issue-detail-head p {
+.issue-copy > small {
   overflow: hidden;
   color: var(--ink-muted);
   font-size: var(--type-xs);
@@ -1293,7 +1292,24 @@ button.obs-hist-col:hover {
   font-weight: 600;
 }
 
-.issue-detail-head p { margin: 3px 0 0; }
+.issue-detail-head p,
+.issue-ignored {
+  margin: 3px 0 0;
+  color: var(--ink-muted);
+  font-size: var(--type-xs);
+}
+
+.issue-ignored {
+  flex: none;
+  margin: 0;
+  padding: 6px 24px;
+  border-bottom: 1px solid var(--border);
+}
+
+.issue-detail-head > .obs-button {
+  flex: none;
+  align-self: center;
+}
 
 .issue-detail-head > dl {
   display: flex;
@@ -1315,91 +1331,287 @@ button.obs-hist-col:hover {
 }
 
 .issue-detail-body {
-  display: grid;
-  min-height: 0;
-  flex: 1;
-  grid-template-columns: minmax(0, 1fr) 280px;
-}
-
-.issue-main {
-  display: flex;
-  min-width: 0;
-  min-height: 0;
-  flex-direction: column;
-  border-inline-end: 1px solid var(--border);
-}
-
-.issue-chart {
-  display: flex;
-  flex: none;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  padding: 12px 24px 8px;
-  color: var(--ink-faint);
-  font-size: var(--type-xs);
-}
-
-.issue-chart > .issue-bars {
-  width: 100%;
-  height: 46px;
-  gap: 2px;
-  margin-bottom: 3px;
-}
-
-.issue-chart i { border-radius: 2px 2px 0 0; }
-.issue-chart .issue-bars > i[data-in-range] { background: var(--warning); }
-
-.issue-nav {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 24px;
-  border-block: 1px solid var(--border);
-  background: var(--inset);
-}
-
-.issue-nav > b {
-  flex: none;
-  font-weight: 600;
-}
-
-.issue-nav > span {
-  color: var(--ink-muted);
-  white-space: nowrap;
-}
-
-.issue-nav > .issue-nav-session {
-  overflow: hidden;
-  min-width: 0;
-  text-overflow: ellipsis;
-}
-
-.issue-nav > .obs-button { flex: none; }
-.issue-nav > span + .obs-button { margin-inline-start: auto; }
-.issue-nav > .obs-button:has(> svg) { padding: 0 7px; }
-
-.issue-nav > .issue-open,
-.issue-nav > .issue-open:hover {
-  border-color: var(--primary);
-  background: var(--primary);
-  color: var(--primary-foreground);
-  font-weight: 500;
-}
-
-.issue-steps {
   min-height: 0;
   flex: 1;
   overflow-y: auto;
+}
+
+.issue-detail-body[data-has-groups] {
+  display: grid;
+  overflow: hidden;
+  grid-template-columns: clamp(240px, 28%, 380px) minmax(0, 1fr);
+}
+
+.issue-groups {
+  overflow-y: auto;
+  min-height: 0;
+  padding-block: 4px 12px;
+  border-inline-end: 1px solid var(--border);
+}
+
+.issue-groups h3 {
+  margin: 0;
+  padding: 12px 24px 4px;
+  color: var(--ink-muted);
+  font-size: var(--type-xs);
+  font-weight: 500;
+}
+
+.issue-groups button {
+  display: flex;
+  width: 100%;
+  align-items: baseline;
+  gap: 12px;
+  padding: 5px 24px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  text-align: start;
+}
+
+.issue-groups button:hover,
+.issue-occurrence:hover { background: var(--hover); }
+
+.issue-groups button[aria-current] {
+  background: var(--brand-soft);
+  box-shadow: inset 3px 0 0 var(--brand);
+}
+
+.issue-groups button:focus-visible,
+.issue-occurrence:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: -2px;
+}
+
+/* Names that differ only at the end, such as `browser_navigate_back`, need a second line. */
+.issue-groups button > :first-child {
+  display: -webkit-box;
+  overflow: hidden;
+  min-width: 0;
+  flex: 1;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+}
+
+.issue-groups button > :is(small, i) {
+  flex: none;
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+}
+
+.issue-groups small {
+  color: var(--ink-muted);
+  font-size: var(--type-xs);
+}
+
+.issue-groups i {
+  min-width: 48px;
+  text-align: end;
+}
+
+.issue-main {
+  /* The plain warning color is too light for small text on a light background. */
+  --loss-text: color-mix(in oklab, var(--warning) 75%, var(--ink));
+  min-width: 0;
+  min-height: 0;
+  padding: 16px 24px 24px;
+}
+
+.issue-detail-body[data-has-groups] > .issue-main { overflow-y: auto; }
+
+.issue-detail-body code {
+  padding: 0;
+  background: none;
+  color: inherit;
+  font-family: var(--font-mono);
+  font-size: var(--type-xs);
+  /* Tool names such as `mcp_filesystem` must not join letters. */
+  font-variant-ligatures: none;
+}
+
+.issue-subject {
+  margin: 0;
+  font-size: var(--type-lg);
+  font-weight: 600;
+  overflow-wrap: anywhere;
   user-select: text;
 }
 
+.issue-subject > code { font-size: var(--type-md); }
+
+.issue-fact {
+  margin: 0;
+  color: var(--ink-2);
+  line-height: 1.6;
+}
+
+.issue-subject + .issue-fact { margin-top: 3px; }
+
+.cache-loss-place {
+  display: flex;
+  overflow: hidden;
+  max-width: 760px;
+  height: 30px;
+  align-items: stretch;
+  margin-top: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--corner-md);
+  color: var(--ink-muted);
+  font-size: var(--type-xs);
+}
+
+.cache-loss-place > * {
+  overflow: hidden;
+  flex: none;
+  padding-inline: 12px;
+  line-height: 28px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cache-loss-place > * + :not(em) { border-inline-start: 1px solid var(--line-subtle); }
+
+.cache-loss-place > [data-changed] {
+  min-width: 0;
+  flex: 0 1 auto;
+  padding-inline: 12px;
+  background: color-mix(in oklab, var(--warning) 14%, transparent);
+  color: var(--loss-text);
+  font-weight: 600;
+  line-height: 28px;
+}
+
+.cache-loss-place > :is([data-lost], em) {
+  background: color-mix(in oklab, var(--warning) 5%, transparent);
+}
+
+.cache-loss-place > em {
+  flex: 1 0 auto;
+  color: var(--loss-text);
+  font-style: normal;
+  text-align: end;
+}
+
+.issue-main > :not(.issue-occurrences) + .issue-occurrences { margin-top: 14px; }
+
+.issue-columns,
+.issue-occurrence {
+  display: flex;
+  width: 100%;
+  align-items: baseline;
+  gap: 12px;
+  border: 0;
+  border-bottom: 1px solid var(--line-subtle);
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+
+.issue-columns {
+  padding: 5px 0 5px 25px;
+  border-bottom-color: var(--border);
+  color: var(--ink-muted);
+  font-size: var(--type-xs);
+}
+
+.issue-columns button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+}
+
+.issue-columns button:is(:hover, [aria-pressed="true"]) { color: var(--ink); }
+
+.issue-occurrence {
+  padding: 7px 0;
+  cursor: pointer;
+}
+
+.issue-occurrence > svg {
+  flex: none;
+  align-self: center;
+  color: var(--ink-faint);
+}
+
+.issue-occurrence[aria-expanded="true"] { border-bottom-color: transparent; }
+.issue-occurrence[aria-expanded="true"] > svg { transform: rotate(90deg); }
+
+:is(.issue-columns, .issue-occurrence) > * { flex: none; }
+
+.issue-occurrence > :is(time, .issue-cached) { color: var(--ink-muted); }
+
+.issue-occurrence > :is(time, .issue-cached, .issue-cost, .issue-change) {
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+:is(.issue-columns, .issue-occurrence) > :is(time, .issue-time) { width: 80px; }
+
+:is(.issue-columns, .issue-occurrence) > .issue-session {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: baseline;
+  gap: 8px;
+}
+
+:is(.issue-session > span, .issue-call) {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.issue-session > em {
+  flex: none;
+  color: var(--ink-muted);
+  font-size: var(--type-xs);
+  font-style: normal;
+}
+
+:is(.issue-columns, .issue-occurrence) > .issue-call { flex: 1.2; }
+:is(.issue-columns, .issue-occurrence) > .issue-change { width: 118px; }
+:is(.issue-columns, .issue-occurrence) > .issue-cached { width: 104px; }
+
+:is(.issue-columns, .issue-occurrence) > .issue-cost {
+  width: 72px;
+  text-align: end;
+}
+
+.issue-opened {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+  padding: 2px 0 16px 25px;
+  border-bottom: 1px solid var(--line-subtle);
+  user-select: text;
+}
+
+.issue-opened > * { width: 100%; }
+.issue-opened > .obs-button { width: auto; }
+
+.issue-opened > p {
+  margin: 0;
+  color: var(--ink-2);
+}
+
+.issue-occurrences > .obs-link { margin-top: 10px; }
+
 .issue-step {
   display: grid;
-  grid-template-columns: 48px 88px minmax(0, 1fr) 72px;
+  grid-template-columns: 48px minmax(0, 24%) minmax(0, 1fr) auto;
   gap: 0 12px;
-  padding: 6px 24px;
-  border-bottom: 1px solid var(--line-subtle);
+  padding: 7px 12px;
   color: var(--ink-muted);
   font-size: var(--type-xs);
   line-height: 18px;
@@ -1428,17 +1640,13 @@ button.obs-hist-col:hover {
 
 .issue-step > span:nth-child(4) { text-align: end; }
 
-.issue-step.is-hit,
-.issue-step.issue-model-call {
-  padding-block: 9px;
+.issue-step.is-hit {
   background: color-mix(in oklab, var(--warning) 8%, transparent);
-  box-shadow: inset 3px 0 0 var(--warning);
   color: var(--ink);
 }
 
 .issue-step.is-hit[data-failed] {
   background: color-mix(in oklab, var(--danger) 6%, transparent);
-  box-shadow: inset 3px 0 0 var(--danger);
 }
 
 .issue-step.is-hit > code {
@@ -1448,7 +1656,7 @@ button.obs-hist-col:hover {
   white-space: pre-wrap;
 }
 
-.issue-step:is(.is-hit, .issue-model-call) > b {
+.issue-step.is-hit > b {
   color: var(--ink);
   font-weight: 600;
 }
@@ -1461,11 +1669,79 @@ button.obs-hist-col:hover {
 
 .issue-step[data-failed] > :is(.issue-result, span:nth-child(4)) { color: var(--danger); }
 
+.issue-box {
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--corner-md);
+}
+
+.issue-box > div + div { border-top: 1px solid var(--line-subtle); }
+
+.cache-loss-step > :is(code, span) {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.issue-box i { font-style: normal; }
+
+.issue-box b {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.cache-loss-step {
+  display: grid;
+  align-items: baseline;
+  gap: 0 12px;
+  grid-template-columns: 64px minmax(0, 24%) minmax(0, 1fr) auto;
+  padding: 7px 12px;
+  color: var(--ink-muted);
+}
+
+.cache-loss-step > :is(time, i) {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.cache-loss-step > code:nth-child(2) { color: var(--ink); }
+
+.cache-loss-step[data-cause] { background: color-mix(in oklab, var(--warning) 8%, transparent); }
+
+.cache-loss-step[data-cause] > :is(:nth-child(3), i) {
+  color: var(--loss-text);
+  font-weight: 600;
+}
+
+.cache-loss-step[data-failed] > :is(:nth-child(3), i) { color: var(--danger); }
+
+.cache-loss-lines {
+  display: grid;
+  padding: 8px 12px;
+  line-height: 1.65;
+}
+
+.cache-loss-lines > code {
+  display: -webkit-box;
+  overflow: hidden;
+  padding-inline-start: 2ch;
+  color: var(--danger);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+  text-indent: -2ch;
+}
+
+.cache-loss-lines > [data-added] { color: var(--success-text); }
+.cache-loss-lines > span { color: var(--ink-muted); }
+.cache-loss-lines > code + span { margin-top: 6px; }
+
 .issue-steps-loading {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  padding: 14px 24px;
+  padding-block: 8px;
   /* Steps usually arrive within a few milliseconds; do not flash placeholders for those. */
   animation: issue-loading 200ms 200ms both;
 }
@@ -1480,99 +1756,11 @@ button.obs-hist-col:hover {
   from { opacity: 0; }
 }
 
-.issue-side {
-  overflow-y: auto;
-  padding: 14px 18px;
-}
-
-.issue-side > section + section {
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border);
-}
-
-.issue-side h3 {
-  margin: 0 0 6px;
-  color: var(--ink-muted);
-  font-size: var(--type-xs);
-  font-weight: 600;
-}
-
-.issue-side p {
-  margin: 0;
-  color: var(--ink-2);
-  line-height: 1.6;
-}
-
-.issue-side .obs-button + p {
-  margin-top: 8px;
-  color: var(--ink-muted);
-  font-size: var(--type-xs);
-}
-
-.issue-side dl { margin: 0; }
-
-.issue-side dl > div {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  padding-block: 2px;
-}
-
-.issue-side dt { color: var(--ink-muted); }
-.issue-side dd { margin: 0; }
-
-.issue-sessions > button:not(.obs-link) {
-  display: flex;
-  width: calc(100% + 12px);
-  align-items: center;
-  gap: 8px;
-  margin-inline: -6px;
-  padding: 4px 6px;
-  border: 0;
-  border-radius: var(--corner-sm);
-  background: none;
-  color: inherit;
-  cursor: pointer;
-  font: inherit;
-  text-align: start;
-}
-
-.issue-sessions > button:not(.obs-link):hover { background: var(--hover); }
-
-.issue-causes > button[aria-pressed="true"] {
-  background: var(--brand-soft);
-  color: var(--accent-indigo);
-}
-
-.issue-sessions > [aria-current] > span { font-weight: 600; }
-
-.issue-sessions span {
-  overflow: hidden;
-  flex: 1;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.issue-sessions small {
-  flex: none;
-  color: var(--ink-muted);
-  font-size: var(--type-xs);
-}
-
 @container (max-width: 960px) {
   .issue-head,
   .issue-row { grid-template-columns: minmax(0, 1fr) 176px 52px 52px 76px; }
-  .issue-recent { display: none; }
-  /* One column that scrolls as a whole: the facts follow the steps. */
-  .issue-detail-body {
-    display: block;
-    overflow-y: auto;
-  }
-  .issue-main { border: 0; }
-  .issue-steps,
-  .issue-side { overflow: visible; }
-  .issue-side { padding-inline: 24px; }
+  .issue-recent,
+  :is(.issue-columns, .issue-occurrence) > .issue-cached { display: none; }
 }
 
 @container (max-width: 680px) {
@@ -1582,7 +1770,16 @@ button.obs-hist-col:hover {
   .issue-head > :nth-child(3),
   .issue-head > :nth-child(5),
   .issue-row > :nth-child(5) { display: none; }
-  .issue-nav { flex-wrap: wrap; }
+  /* One column that scrolls as a whole. */
+  .issue-detail-body[data-has-groups] {
+    display: block;
+    overflow-y: auto;
+  }
+  .issue-groups {
+    max-height: 40vh;
+    border: 0;
+    border-bottom: 1px solid var(--border);
+  }
   .issue-detail-head { flex-direction: column; align-items: stretch; gap: 10px; }
   .issue-detail-head > div { flex: none; }
   .issue-detail-head > dl { align-self: flex-start; }

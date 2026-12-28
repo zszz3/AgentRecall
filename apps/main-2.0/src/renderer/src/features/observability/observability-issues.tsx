@@ -1,14 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactElement } from "react";
-import { ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, Search } from "lucide-react";
-import { formatMessageTime } from "../../../../core/format-session";
+import { ArrowLeft, ChevronDown, ChevronRight, Search } from "lucide-react";
 import {
   ISSUE_TREND_DAYS,
   summarizeCacheLossCauses,
   summarizeIssue,
-  type CacheLossCause,
   type IssueKind,
   type IssueOccurrence,
+  type IssueStepsTarget,
   type IssueSummary,
   type ObservabilityIssueReport,
   type ObservabilityIssueStep,
@@ -18,10 +17,12 @@ import type { SessionStatsPeriod, SessionTurnSummary } from "../../../../core/ty
 import { localize, type LanguageMode } from "../../language";
 import { MenuButton, type MenuItem } from "../../ui/menu";
 import { AgentIcon } from "../sessions/agent-icon";
+import { cachedTokensLost, CacheLossPlace, CacheLossSteps, cacheLossStepsTarget } from "./cache-loss-detail";
 import {
-  cacheLossCauseExplanation,
   cacheLossCauseLabel,
-  describeModelCall,
+  cacheLossColumn,
+  cacheLossFact,
+  cacheLossSubject,
   formatCharacters,
   formatIssueCost,
   formatWait,
@@ -30,16 +31,17 @@ import {
   issueKindLabel,
   issueSubtitle,
   issueTitle,
+  type IssueSubject,
 } from "./issue-copy";
 
 const DAY_MS = 86_400_000;
 const WEEK_DAYS = 7;
 const IGNORED_KEY = "agent-recall.observability.ignored-problems.v1";
-const SESSION_LIMIT = 12;
+const OCCURRENCE_LIMIT = 200;
 
 /** The part of a Turn that is enough to open its session there. */
 export type TurnFocus = Pick<SessionTurnSummary, "id" | "turnIndex" | "sourceMessageIndex" | "startedAt">;
-export type LoadIssueSteps = (target: { turnId: string; spanId: string | null }) => Promise<ObservabilityIssueSteps>;
+export type LoadIssueSteps = (target: IssueStepsTarget) => Promise<ObservabilityIssueSteps>;
 
 type Agent = ObservabilityIssueReport["agents"][number];
 type SortKey = "sessions" | "count" | "recent" | "spend";
@@ -188,8 +190,6 @@ export function ObservabilityIssues({ report, loadedAt, period, language, harnes
           title={issueTitle(selected, language)}
           agent={agents.get(selected.harnessId)}
           sessionTitles={report.sessionTitles}
-          firstAt={selected.occurrences[0]!.at}
-          now={loadedAt}
           period={period}
           language={language}
           isIgnored={ignored.has(selected.key)}
@@ -304,16 +304,17 @@ function IssueRow({ summary, agent, period, now, language, onSelect }: {
 
 const occurrenceKey = ({ turnId, spanId, at }: IssueOccurrence): string => `${spanId ?? turnId} ${at}`;
 
-type StepsState = { key: string; steps: ObservabilityIssueSteps | null };
+function formatDayTime(at: number): string {
+  const date = new Date(at);
+  return `${date.getMonth() + 1}/${date.getDate()} ${date.toLocaleTimeString("en-GB").slice(0, 5)}`;
+}
 
-function IssueDetail({ summary, title, agent, sessionTitles, firstAt, now, period, language, isIgnored, saveFailed, loadSteps, onBack, onToggleIgnored, onOpenSession }: {
+function IssueDetail({ summary, title, agent, sessionTitles, period, language, isIgnored, saveFailed, loadSteps, onBack, onToggleIgnored, onOpenSession }: {
   /** Null when the problem did not occur in the chosen period. */
   summary: IssueSummary | null;
   title: string;
   agent: Agent | undefined;
   sessionTitles: Record<string, string>;
-  firstAt: number;
-  now: number;
   period: SessionStatsPeriod;
   language: LanguageMode;
   isIgnored: boolean;
@@ -326,254 +327,277 @@ function IssueDetail({ summary, title, agent, sessionTitles, firstAt, now, perio
   const l = (en: string, zh: string) => localize(language, en, zh);
   const backRef = useRef<HTMLButtonElement>(null);
   useEffect(() => backRef.current?.focus({ preventScroll: true }), []);
-  const back = (
-    <button ref={backRef} type="button" className="issue-back" onClick={onBack}>
-      <ArrowLeft size={13} aria-hidden="true" />
-      {l("Back to problems", "返回问题列表")}
-    </button>
-  );
-  const agentName = agent ? <span className="issue-agent"><AgentIcon source={agent.iconSource} size={14} decorative />{agent.label}</span> : null;
-  if (!summary) {
-    return (
-      <div className="issue-detail">
-        <header className="issue-detail-head"><div><nav>{back}{agentName}</nav><h2>{title}</h2></div></header>
-        <div className="obs-state"><strong>{l("This did not happen in this period", "这段时间没有出现过")}</strong></div>
-      </div>
-    );
-  }
-  const { issue, count, sessionCount, cost, daily, previousWeekCount, occurrences, lastAt } = summary;
-  const subtitle = issueSubtitle(summary, language);
-  const costLabel = issueCostLabel(issue.kind, language);
+  const explanation = summary ? issueExplanation(summary.issue.kind, language) : null;
+  const costLabel = summary ? issueCostLabel(summary.issue.kind, language) : null;
   return (
     <div className="issue-detail">
       <header className="issue-detail-head">
         <div>
-          <nav>{back}{agentName}</nav>
-          <h2>{title}</h2>
-          <p data-recorded={subtitle.isRecorded || undefined} title={subtitle.text}>{subtitle.text}</p>
-        </div>
-        <dl>
-          <div><dt>{l("Times", "次数")}</dt><dd>{count.toLocaleString()}</dd></div>
-          <div><dt>{l("Sessions", "会话")}</dt><dd>{sessionCount.toLocaleString()}</dd></div>
-          {costLabel ? <div><dt>{costLabel.total}</dt><dd>{formatIssueCost(issue.kind, cost, language)}</dd></div> : null}
-        </dl>
-      </header>
-      <IssueOccurrences
-        issue={issue}
-        occurrences={occurrences}
-        sessionTitles={sessionTitles}
-        language={language}
-        loadSteps={loadSteps}
-        onOpenSession={onOpenSession}
-        trend={(
-          <div className="issue-chart">
-            <TrendBars daily={daily} period={period} label={l("Occurrences per day over the last 30 days", "最近 30 天每天的次数")} />
-            <span>{l("30 days ago", "30 天前")}</span><span>{l("Today", "今天")}</span>
-          </div>
-        )}
-        facts={[
-          [l("Last seen", "最近一次"), formatAgo(lastAt, now, language)],
-          [period === "allTime" ? l("First seen", "首次出现") : l("First seen in 30 days", "30 天内首次"), formatAgo(firstAt, now, language)],
-          [l("Last 7 days", "最近 7 天"), l(`${daily.slice(-WEEK_DAYS).reduce((sum, value) => sum + value, 0)} times`, `${daily.slice(-WEEK_DAYS).reduce((sum, value) => sum + value, 0)} 次`)],
-          [l("7 days before that", "再往前 7 天"), l(`${previousWeekCount} times`, `${previousWeekCount} 次`)],
-        ]}
-        footer={(
-          <section>
-            <button type="button" className="obs-button" aria-pressed={isIgnored} onClick={onToggleIgnored}>
-              {isIgnored ? l("Stop ignoring", "取消忽略") : l("Ignore this problem", "忽略这个问题")}
+          <nav>
+            <button ref={backRef} type="button" className="issue-back" onClick={onBack}>
+              <ArrowLeft size={13} aria-hidden="true" />
+              {l("Back to problems", "返回问题列表")}
             </button>
-            {saveFailed ? (
-              <p role="alert">{l("Not saved. Check this device's storage and try again.", "没有保存，请检查本机存储后再试。")}</p>
-            ) : isIgnored ? (
-              <p role="status">{l("Ignored. The list no longer shows it; find it again under Problem type.", "已忽略，列表里不再显示。可以在“问题类型”里找回。")}</p>
-            ) : null}
-          </section>
-        )}
-      />
+            {agent ? <span className="issue-agent"><AgentIcon source={agent.iconSource} size={14} decorative />{agent.label}</span> : null}
+          </nav>
+          <h2>{title}</h2>
+          {explanation ? <p>{explanation}</p> : null}
+        </div>
+        {summary ? (
+          <dl>
+            <div><dt>{l("Times", "次数")}</dt><dd>{summary.count.toLocaleString()}</dd></div>
+            <div><dt>{l("Sessions", "会话")}</dt><dd>{summary.sessionCount.toLocaleString()}</dd></div>
+            {costLabel ? <div><dt>{costLabel}</dt><dd>{formatIssueCost(summary.issue.kind, summary.cost, language)}</dd></div> : null}
+          </dl>
+        ) : null}
+        <button type="button" className="obs-button" aria-pressed={isIgnored} onClick={onToggleIgnored}>
+          {isIgnored ? l("Stop ignoring", "取消忽略") : l("Ignore this problem", "忽略这个问题")}
+        </button>
+      </header>
+      {saveFailed ? (
+        <p className="issue-ignored" role="alert">{l("Not saved. Check this device's storage and try again.", "没有保存，请检查本机存储后再试。")}</p>
+      ) : isIgnored ? (
+        <p className="issue-ignored" role="status">{l("Ignored. The list no longer shows it; find it again under Problem type.", "已忽略，列表里不再显示。可以在“问题类型”里找回。")}</p>
+      ) : null}
+      {summary ? (
+        <IssueOccurrences
+          issue={summary.issue}
+          occurrences={summary.occurrences}
+          sessionTitles={sessionTitles}
+          isAllTime={period === "allTime"}
+          language={language}
+          loadSteps={loadSteps}
+          onOpenSession={onOpenSession}
+        />
+      ) : <div className="obs-state"><strong>{l("This did not happen in this period", "这段时间没有出现过")}</strong></div>}
     </div>
   );
 }
 
-function IssueOccurrences({ issue, occurrences: allOccurrences, sessionTitles, language, trend, facts, footer, loadSteps, onOpenSession }: {
+interface OccurrenceGroup extends IssueSubject {
+  key: string;
+  /** Chronological. */
+  occurrences: IssueOccurrence[];
+  cost: number;
+}
+
+/** The start of a long path says the least. */
+function describeSubject(subject: string): IssueSubject {
+  const isPath = /^(?:[~/]|[A-Za-z]:[\\/])\S*$/u.test(subject);
+  return { label: isPath ? subject.split(/[\\/]/u).filter(Boolean).slice(-2).join("/") : subject, full: subject, isCode: true };
+}
+
+function groupBySubject(occurrences: readonly IssueOccurrence[], language: LanguageMode): OccurrenceGroup[] {
+  const groups = new Map<string, OccurrenceGroup>();
+  for (const occurrence of occurrences) {
+    const { modelCall, subject = "" } = occurrence;
+    const described = modelCall ? cacheLossSubject(modelCall, language) : describeSubject(subject);
+    const key = `${modelCall?.cause ?? ""} ${described.full}`;
+    const group = groups.get(key) ?? { ...described, key, occurrences: [], cost: 0 };
+    group.occurrences.push(occurrence);
+    group.cost += occurrence.cost;
+    groups.set(key, group);
+  }
+  return [...groups.values()].sort((a, b) => b.occurrences.length - a.occurrences.length || b.cost - a.cost || b.occurrences.at(-1)!.at - a.occurrences.at(-1)!.at);
+}
+
+/** What the occurrences have in common on the left, unless they share nothing; the occurrences themselves on the right. */
+function IssueOccurrences({ issue, occurrences, ...table }: {
   issue: IssueSummary["issue"];
   occurrences: readonly IssueOccurrence[];
   sessionTitles: Record<string, string>;
+  isAllTime: boolean;
   language: LanguageMode;
-  trend: ReactElement;
-  facts: ReadonlyArray<readonly [string, string]>;
-  footer: ReactElement;
+  loadSteps: LoadIssueSteps;
+  onOpenSession: (sessionKey: string, focus: readonly string[] | TurnFocus) => void;
+}): ReactElement {
+  const { language } = table;
+  const l = (en: string, zh: string) => localize(language, en, zh);
+  const sections = useMemo(() => {
+    if (issue.kind === "cacheIdle") return [];
+    const groups = groupBySubject(occurrences, language);
+    if (issue.kind === "cacheLost") {
+      return summarizeCacheLossCauses(occurrences).map(({ cause }) => ({
+        title: cacheLossCauseLabel(cause, language), groups: groups.filter((group) => group.occurrences[0]!.modelCall!.cause === cause),
+      }));
+    }
+    return groups.length > 1 && groups.length < occurrences.length ? [{ title: null, groups }] : [];
+  }, [issue.kind, language, occurrences]);
+  const groups = sections.flatMap((section) => section.groups);
+  // Kept by key, so a refresh that changes the order does not move the reader.
+  const [groupKey, setGroupKey] = useState(groups[0]?.key);
+  const group = groups.find(({ key }) => key === groupKey) ?? groups[0];
+  const [isByCost, setByCost] = useState(false);
+  const shown = group?.occurrences ?? occurrences;
+  const call = shown[0]!.modelCall;
+  const hasCost = issueCostLabel(issue.kind, language) !== null;
+  return (
+    <div className="issue-detail-body" data-has-groups={group ? true : undefined}>
+      {group ? (
+        <nav className="issue-groups" aria-label={l("Causes", "原因")}>
+          {sections.map((section) => (
+            <section key={section.title}>
+              {section.title ? <h3>{section.title}</h3> : null}
+              {section.groups.map((item) => (
+                <button key={item.key} type="button" title={item.full} aria-current={item === group || undefined} onClick={() => setGroupKey(item.key)}>
+                  {item.isCode ? <code>{item.label}</code> : <span>{item.label}</span>}
+                  <small>{l(`${item.occurrences.length}×`, `${item.occurrences.length} 次`)}</small>
+                  {hasCost ? <i>{formatIssueCost(issue.kind, item.cost, language)}</i> : null}
+                </button>
+              ))}
+            </section>
+          ))}
+        </nav>
+      ) : null}
+      <div className="issue-main">
+        {group ? <h3 className="issue-subject">{group.isCode ? <code>{group.full}</code> : group.full}</h3> : null}
+        {call ? <p className="issue-fact">{cacheLossFact(shown, language)}</p> : null}
+        {call ? <CacheLossPlace call={call} language={language} /> : null}
+        <OccurrenceTable key={group?.key} {...table} issue={issue} occurrences={shown} isGrouped={group !== undefined} isByCost={isByCost} onSort={setByCost} />
+      </div>
+    </div>
+  );
+}
+
+function OccurrenceTable({ issue, occurrences, isGrouped, isByCost, onSort, sessionTitles, language, ...detail }: {
+  issue: IssueSummary["issue"];
+  /** Chronological. */
+  occurrences: readonly IssueOccurrence[];
+  isGrouped: boolean;
+  isByCost: boolean;
+  onSort: (isByCost: boolean) => void;
+  sessionTitles: Record<string, string>;
+  isAllTime: boolean;
+  language: LanguageMode;
   loadSteps: LoadIssueSteps;
   onOpenSession: (sessionKey: string, focus: readonly string[] | TurnFocus) => void;
 }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
-  const causes = useMemo(() => summarizeCacheLossCauses(allOccurrences), [allOccurrences]);
-  const [cause, setCause] = useState<CacheLossCause | null>(null);
-  // A refresh can drop the last occurrence of the chosen cause.
-  const activeCause = causes.some((entry) => entry.cause === cause) ? cause : null;
-  const occurrences = useMemo(
-    () => activeCause === null ? allOccurrences : allOccurrences.filter((item) => item.modelCall?.cause === activeCause),
-    [activeCause, allOccurrences],
-  );
-  const last = occurrences.length - 1;
-  // Kept by identity, so a refresh that finds newer occurrences does not move the reader.
-  const [currentKey, setCurrentKey] = useState(() => occurrenceKey(occurrences[last]!));
-  const found = occurrences.findIndex((item) => occurrenceKey(item) === currentKey);
-  const index = found >= 0 ? found : last;
-  const current = occurrences[index]!;
-  const { turnId, spanId } = current;
-  const [state, setState] = useState<StepsState | null>(null);
-  const [attempt, setAttempt] = useState(0);
-  const [sessionLimit, setSessionLimit] = useState(SESSION_LIMIT);
-  const stepsKey = `${turnId} ${spanId}`;
-
-  useEffect(() => {
-    let isCurrent = true;
-    const settle = (steps: ObservabilityIssueSteps | null) => {
-      if (isCurrent) setState({ key: stepsKey, steps });
-    };
-    setState((previous) => previous?.key === stepsKey && previous.steps ? previous : null);
-    loadSteps({ turnId, spanId }).then(settle, () => settle(null));
-    return () => {
-      isCurrent = false;
-    };
-  }, [attempt, loadSteps, spanId, stepsKey, turnId]);
-
-  const go = (next: number) => setCurrentKey(occurrenceKey(occurrences[next]!));
-  const sessions = useMemo(() => {
-    const groups = new Map<string, { sessionKey: string; count: number; cost: number; latest: number }>();
-    occurrences.forEach((item, latest) => {
-      const group = groups.get(item.sessionKey) ?? { sessionKey: item.sessionKey, count: 0, cost: 0, latest };
-      group.count += 1;
-      group.cost += item.cost;
-      group.latest = latest;
-      groups.set(item.sessionKey, group);
-    });
-    return [...groups.values()].sort((a, b) => b.count - a.count || b.latest - a.latest);
-  }, [occurrences]);
   const costLabel = issueCostLabel(issue.kind, language);
-  const worst = occurrences.reduce((best, item, candidate) => (item.cost > occurrences[best]!.cost ? candidate : best), 0);
-  const position = (index + 1).toLocaleString();
-  const total = occurrences.length.toLocaleString();
-  const sessionTitle = (sessionKey: string) => sessionTitles[sessionKey] ?? sessionKey;
-
-  const openInTrajectory = () => {
-    if (spanId === null) {
-      onOpenSession(current.sessionKey, { id: turnId, turnIndex: current.turnIndex, sourceMessageIndex: null, startedAt: null });
-      return;
-    }
-    // The trajectory opens at the first call and steps through the rest, so start with this one.
-    const inSession = (items: readonly IssueOccurrence[]) =>
-      items.flatMap((item) => item.sessionKey === current.sessionKey && item.spanId !== null ? [item.spanId] : []);
-    onOpenSession(current.sessionKey, [...new Set([...inSession(occurrences.slice(index)), ...inSession(occurrences.slice(0, index))])]);
+  const sorted = useMemo(() => {
+    const latestFirst = [...occurrences].reverse();
+    return isByCost ? latestFirst.sort((a, b) => b.cost - a.cost) : latestFirst;
+  }, [isByCost, occurrences]);
+  const [limit, setLimit] = useState(OCCURRENCE_LIMIT);
+  // By identity, so a refresh keeps them open. An expired cache is told completely by its row.
+  const [openKeys, setOpenKeys] = useState<ReadonlySet<string>>(() => new Set(issue.kind === "cacheIdle" ? [] : [occurrenceKey(sorted[0]!)]));
+  const toggle = (key: string) => {
+    const next = new Set(openKeys);
+    if (!next.delete(key)) next.add(key);
+    setOpenKeys(next);
   };
-
+  const call = occurrences[0]!.modelCall;
+  const column = call ? cacheLossColumn(call.cause, language) : null;
+  const hasSubjects = !call && !isGrouped && occurrences.some((item) => item.subject && item.subject !== issue.tool);
+  const order = (label: string, byCost: boolean) => (
+    <button type="button" aria-pressed={isByCost === byCost} onClick={() => onSort(byCost)}>{label}{isByCost === byCost ? " ↓" : ""}</button>
+  );
   return (
-    <div className="issue-detail-body">
-      <div className="issue-main">
-        {trend}
-        <div className="issue-nav">
-          <b>{l(`${position} of ${total}`, `第 ${position} / ${total} 次`)}</b>
-          <span className="issue-nav-session" title={sessionTitle(current.sessionKey)}>{sessionTitle(current.sessionKey)}</span>
-          <span>{`${l(`Turn ${current.turnIndex + 1}`, `第 ${current.turnIndex + 1} 轮`)} · ${formatMessageTime(new Date(current.at).toISOString(), language === "zh" ? "zh" : "en")}`}</span>
-          <button type="button" className="obs-button" aria-label={l("Previous occurrence", "上一次")} title={l("Previous occurrence", "上一次")}
-            disabled={index === 0} onClick={() => go(index - 1)}><ChevronLeft size={14} aria-hidden="true" /></button>
-          <button type="button" className="obs-button" aria-label={l("Next occurrence", "下一次")} title={l("Next occurrence", "下一次")}
-            disabled={index === last} onClick={() => go(index + 1)}><ChevronRight size={14} aria-hidden="true" /></button>
-          <button type="button" className="obs-button" disabled={index === last} onClick={() => go(last)}>{l("Latest", "最近一次")}</button>
-          <button type="button" className="obs-button issue-open" onClick={openInTrajectory}>{l("Open in trajectory", "在轨迹中打开")}</button>
-        </div>
-        <IssueSteps state={state?.key === stepsKey ? state : null} issue={issue} occurrence={current} language={language} onRetry={() => setAttempt((value) => value + 1)} />
+    <div className="issue-occurrences">
+      <div className="issue-columns">
+        <span className="issue-time">{costLabel ? order(l("Time", "时间"), false) : l("Time", "时间")}</span>
+        <span className="issue-session">{l("Session", "会话")}</span>
+        {hasSubjects ? <span className="issue-call">{l("Call", "操作")}</span> : null}
+        {column ? <span className="issue-change">{column.label}</span> : null}
+        {call ? <span className="issue-cached">{l("From cache", "缓存命中")}</span> : null}
+        {costLabel ? <span className="issue-cost">{order(costLabel, true)}</span> : null}
       </div>
-      <aside className="issue-side">
-        {causes.length > 0 ? (
-          <section className="issue-sessions issue-causes">
-            <h3>{l("Causes", "原因")}</h3>
-            {causes.map((entry) => (
-              <button key={entry.cause} type="button" aria-pressed={activeCause === entry.cause}
-                title={activeCause === entry.cause ? l("Show every cause", "显示所有原因") : l("Show only this cause", "只看这种原因")}
-                onClick={() => setCause(activeCause === entry.cause ? null : entry.cause)}>
-                <span>{cacheLossCauseLabel(entry.cause, language)}</span>
-                <small>
-                  {l(`${entry.count}×`, `${entry.count} 次`)}
-                  {entry.cost > 0 ? ` · ${formatIssueCost(issue.kind, entry.cost, language)}` : ""}
-                </small>
-              </button>
-            ))}
-          </section>
-        ) : null}
-        <section>
-          <h3>{current.modelCall?.cause
-            ? l(`This time: ${cacheLossCauseLabel(current.modelCall.cause, language)}`, `这一次：${cacheLossCauseLabel(current.modelCall.cause, language)}`)
-            : l("What happened", "怎么回事")}</h3>
-          <p>{current.modelCall?.cause ? cacheLossCauseExplanation(current.modelCall.cause, language) : issueExplanation(issue.kind, language)}</p>
-        </section>
-        <section>
-          <dl>
-            {facts.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
-            {costLabel && occurrences[worst]!.cost > 0 ? (
-              <div>
-                <dt>{costLabel.worst}</dt>
-                <dd><button type="button" className="obs-link" onClick={() => go(worst)}>{formatIssueCost(issue.kind, occurrences[worst]!.cost, language)}</button></dd>
-              </div>
-            ) : null}
-          </dl>
-        </section>
-        <section className="issue-sessions">
-          <h3>{l("Sessions it happened in", "出现在哪些会话")}</h3>
-          {sessions.slice(0, sessionLimit).map((session) => (
-            <button key={session.sessionKey} type="button" aria-current={session.sessionKey === current.sessionKey || undefined}
-              title={sessionTitle(session.sessionKey)} onClick={() => go(session.latest)}>
-              <span>{sessionTitle(session.sessionKey)}</span>
-              <small>
-                {l(`${session.count}×`, `${session.count} 次`)}
-                {costLabel && session.cost > 0 ? ` · ${formatIssueCost(issue.kind, session.cost, language)}` : ""}
-              </small>
+      {sorted.slice(0, limit).map((item) => {
+        const key = occurrenceKey(item);
+        const isOpen = openKeys.has(key);
+        const title = sessionTitles[item.sessionKey] ?? item.sessionKey;
+        const { label, full } = describeSubject(item.subject ?? "");
+        return (
+          <div key={key} className="issue-entry">
+            <button type="button" className="issue-occurrence" aria-expanded={isOpen} onClick={() => toggle(key)}>
+              <ChevronRight size={13} aria-hidden="true" />
+              <time dateTime={new Date(item.at).toISOString()}>{formatDayTime(item.at)}</time>
+              <span className="issue-session" title={title}><span>{title}</span><em>{l(`Turn ${item.turnIndex + 1}`, `第 ${item.turnIndex + 1} 轮`)}</em></span>
+              {hasSubjects ? <code className="issue-call" title={full}>{label}</code> : null}
+              {column ? <span className="issue-change">{column.value(item)}</span> : null}
+              {item.modelCall ? <span className="issue-cached">{cachedTokensLost(item.modelCall)}</span> : null}
+              {costLabel ? <b className="issue-cost">{formatIssueCost(issue.kind, item.cost, language)}</b> : null}
             </button>
-          ))}
-          {sessions.length > sessionLimit ? (
-            <button type="button" className="obs-link" onClick={() => setSessionLimit((limit) => limit + SESSION_LIMIT * 4)}>
-              {l(`Show more (${sessions.length - sessionLimit} left)`, `显示更多（还有 ${sessions.length - sessionLimit} 个）`)}
-            </button>
-          ) : null}
-        </section>
-        {footer}
-      </aside>
+            {isOpen ? <OccurrenceDetail {...detail} issue={issue} occurrence={item} occurrences={occurrences} language={language} /> : null}
+          </div>
+        );
+      })}
+      {sorted.length > limit ? (
+        <button type="button" className="obs-link" onClick={() => setLimit((value) => value + OCCURRENCE_LIMIT * 4)}>
+          {l(`Show more (${sorted.length - limit} left)`, `显示更多（还有 ${sorted.length - limit} 次）`)}
+        </button>
+      ) : null}
     </div>
   );
 }
 
-function IssueSteps({ state, issue, occurrence, language, onRetry }: {
-  /** Null while the steps of this occurrence are being read. */
-  state: StepsState | null;
+/** What happened around one occurrence, read when its row is opened. */
+function OccurrenceDetail({ issue, occurrence, occurrences, isAllTime, language, loadSteps, onOpenSession }: {
+  issue: IssueSummary["issue"];
+  occurrence: IssueOccurrence;
+  occurrences: readonly IssueOccurrence[];
+  isAllTime: boolean;
+  language: LanguageMode;
+  loadSteps: LoadIssueSteps;
+  onOpenSession: (sessionKey: string, focus: readonly string[] | TurnFocus) => void;
+}): ReactElement {
+  const l = (en: string, zh: string) => localize(language, en, zh);
+  const { sessionKey, turnId, turnIndex, spanId, modelCall } = occurrence;
+  const [steps, setSteps] = useState<ObservabilityIssueSteps | "failed" | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let isCurrent = true;
+    const settle = (result: ObservabilityIssueSteps | "failed") => {
+      if (isCurrent) setSteps(result);
+    };
+    setSteps((previous) => (previous === "failed" ? null : previous));
+    loadSteps(modelCall ? cacheLossStepsTarget(occurrence, modelCall) : { turnId, spanId }).then(settle, () => settle("failed"));
+    return () => {
+      isCurrent = false;
+    };
+    // A refresh replaces the occurrence with an equal one; its key says whether it is another.
+  }, [attempt, loadSteps, occurrenceKey(occurrence)]);
+
+  const openInTrajectory = () => {
+    // The step that changed the request says more than the one nearest to the model call.
+    const startId = (steps !== "failed" && steps?.causeSpanIds[0]) || spanId;
+    if (startId === null) {
+      onOpenSession(sessionKey, { id: turnId, turnIndex, sourceMessageIndex: null, startedAt: null });
+      return;
+    }
+    // The trajectory opens at the first call and steps through the rest, so start with this one.
+    const index = occurrences.indexOf(occurrence);
+    const inSession = (items: readonly IssueOccurrence[]) => items.flatMap((item) => (item.sessionKey === sessionKey && item.spanId !== null ? [item.spanId] : []));
+    onOpenSession(sessionKey, [...new Set([startId, ...inSession(occurrences.slice(index + 1)), ...inSession(occurrences.slice(0, index))])]);
+  };
+
+  return (
+    <div className="issue-opened">
+      {steps === "failed" ? (
+        <div className="obs-state" role="alert">
+          <strong>{l("Couldn't read the steps", "读取步骤失败")}</strong>
+          <button type="button" className="obs-button" onClick={() => setAttempt((value) => value + 1)}>{l("Retry", "重试")}</button>
+        </div>
+      ) : steps === null ? (
+        <div className="issue-steps-loading" aria-busy="true" aria-label={l("Loading steps", "正在读取步骤")}><span /><span /><span /></div>
+      ) : modelCall ? (
+        <CacheLossSteps occurrence={occurrence} call={modelCall} steps={steps} isAllTime={isAllTime} language={language} />
+      ) : <IssueSteps steps={steps} issue={issue} occurrence={occurrence} language={language} />}
+      <button type="button" className="obs-button" onClick={openInTrajectory}>{l("Open in trajectory", "在轨迹中打开")}</button>
+    </div>
+  );
+}
+
+function IssueSteps({ steps: { question, steps }, issue, occurrence: { cost, spanId }, language }: {
+  steps: ObservabilityIssueSteps;
   issue: IssueSummary["issue"];
   occurrence: IssueOccurrence;
   language: LanguageMode;
-  onRetry: () => void;
 }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
-  if (!state) return <div className="issue-steps-loading" aria-busy="true" aria-label={l("Loading steps", "正在读取步骤")}><span /><span /><span /></div>;
-  if (!state.steps) {
-    return (
-      <div className="obs-state" role="alert">
-        <strong>{l("Couldn't read the steps", "读取步骤失败")}</strong>
-        <button type="button" className="obs-button" onClick={onRetry}>{l("Retry", "重试")}</button>
-      </div>
-    );
-  }
-  const { question, steps } = state.steps;
-  const { modelCall, cost, spanId } = occurrence;
   const time = (at: number | null) => at === null ? "" : new Date(at).toLocaleTimeString(language === "zh" ? "zh-CN" : "en-US", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
-  const callRow = modelCall ? (
-    <div key="model-call" className="issue-step issue-model-call">
-      <span>{time(occurrence.at)}</span>
-      <b>{modelCall.isSubagent ? l("Subagent", "子代理") : l("Model call", "模型调用")}</b>
-      <span>{describeModelCall(modelCall, language)}</span>
-      <span>{cost > 0 ? `+${formatIssueCost(issue.kind, cost, language)}` : l("No price", "没有价格")}</span>
-    </div>
-  ) : null;
-  const callBefore = modelCall ? steps.findIndex((step) => step.startedAt !== null && step.startedAt >= occurrence.at) : -1;
   const stepRow = (step: ObservabilityIssueStep) => {
-    const isHit = step.spanId === spanId && !modelCall;
+    const isHit = step.spanId === spanId;
     return (
       <div key={step.spanId} className={isHit ? "issue-step is-hit" : "issue-step"} data-failed={isHit && step.failed || undefined}>
         <span>{time(step.startedAt)}</span>
@@ -588,11 +612,9 @@ function IssueSteps({ state, issue, occurrence, language, onRetry }: {
     );
   };
   return (
-    <div className="issue-steps">
+    <div className="issue-box">
       {question ? <div className="issue-step issue-question"><span /><b>{l("Your message", "你的提问")}</b><span>{question}</span><span /></div> : null}
-      {callRow && callBefore < 0 && steps.length === 0 ? callRow : null}
-      {steps.flatMap((step, position) => callRow && position === callBefore ? [callRow, stepRow(step)] : [stepRow(step)])}
-      {callRow && callBefore < 0 && steps.length > 0 ? callRow : null}
+      {steps.map(stepRow)}
       {steps.length === 0 ? <p className="obs-empty-line">{l("The agent called no tools in this turn.", "这一轮里 Agent 没有调用工具。")}</p> : null}
     </div>
   );

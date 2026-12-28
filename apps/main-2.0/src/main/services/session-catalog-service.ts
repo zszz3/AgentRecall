@@ -12,7 +12,7 @@ import {
   isLocalSessionEnvironment,
   isSharedSessionSourceDatabase,
 } from "../../core/session-environment";
-import type { ObservabilityIssueReport, ObservabilityIssueScope, ObservabilityIssueSteps } from "../../core/observability-issues";
+import type { IssueStepsTarget, ObservabilityIssueReport, ObservabilityIssueScope, ObservabilityIssueSteps } from "../../core/observability-issues";
 import type { SessionStatsService } from "./session-stats-service";
 import { sessionSourceDescriptor } from "../../core/session-sources";
 import type { SessionStore, TraceEventQueryOptions } from "../../core/session-store";
@@ -193,7 +193,7 @@ export class SessionCatalogService {
     return this.dependencies.stats.listObservabilityIssues(scope);
   }
 
-  getObservabilityIssueSteps(target: { turnId: string; spanId: string | null }): Promise<ObservabilityIssueSteps> {
+  getObservabilityIssueSteps(target: IssueStepsTarget): Promise<ObservabilityIssueSteps> {
     return this.dependencies.stats.getObservabilityIssueSteps(target);
   }
 

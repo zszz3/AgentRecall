@@ -67,6 +67,7 @@ describe("SqliteObservabilityIssuesRepository", () => {
       ["claude:a", now - 3 * 86_400_000 + 2 * MINUTE, 30_000],
       ["claude:b", start + MINUTE, 30_000],
     ]);
+    expect(report.issues[0]!.occurrences.map((item) => item.subject)).toEqual(["npm test", "npm test"]);
     expect(report.sessionTitles).toEqual({ "claude:a": "Session a", "claude:b": "Session b" });
 
     expect((await repository.steps(report.issues[0]!.occurrences[0]!)).steps.map((step) => step.input)).toEqual(["src/a.ts", "npm test"]);
@@ -109,6 +110,77 @@ describe("SqliteObservabilityIssuesRepository", () => {
     expect(inFirst[0]!.modelCall!.change).toEqual({ toolsAdded: 7, toolNames: ["Browser"] });
     const around = await repository.steps(inFirst[2]!);
     expect(around.steps.find((step) => step.spanId === inFirst[2]!.spanId)?.name).toBe("Task");
+
+    const { at, modelCall } = inFirst[2]!;
+    const bySubagent = await repository.steps({ ...inFirst[2]!, around: { at, previousAt: at - modelCall!.gapMs, isSubagent: true, callIds: [], toolNames: [] } });
+    expect(bySubagent.steps.map((step) => step.name)).toEqual(["Task"]);
+  });
+
+  it("shows what ran between the two model calls and what caused the loss", async () => {
+    const start = now - 86_400_000;
+    const call = (id: string, minute: number, promptTokens: number, cachedInputTokens: number, extra: Partial<TokenUsageEvent> = {}): TokenUsageEvent => ({
+      timestamp: start + minute * MINUTE + 1_000, dedupeKey: `${id}-${minute}`, model: "claude-opus-5-6", inputTokens: 0, cachedInputTokens, outputTokens: 10,
+      cacheCreationInputTokens: promptTokens - cachedInputTokens, reasoningOutputTokens: 0, totalTokens: promptTokens + 10, ...extra,
+    });
+    const loadsTool = { toolsAdded: 1, toolNames: ["Browser"], route: "north" };
+    const steps = Array.from({ length: 9 }, (_, index) => ({ tool: "Bash", input: JSON.stringify({ command: `step ${index + 1}` }), output: "ok" }));
+    steps[5] = { tool: "TaskWait", input: '{"timeoutSeconds":600}', output: "ok" };
+    steps[7] = { ...timeout, tool: "Browser" };
+    for (const id of ["a", "b"]) {
+      await addSession(id, steps, {
+        sessionKey: `pi-desktop:${id}`, source: "pi-desktop",
+        tokens: [
+          call(id, 0, 24_000, 0), call(id, 1, 100_000, 95_000, { contextChange: loadsTool }), call(id, 4, 100_000, 95_000),
+          call(id, 6, 101_000, 0, { contextChange: { ...loadsTool, loadedBy: `${id}-0` } }), call(id, 8, 102_000, 100_000, { contextChange: loadsTool }),
+          // Replacing definitions is not a load.
+          call(id, 9, 103_000, 101_000, { contextChange: { ...loadsTool, toolsUpdated: 2 } }),
+        ],
+      });
+    }
+    const lost = (await repository.list("thirtyDay", now)).issues.find((issue) => issue.kind === "cacheLost")!;
+    const occurrence = lost.occurrences.find((item) => item.sessionKey === "pi-desktop:a")!;
+    expect(occurrence.modelCall).toMatchObject({
+      cause: "tools", cachedTokens: 0, previousCachedTokens: 95_000,
+      // Both sessions loaded tools three times and lost the cache once.
+      toolLoads: { total: 6, lost: 2 },
+    });
+    expect(occurrence.modelCall!.costUsd).toBeGreaterThan(occurrence.modelCall!.previousCostUsd);
+
+    const { at, modelCall } = occurrence;
+    const around = await repository.steps({ ...occurrence, around: { at, previousAt: at - modelCall!.gapMs, isSubagent: false, callIds: ["a-0"], toolNames: ["Browser"] } });
+    // The call that loaded the tool ran earlier; afterwards only its uses show what came of it.
+    expect(around.steps.map((step) => step.input)).toEqual(["step 1", "step 5", "", "npm test"]);
+    expect(around.causeSpanIds).toEqual([around.steps[0]!.spanId]);
+    expect(around.steps[3]).toMatchObject({ name: "Browser", failed: true, result: "Command timed out after 2m 0.0s" });
+    expect(around).toMatchObject({ question: "Question a", questionAt: start });
+  });
+
+  it("names the tool of a call whose arguments hold no command, path or query", async () => {
+    const wait = { tool: "TaskWait", input: '{"job":{"id":"52200858"}}', output: "task not found", failed: true };
+    await addSession("a", [wait]);
+    await addSession("b", [wait]);
+    const [missing] = (await repository.list("thirtyDay", now)).issues;
+    expect(missing).toMatchObject({ kind: "taskMissing", tool: null });
+    expect(missing!.occurrences.map((item) => item.subject)).toEqual(["TaskWait", "TaskWait"]);
+  });
+
+  it("names the file of a result recorded apart from its call", async () => {
+    const start = now - 86_400_000;
+    const file = "/work/src/deep/a.ts";
+    const read = (index: number): SessionTraceEvent => ({
+      index, kind: "tool_result", source: "antigravity", title: `read_file · ${file}`, detail: "same line\n".repeat(40),
+      timestamp: new Date(start + index * MINUTE).toISOString(), status: "completed", callId: `result-${index}`,
+    });
+    for (const id of ["a", "b"]) {
+      await new SqliteSessionRepository(db).upsertIndexedSession({
+        sessionKey: `antigravity:${id}`, rawId: id, source: "antigravity", projectPath: "/work", filePath: `/fixtures/${id}.db`, originalTitle: id, firstQuestion: "",
+        timestamp: start, fileMtimeMs: 1, fileSize: 1, prUrl: null, prNumber: null, gitBranch: null,
+      }, [{ role: "user", content: "Read", timestamp: new Date(start).toISOString(), index: 0 }], [], [read(1), read(2)]);
+    }
+    const reread = (await repository.list("thirtyDay", now)).issues.find((issue) => issue.kind === "reread")!;
+    expect(reread).toMatchObject({ message: "deep/a.ts" });
+    expect(reread.occurrences.map((item) => item.subject)).toEqual([file, file]);
+    expect((await repository.steps(reread.occurrences[0]!)).steps.map((step) => step.input)).toEqual([file, file]);
   });
 
   it("places a lost cache at the tool call that followed it and shows the steps around it", async () => {
@@ -141,6 +213,6 @@ describe("SqliteObservabilityIssuesRepository", () => {
     expect(last.map((step) => step.input)).toEqual(["step 7", "step 8", "step 9", "step 10", "step 11", "npm test"]);
     expect(last.at(-1)).toMatchObject({ failed: true, durationMs: 30_000, result: "Command timed out after 2m 0.0s" });
     expect(last[0]!.result).toBe("");
-    expect(await repository.steps({ turnId: failed.turnId, spanId: null })).toEqual({ question: "Question a", steps: [] });
+    expect(await repository.steps({ turnId: failed.turnId, spanId: null })).toMatchObject({ question: "Question a", steps: [] });
   });
 });

@@ -2,8 +2,8 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { IssueKind, IssueModelCall, IssueOccurrence, ObservabilityIssue, ObservabilityIssueReport, ObservabilityIssueSteps } from "../../../../core/observability-issues";
-import type { ObservabilityCacheBreak, ObservabilitySessionRow, SessionStats, SessionStatsPeriod, SessionTurnSummary } from "../../../../core/types";
+import type { IssueKind, IssueModelCall, IssueOccurrence, ObservabilityIssue, ObservabilityIssueReport, IssueStepsTarget, ObservabilityIssueSteps } from "../../../../core/observability-issues";
+import type { ObservabilityCacheBreak, ObservabilitySessionRow, PromptEdit, SessionStats, SessionStatsPeriod, SessionTurnSummary } from "../../../../core/types";
 import type { DiagnosticProgress, DiagnosticReport, DiagnosticTarget } from "../../../../shared/ipc/model-diagnostics";
 import { AgentObservabilityPage } from "./agent-observability-page";
 
@@ -132,7 +132,7 @@ async function rerenderPage(props: PageProps) {
         onOpenSessionByKey={vi.fn()}
         onOpenFailedTurn={vi.fn()}
         loadIssues={async () => issueReport([])}
-        loadIssueSteps={async () => ({ question: "", steps: [] })}
+        loadIssueSteps={async () => issueSteps([])}
         loadStats={async () => statsWith([])}
         loadSessionTurns={async () => []}
         {...props}
@@ -192,8 +192,11 @@ const timeouts = () => issue("timeout", [
 ], { message: "bash timed out after 240000ms" });
 const modelCall = (overrides: Partial<IssueModelCall>): IssueModelCall => ({
   promptTokens: 350_000, cachedTokens: 0, gapMs: 20_000, lifetimeMs: 3_600_000, model: "claude-opus-5-6", previousModel: "claude-opus-5-6",
-  isSubagent: false, cause: "server", change: null, removedTokens: 0, ...overrides,
+  isSubagent: false, cause: "server", change: null, removedTokens: 0,
+  previousCachedTokens: 340_000, costUsd: 2.2, previousCostUsd: 0.2, ...overrides,
 });
+const issueSteps = (steps: ObservabilityIssueSteps["steps"], extra: Partial<ObservabilityIssueSteps> = {}): ObservabilityIssueSteps =>
+  ({ question: "", questionAt: null, causeSpanIds: [], steps, ...extra });
 const cacheLosses = () => issue("cacheLost", [
   occurrence("pi:a", 4, { cost: 1.5, modelCall: modelCall({}) }),
   occurrence("pi:b", 5, { cost: 2, modelCall: modelCall({ cause: "tools", change: { toolsAdded: 7, toolNames: ["Browser", "Computer"] } }) }),
@@ -389,101 +392,231 @@ describe("Problem detail", () => {
   const step = (spanId: string, input: string, extra: Partial<ObservabilityIssueSteps["steps"][number]> = {}) =>
     ({ spanId, name: "Bash", startedAt: Date.now() - DAY, durationMs: 1_500, input, result: "", failed: false, ...extra });
 
-  it("opens at the latest occurrence, walks through the others and opens the chosen one in its trajectory", async () => {
+  const text = (page: HTMLElement, selector: string) => [...page.querySelectorAll(selector)].map((element) => element.textContent);
+  const cells = (row: Element) => [...row.children].filter((cell) => !["svg", "TIME"].includes(cell.tagName)).map((cell) => cell.textContent).join(" | ");
+  /** What the occurrences have in common, under the cause where there is one. */
+  const groups = (page: HTMLElement) => [...page.querySelectorAll(".issue-groups :is(h3, button)")].map((item) => (item.tagName === "H3" ? item.textContent : cells(item)));
+  const chooseGroup = (page: HTMLElement, name: string) => act(async () => buttonWithText(page.querySelector(".issue-groups")!, name).click());
+  const occurrences = (page: HTMLElement) => [...page.querySelectorAll<HTMLButtonElement>(".issue-occurrence")];
+  /** The rows of the table without their times. */
+  const listed = (page: HTMLElement) => occurrences(page).map(cells);
+  const opened = (page: HTMLElement) => occurrences(page).flatMap((row, index) => (row.getAttribute("aria-expanded") === "true" ? [index] : []));
+  const hits = (page: HTMLElement) => text(page, ".issue-step.is-hit");
+  const factOf = (page: HTMLElement) => page.querySelector(".issue-fact")?.textContent;
+  const placeOf = (page: HTMLElement) => text(page, ".cache-loss-place > *");
+  const rowsOf = (page: HTMLElement) => text(page, ".cache-loss-step");
+
+  it("lists every occurrence, opens the latest one in place and leads to its trajectory", async () => {
     const onOpenSessionByKey = vi.fn();
-    const loadIssueSteps = vi.fn(async ({ spanId }: { spanId: string | null }) => ({
-      question: "把构建跑通",
-      steps: [step("before", "git status"), step(spanId!, `run ${spanId}`, { failed: true, durationMs: 240_000, result: "bash timed out" })],
-    }));
+    const loadIssueSteps = vi.fn(async ({ spanId }: IssueStepsTarget) => issueSteps(
+      [step("before", "git status"), step(spanId!, `run ${spanId}`, { failed: true, durationMs: 240_000, result: "bash timed out" })],
+      { question: "把构建跑通" },
+    ));
     const page = await renderPage({ loadIssues: async () => issueReport([timeouts()]), loadIssueSteps, onOpenSessionByKey });
     await act(async () => rows(page)[0]!.click());
 
-    expect(page.textContent).toContain("第 3 / 3 次");
-    expect(page.querySelector(".issue-nav")?.textContent).toContain("重写登录第 5 轮 · ");
+    // The calls have nothing in common to group them by.
+    expect(groups(page)).toEqual([]);
+    expect(listed(page)).toEqual(["重写登录第 5 轮 | 2 分钟", "排查构建第 5 轮 | 1 分钟", "排查构建第 5 轮 | 4 分钟"]);
+    expect(opened(page)).toEqual([0]);
     expect(page.textContent).toContain("把构建跑通");
-    const hit = () => page.querySelector<HTMLElement>(".issue-step.is-hit")!;
-    expect(hit().textContent).toContain("run pi:b:1");
-    expect(hit().textContent).toContain("bash timed out");
-    expect(page.querySelector<HTMLButtonElement>('button[aria-label="下一次"]')!.disabled).toBe(true);
+    expect(hits(page)[0]).toContain("run pi:b:1");
+    expect(hits(page)[0]).toContain("bash timed out");
 
-    await act(async () => page.querySelector<HTMLButtonElement>('button[aria-label="上一次"]')!.click());
+    // Opening another one keeps the first, so the row under the pointer does not move.
+    await act(async () => occurrences(page)[1]!.click());
+    expect(opened(page)).toEqual([0, 1]);
     expect(loadIssueSteps).toHaveBeenLastCalledWith({ turnId: "pi:a:turn", spanId: "pi:a:2" });
-    expect(hit().textContent).toContain("run pi:a:2");
+    await act(async () => occurrences(page)[0]!.click());
+    expect(opened(page)).toEqual([1]);
+    expect(hits(page)).toHaveLength(1);
     await act(async () => buttonWithText(page, "在轨迹中打开").click());
+    // The trajectory steps on through the later calls of this session, then the earlier ones.
     expect(onOpenSessionByKey).toHaveBeenLastCalledWith("pi:a", ["pi:a:2", "pi:a:3"]);
 
-    await act(async () => buttonWithText(page, "4 分钟").click());
-    expect(page.textContent).toContain("第 1 / 3 次");
-    await act(async () => buttonWithText(page.querySelector(".issue-sessions:not(.issue-causes)")!, "重写登录").click());
-    expect(page.textContent).toContain("第 3 / 3 次");
+    await act(async () => buttonWithText(page.querySelector(".issue-columns")!, "白等").click());
+    expect(listed(page)).toEqual(["排查构建第 5 轮 | 4 分钟", "重写登录第 5 轮 | 2 分钟", "排查构建第 5 轮 | 1 分钟"]);
+    expect(opened(page)).toEqual([2]);
   });
 
-  it("says how long the cache lasts when it expired, and falls back to the turn without tool calls", async () => {
+  it("groups calls by the file or command they repeat, and names it in the row when none repeats", async () => {
+    const file = "/work/src/deep/engine.js";
+    const missing = (subjects: string[]) => issue("fileMissing", subjects.map((subject, index) => occurrence("pi:a", index + 1, { subject })));
+    const page = await renderPage({ loadIssues: async () => issueReport([missing([file, "cat /work/notes.md", file])]) });
+    await act(async () => rows(page)[0]!.click());
+    expect(groups(page)).toEqual(["deep/engine.js | 2 次", "cat /work/notes.md | 1 次"]);
+    expect(page.querySelector(".issue-subject")!.textContent).toBe(file);
+    expect(listed(page)).toEqual(["排查构建第 5 轮", "排查构建第 5 轮"]);
+    await chooseGroup(page, "notes.md");
+    expect(listed(page)).toEqual(["排查构建第 5 轮"]);
+    expect(opened(page)).toEqual([0]);
+
+    act(() => root!.unmount());
+    root = createRoot(host!);
+    await rerenderPage({ loadIssues: async () => issueReport([missing([file, "cat /work/notes.md"])]) });
+    await act(async () => rows(page)[0]!.click());
+    expect(groups(page)).toEqual([]);
+    expect(listed(page)).toEqual(["排查构建第 5 轮 | deep/engine.js", "排查构建第 5 轮 | cat /work/notes.md"]);
+  });
+
+  it("limits a long list and offers the rest", async () => {
+    const many = issue("permission", Array.from({ length: 230 }, (_, index) => occurrence("pi:a", 1, { spanId: `call-${index}`, at: Date.now() - DAY + index })));
+    const page = await renderPage({ loadIssues: async () => issueReport([many]) });
+    await act(async () => rows(page)[0]!.click());
+    expect(occurrences(page)).toHaveLength(200);
+    // Nothing to sort by when an occurrence has no measurable cost.
+    expect(page.querySelectorAll(".issue-columns button")).toHaveLength(0);
+    await act(async () => buttonWithText(page, "还有 30 次").click());
+    expect(occurrences(page)).toHaveLength(230);
+  });
+
+  it("says how long the user was away when the cache expired, and falls back to the turn without tool calls", async () => {
     const onOpenSessionByKey = vi.fn();
-    const expired = modelCall({ gapMs: 3 * 3_600_000, cause: null });
-    const idle = issue("cacheIdle", [occurrence("pi:a", 2, { cost: 1.2, spanId: null, modelCall: expired }), occurrence("pi:b", 3, { cost: 1, modelCall: expired })], { message: "" });
+    const expired = modelCall({ gapMs: 3 * 3_600_000, cause: null, removedTokens: 1_600 });
+    const idle = issue("cacheIdle", [
+      occurrence("pi:a", 2, { cost: 1.2, spanId: null, modelCall: expired }),
+      // The previous call only wrote the cache, so the size of this one says what was lost.
+      occurrence("pi:b", 3, { cost: 1, modelCall: { ...expired, previousCachedTokens: 0 } }),
+    ], { message: "" });
     const page = await renderPage({ loadIssues: async () => issueReport([idle]), onOpenSessionByKey });
     expect(rowTitles(page)).toEqual(["离开太久，缓存过期"]);
     await act(async () => rows(page)[0]!.click());
-    const call = page.querySelector(".issue-model-call")!.textContent;
-    expect(call).toContain("$1.20");
-    expect(call).toContain("完全没有命中缓存");
-    expect(call).toContain("距上一次调用 3 小时，缓存大约能留 1 小时");
-    expect(page.querySelector(".issue-causes")).toBeNull();
+    expect(groups(page)).toEqual([]);
+    expect(factOf(page)).toBe("缓存大约保留 1 小时。");
+    expect(listed(page)).toEqual(["排查构建第 5 轮 | 3 小时 | 340K → 0 | $1.20", "重写登录第 5 轮 | 3 小时 | 0 / 350K | $1.00"]);
+    // The row already says everything.
+    expect(opened(page)).toEqual([]);
+    await act(async () => occurrences(page)[0]!.click());
+    expect(rowsOf(page).map((row) => row!.replace(/^[\d/: ]+/u, ""))).toEqual(["模型调用缓存命中 340K$0.20", "模型调用缓存命中 0$2.20"]);
     await act(async () => buttonWithText(page, "在轨迹中打开").click());
     expect(onOpenSessionByKey).toHaveBeenCalledWith("pi:a", { id: "pi:a:turn", turnIndex: 4, sourceMessageIndex: null, startedAt: null });
   });
 
-  it("sums lost caches up by cause, narrows to one cause and explains each call by its own", async () => {
+  it("groups lost caches by cause and by what caused them", async () => {
     const lost = issue("cacheLost", [
-      occurrence("pi:a", 5, { cost: 2, modelCall: modelCall({ cause: "tools", change: { toolsAdded: 7, toolNames: ["Browser", "Computer"] } }) }),
       occurrence("pi:a", 4, { cost: 1, modelCall: modelCall({}) }),
       occurrence("pi:b", 3, { cost: 4, modelCall: modelCall({ isSubagent: true }) }),
+      occurrence("pi:a", 3, { cost: 1, modelCall: modelCall({ model: "claude-opus-5-5" }) }),
       occurrence("pi:b", 2, { cost: 1, modelCall: modelCall({ cause: "history", cachedTokens: 24_000, removedTokens: 12_000 }) }),
       occurrence("pi:b", 1, { cost: 1, modelCall: modelCall({ cause: "model", previousModel: "claude-opus-5-5" }) }),
     ], { message: "" });
     const page = await renderPage({ loadIssues: async () => issueReport([lost]) });
     // The most frequent cause leads the row; the rest stay countable.
-    expect(rows(page)[0]!.textContent).toContain("疑似服务端丢失 2 次");
+    expect(rows(page)[0]!.textContent).toContain("疑似服务端丢失 3 次");
     await act(async () => rows(page)[0]!.click());
 
-    const causes = () => [...page.querySelectorAll<HTMLButtonElement>(".issue-causes button")];
-    expect(causes().map((button) => button.textContent)).toEqual(["疑似服务端丢失2 次 · $5.00", "加载了工具1 次 · $2.00", "历史内容被删改1 次 · $1.00", "换了模型1 次 · $1.00"]);
-    const call = () => page.querySelector(".issue-model-call")!.textContent!;
-    const explanation = () => page.querySelector(".issue-side")!.textContent!;
-    expect(call()).toContain("从 claude-opus-5-5 换成了 claude-opus-5-6");
-    expect(explanation()).toContain("新模型没有之前的缓存");
+    expect(groups(page)).toEqual([
+      "疑似服务端丢失", "claude-opus-5-6 | 2 次 | $5.00", "claude-opus-5-5 | 1 次 | $1.00",
+      "历史对话变短", "claude-opus-5-6 | 1 次 | $1.00",
+      "换了模型", "claude-opus-5-5 → claude-opus-5-6 | 1 次 | $1.00",
+    ]);
+    expect(page.querySelector('.issue-groups [aria-current="true"]')!.textContent).toContain("claude-opus-5-62 次");
+    expect(listed(page)).toEqual(["重写登录第 5 轮 | 20 秒 | 340K → 0 | $4.00", "排查构建第 5 轮 | 20 秒 | 340K → 0 | $1.00"]);
+    expect(factOf(page)).toBe("没有查到工具定义或系统提示的改动。看不到服务端日志，无法确认。");
+    expect(placeOf(page)).toEqual([]);
+    expect(rowsOf(page).at(-1)).toContain("子代理调用");
 
-    await act(async () => causes()[0]!.click());
-    expect(causes()[0]!.getAttribute("aria-pressed")).toBe("true");
-    expect(page.textContent).toContain("第 2 / 2 次");
-    expect(call()).toContain("子代理");
-    expect(explanation()).toContain("看不到它们的日志");
-    expect(page.querySelectorAll(".issue-sessions:not(.issue-causes) button")).toHaveLength(2);
-
-    await act(async () => causes()[1]!.click());
-    expect(page.textContent).toContain("第 1 / 1 次");
-    expect(call()).toContain("加载了 7 个工具（Browser、Computer 等）");
-    await act(async () => causes()[2]!.click());
-    expect(call()).toContain("少了约 12K token");
-    await act(async () => causes()[2]!.click());
-    expect(page.textContent).toContain("/ 5 次");
+    const history = [...page.querySelectorAll<HTMLButtonElement>(".issue-groups button")][2]!;
+    await act(async () => history.click());
+    expect(listed(page)).toEqual(["重写登录第 5 轮 | 12K token | 340K → 24K | $1.00"]);
+    await chooseGroup(page, "→");
+    expect(factOf(page)).toBe("不同模型的缓存不通用。");
+    expect(listed(page)).toEqual(["重写登录第 5 轮 | 340K → 0 | $1.00"]);
   });
 
-  it("ignores steps of an occurrence the reader already left and lets a failed read be retried", async () => {
-    let finishLatest: (steps: ObservabilityIssueSteps) => void = () => undefined;
+  it("shows which step loaded a tool, where it went in the request and what it was good for", async () => {
+    const at = Date.now() - DAY;
+    const change = { toolsAdded: 1, toolNames: ["read_media"], loadedBy: "call-search", route: "north" };
+    const several = { toolsAdded: 7, toolNames: ["Browser", "Computer"] };
+    const loads = issue("cacheLost", [
+      ...["pi:a", "pi:b"].map((key) => occurrence(key, 1, { at, cost: 2, modelCall: modelCall({ cause: "tools", change, toolLoads: { total: 12, lost: 9 } }) })),
+      occurrence("pi:a", 2, { cost: 1, modelCall: modelCall({ cause: "tools", change: several }) }),
+    ], { message: "" });
+    const loadIssueSteps = vi.fn(async (_target: IssueStepsTarget) => issueSteps([
+      step("search", "read_media", { name: "ToolSearch", startedAt: at - 10_000, durationMs: 3 }),
+      step("use", "shot.png", { name: "read_media", startedAt: at + 4_000, failed: true, result: "Access denied" }),
+    ], { question: "截个图", questionAt: at - 3_600_000, causeSpanIds: ["search"] }));
+    const onOpenSessionByKey = vi.fn();
+    const page = await renderPage({ loadIssues: async () => issueReport([loads]), loadIssueSteps, onOpenSessionByKey });
+    await act(async () => rows(page)[0]!.click());
+
+    expect(loadIssueSteps).toHaveBeenCalledWith({
+      turnId: "pi:b:turn", spanId: "pi:b:1", around: { at, previousAt: at - 20_000, isSubagent: false, callIds: ["call-search"], toolNames: ["read_media"] },
+    });
+    expect(groups(page)).toEqual(["加载了工具", "read_media | 2 次 | $4.00", "Browser 等 7 个 | 1 次 | $1.00"]);
+    expect(page.querySelector(".issue-subject")!.textContent).toBe("read_media");
+    expect(factOf(page)).toBe("2 个会话在对话中途加载它，共丢了 2 次缓存。");
+    expect(placeOf(page)).toEqual(["工具定义", "+ read_media", "系统提示", "历史对话", "从这里往后重新计费"]);
+    // The question came long before the previous call, so it is not part of what happened here.
+    expect(rowsOf(page).map((row) => row!.slice(8))).toEqual([
+      "模型调用缓存命中 340K$0.20", "ToolSearchread_media3ms", "模型调用缓存命中 0$2.20", "read_mediaAccess denied失败",
+    ]);
+    expect(text(page, ".cache-loss-step[data-cause]").map((row) => row!.slice(8))).toEqual(["ToolSearchread_media3ms", "模型调用缓存命中 0$2.20"]);
+    expect(page.textContent).toContain("近 30 天，这个渠道的 claude-opus-5-6 中途加载工具 12 次，9 次丢了缓存。");
+    await act(async () => buttonWithText(page, "在轨迹中打开").click());
+    expect(onOpenSessionByKey).toHaveBeenCalledWith("pi:b", ["search"]);
+    await chooseGroup(page, "Browser");
+    expect(page.querySelector(".issue-subject")!.textContent).toBe("Browser、Computer 等 7 个");
+  });
+
+  it("tells updated tools from loaded ones", async () => {
+    const change = { toolsUpdated: 6, toolsAdded: 3, toolsRemoved: 1, toolNames: ["Bash", "Edit"] };
+    const lost = issue("cacheLost", ["pi:a", "pi:b"].map((key) => occurrence(key, 1, { cost: 1, modelCall: modelCall({ cause: "toolset", change }) })), { message: "" });
+    const loadIssueSteps = vi.fn(async (_target: IssueStepsTarget) => issueSteps([]));
+    const page = await renderPage({ loadIssues: async () => issueReport([lost]), loadIssueSteps });
+    await act(async () => rows(page)[0]!.click());
+    expect(groups(page)).toEqual(["更新了工具", "Bash 等 6 个 | 2 次 | $2.00"]);
+    expect(factOf(page)).toBe("2 个会话的工具定义在对话中途变了，共丢了 2 次缓存。");
+    expect(placeOf(page)).toEqual(["工具定义", "Bash 等 6 个", "系统提示", "历史对话", "从这里往后重新计费"]);
+    expect(page.querySelector(".issue-opened > p")!.textContent).toBe("更新了 6 个工具，新增 3 个，移除 1 个。");
+    // Later calls of an updated tool say nothing about the loss.
+    expect(loadIssueSteps.mock.calls[0]![0].around!.toolNames).toEqual([]);
+  });
+
+  it("shows the changed lines of the system prompt and tells instruction files from settings", async () => {
+    const at = Date.now() - DAY;
+    const file = { part: "file" as const, file: "CLAUDE.md", added: 2, removed: 2, lines: ["- D17", "+ D18"], callId: "call-edit" };
+    const models = { part: "models" as const, added: 0, removed: 1, lines: ["- `relay/gpt`"] };
+    const edited = (edits: PromptEdit[]) => modelCall({ cause: "instructions", cachedTokens: 9_000, removedTokens: 11_000, change: { sections: ["context"], edits } });
+    const lost = issue("cacheLost", [
+      occurrence("pi:a", 1, { at: at - 2, cost: 2, modelCall: modelCall({ cause: "settings", change: { sections: ["runtime"], edits: [models] } }) }),
+      occurrence("pi:a", 1, { at: at - 1, cost: 1, modelCall: edited([{ ...file, callId: undefined, added: 1, removed: 0 }]) }),
+      occurrence("pi:b", 1, { at, cost: 2, modelCall: edited([models, file]) }),
+    ], { message: "" });
+    const loadIssueSteps = async () => issueSteps([step("edit", "python3 - <<'EOF'", { startedAt: at - 60_000 })], { question: "怎么注册", questionAt: at - 5_000, causeSpanIds: ["edit"] });
+    const page = await renderPage({ loadIssues: async () => issueReport([lost]), loadIssueSteps });
+    await act(async () => rows(page)[0]!.click());
+
+    expect(groups(page)).toEqual(["改了项目说明", "CLAUDE.md | 2 次 | $3.00", "改了设置", "可用模型列表 | 1 次 | $2.00"]);
+    expect(factOf(page)).toBe("2 个会话因为它改动，共丢了 2 次缓存，其中 1 次查到是 Agent 改的。");
+    expect(placeOf(page)).toEqual(["工具定义", "系统提示", "CLAUDE.md", "历史对话", "从这里往后重新计费"]);
+    expect(listed(page)).toEqual(["重写登录第 5 轮 | 2 行 · Agent 改的 | 340K → 9K | $2.00", "排查构建第 5 轮 | 1 行 | 340K → 9K | $1.00"]);
+    // The list of models changed as well: its lines are told apart and do not count as lines of the file.
+    expect(text(page, ".cache-loss-lines > *")).toEqual(["可用模型列表", "- `relay/gpt`", "CLAUDE.md", "- D17", "+ D18"]);
+    expect(rowsOf(page).map((row) => row!.slice(8))).toEqual(["Bash修改 CLAUDE.md1.5 秒", "模型调用缓存命中 340K$0.20", "你的提问怎么注册", "模型调用缓存命中 9K$2.20"]);
+
+    await chooseGroup(page, "可用模型列表");
+    expect(listed(page)).toEqual(["排查构建第 5 轮 | 1 行 | 340K → 0 | $2.00"]);
+    expect(text(page, ".cache-loss-lines > *")).toEqual(["- `relay/gpt`"]);
+  });
+
+  it("says when an agent's sessions do not record what its requests hold", async () => {
+    const lost = issue("cacheLost", ["pi:a", "pi:b"].map((key) => occurrence(key, 1, { cost: 1, modelCall: modelCall({ cause: "start" }) })), { message: "", harnessId: "antigravity" });
+    const page = await renderPage({ loadIssues: async () => issueReport([lost]) });
+    await act(async () => rows(page)[0]!.click());
+    expect(placeOf(page)).toEqual([]);
+    expect(factOf(page)).toBe("连请求开头都没有命中。这个 Agent 的会话不记录请求内容，查不到原因。");
+  });
+
+  it("lets a failed read of the steps be retried", async () => {
     const loadIssueSteps = vi.fn()
-      .mockImplementationOnce(() => new Promise<ObservabilityIssueSteps>((resolve) => { finishLatest = resolve; }))
       .mockRejectedValueOnce(new Error("locked"))
-      .mockResolvedValueOnce({ question: "", steps: [step("pi:a:2", "second")] });
+      .mockResolvedValueOnce(issueSteps([step("pi:b:1", "second")]));
     const page = await renderPage({ loadIssues: async () => issueReport([timeouts()]), loadIssueSteps });
     await act(async () => rows(page)[0]!.click());
-    await act(async () => page.querySelector<HTMLButtonElement>('button[aria-label="上一次"]')!.click());
-    await act(async () => finishLatest({ question: "", steps: [step("pi:b:1", "stale")] }));
-    expect(page.textContent).not.toContain("stale");
     expect(page.querySelector("[role=alert]")?.textContent).toContain("读取步骤失败");
     await act(async () => buttonWithText(page.querySelector("[role=alert]")!, "重试").click());
-    expect(page.querySelector(".issue-step.is-hit")?.textContent).toContain("second");
+    expect(hits(page)[0]).toContain("second");
   });
 });
 
@@ -532,6 +665,8 @@ describe("Detailed statistics", () => {
       cause: "idle-expired",
       conversationId: null,
       contextChange: null,
+      previousCachedTokens: 0,
+      previousCostUsd: 0,
       removedTokens: 0,
       lifetimeMs: 5 * 60_000,
       model: "claude-opus-5-5",

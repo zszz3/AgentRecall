@@ -376,14 +376,35 @@ export interface TokenUsage {
   estimatedCostUsd?: number | null;
 }
 
-/** What the agent changed at the start of its request since the previous model call, by name only. */
+/** One part of the system prompt that changed, with a few of its changed lines. */
+export interface PromptEdit {
+  /** A project instruction file, a list the agent writes into its prompt, or anything else in it. */
+  part: "file" | "models" | "toolCatalog" | "skills" | "other";
+  /** Name of the instruction file as the prompt shows it. */
+  file?: string;
+  added: number;
+  removed: number;
+  /** The first changed lines, shortened around the difference and marked `- ` or `+ `. */
+  lines: string[];
+  /** The tool call that wrote the change, when this session made it. */
+  callId?: string;
+}
+
+/** What the agent changed at the start of its request since the previous model call. */
 export interface ModelCallChange {
   toolsAdded?: number;
   toolsRemoved?: number;
-  /** Names of the first added tools. */
+  /** Tools whose definition was replaced; they count as neither added nor removed. */
+  toolsUpdated?: number;
+  /** Names of the first updated tools or, when none was updated, of the first added ones. */
   toolNames?: string[];
+  /** The tool call that loaded the added tools. */
+  loadedBy?: string;
+  /** Provider the call went through, recorded with added tools: providers differ in what that does to the cache. */
+  route?: string;
   /** Changed parts of the system prompt, as the source names them. */
   sections?: string[];
+  edits?: PromptEdit[];
   /** The same model is now reached through another provider. */
   provider?: boolean;
 }
@@ -808,6 +829,8 @@ export interface ObservabilityCacheBreak {
   contextChange: ModelCallChange | null;
   /** Tokens of the previous prompt and reply that are missing from this prompt. */
   removedTokens: number;
+  previousCachedTokens: number;
+  previousCostUsd: number;
   /** How long this agent and model have been keeping their cache. */
   lifetimeMs: number;
   model: string | null;

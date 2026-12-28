@@ -1,13 +1,13 @@
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
-import type { ObservabilityIssueReport, ObservabilityIssueScope, ObservabilityIssueSteps } from "../../core/observability-issues";
+import type { IssueStepsTarget, ObservabilityIssueReport, ObservabilityIssueScope, ObservabilityIssueSteps } from "../../core/observability-issues";
 import type { RecentAgentObservability, SessionStats, SessionStatsOptions } from "../../core/types";
 
 export type StatsRequest = { id: number } & (
   | { type: "usage"; options: SessionStatsOptions; fresh: boolean }
   | { type: "recent"; fresh: boolean }
   | { type: "issues"; scope: ObservabilityIssueScope }
-  | { type: "issueSteps"; turnId: string; spanId: string | null }
+  | ({ type: "issueSteps" } & IssueStepsTarget)
 );
 type StatsResult = SessionStats | RecentAgentObservability | ObservabilityIssueReport | ObservabilityIssueSteps;
 export type StatsResponse = { id: number } & (
@@ -57,7 +57,7 @@ export class SessionStatsService {
     return result;
   }
 
-  async getObservabilityIssueSteps(target: { turnId: string; spanId: string | null }): Promise<ObservabilityIssueSteps> {
+  async getObservabilityIssueSteps(target: IssueStepsTarget): Promise<ObservabilityIssueSteps> {
     const result = await this.query({ id: ++this.nextId, type: "issueSteps", ...target });
     if (!("steps" in result)) throw new Error("Unexpected steps response.");
     return result;

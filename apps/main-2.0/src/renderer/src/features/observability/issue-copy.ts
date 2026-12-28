@@ -4,29 +4,19 @@ import {
   type CacheLossCause,
   type IssueKind,
   type IssueModelCall,
+  type IssueOccurrence,
   type IssueSummary,
   type ObservabilityIssue,
 } from "../../../../core/observability-issues";
 import { formatTokenCount } from "../../format-count";
 import { localize, type LanguageMode } from "../../language";
+import type { PromptEdit } from "../../../../core/types";
 import { formatUsd } from "../workbench/workbench-economics";
 
-/** Title and plain explanation of each kind of problem; the second pair says only what the record shows. */
-const COPY: Record<IssueKind, { title: [string, string]; explanation: [string, string] }> = {
-  cacheLost: {
-    title: ["Cache lost mid-conversation", "缓存中途失效"],
-    explanation: [
-      "The cache should still have been there, yet the context before this call was billed again.",
-      "缓存本来还没到期，之前的上下文却又重新计费了一遍。",
-    ],
-  },
-  cacheIdle: {
-    title: ["Away too long, cache expired", "离开太久，缓存过期"],
-    explanation: [
-      "The cache expired while nothing was sent, so the first call afterwards paid for the whole context again. The longer the context, the more it costs. How long a cache lasts depends on the channel; it is estimated from this agent's own calls.",
-      "离开的时间超过了缓存能保留的时间，回来后的第一次调用要把之前的上下文重新计费一遍。上下文越长越贵。缓存能留多久由渠道决定，这里按这个 Agent 的实际调用记录推算。",
-    ],
-  },
+/** Title of each kind of problem and, where its occurrences do not say it themselves, what it means. */
+const COPY: Record<IssueKind, { title: [string, string]; explanation?: [string, string] }> = {
+  cacheLost: { title: ["Cache lost mid-conversation", "缓存中途失效"] },
+  cacheIdle: { title: ["Away too long, cache expired", "离开太久，缓存过期"] },
   reread: {
     title: ["Read unchanged content again", "重复读没变过的文件"],
     explanation: [
@@ -136,111 +126,167 @@ const COPY: Record<IssueKind, { title: [string, string]; explanation: [string, s
       "Agent 调用工具时参数不符合要求，工具没有执行。",
     ],
   },
-  other: {
-    title: ["Other tool errors", "其他报错"],
-    explanation: [
-      "The tool reported an error. The step on the left shows its original text.",
-      "工具返回了报错，原文见左侧的步骤。",
-    ],
-  },
+  other: { title: ["Other tool errors", "其他报错"] },
 };
 
-const CAUSE_COPY: Record<CacheLossCause, { label: [string, string]; explanation: [string, string] }> = {
-  model: {
-    label: ["Model switched", "换了模型"],
-    explanation: [
-      "The new model has no cache of the conversation, so the whole context is billed again. Switching when starting a new session avoids this.",
-      "新模型没有之前的缓存，整段上下文要重新计费。想换模型，趁新开会话时换更省。",
-    ],
-  },
-  provider: {
-    label: ["Channel switched", "换了渠道"],
-    explanation: [
-      "The model is the same, but the new channel has no cache of the conversation, so the whole context is billed again.",
-      "模型没变，但换了一个渠道，新渠道没有之前的缓存，整段上下文要重新计费。",
-    ],
-  },
-  tools: {
-    label: ["Tools loaded", "加载了工具"],
-    explanation: [
-      "Tools come first in every request, so changing them bills everything after them again. Load the tools you need at the start of a session where you can.",
-      "工具列表排在每次请求的最前面，中途加载或移除工具，后面的内容都要重新计费。需要的工具尽量在对话开头就加载。",
-    ],
-  },
-  instructions: {
-    label: ["Instructions or settings changed", "改了项目说明或设置"],
-    explanation: [
-      "Project instructions such as AGENTS.md, Skills, the list of available tools or the agent's own settings changed during the session, so everything after the change was billed again.",
-      "项目说明（如 AGENTS.md）、Skill、可用工具清单或 Agent 自身的设置在对话中途变了，从改动处往后都要重新计费。",
-    ],
-  },
-  history: {
-    label: ["Earlier content removed", "历史内容被删改"],
-    explanation: [
-      "This request holds less than the previous one: earlier content, such as old reasoning, was dropped or rewritten, and everything after it was billed again.",
-      "这次请求比上一次还短，说明之前的内容（例如旧的思考过程）被去掉或改过，从改动处往后都要重新计费。",
-    ],
-  },
-  server: {
-    label: ["Probably lost by the provider", "疑似服务端丢失"],
-    explanation: [
-      "Not even the unchanging start of the request was reused, and the record shows no change. The provider or relay probably lost the cache, for example by moving to another upstream account. Its logs are not visible here, so this is not certain.",
-      "连请求开头不变的部分都没命中，会话记录里也没有改动。多半是服务端或中转站丢了缓存，比如换了上游账号。这里看不到它们的日志，不能完全确定。",
-    ],
-  },
-  start: {
-    label: ["Nothing was reused", "从开头就没命中"],
-    explanation: [
-      "Not even the start of the request was reused. Either the agent changed its system prompt or tools, or the provider lost the cache. Such changes cannot be read from this agent's sessions, so the two cannot be told apart.",
-      "连请求开头都没命中。可能是系统提示或工具变了，也可能是服务端丢了缓存。从这个 Agent 的会话记录里读不到这类改动，分不清是哪一种。",
-    ],
-  },
-  unknown: {
-    label: ["Cause unknown", "原因不明"],
-    explanation: [
-      "The start of the request was reused, but the conversation after it was not. The record does not show why.",
-      "请求开头命中了缓存，后面的对话没有命中，会话记录里看不出原因。",
-    ],
-  },
+const CAUSE_LABELS: Record<CacheLossCause, [string, string]> = {
+  model: ["Model switched", "换了模型"],
+  provider: ["Provider switched", "换了渠道"],
+  tools: ["Tools loaded", "加载了工具"],
+  toolset: ["Tools updated", "更新了工具"],
+  instructions: ["Project instructions changed", "改了项目说明"],
+  settings: ["Settings changed", "改了设置"],
+  history: ["History got shorter", "历史对话变短"],
+  server: ["Probably lost by the provider", "疑似服务端丢失"],
+  start: ["Nothing was reused", "从开头就没命中"],
+  unknown: ["Cause unknown", "原因不明"],
 };
 
 export function cacheLossCauseLabel(cause: CacheLossCause, language: LanguageMode): string {
-  return localize(language, ...CAUSE_COPY[cause].label);
+  return localize(language, ...CAUSE_LABELS[cause]);
 }
 
-export function cacheLossCauseExplanation(cause: CacheLossCause, language: LanguageMode): string {
-  return localize(language, ...CAUSE_COPY[cause].explanation);
+const PROMPT_PART_LABELS: Record<Exclude<PromptEdit["part"], "file">, [string, string]> = {
+  models: ["List of models", "可用模型列表"],
+  toolCatalog: ["List of tools", "可用工具列表"],
+  skills: ["List of Skills", "Skill 列表"],
+  other: ["Rules", "运行规则"],
+};
+
+export function promptEditLabel(edit: PromptEdit, language: LanguageMode): string {
+  return edit.part === "file" ? edit.file ?? "" : localize(language, ...PROMPT_PART_LABELS[edit.part]);
 }
 
-/** What the record shows about one model call that paid for its context again. */
-export function describeModelCall(call: IssueModelCall, language: LanguageMode): string {
+const isFileEdit = (edit: PromptEdit): boolean => edit.part === "file";
+
+export interface IssueSubject {
+  label: string;
+  /** Everything `label` stands for. */
+  full: string;
+  /** A name or a path rather than words. */
+  isCode: boolean;
+}
+
+/** What caused a lost cache: the tools, files, settings or models that changed, or else the model that lost it. */
+export function cacheLossSubject({ cause, change, model, previousModel }: IssueModelCall, language: LanguageMode): IssueSubject {
   const l = (en: string, zh: string) => localize(language, en, zh);
-  const parts = [l(
-    `Sent ${formatTokenCount(call.promptTokens)} tokens of context, ${call.cachedTokens > 0 ? `only ${formatTokenCount(call.cachedTokens)}` : "none"} of them from cache.`,
-    `带着 ${formatTokenCount(call.promptTokens)} token 上下文，${call.cachedTokens > 0 ? `只有 ${formatTokenCount(call.cachedTokens)} ` : "完全没有"}命中缓存。`,
-  )];
-  const { toolsAdded = 0, toolsRemoved = 0, toolNames = [] } = call.change ?? {};
-  if (call.cause === null) {
-    parts.push(l(
-      `The previous call was ${formatWait(call.gapMs, language)} earlier; the cache lasts about ${formatWait(call.lifetimeMs, language)}.`,
-      `距上一次调用 ${formatWait(call.gapMs, language)}，缓存大约能留 ${formatWait(call.lifetimeMs, language)}。`,
-    ));
-  } else if (call.cause === "model") {
-    parts.push(l(`Switched from ${call.previousModel ?? "?"} to ${call.model ?? "?"}.`, `从 ${call.previousModel ?? "?"} 换成了 ${call.model ?? "?"}。`));
-  } else if (call.cause === "tools" && toolsAdded + toolsRemoved > 0) {
-    if (toolsAdded > 0) {
-      const names = toolNames.join(l(", ", "、"));
-      const more = toolsAdded > toolNames.length;
-      parts.push(l(
-        `${toolsAdded} tools were loaded just before${names ? ` (${names}${more ? " and more" : ""})` : ""}.`,
-        `之前刚加载了 ${toolsAdded} 个工具${names ? `（${names}${more ? " 等" : ""}）` : ""}。`,
-      ));
+  const separator = l(", ", "、");
+  const plain = (text: string, isCode = true): IssueSubject => ({ label: text, full: text, isCode });
+  const edits = (isWanted: (edit: PromptEdit) => boolean) =>
+    [...new Set((change?.edits ?? []).filter(isWanted).map((edit) => promptEditLabel(edit, language)))].join(separator);
+  switch (cause) {
+    case "model":
+      return plain(`${previousModel ?? "?"} → ${model ?? "?"}`);
+    case "tools":
+    case "toolset": {
+      const { toolNames = [], toolsAdded = 0, toolsRemoved = 0, toolsUpdated = 0 } = change ?? {};
+      if (toolNames.length === 0) return plain(toolsRemoved > 0 ? l(`${toolsRemoved} removed`, `移除 ${toolsRemoved} 个`) : l("List of tools", "工具列表"), false);
+      const total = toolsUpdated || toolsAdded;
+      const more = (names: string, shown: number) => (total > shown ? l(`${names} and ${total - shown} more`, `${names} 等 ${total} 个`) : names);
+      return { label: more(toolNames[0]!, 1), full: more(toolNames.join(separator), toolNames.length), isCode: true };
     }
-    if (toolsRemoved > 0) parts.push(l(`${toolsRemoved} tools were removed just before.`, `之前刚移除了 ${toolsRemoved} 个工具。`));
-  } else if (call.cause === "history") {
-    parts.push(l(`About ${formatTokenCount(call.removedTokens)} tokens of earlier content are missing.`, `之前的内容少了约 ${formatTokenCount(call.removedTokens)} token。`));
+    case "instructions":
+      return plain(edits(isFileEdit));
+    case "settings":
+      return plain(edits(() => true) || l("System prompt", "系统提示"), false);
+    default:
+      return model === null ? plain(l("Unknown model", "未知模型"), false) : plain(model);
   }
-  return parts.join(language === "zh" ? "" : " ");
+}
+
+const isAgentEdit = ({ modelCall }: IssueOccurrence): boolean => modelCall?.change?.edits?.some((edit) => edit.callId) ?? false;
+
+/** What holds for all of these lost caches, as far as the record shows it. */
+export function cacheLossFact(occurrences: readonly IssueOccurrence[], language: LanguageMode): string {
+  const l = (en: string, zh: string) => localize(language, en, zh);
+  const { cause } = occurrences[0]!.modelCall!;
+  const count = occurrences.length;
+  const sessions = new Set(occurrences.map((item) => item.sessionKey)).size;
+  switch (cause) {
+    case null: {
+      const lifetimes = [...new Set(occurrences.map((item) => item.modelCall!.lifetimeMs))].sort((a, b) => a - b).map((ms) => formatWait(ms, language));
+      return lifetimes.length === 1
+        ? l(`The cache lasts about ${lifetimes[0]}.`, `缓存大约保留 ${lifetimes[0]}。`)
+        : l(`The cache lasts about ${lifetimes.join(" or ")}, depending on the model.`, `缓存大约保留 ${lifetimes.join("或 ")}，不同模型不一样。`);
+    }
+    case "model":
+      return l("Models do not share a cache.", "不同模型的缓存不通用。");
+    case "provider":
+      return l("Providers do not share a cache.", "不同渠道的缓存不通用。");
+    case "tools":
+      return l(`Loaded mid-conversation in ${sessions} sessions; the cache was lost ${count}×.`, `${sessions} 个会话在对话中途加载它，共丢了 ${count} 次缓存。`);
+    case "toolset":
+      return l(`The tool definitions changed mid-conversation in ${sessions} sessions; the cache was lost ${count}×.`, `${sessions} 个会话的工具定义在对话中途变了，共丢了 ${count} 次缓存。`);
+    case "instructions": {
+      const byAgent = occurrences.filter(isAgentEdit).length;
+      return l(`Changes to it in ${sessions} sessions lost the cache ${count}×`, `${sessions} 个会话因为它改动，共丢了 ${count} 次缓存`)
+        + (byAgent > 0 ? l(`; the agent is known to have made ${byAgent} of them.`, `，其中 ${byAgent} 次查到是 Agent 改的。`) : l(".", "。"));
+    }
+    case "settings":
+      return l("It is part of the system prompt, which changed mid-conversation.", "它写在系统提示里，对话中途变了。");
+    case "history":
+      return l("The session does not record which part is missing.", "会话里没有记录少了哪一段。");
+    case "server":
+      return l("No change to the tools or the system prompt was found. The provider's logs are not visible here, so this is not certain.", "没有查到工具定义或系统提示的改动。看不到服务端日志，无法确认。");
+    case "start":
+      return l("Not even the start of the request was reused. This agent's sessions do not record what its requests hold, so the cause cannot be found.", "连请求开头都没有命中。这个 Agent 的会话不记录请求内容，查不到原因。");
+    case "unknown":
+      return l("The session shows no cause.", "会话里查不到原因。");
+  }
+}
+
+/** The column that tells lost caches of the same cause apart; null when time, session and cost already do. */
+export function cacheLossColumn(cause: CacheLossCause | null, language: LanguageMode): { label: string; value: (occurrence: IssueOccurrence) => string } | null {
+  const l = (en: string, zh: string) => localize(language, en, zh);
+  const gap = ({ modelCall }: IssueOccurrence) => formatWait(modelCall!.gapMs, language);
+  switch (cause) {
+    case null:
+      return { label: l("Away", "离开"), value: gap };
+    case "instructions":
+    case "settings":
+      return {
+        label: l("Change", "改动"),
+        value: (occurrence) => {
+          const edits = occurrence.modelCall!.change?.edits ?? [];
+          const lines = (cause === "instructions" ? edits.filter(isFileEdit) : edits).reduce((sum, { added, removed }) => sum + Math.max(added, removed), 0);
+          return [
+            ...(lines > 0 ? [l(lines === 1 ? "1 line" : `${lines} lines`, `${lines} 行`)] : []),
+            ...(isAgentEdit(occurrence) ? [l("by the agent", "Agent 改的")] : []),
+          ].join(" · ");
+        },
+      };
+    case "history":
+      return { label: l("Missing", "少了"), value: ({ modelCall }) => l(`${formatTokenCount(modelCall!.removedTokens)} tokens`, `${formatTokenCount(modelCall!.removedTokens)} token`) };
+    case "server":
+    case "start":
+    case "unknown":
+      return { label: l("Since last call", "距上次调用"), value: gap };
+    case "model":
+    case "provider":
+    case "tools":
+    case "toolset":
+      return null;
+  }
+}
+
+/** How many tools an update touched, or how often loading tools lost the cache, which it does not always do. */
+export function toolNote({ cause, change, model, toolLoads }: IssueModelCall, isAllTime: boolean, language: LanguageMode): string | null {
+  if (cause === "toolset" && change?.toolsUpdated) {
+    const { toolsUpdated, toolsAdded, toolsRemoved } = change;
+    const l = (en: string, zh: string) => localize(language, en, zh);
+    return [
+      l(`${toolsUpdated} tools updated`, `更新了 ${toolsUpdated} 个工具`),
+      ...(toolsAdded ? [l(`${toolsAdded} added`, `新增 ${toolsAdded} 个`)] : []),
+      ...(toolsRemoved ? [l(`${toolsRemoved} removed`, `移除 ${toolsRemoved} 个`)] : []),
+    ].join(l(", ", "，")) + l(".", "。");
+  }
+  if (!toolLoads) return null;
+  const { total, lost } = toolLoads;
+  return localize(
+    language,
+    `${isAllTime ? "In all" : "In the last 30 days"}, ${model ?? "this model"} on this provider loaded tools mid-conversation ${total}× and lost the cache ${lost}×.`,
+    `${isAllTime ? "一共" : "近 30 天"}，这个渠道的 ${model ?? "模型"} 中途加载工具 ${total} 次，${lost} 次丢了缓存。`,
+  );
 }
 
 export function issueKindLabel(kind: IssueKind, language: LanguageMode): string {
@@ -251,8 +297,9 @@ export function issueTitle({ kind, tool }: ObservabilityIssue, language: Languag
   return tool === null ? issueKindLabel(kind, language) : localize(language, `${tool} failed`, `${tool} 报错`);
 }
 
-export function issueExplanation(kind: IssueKind, language: LanguageMode): string {
-  return localize(language, ...COPY[kind].explanation);
+export function issueExplanation(kind: IssueKind, language: LanguageMode): string | null {
+  const { explanation } = COPY[kind];
+  return explanation ? localize(language, ...explanation) : null;
 }
 
 const SUBTITLE_CAUSES = 3;
@@ -305,14 +352,15 @@ export function formatIssueCost(kind: IssueKind, cost: number, language: Languag
   return unit === "ms" ? formatWait(cost, language) : formatCharacters(cost, language);
 }
 
-export function issueCostLabel(kind: IssueKind, language: LanguageMode): { total: string; worst: string } | null {
+/** Names the measured cost of a problem. */
+export function issueCostLabel(kind: IssueKind, language: LanguageMode): string | null {
   switch (issueCostUnit(kind)) {
     case "usd":
-      return { total: localize(language, "Extra spend", "多花"), worst: localize(language, "Most expensive", "最贵一次") };
+      return localize(language, "Extra spend", "多花");
     case "ms":
-      return { total: localize(language, "Waited", "白等"), worst: localize(language, "Longest", "最长一次") };
+      return localize(language, "Waited", "白等");
     case "chars":
-      return { total: localize(language, "Read again", "重复读"), worst: localize(language, "Largest", "最多一次") };
+      return localize(language, "Read again", "重复读");
     case null:
       return null;
   }

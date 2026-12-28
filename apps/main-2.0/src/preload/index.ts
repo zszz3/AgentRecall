@@ -45,7 +45,7 @@ import type {
   TagListOptions,
 } from "../core/types";
 import { SESSION_CATALOG_IPC } from "../shared/ipc/session-catalog";
-import type { ObservabilityIssueReport, ObservabilityIssueScope, ObservabilityIssueSteps } from "../core/observability-issues";
+import type { IssueStepsTarget, ObservabilityIssueReport, ObservabilityIssueScope, ObservabilityIssueSteps } from "../core/observability-issues";
 import { createAppUpdateApi } from "./app-update";
 import { createAutomationApi } from "./automation";
 import { createQuotaApi } from "./quota";
@@ -119,7 +119,7 @@ const api = {
   getRecentAgentObservability: (fresh = false): Promise<RecentAgentObservability> => ipcRenderer.invoke("stats:recent-agents", fresh),
   listObservabilityIssues: (scope: ObservabilityIssueScope): Promise<ObservabilityIssueReport> =>
     ipcRenderer.invoke(SESSION_CATALOG_IPC.listObservabilityIssues.channel, scope),
-  getObservabilityIssueSteps: (target: { turnId: string; spanId: string | null }): Promise<ObservabilityIssueSteps> =>
+  getObservabilityIssueSteps: (target: IssueStepsTarget): Promise<ObservabilityIssueSteps> =>
     ipcRenderer.invoke(SESSION_CATALOG_IPC.getObservabilityIssueSteps.channel, target),
   ...createQuotaApi(ipcRenderer),
   listTags: (options?: TagListOptions): Promise<string[]> => ipcRenderer.invoke("tags:list", options),
