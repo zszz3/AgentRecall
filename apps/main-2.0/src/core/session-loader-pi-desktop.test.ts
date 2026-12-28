@@ -142,11 +142,77 @@ describe("PI-Desktop sessions", () => {
       // The first system record describes the starting point rather than a change.
       "op-m3": [undefined, undefined],
       "op-m6": ["call-1", undefined],
-      "op-m7": [undefined, { toolsAdded: 2, toolNames: ["Browser", "Computer"], toolsRemoved: 1, sections: ["context", "skill"] }],
+      "op-m7": [undefined, {
+        toolsAdded: 2, toolNames: ["Browser", "Computer"], route: "north", toolsRemoved: 1, sections: ["context", "skill"],
+        edits: [{ part: "other", added: 1, removed: 0, lines: ["+ AGENTS.md changed"] }, { part: "skills", added: 1, removed: 0, lines: ["+ c"] }],
+      }],
       "op-m8": [undefined, { provider: true }],
       "op-m10": [undefined, undefined],
     });
     expect(JSON.stringify(loaded.tokenEvents)).not.toContain("private");
+  });
+
+  it("keeps the changed lines of the system prompt and the tool calls that changed the request", () => {
+    const home = tempHome();
+    const dataDir = path.join(home, ".pi-desktop");
+    createDatabase(dataDir);
+    const reply = (id: string) => message(id, "assistant", [{ type: "text", text: id }], {
+      status: "complete", modelId: "model-a", providerId: "north", usage: usage(`op-${id}`, 100, 5, { modelId: "model-a" }),
+    });
+    const system = (id: string, change: Record<string, unknown>) => message(id, "system", [], {
+      modelSystem: { version: 1, messageJson: JSON.stringify({ role: "system", content: "", timestamp: 1, ...change }) },
+    });
+    const call = (id: string, name: string, args: unknown, details: unknown = {}) => message(id, "tool", [{
+      type: "tool_call", callId: `call-${id}`, name, args, result: { content: [], details }, status: "success",
+    }]);
+    const context = (decisions: string, extra: string[] = []) => [
+      "# On-demand tools", "- Browser: Opens pages", "", "# Project instructions", "", "## CLAUDE.md", "", "private rule", "## Plans",
+      `Read the design first (decisions ${decisions}, private open questions).`, ...extra, "", "## docs/AGENTS.md", "", "private docs rule",
+    ].join("\n");
+    const models = (...names: string[]) => ["Available models for delegation:", ...names.map((name) => `- \`custom/${name}\` — relay, reasoning`), "", "private runtime rule"].join("\n");
+    writeTranscript(dataDir, "main", [
+      message("m1", "user", [{ type: "text", text: "Start" }]),
+      system("m2", { sections: { runtime: models("a", "b"), context: context("D1-D17") }, toolsAdded: [{ name: "Read" }, { name: "Bash" }] }),
+      reply("m3"),
+      call("m4", "Bash", { command: "python3 - <<'EOF'\nf='CLAUDE.md'; rep(\"D1-D17,\", \"D1-D18,\")\nEOF" }),
+      call("m5", "Read", { path: "/work/CLAUDE.md" }),
+      message("m6", "user", [{ type: "text", text: "Next" }]),
+      system("m7", { sections: { context: context("D1-D18", ["The owner chooses the server."]) } }),
+      reply("m8"),
+      system("m9", { sections: { runtime: models("a") } }),
+      reply("m10"),
+      call("m11", "ToolSearch", { query: "Browser" }, { addedToolNames: ["Browser"] }),
+      call("m12", "TaskWait", {}),
+      system("m13", { toolsAdded: [{ name: "Browser", description: "private description" }] }),
+      reply("m14"),
+      system("m15", { sections: { context: context("D1-D18", ["The owner chooses the server."]).replace("Browser: Opens", "Browser: Shows") } }),
+      reply("m16"),
+      // A change can be recorded ahead of the reply that asked for it; only its time says that it came later.
+      system("m18", { toolsAdded: [{ name: "Computer" }] }),
+      reply("m17"),
+      call("m18-call", "ToolSearch", { query: "Computer" }, { addedToolNames: ["Computer"] }),
+      reply("m19"),
+      // An upgraded agent replaces the tools whose definitions changed.
+      system("m20", { toolsRemoved: [{ name: "Bash" }, { name: "Computer" }, { name: "Read" }], toolsAdded: [{ name: "Shell" }, { name: "Bash" }, { name: "Computer" }] }),
+      reply("m21"),
+    ]);
+
+    const loaded = loadDefaultSessions({ homeDir: home, includePiDesktop: true }).find((item) => item.session.rawId === "main")!;
+    const changes = Object.fromEntries(loaded.tokenEvents!.map((event) => [event.dedupeKey, event.contextChange]));
+    expect(changes["op-m8"]).toEqual({
+      sections: ["context"],
+      edits: [{
+        part: "file", file: "CLAUDE.md", added: 2, removed: 1, callId: "call-m4",
+        lines: ["- Read the design first (decisions D1-D17, private open questions).", "+ Read the design first (decisions D1-D18, private open questions).", "+ The owner chooses the server."],
+      }],
+    });
+    expect(changes["op-m10"]).toEqual({ sections: ["runtime"], edits: [{ part: "models", added: 0, removed: 1, lines: ["- `custom/b` — relay, reasoning"] }] });
+    expect(changes["op-m14"]).toEqual({ toolsAdded: 1, toolNames: ["Browser"], loadedBy: "call-m11", route: "north" });
+    expect(changes["op-m16"]).toMatchObject({ edits: [{ part: "toolCatalog", added: 1, removed: 1 }] });
+    expect(changes["op-m17"]).toBeUndefined();
+    expect(changes["op-m19"]).toMatchObject({ toolNames: ["Computer"], loadedBy: "call-m18-call" });
+    expect(changes["op-m21"]).toEqual({ toolsUpdated: 2, toolsAdded: 1, toolsRemoved: 1, toolNames: ["Bash", "Computer"], route: "north" });
+    expect(JSON.stringify(changes)).not.toMatch(/private (?:rule|docs|runtime|description)/u);
   });
 
   it("indexes the packaged store's own sessions with conversation, traces and per-request usage", () => {

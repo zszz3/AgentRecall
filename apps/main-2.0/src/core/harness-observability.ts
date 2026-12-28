@@ -770,6 +770,32 @@ function promptTokensOf(call: RawHarnessCallRecord): number {
   return Math.max(0, call.inputTokens) + Math.max(0, call.cachedInputTokens) + Math.max(0, call.cacheCreationInputTokens);
 }
 
+interface CallPair {
+  prev: RawHarnessCallRecord;
+  curr: RawHarnessCallRecord;
+  gapMs: number;
+  isHit: boolean;
+}
+
+/** Consecutive calls of one conversation that could have shared a cache. */
+function* pairsSharingCache(sessions: Iterable<readonly RawHarnessCallRecord[]>): Iterable<CallPair> {
+  for (const calls of sessions) {
+    for (const conversation of groupByConversation([...calls].sort((a, b) => a.occurredAtMs - b.occurredAtMs)).values()) {
+      for (let i = 1; i < conversation.length; i += 1) {
+        const prev = conversation[i - 1]!;
+        const curr = conversation[i]!;
+        const prevPrompt = promptTokensOf(prev);
+        const prompt = promptTokensOf(curr);
+        if (prev.model !== curr.model || prevPrompt < CACHE_BREAK_MIN_PREVIOUS_PROMPT || prompt < prevPrompt * CACHE_BREAK_MIN_KEPT_RATIO) continue;
+        yield {
+          prev, curr, gapMs: curr.occurredAtMs - prev.occurredAtMs,
+          isHit: curr.cachedInputTokens >= Math.min(prevPrompt, prompt) * CACHE_BREAK_MAX_HIT_RATIO,
+        };
+      }
+    }
+  }
+}
+
 /**
  * Tells the short and the long lifetime apart from what happened when each agent and model was used
  * again after more than the short but less than the long one. The lifetime is a setting of the agent
@@ -777,27 +803,37 @@ function promptTokensOf(call: RawHarnessCallRecord): number {
  */
 export function observeCacheLifetimes(sessions: Iterable<readonly RawHarnessCallRecord[]>): CacheLifetimes {
   const returns = new Map<string, { survived: number; total: number }>();
-  for (const calls of sessions) {
-    for (const conversation of groupByConversation([...calls].sort((a, b) => a.occurredAtMs - b.occurredAtMs)).values()) {
-      for (let i = 1; i < conversation.length; i += 1) {
-        const prev = conversation[i - 1]!;
-        const curr = conversation[i]!;
-        const gapMs = curr.occurredAtMs - prev.occurredAtMs;
-        const prevPrompt = promptTokensOf(prev);
-        const prompt = promptTokensOf(curr);
-        if (gapMs < SHORT_CACHE_LIFETIME_MS || gapMs >= LONG_CACHE_LIFETIME_MS || prev.model !== curr.model || curr.contextChange) continue;
-        if (prevPrompt < CACHE_BREAK_MIN_PREVIOUS_PROMPT || prompt < prevPrompt * CACHE_BREAK_MIN_KEPT_RATIO) continue;
-        const key = cacheLifetimeKey(curr.source, curr.model);
-        const entry = returns.get(key) ?? { survived: 0, total: 0 };
-        entry.total += 1;
-        if (curr.cachedInputTokens >= Math.min(prevPrompt, prompt) * CACHE_BREAK_MAX_HIT_RATIO) entry.survived += 1;
-        returns.set(key, entry);
-      }
-    }
+  for (const { curr, gapMs, isHit } of pairsSharingCache(sessions)) {
+    if (gapMs < SHORT_CACHE_LIFETIME_MS || gapMs >= LONG_CACHE_LIFETIME_MS || curr.contextChange) continue;
+    const key = cacheLifetimeKey(curr.source, curr.model);
+    const entry = returns.get(key) ?? { survived: 0, total: 0 };
+    entry.total += 1;
+    if (isHit) entry.survived += 1;
+    returns.set(key, entry);
   }
   return new Map([...returns].map(([key, { survived, total }]) => [
     key, total >= CACHE_LIFETIME_MIN_SAMPLES && survived * 2 >= total ? LONG_CACHE_LIFETIME_MS : SHORT_CACHE_LIFETIME_MS,
   ]));
+}
+
+export function toolLoadKey(model: string | null, route: string | undefined): string {
+  return JSON.stringify([model, route ?? null]);
+}
+
+/** How often loading tools in mid-conversation lost the cache, by recorded model and provider. */
+export function countToolLoads(sessions: Iterable<readonly RawHarnessCallRecord[]>, lifetimes: CacheLifetimes): Map<string, { total: number; lost: number }> {
+  const loads = new Map<string, { total: number; lost: number }>();
+  for (const { curr, gapMs, isHit } of pairsSharingCache(sessions)) {
+    const { contextChange, source, model } = curr;
+    if (!contextChange?.toolsAdded || contextChange.toolsUpdated || contextChange.provider) continue;
+    if (gapMs >= (lifetimes.get(cacheLifetimeKey(source, model)) ?? SHORT_CACHE_LIFETIME_MS)) continue;
+    const key = toolLoadKey(model, contextChange.route);
+    const entry = loads.get(key) ?? { total: 0, lost: 0 };
+    entry.total += 1;
+    if (!isHit) entry.lost += 1;
+    loads.set(key, entry);
+  }
+  return loads;
 }
 
 /** `stream` is one conversation in chronological order. */
@@ -833,6 +869,8 @@ function findCacheBreaks(stream: readonly PricedStreamCall[], source: SessionSou
       conversationId: curr.conversationId,
       contextChange: curr.contextChange,
       removedTokens: missing >= REMOVED_CONTENT_MIN_TOKENS ? missing : 0,
+      previousCachedTokens: prev.cached,
+      previousCostUsd: prev.costUsd,
       lifetimeMs,
       model: curr.rawModel,
       previousModel: prev.rawModel,

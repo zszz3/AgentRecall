@@ -1625,4 +1625,12 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
         WHERE kind = 'tool' AND status <> 'failed' AND lower(name) IN ('read', 'read_file', 'view_file')`,
     ],
   },
+  {
+    version: 25,
+    name: "Reread PI-Desktop sessions for the prompt lines and tool calls behind each change",
+    statements: [
+      `UPDATE sessions SET content_indexed_mtime_ms = 0
+        WHERE source = 'pi-desktop' AND storage_environment_id = 'local' AND team_snapshot_key IS NULL`,
+    ],
+  },
 ];

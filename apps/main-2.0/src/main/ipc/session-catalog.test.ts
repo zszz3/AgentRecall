@@ -32,6 +32,9 @@ test("lists observability problems and reads the steps around one, rejecting mal
   expect(stats.listObservabilityIssues).toHaveBeenCalledExactlyOnceWith("allTime");
   steps({}, { turnId: "turn", spanId: null });
   expect(stats.getObservabilityIssueSteps).toHaveBeenCalledExactlyOnceWith({ turnId: "turn", spanId: null });
+  const around = { at: 2, previousAt: 1, isSubagent: false, callIds: ["call"], toolNames: ["Browser"] };
+  steps({}, { turnId: "turn", spanId: null, around });
+  expect(stats.getObservabilityIssueSteps).toHaveBeenLastCalledWith({ turnId: "turn", spanId: null, around });
   expect(() => list({}, "sevenDay")).toThrow(/Invalid input/);
   expect(() => steps({}, { turnId: "" , spanId: 3 })).toThrow(/Invalid input/);
 });

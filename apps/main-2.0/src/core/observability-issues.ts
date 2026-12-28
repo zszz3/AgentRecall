@@ -34,7 +34,7 @@ export type IssueCostUnit = "usd" | "ms" | "chars";
  * `server` and `start` both mean that not even the unchanging start of the request was reused;
  * only agents that record their own changes let the two be told apart.
  */
-export type CacheLossCause = "model" | "provider" | "tools" | "instructions" | "history" | "server" | "start" | "unknown";
+export type CacheLossCause = "model" | "provider" | "tools" | "toolset" | "instructions" | "settings" | "history" | "server" | "start" | "unknown";
 
 export interface IssueModelCall {
   promptTokens: number;
@@ -49,6 +49,12 @@ export interface IssueModelCall {
   cause: CacheLossCause | null;
   change: ModelCallChange | null;
   removedTokens: number;
+  previousCachedTokens: number;
+  /** 0 for a model without a known price, like `previousCostUsd`. */
+  costUsd: number;
+  previousCostUsd: number;
+  /** How often this model and provider lost the cache when tools were loaded; only when that is the cause. */
+  toolLoads?: { total: number; lost: number };
 }
 
 export interface IssueOccurrence {
@@ -59,6 +65,8 @@ export interface IssueOccurrence {
   spanId: string | null;
   at: number;
   cost: number;
+  /** The command, path or query the tool call was about, or the tool when its arguments name none. Not set on model calls. */
+  subject?: string;
   /** The model call that paid for its context again; only on cache problems. */
   modelCall?: IssueModelCall;
 }
@@ -94,19 +102,37 @@ export interface ObservabilityIssueReport {
 
 export type ObservabilityIssueScope = "thirtyDay" | "allTime";
 
+export interface IssueStepsTarget {
+  turnId: string;
+  spanId: string | null;
+  /** Asks for what ran between two consecutive model calls instead of around `spanId`. */
+  around?: {
+    at: number;
+    previousAt: number;
+    isSubagent: boolean;
+    /** Recorded ids of tool calls that caused the change, wherever they ran in the session. */
+    callIds: string[];
+    /** Tools loaded for the later call, whose first uses after it show what they were good for. */
+    toolNames: string[];
+  };
+}
+
 export interface ObservabilityIssueStep {
   spanId: string;
   name: string;
   startedAt: number | null;
   durationMs: number | null;
   input: string;
-  /** What the tool answered; filled only for the requested call. */
+  /** What the tool answered; filled for the requested call, and for failed ones around model calls. */
   result: string;
   failed: boolean;
 }
 
 export interface ObservabilityIssueSteps {
   question: string;
+  questionAt: number | null;
+  /** The steps asked for by `callIds`. */
+  causeSpanIds: string[];
   steps: ObservabilityIssueStep[];
 }
 
@@ -237,8 +263,9 @@ export function inferCacheLossCause(
   if (cause === "model-switch") return "model";
   if (contextChange?.provider) return "provider";
   // Tool definitions come first in a request; `tool_activation` is PI-Desktop's list of usable tools.
-  if (contextChange?.toolsAdded || contextChange?.toolsRemoved || contextChange?.sections?.includes("tool_activation")) return "tools";
-  if (contextChange?.sections?.length) return "instructions";
+  if (contextChange?.toolsAdded && !contextChange.toolsUpdated) return "tools";
+  if (contextChange?.toolsUpdated || contextChange?.toolsRemoved || contextChange?.sections?.includes("tool_activation")) return "toolset";
+  if (contextChange?.sections?.length) return contextChange.edits?.some(({ part }) => part === "file") ? "instructions" : "settings";
   if (cachedTokens > 0) return removedTokens > 0 ? "history" : "unknown";
   return recordsChanges ? "server" : "start";
 }
@@ -271,7 +298,6 @@ export interface IssueSummary {
   lastAt: number;
   /** Occurrences on each of the last 30 days, oldest first, whatever the range. */
   daily: number[];
-  previousWeekCount: number;
   /** Null when the last seven days look like the seven before them. */
   trend: "new" | "more" | "less" | null;
 }
@@ -298,7 +324,6 @@ export function summarizeIssue(issue: ObservabilityIssue, since: number | null, 
     cost: occurrences.reduce((sum, item) => sum + item.cost, 0),
     lastAt: occurrences.at(-1)!.at,
     daily,
-    previousWeekCount,
     trend: isNew ? "new"
       : lastWeekCount >= TREND_MIN_COUNT && lastWeekCount > previousWeekCount * TREND_RATIO ? "more"
         : previousWeekCount >= TREND_MIN_COUNT && lastWeekCount * TREND_RATIO < previousWeekCount ? "less"

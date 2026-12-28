@@ -1,8 +1,10 @@
 import type { SQLInputValue } from "node:sqlite";
 import {
+  countToolLoads,
   normalizeHarnessFamily,
   observeCacheLifetimes,
   summarizeSessionPromptCalls,
+  toolLoadKey,
   type RawHarnessCallRecord,
 } from "../harness-observability";
 import {
@@ -12,6 +14,7 @@ import {
   toolCallParts,
   toolFailureText,
   type IssueEvent,
+  type IssueStepsTarget,
   type ObservabilityIssueReport,
   type ObservabilityIssueScope,
   type ObservabilityIssueStep,
@@ -29,6 +32,7 @@ const MAX_MODEL_CALLS = 250_000;
 const MIN_REREAD_CHARS = 200;
 const STEPS_BEFORE = 5;
 const STEPS_AFTER = 3;
+const STEPS_BETWEEN_CALLS = 10;
 const STEP_INPUT_CHARS = 200;
 const REQUESTED_STEP_CHARS = 2_000;
 
@@ -56,6 +60,8 @@ type SpanLocation = {
 };
 
 type SpanPayload = {
+  name: string;
+  recorded_title: string | null;
   input: StoredPayload | null;
   output: StoredPayload | null;
 };
@@ -66,6 +72,7 @@ type SpanTiming = {
   ended_at: number | null;
 };
 
+const SPAN_PAYLOAD = "spans.name, spans.attributes ->> '$.title' as recorded_title, spans.input, spans.output";
 const SPAN_TIMING = "spans.attributes ->> '$.durationMs' as recorded_ms, spans.started_at, spans.ended_at";
 /** The partial index of the calls a query needs, and its condition as defined in the schema. */
 const FAILED_CALLS = {
@@ -104,12 +111,22 @@ const DESCRIBING_KEYS = ["command", "CommandLine", "cmd", "query", "url", ...PAT
 /** Finds the same fields in arguments that were cut off while they were stored and no longer parse. */
 const DESCRIBING_FIELD = new RegExp(`"(?:${DESCRIBING_KEYS.join("|")})"\\s*:\\s*("(?:[^"\\\\]|\\\\.)*")`, "u");
 
-/** The part of a call's arguments that tells it apart from the calls around it. */
-function describeInput(text: string): string {
+/** The part of a call's arguments that tells it apart from the calls around it; without one, all of them unless `isBrief`. */
+function describeInput(text: string, isBrief = false): string {
   const { input } = toolCallParts(text);
-  if (typeof input !== "string") return firstText(input, DESCRIBING_KEYS) ?? JSON.stringify(input) ?? "";
+  if (typeof input !== "string") return firstText(input, DESCRIBING_KEYS) ?? (isBrief ? "" : JSON.stringify(input) ?? "");
   const field = DESCRIBING_FIELD.exec(input);
   return field ? JSON.parse(field[1]!) as string : input;
+}
+
+/** Some agents record a result apart from its call, without arguments; its title, `read_file · src/a.ts`, still names them. */
+function describeCall({ name, recorded_title: title }: SpanPayload, input: string, isBrief = false): string {
+  const prefix = `${name} · `;
+  return describeInput(input, isBrief) || (title?.startsWith(prefix) ? title.slice(prefix.length) : "");
+}
+
+function locateCall(row: SpanLocation & SpanPayload, input: string, cost: number): IssueEvent["occurrence"] {
+  return { ...locate(row, cost), subject: (describeCall(row, input, true) || row.name).replace(/\s+/gu, " ").slice(0, STEP_INPUT_CHARS) };
 }
 
 function locate(row: SpanLocation, cost: number): IssueEvent["occurrence"] {
@@ -146,37 +163,86 @@ export class SqliteObservabilityIssuesRepository {
     };
   }
 
-  /** The calls around one call of a Turn, in order. */
-  async steps({ turnId, spanId }: { turnId: string; spanId: string | null }): Promise<ObservabilityIssueSteps> {
-    const turn = this.database.get<{ user_text: string }>("select user_text from session_turns where id = ?", turnId);
-    const near = (condition: string, order: string, limit: number) => this.database.all<SpanPayload & SpanTiming & {
-      id: string; name: string; status: string; error: string | null; span_index: number;
-    }>(
-      `select spans.id, spans.name, spans.status, spans.input, spans.output, spans.error, spans.span_index, ${SPAN_TIMING}
-       from trace_spans spans
+  /** The calls around one call of a Turn, or around two consecutive model calls, in order. */
+  async steps({ turnId, spanId, around }: IssueStepsTarget): Promise<ObservabilityIssueSteps> {
+    const turn = this.database.get<{ session_key: string; turn_index: number; user_text: string; started_at: number | null }>(
+      "select session_key, turn_index, user_text, started_at from session_turns where id = ?", turnId,
+    );
+    const question = { question: turn?.user_text.slice(0, STEP_INPUT_CHARS) ?? "", questionAt: turn?.started_at ?? null };
+    if (!turn || (spanId === null && !around)) return { ...question, steps: [], causeSpanIds: [] };
+    const { ids, causeIds } = around
+      ? this.spansAroundModelCalls({ sessionKey: turn.session_key, turnId, turnIndex: turn.turn_index, spanId }, around)
+      : { ids: this.spansAround(turnId, spanId!), causeIds: [] };
+    const rows = new Map(this.database.all<SpanPayload & SpanTiming & { id: string; status: string; error: string | null }>(
+      `select spans.id, spans.status, spans.error, ${SPAN_PAYLOAD}, ${SPAN_TIMING}
+       from trace_spans spans where spans.id in (select value from json_each(?))`, JSON.stringify(ids),
+    ).map((row) => [row.id, row]));
+    return {
+      ...question,
+      causeSpanIds: causeIds,
+      steps: ids.map((id): ObservabilityIssueStep => {
+        const row = rows.get(id)!;
+        const isRequested = !around && id === spanId;
+        const input = storedText(row.input);
+        const output = isRequested || around ? storedText(row.output) : "";
+        const failed = row.status === "failed" || output.startsWith("Error:");
+        return {
+          spanId: id,
+          name: row.name,
+          startedAt: row.started_at,
+          durationMs: spanDuration(row),
+          input: describeCall(row, input, Boolean(around)).slice(0, isRequested ? REQUESTED_STEP_CHARS : STEP_INPUT_CHARS),
+          result: failed && (isRequested || around)
+            ? toolFailureText({ input, output, error: row.error ?? "" }).slice(0, isRequested ? REQUESTED_STEP_CHARS : STEP_INPUT_CHARS)
+            : "",
+          failed,
+        };
+      }),
+    };
+  }
+
+  private spansAround(turnId: string, spanId: string): string[] {
+    const near = (condition: string, order: string, limit: number) => this.database.all<{ id: string }>(
+      `select spans.id from trace_spans spans
        where spans.turn_id = ? and spans.kind = 'tool'
          and spans.span_index ${condition} (select span_index from trace_spans where id = ? and turn_id = spans.turn_id)
        order by spans.span_index ${order} limit ${limit}`,
       turnId, spanId,
+    ).map(({ id }) => id);
+    return [...near("<", "desc", STEPS_BEFORE).reverse(), ...near(">=", "asc", STEPS_AFTER + 1)];
+  }
+
+  private spansAroundModelCalls(
+    { sessionKey, turnId, turnIndex, spanId }: { sessionKey: string; turnId: string; turnIndex: number; spanId: string | null },
+    { at, previousAt, isSubagent, callIds, toolNames }: NonNullable<IssueStepsTarget["around"]>,
+  ): { ids: string[]; causeIds: string[] } {
+    // A subagent's own steps are not indexed; `spanId` is the call that started it.
+    if (isSubagent) return { ids: spanId === null ? [] : [spanId], causeIds: [] };
+    type Span = { id: string; turn_id: string; name: string; started_at: number };
+    const causes = callIds.length === 0 ? [] : this.database.all<Span>(
+      `select spans.id, spans.turn_id, spans.name, coalesce(spans.started_at, turns.started_at, 0) as started_at
+       from session_turns turns join trace_spans spans on spans.turn_id = turns.id
+       where turns.session_key = ? and spans.kind = 'tool' and spans.call_id in (select value from json_each(?))`,
+      sessionKey, JSON.stringify(callIds),
     );
-    const rows = spanId === null ? [] : [...near("<", "desc", STEPS_BEFORE).reverse(), ...near(">=", "asc", STEPS_AFTER + 1)];
+    // The previous call can belong to an earlier Turn than this one.
+    const spans = this.database.all<Span>(
+      `select spans.id, spans.turn_id, spans.name, spans.started_at
+       from session_turns turns join trace_spans spans on spans.turn_id = turns.id
+       where turns.session_key = ? and turns.turn_index <= ? and spans.kind = 'tool' and spans.started_at is not null
+         and turns.turn_index >= coalesce((
+           select max(turn_index) from session_turns where session_key = ? and turn_index <= ? and started_at <= ?), 0)
+       order by spans.started_at, turns.turn_index, spans.span_index`,
+      sessionKey, turnIndex, sessionKey, turnIndex, previousAt,
+    );
+    const shown = [
+      ...spans.filter((span) => span.started_at >= previousAt && span.started_at < at).slice(-STEPS_BETWEEN_CALLS),
+      ...spans.filter((span) => span.started_at >= at && span.turn_id === turnId && toolNames.includes(span.name)).slice(0, STEPS_AFTER),
+    ];
+    const missing = causes.filter((cause) => !shown.some((span) => span.id === cause.id));
     return {
-      question: turn?.user_text.slice(0, STEP_INPUT_CHARS) ?? "",
-      steps: rows.map((row): ObservabilityIssueStep => {
-        const requested = row.id === spanId;
-        const input = storedText(row.input);
-        const output = requested ? storedText(row.output) : "";
-        const failed = row.status === "failed" || output.startsWith("Error:");
-        return {
-          spanId: row.id,
-          name: row.name,
-          startedAt: row.started_at,
-          durationMs: spanDuration(row),
-          input: describeInput(input).slice(0, requested ? REQUESTED_STEP_CHARS : STEP_INPUT_CHARS),
-          result: requested && failed ? toolFailureText({ input, output, error: row.error ?? "" }).slice(0, REQUESTED_STEP_CHARS) : "",
-          failed,
-        };
-      }),
+      ids: [...missing, ...shown].sort((a, b) => a.started_at - b.started_at).map((span) => span.id),
+      causeIds: causes.map((span) => span.id),
     };
   }
 
@@ -196,15 +262,16 @@ export class SqliteObservabilityIssuesRepository {
 
   private *failures(since: number | null): Iterable<IssueEvent> {
     const rows = this.spans<SpanLocation & SpanPayload & SpanTiming & { error: string | null }>(
-      `${SPAN_LOCATION}, spans.input, spans.output, spans.error, ${SPAN_TIMING}`, FAILED_CALLS, since,
+      `${SPAN_LOCATION}, ${SPAN_PAYLOAD}, spans.error, ${SPAN_TIMING}`, FAILED_CALLS, since,
     );
     for (const row of rows) {
+      const input = storedText(row.input);
       const failure = classifyToolFailure(row.name, toolFailureText({
-        input: storedText(row.input), output: storedText(row.output), error: row.error ?? "",
+        input, output: storedText(row.output), error: row.error ?? "",
       }));
       if (!failure) continue;
       const cost = failure.kind === "timeout" ? spanDuration(row) ?? 0 : 0;
-      yield { harnessId: normalizeHarnessFamily(row.source).id, tool: row.name, ...failure, occurrence: locate(row, cost) };
+      yield { harnessId: normalizeHarnessFamily(row.source).id, tool: row.name, ...failure, occurrence: locateCall(row, input, cost) };
     }
   }
 
@@ -225,7 +292,7 @@ export class SqliteObservabilityIssuesRepository {
       const seen = new Set<string>();
       for (const rowid of rowids) {
         const row = this.database.get<SpanLocation & SpanPayload>(
-          `select ${SPAN_LOCATION}, spans.input, spans.output
+          `select ${SPAN_LOCATION}, ${SPAN_PAYLOAD}
            from trace_spans spans
            join session_turns turns on turns.id = spans.turn_id
            join local_sessions sessions on sessions.session_key = turns.session_key
@@ -241,10 +308,10 @@ export class SqliteObservabilityIssuesRepository {
           seen.add(request);
           continue;
         }
+        const occurrence = locateCall(row, input, content.length);
         yield {
           harnessId: normalizeHarnessFamily(row.source).id, kind: "reread", tool: row.name, signature: "",
-          message: (firstText(parts.input, PATH_KEYS) ?? "").split(/[\\/]/u).slice(-2).join("/"),
-          occurrence: locate(row, content.length),
+          message: occurrence.subject!.split(/[\\/]/u).slice(-2).join("/"), occurrence,
         };
       }
     }
@@ -259,10 +326,12 @@ export class SqliteObservabilityIssuesRepository {
       else bySession.set(call.sessionKey, [call]);
     }
     const lifetimes = observeCacheLifetimes(bySession.values());
+    const toolLoads = countToolLoads(bySession.values(), lifetimes);
     for (const [sessionKey, sessionCalls] of bySession) {
       const { source } = sessionCalls[0]!;
       const breaks = summarizeSessionPromptCalls(sessionCalls, undefined, lifetimes).cacheBreaks;
       if (breaks.length === 0) continue;
+      const recordsChanges = RECORDS_CONTEXT_CHANGES.has(source);
       const turns = this.database.all<{ id: string; turn_index: number; started_at: number | null }>(
         "select id, turn_index, started_at from session_turns where session_key = ? order by turn_index desc", sessionKey,
       );
@@ -292,6 +361,8 @@ export class SqliteObservabilityIssuesRepository {
         const distance = (span: { started_at: number }) => Math.abs(span.started_at - entry.occurredAtMs);
         const nearest = spans.reduce<(typeof spans)[number] | null>((best, span) => best && distance(best) <= distance(span) ? best : span, null);
         const isIdle = entry.cause === "idle-expired";
+        const cause = isIdle ? null : inferCacheLossCause(entry, recordsChanges);
+        const loads = cause === "tools" ? toolLoads.get(toolLoadKey(entry.model, entry.contextChange?.route)) : undefined;
         yield {
           harnessId: normalizeHarnessFamily(source).id,
           kind: isIdle ? "cacheIdle" : "cacheLost",
@@ -301,8 +372,9 @@ export class SqliteObservabilityIssuesRepository {
             modelCall: {
               promptTokens: entry.promptTokens, cachedTokens: entry.cachedTokens, gapMs: entry.gapMs, lifetimeMs: entry.lifetimeMs,
               model: entry.model, previousModel: entry.previousModel, isSubagent: conversationId !== null,
-              cause: isIdle ? null : inferCacheLossCause(entry, RECORDS_CONTEXT_CHANGES.has(source)),
-              change: entry.contextChange, removedTokens: entry.removedTokens,
+              cause, change: entry.contextChange, removedTokens: entry.removedTokens,
+              previousCachedTokens: entry.previousCachedTokens, costUsd: entry.costUsd, previousCostUsd: entry.previousCostUsd,
+              ...(loads ? { toolLoads: loads } : {}),
             },
           },
         };

@@ -19,5 +19,12 @@ export const SESSION_CATALOG_IPC = {
   getObservabilityIssueSteps: defineIpcRequest("stats:issue-steps", z.tuple([z.strictObject({
     turnId: z.string().min(1).max(1024),
     spanId: z.string().min(1).max(1024).nullable(),
+    around: z.strictObject({
+      at: z.number(),
+      previousAt: z.number(),
+      isSubagent: z.boolean(),
+      callIds: z.array(z.string().min(1).max(1024)).max(16),
+      toolNames: z.array(z.string().max(1024)).max(16),
+    }).optional(),
   })])),
 } as const;
