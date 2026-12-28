@@ -67,8 +67,16 @@ type SpanTiming = {
 };
 
 const SPAN_TIMING = "spans.attributes ->> '$.durationMs' as recorded_ms, spans.started_at, spans.ended_at";
-const REPORTED_ERROR = `substr(case when spans.payload_summary is null then spans.output ->> '$.text'
-  else spans.payload_summary ->> '$.outputPreview' end, 1, 6) = 'Error:'`;
+/** The partial index of the calls a query needs, and its condition as defined in the schema. */
+const FAILED_CALLS = {
+  index: "trace_spans_failed_idx",
+  condition: `(spans.status = 'failed' or substr(
+    case when spans.payload_summary is null then spans.output ->> '$.text' else spans.payload_summary ->> '$.outputPreview' end, 1, 6) = 'Error:')`,
+};
+const FILE_READS = {
+  index: "trace_spans_read_idx",
+  condition: "spans.status <> 'failed' and lower(spans.name) in ('read', 'read_file', 'view_file')",
+};
 
 function spanDuration({ recorded_ms: recorded, started_at: start, ended_at: end }: SpanTiming): number | null {
   if (recorded !== null) return numberValue(recorded);
@@ -172,14 +180,14 @@ export class SqliteObservabilityIssuesRepository {
     };
   }
 
-  private spans<T extends object>(columns: string, condition: string, since: number | null): Iterable<SpanLocation & T> {
+  private spans<T extends Record<string, unknown>>(columns: string, { index, condition }: typeof FAILED_CALLS, since: number | null): Iterable<T> {
     const params: SQLInputValue[] = since === null ? [] : [since];
-    return this.database.iterate<SpanLocation & T>(
-      `select ${SPAN_LOCATION}, ${columns}
+    return this.database.iterate<T>(
+      `select ${columns}
        from session_turns turns
        join local_sessions sessions on sessions.session_key = turns.session_key
-       join trace_spans spans on spans.turn_id = turns.id
-       where spans.kind = 'tool' and ${MAIN_SESSIONS.join(" and ")} and (${condition})
+       join trace_spans spans indexed by ${index} on spans.turn_id = turns.id
+       where spans.kind = 'tool' and ${MAIN_SESSIONS.join(" and ")} and ${condition}
          ${since === null ? "" : "and coalesce(turns.started_at, turns.ended_at, sessions.started_at) >= ?"}
        order by turns.session_key, turns.turn_index, spans.span_index`,
       ...params,
@@ -187,10 +195,8 @@ export class SqliteObservabilityIssuesRepository {
   }
 
   private *failures(since: number | null): Iterable<IssueEvent> {
-    const rows = this.spans<SpanPayload & SpanTiming & { error: string | null }>(
-      `spans.input, spans.output, spans.error, ${SPAN_TIMING}`,
-      `spans.status = 'failed' or ${REPORTED_ERROR}`,
-      since,
+    const rows = this.spans<SpanLocation & SpanPayload & SpanTiming & { error: string | null }>(
+      `${SPAN_LOCATION}, spans.input, spans.output, spans.error, ${SPAN_TIMING}`, FAILED_CALLS, since,
     );
     for (const row of rows) {
       const failure = classifyToolFailure(row.name, toolFailureText({
@@ -204,27 +210,31 @@ export class SqliteObservabilityIssuesRepository {
 
   private *rereads(since: number | null): Iterable<IssueEvent> {
     // Equal payloads are stored with equal lengths, so only calls that share both are worth unpacking.
-    const candidates = new Map<string, SpanLocation[]>();
-    const reads = this.spans<{ input_size: number; output_size: number | null }>(
-      "length(spans.input) as input_size, length(spans.output) as output_size",
-      "lower(spans.name) in ('read', 'read_file', 'view_file') and spans.status <> 'failed'",
-      since,
+    const candidates = new Map<string, number[]>();
+    const reads = this.spans<{ session_key: string; span_rowid: number; input_size: number; output_size: number | null }>(
+      "turns.session_key, spans.rowid as span_rowid, length(spans.input) as input_size, length(spans.output) as output_size", FILE_READS, since,
     );
-    for (const row of reads) {
-      const key = JSON.stringify([row.session_key, row.input_size, row.output_size]);
-      const rows = candidates.get(key);
-      if (rows) rows.push(row);
-      else candidates.set(key, [row]);
+    for (const { session_key: sessionKey, span_rowid: rowid, input_size: inputSize, output_size: outputSize } of reads) {
+      const key = JSON.stringify([sessionKey, inputSize, outputSize]);
+      const rowids = candidates.get(key);
+      if (rowids) rowids.push(rowid);
+      else candidates.set(key, [rowid]);
     }
-    for (const rows of candidates.values()) {
-      if (rows.length < 2) continue;
+    for (const rowids of candidates.values()) {
+      if (rowids.length < 2) continue;
       const seen = new Set<string>();
-      for (const row of rows) {
-        const span = this.database.get<SpanPayload>("select input, output from trace_spans where id = ?", row.id)!;
-        const input = storedText(span.input);
+      for (const rowid of rowids) {
+        const row = this.database.get<SpanLocation & SpanPayload>(
+          `select ${SPAN_LOCATION}, spans.input, spans.output
+           from trace_spans spans
+           join session_turns turns on turns.id = spans.turn_id
+           join local_sessions sessions on sessions.session_key = turns.session_key
+           where spans.rowid = ?`, rowid,
+        )!;
+        const input = storedText(row.input);
         const parts = toolCallParts(input);
         const recorded = typeof parts.output === "string" ? parts.output : JSON.stringify(parts.output) ?? "";
-        const content = storedText(span.output) || recorded;
+        const content = storedText(row.output) || recorded;
         if (content.length < MIN_REREAD_CHARS) continue;
         const request = JSON.stringify([input, content]);
         if (!seen.has(request)) {

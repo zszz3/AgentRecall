@@ -1612,4 +1612,17 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
         WHERE source = 'pi-desktop' AND storage_environment_id = 'local' AND team_snapshot_key IS NULL`,
     ],
   },
+  {
+    version: 24,
+    name: "Index failed tool calls and file reads",
+    statements: [
+      // The problem list needs a few of the tool calls; without these it reads the payload of every one.
+      // Its queries name these indexes, so their conditions must stay equal to the ones used there.
+      `CREATE INDEX trace_spans_failed_idx ON trace_spans (turn_id, span_index)
+        WHERE kind = 'tool' AND (status = 'failed' OR substr(
+          CASE WHEN payload_summary IS NULL THEN output ->> '$.text' ELSE payload_summary ->> '$.outputPreview' END, 1, 6) = 'Error:')`,
+      `CREATE INDEX trace_spans_read_idx ON trace_spans (turn_id, span_index, length(input), length(output))
+        WHERE kind = 'tool' AND status <> 'failed' AND lower(name) IN ('read', 'read_file', 'view_file')`,
+    ],
+  },
 ];

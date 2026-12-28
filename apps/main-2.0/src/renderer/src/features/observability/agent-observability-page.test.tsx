@@ -317,6 +317,52 @@ describe("Problem list", () => {
     expect(rows(page)).toHaveLength(1);
   });
 
+  it("loads the list once while the page is hidden, so it is there when the page opens", async () => {
+    const loadIssues = vi.fn(async () => issueReport([timeouts()]));
+    const indexedAt = (lastIndexedAt: number) => ({ running: false, total: 1, indexed: 1, skipped: 0, lastIndexedAt, error: null });
+    const page = await renderPage({ loadIssues, active: false, indexStatus: indexedAt(1) });
+    expect(loadIssues).toHaveBeenCalledExactlyOnceWith("thirtyDay");
+    await rerenderPage({ loadIssues, active: false, indexStatus: indexedAt(2) });
+    expect(loadIssues).toHaveBeenCalledOnce();
+
+    loadIssues.mockReturnValueOnce(new Promise(() => {}));
+    await rerenderPage({ loadIssues, active: true, indexStatus: indexedAt(2) });
+    expect(loadIssues).toHaveBeenCalledTimes(2);
+    expect(rowTitles(page)).toEqual(["命令超时"]);
+  });
+
+  it("keeps the ranges it has read, so returning to one shows it at once", async () => {
+    const loadIssues = vi.fn(async (_scope: string) => issueReport([timeouts()]));
+    const loadStats = vi.fn(async (period: SessionStatsPeriod) => statsWith(sampleSessions, period));
+    const page = await renderPage({ loadIssues, loadStats });
+    await act(async () => buttonWithText(page, "全部").click());
+    await act(async () => buttonWithText(page, "7 天").click());
+    expect(rowTitles(page)).toEqual(["命令超时"]);
+    expect(loadIssues.mock.calls).toEqual([["thirtyDay"], ["allTime"]]);
+
+    await act(async () => buttonWithText(page, "详细统计").click());
+    await act(async () => buttonWithText(page, "30 天").click());
+    await act(async () => buttonWithText(page, "7 天").click());
+    expect(sessionTitles(page)).toHaveLength(3);
+    expect(loadStats.mock.calls).toEqual([["sevenDay"], ["thirtyDay"]]);
+  });
+
+  it("finishes reading a range the user has already left", async () => {
+    let finish!: (report: ObservabilityIssueReport) => void;
+    const loadIssues = vi.fn((scope: string) => scope === "allTime"
+      ? new Promise<ObservabilityIssueReport>((resolve) => { finish = resolve; })
+      : Promise.resolve(issueReport([timeouts()])));
+    const page = await renderPage({ loadIssues });
+    await act(async () => buttonWithText(page, "全部").click());
+    expect(rows(page)).toHaveLength(0);
+    await act(async () => buttonWithText(page, "7 天").click());
+    await act(async () => finish(issueReport([timeouts(), denied()])));
+    expect(rowTitles(page)).toEqual(["命令超时"]);
+    await act(async () => buttonWithText(page, "全部").click());
+    expect(rows(page)).toHaveLength(2);
+    expect(loadIssues).toHaveBeenCalledTimes(2);
+  });
+
   it("shows provisional counts while indexing and reloads on completion rather than every batch", async () => {
     const loadIssues = vi.fn(async () => issueReport([timeouts()]));
     const page = await renderPage({ loadIssues });

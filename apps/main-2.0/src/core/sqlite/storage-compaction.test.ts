@@ -127,9 +127,11 @@ describe("storage compaction", () => {
     storeAsPlainText(current);
     current.exec(`
       drop table storage_compaction;
+      drop index trace_spans_failed_idx;
+      drop index trace_spans_read_idx;
       alter table trace_spans drop column payload_summary;
       alter table session_turns add column tool_text text not null default '';
-      delete from schema_migrations where version = 21;
+      delete from schema_migrations where version in (21, 24);
     `);
     current.run("update session_turns set tool_text = ?", "x".repeat(2_000_000));
     await current.close();
