@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  analyzeHarnessObservability,
   buildContextTreemapTiles,
   buildSessionContextWaffle,
   observeCacheLifetimes,
@@ -9,27 +8,6 @@ import {
 } from "./harness-observability";
 
 describe("harness-observability", () => {
-  it("uses the window reported for the peak call across model changes and subagents", () => {
-    const peak: RawHarnessCallRecord = {
-      source: "codex-app", sessionKey: "codex:window", occurredAtMs: 1,
-      model: "gpt-5", inputTokens: 160_000, cachedInputTokens: 0,
-      cacheCreationInputTokens: 0, outputTokens: 100, isSubagent: false,
-      reportedWindow: 800_000,
-    };
-    const later = { ...peak, occurredAtMs: 2, model: "codex", inputTokens: 120_000, reportedWindow: 400_000 };
-    const expected = { windowTokens: 800_000, peakFillPercent: 20 };
-    expect(analyzeHarnessObservability([later, peak])[0]).toMatchObject(expected);
-    expect(summarizeSessionPromptCalls([later, peak])).toMatchObject(expected);
-    expect(analyzeHarnessObservability([{ ...peak, isSubagent: true }])[0]).toMatchObject(expected);
-    const cumulative = { ...peak, inputTokens: 5_000_000 };
-    expect(summarizeSessionPromptCalls([cumulative])).toMatchObject({
-      windowTokens: 800_000, peakFillPercent: 100,
-    });
-    for (const reportedWindow of [undefined, null, 0, -1]) {
-      expect(summarizeSessionPromptCalls([{ ...peak, reportedWindow }]).windowTokens).toBe(272_000);
-    }
-  });
-
   it("sizes the session context waffle by the latest reported window", () => {
     const sample = {
       turnId: "t1", turnIndex: 0, occurredAt: "2026-12-08T10:00:00.000Z", inputTokens: 100_000,
@@ -52,82 +30,6 @@ describe("harness-observability", () => {
     expect(waffle([828_400, undefined, -1]).windowTokens).toBe(828_400);
     expect(waffle([undefined]).windowTokens).toBe(272_000);
     expect(waffle([90_000])).toMatchObject({ windowTokens: 100_000, freeTokens: 0 });
-  });
-
-  it("computes 100-pt Harness scorecards, ignores auxiliary side micro-calls, and replays compaction + 5m/1h cache TTL tuning", () => {
-    const baseTs = Date.parse("2026-12-08T09:00:00.000Z");
-    const claudeCalls: RawHarnessCallRecord[] = [];
-    // Simulate a bloated Claude Code harness (42K baseline due to heavy MCPs) growing 8K per call
-    // with 12-minute pauses between calls (so 5m TTL repeatedly busts, making 1h TTL cheaper!).
-    for (let step = 0; step < 16; step += 1) {
-      const prompt = 42_000 + step * 8_000;
-      claudeCalls.push({
-        source: "claude-cli",
-        sessionKey: "claude:s1",
-        occurredAtMs: baseTs + step * 12 * 60_000,
-        model: "claude-opus-4-6",
-        inputTokens: 1_000,
-        cachedInputTokens: step === 0 ? 0 : Math.round(prompt * 0.25),
-        cacheCreationInputTokens: step === 0 ? prompt - 1_000 : Math.round(prompt * 0.7),
-        outputTokens: 900,
-        isSubagent: false,
-      });
-      // Inject a Haiku title side-call at step 5 (2K prompt) that immediately rebounds at step 6 -> must NOT count as compaction!
-      if (step === 5) {
-        claudeCalls.push({
-          source: "claude-cli",
-          sessionKey: "claude:s1",
-          occurredAtMs: baseTs + step * 12 * 60_000 + 2_000,
-          model: "claude-haiku-4-5",
-          inputTokens: 1_800,
-          cachedInputTokens: 0,
-          cacheCreationInputTokens: 0,
-          outputTokens: 30,
-          isSubagent: false,
-        });
-      }
-    }
-
-    // Simulate a lean Codex harness (10K baseline, 2K growth, 90% cache hit, fast 30s turns)
-    const codexCalls: RawHarnessCallRecord[] = Array.from({ length: 12 }, (_, step) => {
-      const prompt = 10_000 + step * 2_000;
-      return {
-        source: "codex-cli",
-        sessionKey: "codex:c1",
-        occurredAtMs: baseTs + step * 30_000,
-        model: "gpt-5.4",
-        inputTokens: step === 0 ? prompt : 2_000,
-        cachedInputTokens: step === 0 ? 0 : prompt - 2_000,
-        cacheCreationInputTokens: 0,
-        outputTokens: 500,
-        isSubagent: false,
-      };
-    });
-
-    const cards = analyzeHarnessObservability(
-      [...claudeCalls, ...codexCalls],
-      [
-        { source: "claude-cli", evaluatedTurns: 16, failedOrErroredTurns: 1 },
-        { source: "codex-cli", evaluatedTurns: 12, failedOrErroredTurns: 0 },
-      ],
-    );
-
-    expect(cards).toHaveLength(2);
-    const claude = cards.find((c) => c.harnessId === "claude-code")!;
-    const codex = cards.find((c) => c.harnessId === "codex")!;
-
-    expect(claude.compactionCount).toBe(0);
-    expect(claude.baselineTokens).toBe(42_000);
-    expect(claude.tags.some((t) => t.key === "heavy-baseline")).toBe(true);
-    expect(claude.tags.some((t) => t.key === "pause-5m-window")).toBe(true);
-    expect(claude.cacheTtlTune?.recommendedTtl).toBe("1h");
-    expect(claude.cacheTtlTune?.estimatedSavingsUsd).toBeGreaterThan(0);
-    expect(claude.compactionTune).not.toBeNull();
-    expect(claude.compactionTune!.curve.length).toBeGreaterThanOrEqual(3);
-
-    expect(codex.baselineTokens).toBe(10_000);
-    expect(codex.tags.some((t) => t.key === "lean-start")).toBe(true);
-    expect(codex.score).toBeGreaterThan(claude.score);
   });
 
   it("maps a session context window onto 100 proportional waffle cells and predicts remaining calls before compaction", () => {
@@ -251,10 +153,7 @@ describe("harness-observability", () => {
     ]);
     const idle = summary.cacheBreaks[1]!;
     expect(idle.gapMs).toBe(17 * 60_000);
-    expect(idle.expectedCachedTokens).toBe(46_000);
     expect(idle.extraCostUsd).toBeGreaterThan(0);
-    expect(idle.typicalCostUsd).not.toBeNull();
-    expect(idle.typicalCostUsd!).toBeLessThan(idle.costUsd);
 
     // Opus 4.6 bills $5 plain input, $6.25 cache write and $0.50 cache read per million tokens.
     const extra = (missed: Partial<RawHarnessCallRecord>, model?: string) =>
@@ -286,8 +185,6 @@ describe("harness-observability", () => {
       cachedCall(6, 43_000, 42_000),
     ]);
     expect(summary.cacheBreaks).toMatchObject([{ conversationId: "call-1", callIndex: 3, gapMs: 60_000, cachedTokens: 2_000 }]);
-    expect(summary.compactionCount).toBe(0);
-    expect(summary.latestPromptTokens).toBe(43_000);
     expect(summary.callCount).toBe(7);
   });
 
@@ -311,7 +208,7 @@ describe("harness-observability", () => {
     ]);
     const lifetimes = observeCacheLifetimes([...returns("hour", 6, 1), ...returns("minutes", 1, 6), ...returns("rare", 2, 0)]);
     const cause = (model: string, minutes: number) => summarizeSessionPromptCalls(
-      [cachedCall(0, 40_000, 0, { model }), cachedCall(1, 40_500, 40_000, { model }), cachedCall(1 + minutes, 41_000, 0, { model })], 32, lifetimes,
+      [cachedCall(0, 40_000, 0, { model }), cachedCall(1, 40_500, 40_000, { model }), cachedCall(1 + minutes, 41_000, 0, { model })], lifetimes,
     ).cacheBreaks.map((entry) => [entry.cause, entry.lifetimeMs / 60_000]);
     expect(cause("hour", 20)).toEqual([["prefix-changed", 60]]);
     expect(cause("hour", 61)).toEqual([["idle-expired", 60]]);

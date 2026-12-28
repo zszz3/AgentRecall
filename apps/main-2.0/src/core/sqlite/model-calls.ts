@@ -2,7 +2,7 @@ import type { SQLInputValue } from "node:sqlite";
 import type { RawHarnessCallRecord } from "../harness-observability";
 import type { ModelCallChange, SessionSource } from "../types";
 import type { SqliteDatabase } from "./database";
-import { numberValue, sqliteReportedContextWindowSql, timeValue } from "./session-records";
+import { numberValue, timeValue } from "./session-records";
 
 export function sqlStringLiteral(value: string): string {
   return `'${value.replaceAll("'", "''")}'`;
@@ -27,7 +27,7 @@ export function readModelCalls(
     limit: number;
     sessionKeys?: readonly string[];
   },
-): { calls: RawHarnessCallRecord[]; limitReached: boolean } {
+): RawHarnessCallRecord[] {
   const scopedKeysSql = sessionKeys && sessionKeys.length > 0
     ? `events.session_key in (${sessionKeys.map(sqlStringLiteral).join(", ")})`
     : null;
@@ -44,7 +44,6 @@ export function readModelCalls(
 
   const rawRows = database.all<{
     source: SessionSource;
-    reported_window: number | null;
     session_key: string;
     dedupe_key: string | null;
     occurred_at: number | string;
@@ -67,7 +66,6 @@ export function readModelCalls(
         events.model as model,
         events.conversation_id as conversation_id,
         events.context_change as context_change,
-        ${sqliteReportedContextWindowSql("events")} as reported_window,
         events.input_tokens as input_tokens,
         events.cached_input_tokens as cached_input_tokens,
         max(events.cache_creation_input_tokens, 0) as cache_creation_input_tokens,
@@ -114,7 +112,6 @@ export function readModelCalls(
         model: row.model,
         conversationId: row.conversation_id,
         contextChange: row.context_change === null ? null : JSON.parse(row.context_change) as ModelCallChange,
-        reportedWindow: row.reported_window,
         inputTokens: numberValue(row.input_tokens),
         cachedInputTokens: numberValue(row.cached_input_tokens),
         cacheCreationInputTokens: numberValue(row.cache_creation_input_tokens),
@@ -126,5 +123,5 @@ export function readModelCalls(
     });
   }
 
-  return { calls: [...deduped.values()].map((entry) => entry.record), limitReached: rawRows.length >= limit };
+  return [...deduped.values()].map((entry) => entry.record);
 }

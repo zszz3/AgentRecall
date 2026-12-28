@@ -8,6 +8,7 @@ import {
 } from "react";
 import type {
   LiveSessionSnapshot,
+  ProjectLocation,
   ProjectSummary,
   SearchOptions,
   SessionDailyTokenUsage,
@@ -287,7 +288,7 @@ export function useSessionCatalog({
     setSearch(filter);
   }, []);
 
-  const selectProject = useCallback((project: ProjectSummary): void => {
+  const selectProject = useCallback((project: ProjectLocation): void => {
     setEnvironmentId((current) => current === "all" ? current : project.environmentId);
     setProjectPath(project.path);
     setProjectEnvironmentId(project.environmentId);

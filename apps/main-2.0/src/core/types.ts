@@ -542,13 +542,16 @@ export interface ProjectTagEntry {
 
 export type ProjectLabelKind = "path" | "codex-task-title" | "codex-task-untitled";
 
-export interface ProjectSummary {
+export interface ProjectLocation {
   path: string;
+  environmentId: string;
+}
+
+export interface ProjectSummary extends ProjectLocation {
   label: string;
   labelKind: ProjectLabelKind;
   labelSuffix: string | null;
   sessionCount: number;
-  environmentId: string;
   environmentLabel: string;
   createdAt: number;
   lastActivityAt: number;
@@ -701,6 +704,15 @@ export interface SessionPeriodModelStats extends TokenUsage {
   avgTurnDurationMs?: number | null;
 }
 
+/** Usage of the sessions started in one folder, including the subagents they started elsewhere. */
+export interface SessionPeriodProjectStats extends TokenUsage {
+  environmentId: string;
+  /** Empty for sessions without a project. */
+  projectPath: string;
+  sessionCount: number;
+  estimatedCostUsd: number;
+}
+
 export interface SessionDailyTokenUsage extends TokenUsage {
   dayStart: number;
   dayEndExclusive: number;
@@ -715,8 +727,6 @@ export interface SessionStatsOptions {
   dailyHistoryDays?: 7 | 30 | 90 | 180 | 365;
   excludeSubagents?: boolean;
   origin?: SessionOriginFilter;
-  /** Includes per-session context sparklines, subagent cost attribution, and global tool/MCP telemetry for the Observability page. */
-  includeObservability?: boolean;
 }
 
 export interface SessionStatsTrendBucket {
@@ -730,83 +740,6 @@ export interface SessionStatsTrend {
   period: SessionStatsPeriod;
   granularity: SessionStatsTrendGranularity | null;
   buckets: SessionStatsTrendBucket[];
-}
-
-export interface HarnessScorePart {
-  key: "cache" | "lean" | "pace" | "reliable";
-  points: number;
-  maxPoints: number;
-}
-
-export interface HarnessDiagnosticTag {
-  key:
-    | "cache-friendly"
-    | "cache-misses"
-    | "lean-start"
-    | "heavy-baseline"
-    | "fast-bloat"
-    | "pause-5m-window"
-    | "frequent-compact";
-  tone: "good" | "warn" | "info";
-  value: number;
-}
-
-export interface HarnessCompactionTune {
-  currentThresholdTokens: number;
-  recommendedThresholdTokens: number;
-  windowTokens: number;
-  estimatedSavingsPercent: number;
-  estimatedSavingsUsd: number;
-  currentCompactions: number;
-  recommendedCompactions: number;
-  configSnippet: string | null;
-  curve: Array<{
-    thresholdTokens: number;
-    estimatedCostUsd: number;
-    compactions: number;
-  }>;
-}
-
-export interface HarnessCacheTtlTune {
-  recommendedTtl: "5m" | "1h";
-  cost5mUsd: number;
-  cost1hUsd: number;
-  estimatedSavingsUsd: number;
-  estimatedSavingsPercent: number;
-}
-
-export interface HarnessObservabilityCard {
-  harnessId: string;
-  label: string;
-  iconSource: SessionSource;
-  sessionCount: number;
-  callCount: number;
-  topModels: string[];
-  windowTokens: number;
-  /** Turn-1 cold-start prompt footprint (system prompt + rules + built-in & MCP tool schemas). */
-  baselineTokens: number;
-  medianPromptTokens: number;
-  p90PromptTokens: number;
-  peakPromptTokens: number;
-  peakFillPercent: number;
-  /** Median positive token delta added per model call within a session. */
-  medianGrowthTokens: number;
-  compactionCount: number;
-  cacheHitPercent: number | null;
-  cleanTurnPercent: number | null;
-  pauseProfile: {
-    quickUnder5mPercent: number;
-    pause5mTo1hPercent: number;
-    awayOver1hPercent: number;
-  } | null;
-  /** Composite 0–100 Harness context & loop architecture score. */
-  score: number;
-  subScores: HarnessScorePart[];
-  tags: HarnessDiagnosticTag[];
-  compactionTune: HarnessCompactionTune | null;
-  cacheTtlTune: HarnessCacheTtlTune | null;
-  estimatedCostUsd?: number;
-  cacheSavingsUsd?: number;
 }
 
 /**
@@ -837,11 +770,7 @@ export interface ObservabilityCacheBreak {
   previousModel: string | null;
   promptTokens: number;
   cachedTokens: number;
-  /** Prefix the call could have reused: the smaller of this prompt and the previous one. */
-  expectedCachedTokens: number;
   costUsd: number;
-  /** Median cost of the session's other main-conversation calls; null when there are none. */
-  typicalCostUsd: number | null;
   /** Price of the lost prefix at the rate actually paid minus the cache-read rate; 0 for a model without a known price. */
   extraCostUsd: number;
 }
@@ -849,25 +778,11 @@ export interface ObservabilityCacheBreak {
 /** One main session active in the observed period; its subagents are merged into it. */
 export interface ObservabilitySessionRow {
   sessionKey: string;
-  rawId: string;
-  source: SessionSource;
   harnessId: string;
   harnessLabel: string;
-  iconSource: SessionSource;
   title: string;
-  projectPath: string;
   lastActivityAt: number;
-  primaryModel: string | null;
-  windowTokens: number;
-  /** Prompt size of the first main-conversation call in the period. */
-  baselinePromptTokens: number;
-  /** Median prompt growth between consecutive non-compacting calls. */
-  medianGrowthTokens: number;
-  peakPromptTokens: number;
-  latestPromptTokens: number;
-  peakFillPercent: number;
   callCount: number;
-  compactionCount: number;
   /** Cached share of prompt tokens after the first call; null when the source reports no cache reads at all. */
   steadyCacheHitPercent: number | null;
   /** Prompt tokens across all main-session calls, and the cached share of them. */
@@ -877,8 +792,6 @@ export interface ObservabilitySessionRow {
   cacheBreaks: ObservabilityCacheBreak[];
   /** Main-session estimated cost only; subagent cost is in `subagentCostUsd`. */
   estimatedCostUsd: number;
-  /** Main plus subagent cost split by canonical model, summing to `estimatedCostUsd + subagentCostUsd`. */
-  costByModel: Array<{ model: string; costUsd: number }>;
   turnCount: number;
   /** Turns that ended in an error without an answer; a tool error the agent recovered from does not count. */
   errorTurnCount: number;
@@ -888,31 +801,21 @@ export interface ObservabilitySessionRow {
   /** Calls after the first in diagnosed consecutive repeat runs. */
   repeatedToolCallCount: number;
   subagentCount: number;
-  subagentTotalTokens: number;
   subagentCostUsd: number;
-  /** Chronological prompt token sizes (up to 32 points) for sparkline rendering. */
-  points: number[];
 }
 
-/** Tool usage within one scope: a harness id, or `"all"` for every harness combined. */
 export interface ObservabilityToolStat {
-  scope: string;
   name: string;
   /** MCP server name parsed from `mcp__server__tool` or `server:tool`; null for built-in tools. */
   mcpServer: string | null;
   callCount: number;
   errorCount: number;
-  timedCallCount: number;
-  p50DurationMs: number | null;
   p95DurationMs: number | null;
-  estimatedOutputTokens: number;
 }
 
 export interface AgentObservabilityDetail {
   sessions: ObservabilitySessionRow[];
   tools: ObservabilityToolStat[];
-  /** True when the period had more model calls than the analysis reads; the oldest calls were skipped. */
-  callLimitReached: boolean;
 }
 
 /**
@@ -933,8 +836,7 @@ export interface SessionStats {
   total: SessionStatsSummary;
   bySource: SessionSourceStats[];
   byModel?: SessionPeriodModelStats[];
-  byHarness?: HarnessObservabilityCard[];
-  observability?: AgentObservabilityDetail;
+  byProject?: SessionPeriodProjectStats[];
   dailyTokenUsage: SessionDailyTokenUsage[];
   range: {
     period: SessionStatsPeriod;

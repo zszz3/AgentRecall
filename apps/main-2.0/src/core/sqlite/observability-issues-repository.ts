@@ -318,7 +318,7 @@ export class SqliteObservabilityIssuesRepository {
   }
 
   private *lostCaches(since: number | null, now: number): Iterable<IssueEvent> {
-    const { calls } = readModelCalls(this.database, { since, until: now, predicates: MAIN_SESSIONS, limit: MAX_MODEL_CALLS });
+    const calls = readModelCalls(this.database, { since, until: now, predicates: MAIN_SESSIONS, limit: MAX_MODEL_CALLS });
     const bySession = new Map<string, RawHarnessCallRecord[]>();
     for (const call of calls) {
       const list = bySession.get(call.sessionKey);
@@ -329,7 +329,7 @@ export class SqliteObservabilityIssuesRepository {
     const toolLoads = countToolLoads(bySession.values(), lifetimes);
     for (const [sessionKey, sessionCalls] of bySession) {
       const { source } = sessionCalls[0]!;
-      const breaks = summarizeSessionPromptCalls(sessionCalls, undefined, lifetimes).cacheBreaks;
+      const breaks = summarizeSessionPromptCalls(sessionCalls, lifetimes).cacheBreaks;
       if (breaks.length === 0) continue;
       const recordsChanges = RECORDS_CONTEXT_CHANGES.has(source);
       const turns = this.database.all<{ id: string; turn_index: number; started_at: number | null }>(

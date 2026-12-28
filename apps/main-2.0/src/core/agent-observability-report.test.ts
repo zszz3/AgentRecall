@@ -1,33 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { buildObservabilityReport, computeHealthScore } from "./agent-observability-report";
+import { computeHealthScore, summarizeAgent } from "./agent-observability-report";
 import type { ObservabilitySessionRow } from "./types";
 
 function row(overrides: Partial<ObservabilitySessionRow>): ObservabilitySessionRow {
   return {
     sessionKey: "s",
-    rawId: "s",
-    source: "claude-cli",
     harnessId: "claude-code",
     harnessLabel: "Claude Code",
-    iconSource: "claude-cli",
     title: "Session",
-    projectPath: "/work/app",
     lastActivityAt: 1_000,
-    primaryModel: "claude-opus-5-5",
-    windowTokens: 200_000,
-    baselinePromptTokens: 20_000,
-    medianGrowthTokens: 2_000,
-    peakPromptTokens: 40_000,
-    latestPromptTokens: 40_000,
-    peakFillPercent: 20,
     callCount: 10,
-    compactionCount: 0,
     steadyCacheHitPercent: 90,
     promptTokens: 100,
     cachedPromptTokens: 90,
     cacheBreaks: [],
     estimatedCostUsd: 1,
-    costByModel: [{ model: "claude-opus-5-5", costUsd: 1 }],
     turnCount: 5,
     errorTurnCount: 0,
     interruptedTurnCount: 0,
@@ -35,9 +22,7 @@ function row(overrides: Partial<ObservabilitySessionRow>): ObservabilitySessionR
     toolErrorCount: 0,
     repeatedToolCallCount: 0,
     subagentCount: 0,
-    subagentTotalTokens: 0,
     subagentCostUsd: 0,
-    points: [],
     ...overrides,
   };
 }
@@ -53,10 +38,6 @@ describe("computeHealthScore", () => {
     expect(result.score).toBe(100);
     expect(result.dimensions.find((dimension) => dimension.key === "stability")?.problem).toBe(0);
     expect(computeHealthScore([row({ turnCount: 2 })]).score).toBeNull();
-  });
-
-  it("keeps context pressure and compactions out of health scores", () => {
-    expect(computeHealthScore([row({ peakFillPercent: 98, compactionCount: 4 })]).score).toBe(100);
   });
 
   it("drops dimensions the source cannot measure and renormalizes the remaining weights", () => {
@@ -76,34 +57,26 @@ describe("computeHealthScore", () => {
   });
 });
 
-describe("buildObservabilityReport", () => {
-  const detail = {
-    sessions: [
-      row({ sessionKey: "a", peakFillPercent: 95, estimatedCostUsd: 2, subagentCostUsd: 1, subagentCount: 2 }),
-      row({ sessionKey: "b", harnessId: "codex", harnessLabel: "Codex", estimatedCostUsd: 4, steadyCacheHitPercent: null, cachedPromptTokens: 0 }),
-    ],
-    tools: [
-      { scope: "all", name: "Read", mcpServer: null, callCount: 30, errorCount: 9, timedCallCount: 30, p50DurationMs: 10, p95DurationMs: 40, estimatedOutputTokens: 0 },
-      { scope: "codex", name: "Read", mcpServer: null, callCount: 10, errorCount: 0, timedCallCount: 0, p50DurationMs: null, p95DurationMs: null, estimatedOutputTokens: 0 },
-    ],
-    callLimitReached: false,
-  };
-
-  it("keeps totals, attribution and tool scope consistent with the agent filter", () => {
-    const all = buildObservabilityReport(detail, "all");
-    expect(all.totals.costUsd).toBe(7);
-    expect(all.attribution.agent.reduce((sum, item) => sum + item.costUsd, 0)).toBe(7);
-    expect(all.totals.cacheHitPercent).toBe(45);
-    expect(all.tools.map((tool) => tool.scope)).toEqual(["all"]);
-    expect(all.findings.map((finding) => finding.kind)).toEqual(["tool-errors"]);
-    expect(all.totals.nearWindowCount).toBe(1);
-
-    const codex = buildObservabilityReport(detail, "codex");
-    expect(codex.totals.sessionCount).toBe(1);
-    expect(codex.totals.costUsd).toBe(4);
-    expect(codex.totals.cacheHitPercent).toBeNull();
-    expect(codex.tools).toEqual([detail.tools[1]]);
-    expect(codex.agents[0]?.hasToolDurations).toBe(false);
-    expect(codex.findings).toEqual([]);
+describe("summarizeAgent", () => {
+  it("adds up usage and names what stands out", () => {
+    const sessions = [
+      row({ sessionKey: "a", estimatedCostUsd: 2, subagentCostUsd: 1, subagentCount: 2, lastActivityAt: 3_000 }),
+      row({ sessionKey: "b", estimatedCostUsd: 4, callCount: 60, cachedPromptTokens: 0 }),
+    ];
+    const tools = [
+      { name: "Read", mcpServer: null, callCount: 30, errorCount: 9, p95DurationMs: 40 },
+      { name: "mcp__docs__search", mcpServer: "docs", callCount: 6, errorCount: 0, p95DurationMs: 9_000 },
+      { name: "mcp__docs__open", mcpServer: "docs", callCount: 5, errorCount: 0, p95DurationMs: null },
+    ];
+    expect(summarizeAgent({ sessions, tools })).toMatchObject({
+      agent: { harnessId: "claude-code", label: "Claude Code", sessionCount: 2, costUsd: 7, health: { score: 100 } },
+      lastActivityAt: 3_000,
+      findings: [
+        { kind: "tool-errors", severity: "high", toolName: "Read" },
+        { kind: "low-cache", cacheHitPercent: 45 },
+        { kind: "mcp-slow", server: "docs", p95Ms: 9_000, callCount: 11 },
+      ],
+    });
+    expect(summarizeAgent({ sessions: [], tools: [] })).toBeNull();
   });
 });

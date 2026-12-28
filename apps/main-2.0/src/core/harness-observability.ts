@@ -3,11 +3,6 @@ import type { SessionContextComponents } from "./session-context-components";
 import type { ContextTopOffender, SessionContextAttribution } from "./session-observability";
 import type {
   SessionContextSample,
-  HarnessObservabilityCard,
-  HarnessScorePart,
-  HarnessDiagnosticTag,
-  HarnessCompactionTune,
-  HarnessCacheTtlTune,
   SessionSource,
   ModelCallChange,
   ObservabilityCacheBreak,
@@ -17,7 +12,6 @@ const DEFAULT_CONTEXT_WINDOW = 200_000;
 const FIVE_MINUTES_MS = 5 * 60 * 1_000;
 const ONE_HOUR_MS = 60 * 60 * 1_000;
 const COMPACTION_DROP_RATIO = 0.6;
-const COMPACTION_MIN_FROM_TOKENS = 20_000;
 
 export interface HarnessFamilyInfo {
   id: string;
@@ -93,7 +87,6 @@ export function lookupModelContextWindow(rawModel: string | null | undefined): n
 }
 
 export interface RawHarnessCallRecord {
-  reportedWindow?: number | null;
   source: SessionSource;
   sessionKey: string;
   occurredAtMs: number;
@@ -108,14 +101,8 @@ export interface RawHarnessCallRecord {
   contextChange?: ModelCallChange | null;
 }
 
-export interface RawHarnessTurnHealthRecord {
-  source: SessionSource;
-  evaluatedTurns: number;
-  failedOrErroredTurns: number;
-}
-
 function clamp01(value: number): number {
-  return Math.max(0, Math.min(1, value));
+  return Math.min(1, Math.max(0, value));
 }
 
 function medianInt(values: readonly number[]): number {
@@ -124,38 +111,11 @@ function medianInt(values: readonly number[]): number {
   return Math.round(sorted[Math.floor(sorted.length / 2)]!);
 }
 
-function quantileInt(values: readonly number[], q: number): number {
-  if (values.length === 0) return 0;
-  const sorted = [...values].sort((a, b) => a - b);
-  const idx = Math.min(sorted.length - 1, Math.max(0, Math.floor(sorted.length * q)));
-  return Math.round(sorted[idx]!);
-}
-
-function roundUpStep(value: number, step: number): number {
-  if (step <= 0) return value;
-  return Math.ceil(value / step) * step;
-}
-
-function roundNearestStep(value: number, step: number): number {
-  if (step <= 0) return value;
-  return Math.round(value / step) * step;
-}
-
-type PromptPeak = Pick<StreamCall, "prompt" | "reportedWindow">;
-
 function isReportedWindow(value: number | null | undefined): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
 
-// A paginated session can start with a cumulative usage event larger than
-// the actual window. Keep the reported capacity and cap the fill percentage.
-function peakWindow(peak: PromptPeak | null, model: string | null): number {
-  if (isReportedWindow(peak?.reportedWindow)) return peak.reportedWindow;
-  return Math.max(lookupModelContextWindow(model), roundUpStep(peak?.prompt ?? 0, 50_000));
-}
-
 interface StreamCall {
-  reportedWindow?: number | null;
   occurredAtMs: number;
   prompt: number;
   cached: number;
@@ -167,7 +127,7 @@ interface StreamCall {
 /**
  * Filters out isolated side/helper calls (such as Haiku title generation or auto-mode classifiers)
  * that emit a tiny prompt inside a large conversation and immediately rebound on the next call,
- * preventing false compaction counts and skewed baseline medians.
+ * so that they do not look like lost caches.
  */
 function filterMainConversationCalls<T extends StreamCall>(calls: readonly T[]): T[] {
   if (calls.length < 3) return [...calls];
@@ -192,539 +152,15 @@ function filterMainConversationCalls<T extends StreamCall>(calls: readonly T[]):
   return filtered;
 }
 
-function resolveEffectiveRates(model: string | null): {
-  inputPerM: number;
-  cacheReadPerM: number;
-  cacheWrite5mPerM: number;
-  cacheWrite1hPerM: number;
-  outputPerM: number;
-  isAnthropicStyleCache: boolean;
-} {
-  const rate = lookupModelPrice(model);
-  const lower = (model ?? "").toLowerCase();
-  const isAnthropic = lower.includes("claude");
-  if (rate) {
-    const input = rate.input;
-    const cacheRead = rate.cacheRead ?? input * 0.1;
-    const cacheWrite5m = rate.cacheWrite ?? (isAnthropic ? input * 1.25 : input);
-    const cacheWrite1h = isAnthropic ? input * 2.0 : cacheWrite5m;
-    return {
-      inputPerM: input,
-      cacheReadPerM: cacheRead,
-      cacheWrite5mPerM: cacheWrite5m,
-      cacheWrite1hPerM: cacheWrite1h,
-      outputPerM: rate.output,
-      isAnthropicStyleCache: isAnthropic,
-    };
-  }
-  return {
-    inputPerM: isAnthropic ? 3.0 : 2.5,
-    cacheReadPerM: isAnthropic ? 0.3 : 0.25,
-    cacheWrite5mPerM: isAnthropic ? 3.75 : 2.5,
-    cacheWrite1hPerM: isAnthropic ? 6.0 : 2.5,
-    outputPerM: isAnthropic ? 15.0 : 10.0,
-    isAnthropicStyleCache: isAnthropic,
-  };
-}
-
-function simulateCompactionWindow(
-  streams: ReadonlyArray<readonly StreamCall[]>,
-  harnessId: string,
-  primaryModel: string | null,
-  windowTokens: number,
-  baselineTokens: number,
-  medianGrowthTokens: number,
-  observedCompactionPeaks: readonly number[],
-  observedPostCompactions: readonly number[],
-): HarnessCompactionTune | null {
-  const totalCalls = streams.reduce((sum, s) => sum + s.length, 0);
-  const maxObservedPeak = streams.reduce(
-    (max, s) => s.reduce((m, c) => Math.max(m, c.prompt), max),
-    0,
-  );
-  // Need meaningful multi-turn depth before recommending an auto-compaction knob.
-  if (totalCalls < 10 || maxObservedPeak < 45_000) return null;
-
-  const rates = resolveEffectiveRates(primaryModel);
-  const reserveTokens = harnessId === "claude-code" ? Math.round(windowTokens * 0.15) : Math.round(windowTokens * 0.08);
-  const stepTokens = windowTokens >= 400_000 ? 40_000 : 20_000;
-  const afterTokens = observedPostCompactions.length > 0
-    ? medianInt(observedPostCompactions)
-    : Math.min(Math.round(windowTokens * 0.35), baselineTokens + 10_000);
-  const reworkTokens = 8_000;
-  const summaryOutputTokens = 2_200;
-
-  const currentThreshold = observedCompactionPeaks.length >= 2
-    ? Math.min(windowTokens, roundNearestStep(medianInt(observedCompactionPeaks) + reserveTokens, stepTokens))
-    : windowTokens;
-
-  const floorThreshold = Math.max(
-    60_000,
-    roundUpStep(afterTokens + Math.max(Math.round(afterTokens * 0.5), 10 * Math.max(1_000, medianGrowthTokens)) + reserveTokens, stepTokens),
-  );
-  if (floorThreshold >= windowTokens) return null;
-
-  // Extract positive step deltas per stream so we replay identical work under each threshold.
-  const replayRun = (thresholdSetting: number): { costUsd: number; compactions: number } => {
-    const triggerAt = Math.max(afterTokens + 4_000, thresholdSetting - reserveTokens);
-    let totalCostUsd = 0;
-    let compactions = 0;
-
-    for (const stream of streams) {
-      if (stream.length === 0) continue;
-      let ctx = stream[0]!.prompt;
-      totalCostUsd +=
-        (ctx * rates.cacheWrite5mPerM + stream[0]!.output * rates.outputPerM) / 1_000_000;
-
-      for (let i = 1; i < stream.length; i += 1) {
-        const prev = stream[i - 1]!;
-        const curr = stream[i]!;
-        const rawDelta = curr.prompt - prev.prompt;
-        const stepDelta = rawDelta > 0
-          ? rawDelta
-          : (prev.prompt >= COMPACTION_MIN_FROM_TOKENS && curr.prompt < prev.prompt * COMPACTION_DROP_RATIO
-              ? Math.max(1_200, medianGrowthTokens)
-              : Math.max(400, Math.round(medianGrowthTokens * 0.5)));
-
-        if (ctx + stepDelta > triggerAt && ctx > afterTokens) {
-          // Compaction summarization turn + fresh post-compaction prefix write.
-          totalCostUsd +=
-            (ctx * rates.cacheReadPerM
-              + summaryOutputTokens * rates.outputPerM
-              + (afterTokens + reworkTokens) * rates.cacheWrite5mPerM)
-            / 1_000_000;
-          ctx = afterTokens + reworkTokens;
-          compactions += 1;
-        }
-
-        const gapMs = curr.occurredAtMs - prev.occurredAtMs;
-        const cacheExpired = rates.isAnthropicStyleCache && gapMs >= FIVE_MINUTES_MS;
-        if (cacheExpired) {
-          totalCostUsd +=
-            ((ctx + stepDelta) * rates.cacheWrite5mPerM + curr.output * rates.outputPerM) / 1_000_000;
-        } else {
-          totalCostUsd +=
-            (ctx * rates.cacheReadPerM + stepDelta * rates.cacheWrite5mPerM + curr.output * rates.outputPerM)
-            / 1_000_000;
-        }
-        ctx += stepDelta;
-      }
-    }
-
-    return {
-      costUsd: Math.round(totalCostUsd * 10_000) / 10_000,
-      compactions,
-    };
-  };
-
-  const curve: HarnessCompactionTune["curve"] = [];
-  for (let cand = floorThreshold; cand <= windowTokens; cand += stepTokens) {
-    const res = replayRun(cand);
-    curve.push({
-      thresholdTokens: cand,
-      estimatedCostUsd: res.costUsd,
-      compactions: res.compactions,
-    });
-  }
-  if (!curve.some((p) => p.thresholdTokens === currentThreshold)) {
-    const curRes = replayRun(currentThreshold);
-    curve.push({
-      thresholdTokens: currentThreshold,
-      estimatedCostUsd: curRes.costUsd,
-      compactions: curRes.compactions,
-    });
-    curve.sort((a, b) => a.thresholdTokens - b.thresholdTokens);
-  }
-  if (curve.length < 2) return null;
-
-  const currentPoint = curve.find((p) => p.thresholdTokens === currentThreshold) ?? curve.at(-1)!;
-  let minCost = Infinity;
-  for (const pt of curve) {
-    if (pt.estimatedCostUsd < minCost) minCost = pt.estimatedCostUsd;
-  }
-  // Among windows within 1% of the cheapest, prefer the largest window so fewer compactions interrupt work.
-  let bestPoint = currentPoint;
-  for (const pt of curve) {
-    if (pt.estimatedCostUsd <= minCost * 1.01) {
-      if (bestPoint.estimatedCostUsd > minCost * 1.01 || pt.thresholdTokens > bestPoint.thresholdTokens) {
-        bestPoint = pt;
-      }
-    }
-  }
-
-  const rawSavingsRatio = currentPoint.estimatedCostUsd > 0
-    ? (currentPoint.estimatedCostUsd - bestPoint.estimatedCostUsd) / currentPoint.estimatedCostUsd
-    : 0;
-  // Only advise changing the knob if counterfactual replay saves >= 3%.
-  const effectiveBest = rawSavingsRatio >= 0.03 ? bestPoint : currentPoint;
-  const savingsUsd = Math.max(0, Math.round((currentPoint.estimatedCostUsd - effectiveBest.estimatedCostUsd) * 100) / 100);
-  const savingsPercent = rawSavingsRatio >= 0.03 ? Math.round(rawSavingsRatio * 100) : 0;
-
-  let configSnippet: string | null = null;
-  if (harnessId === "claude-code") {
-    const pct = Math.max(30, Math.min(95, Math.round((effectiveBest.thresholdTokens / windowTokens) * 100)));
-    configSnippet = `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=${pct}`;
-  } else if (harnessId === "codex") {
-    configSnippet = `model_auto_compact_token_limit = ${effectiveBest.thresholdTokens}`;
-  }
-
-  return {
-    currentThresholdTokens: currentPoint.thresholdTokens,
-    recommendedThresholdTokens: effectiveBest.thresholdTokens,
-    windowTokens,
-    estimatedSavingsPercent: savingsPercent,
-    estimatedSavingsUsd: savingsUsd,
-    currentCompactions: currentPoint.compactions,
-    recommendedCompactions: effectiveBest.compactions,
-    configSnippet,
-    curve,
-  };
-}
-
-function simulateCacheTtl(
-  streams: ReadonlyArray<readonly StreamCall[]>,
-  harnessId: string,
-  primaryModel: string | null,
-): HarnessCacheTtlTune | null {
-  const rates = resolveEffectiveRates(primaryModel);
-  if (!rates.isAnthropicStyleCache && harnessId !== "claude-code") return null;
-
-  let gapCount = 0;
-  let cost5mUsd = 0;
-  let cost1hUsd = 0;
-
-  for (const stream of streams) {
-    if (stream.length < 2) continue;
-    for (let i = 1; i < stream.length; i += 1) {
-      const prev = stream[i - 1]!;
-      const curr = stream[i]!;
-      const gapMs = curr.occurredAtMs - prev.occurredAtMs;
-      if (gapMs <= 0) continue;
-      gapCount += 1;
-      const sharedPrefix = Math.max(0, Math.min(prev.prompt, curr.prompt));
-      const freshDelta = Math.max(0, curr.prompt - sharedPrefix);
-
-      // 5m ephemeral cache: hits if gap < 5m, full rewrite at 1.25x if gap >= 5m.
-      if (gapMs < FIVE_MINUTES_MS) {
-        cost5mUsd += (sharedPrefix * rates.cacheReadPerM + freshDelta * rates.cacheWrite5mPerM) / 1_000_000;
-      } else {
-        cost5mUsd += (curr.prompt * rates.cacheWrite5mPerM) / 1_000_000;
-      }
-
-      // 1h extended cache: hits if gap < 1h, writes fresh deltas at 2.0x.
-      if (gapMs < ONE_HOUR_MS) {
-        cost1hUsd += (sharedPrefix * rates.cacheReadPerM + freshDelta * rates.cacheWrite1hPerM) / 1_000_000;
-      } else {
-        cost1hUsd += (curr.prompt * rates.cacheWrite1hPerM) / 1_000_000;
-      }
-    }
-  }
-
-  if (gapCount < 6 || (cost5mUsd <= 0 && cost1hUsd <= 0)) return null;
-  const recommendedTtl: "5m" | "1h" = cost1hUsd < cost5mUsd * 0.96 ? "1h" : "5m";
-  const savingsUsd = recommendedTtl === "1h"
-    ? Math.max(0, Math.round((cost5mUsd - cost1hUsd) * 100) / 100)
-    : Math.max(0, Math.round((cost1hUsd - cost5mUsd) * 100) / 100);
-  const denom = Math.max(cost5mUsd, cost1hUsd, 0.0001);
-  const savingsPercent = Math.round((Math.abs(cost5mUsd - cost1hUsd) / denom) * 100);
-
-  return {
-    recommendedTtl,
-    cost5mUsd: Math.round(cost5mUsd * 100) / 100,
-    cost1hUsd: Math.round(cost1hUsd * 100) / 100,
-    estimatedSavingsUsd: savingsUsd,
-    estimatedSavingsPercent: savingsPercent,
-  };
-}
-
-/**
- * Evaluates every active Coding Agent Harness over a period: computes a 100-point
- * Harness architecture health scorecard (Cache, Lean Baseline, Growth Pace, Reliability),
- * diagnostic tags, developer pause cadence, and counterfactual replay tuning curves.
- */
-export function analyzeHarnessObservability(
-  calls: readonly RawHarnessCallRecord[],
-  turnHealthRecords: readonly RawHarnessTurnHealthRecord[] = [],
-): HarnessObservabilityCard[] {
-  if (calls.length === 0) return [];
-
-  const turnHealthByHarness = new Map<string, { evaluated: number; failed: number }>();
-  for (const rec of turnHealthRecords) {
-    const family = normalizeHarnessFamily(rec.source);
-    const cur = turnHealthByHarness.get(family.id) ?? { evaluated: 0, failed: 0 };
-    cur.evaluated += Math.max(0, rec.evaluatedTurns);
-    cur.failed += Math.max(0, rec.failedOrErroredTurns);
-    turnHealthByHarness.set(family.id, cur);
-  }
-
-  const byHarness = new Map<string, {
-    info: HarnessFamilyInfo;
-    mainBySession: Map<string, StreamCall[]>;
-    allPrompts: number[];
-    peak: PromptPeak | null;
-    modelCounts: Map<string, number>;
-    cachedTokensSum: number;
-    countedPromptSum: number;
-    estimatedCostUsd: number;
-    cacheSavingsUsd: number;
-    totalCalls: number;
-    allSessions: Set<string>;
-  }>();
-
-  for (const call of calls) {
-    const prompt = Math.max(0, call.inputTokens) + Math.max(0, call.cachedInputTokens) + Math.max(0, call.cacheCreationInputTokens);
-    if (prompt <= 0) continue;
-    const info = normalizeHarnessFamily(call.source);
-    let bucket = byHarness.get(info.id);
-    if (!bucket) {
-      bucket = {
-        info,
-        mainBySession: new Map(),
-        allPrompts: [],
-        peak: null,
-        modelCounts: new Map(),
-        cachedTokensSum: 0,
-        countedPromptSum: 0,
-        estimatedCostUsd: 0,
-        cacheSavingsUsd: 0,
-        totalCalls: 0,
-        allSessions: new Set(),
-      };
-      byHarness.set(info.id, bucket);
-    }
-    bucket.totalCalls += 1;
-    bucket.allSessions.add(call.sessionKey);
-    const canonical = canonicalModelName(call.model);
-    if (canonical) {
-      bucket.modelCounts.set(canonical, (bucket.modelCounts.get(canonical) ?? 0) + 1);
-    }
-    const costBreakdown = estimateTokenCostBreakdown(
-      {
-        inputTokens: Math.max(0, call.inputTokens),
-        outputTokens: Math.max(0, call.outputTokens),
-        cachedInputTokens: Math.max(0, call.cachedInputTokens),
-        cacheCreationInputTokens: Math.max(0, call.cacheCreationInputTokens),
-        reasoningOutputTokens: 0,
-      },
-      canonical ?? call.model,
-    );
-    if (costBreakdown) {
-      bucket.estimatedCostUsd += costBreakdown.totalUsd;
-      bucket.cacheSavingsUsd += costBreakdown.cacheSavingsUsd;
-    }
-    bucket.countedPromptSum += prompt;
-    bucket.cachedTokensSum += Math.min(prompt, Math.max(0, call.cachedInputTokens));
-
-    if (!call.isSubagent) {
-      const list = bucket.mainBySession.get(call.sessionKey) ?? [];
-      list.push({
-        occurredAtMs: call.occurredAtMs,
-        reportedWindow: call.reportedWindow,
-        prompt,
-        cached: Math.max(0, call.cachedInputTokens),
-        wrote: Math.max(0, call.cacheCreationInputTokens),
-        output: Math.max(0, call.outputTokens),
-        model: canonical ?? call.model,
-      });
-      bucket.mainBySession.set(call.sessionKey, list);
-    } else {
-      bucket.allPrompts.push(prompt);
-      if (!bucket.peak || prompt > bucket.peak.prompt) {
-        bucket.peak = { prompt, reportedWindow: call.reportedWindow };
-      }
-    }
-  }
-
-  const cards: HarnessObservabilityCard[] = [];
-
-  for (const [harnessId, bucket] of byHarness.entries()) {
-    const cleanStreams: StreamCall[][] = [];
-    const baselines: number[] = [];
-    const growths: number[] = [];
-    const compactionPeaks: number[] = [];
-    const postCompactions: number[] = [];
-    let compactions = 0;
-    let quickGaps = 0;
-    let pause5mTo1hGaps = 0;
-    let awayGaps = 0;
-
-    const sessionStreamsSource = bucket.mainBySession.size > 0
-      ? [...bucket.mainBySession.values()]
-      : [];
-
-    for (const rawStream of sessionStreamsSource) {
-      const sorted = [...rawStream].sort((a, b) => a.occurredAtMs - b.occurredAtMs);
-      const stream = filterMainConversationCalls(sorted);
-      if (stream.length === 0) continue;
-      cleanStreams.push(stream);
-
-      baselines.push(stream[0]!.prompt);
-      for (let i = 0; i < stream.length; i += 1) {
-        const curr = stream[i]!;
-        bucket.allPrompts.push(curr.prompt);
-        if (!bucket.peak || curr.prompt > bucket.peak.prompt) bucket.peak = curr;
-        if (i === 0) continue;
-        const prev = stream[i - 1]!;
-        const gap = curr.occurredAtMs - prev.occurredAtMs;
-        if (gap > 0) {
-          if (gap < FIVE_MINUTES_MS) quickGaps += 1;
-          else if (gap <= ONE_HOUR_MS) pause5mTo1hGaps += 1;
-          else awayGaps += 1;
-        }
-        if (prev.prompt >= COMPACTION_MIN_FROM_TOKENS && curr.prompt < prev.prompt * COMPACTION_DROP_RATIO) {
-          compactions += 1;
-          compactionPeaks.push(prev.prompt);
-          postCompactions.push(curr.prompt);
-        } else if (curr.prompt > prev.prompt) {
-          growths.push(curr.prompt - prev.prompt);
-        }
-      }
-    }
-
-    if (!bucket.peak) continue;
-    const peakPromptTokens = bucket.peak.prompt;
-
-    const topModels = [...bucket.modelCounts.entries()]
-      .sort((a, b) => b[1] - a[1])
-      .map(([m]) => m)
-      .slice(0, 3);
-    const primaryModel = topModels[0] ?? null;
-    const windowTokens = peakWindow(bucket.peak, primaryModel);
-
-    const baselineTokens = baselines.length > 0 ? medianInt(baselines) : medianInt(bucket.allPrompts);
-    const medianPromptTokens = medianInt(bucket.allPrompts);
-    const p90PromptTokens = quantileInt(bucket.allPrompts, 0.9);
-    const medianGrowthTokens = growths.length > 0 ? medianInt(growths) : 0;
-    const cacheKnown = bucket.cachedTokensSum > 0
-      || harnessId === "claude-code"
-      || harnessId === "codex"
-      || harnessId === "deepseek-harness";
-    const cacheShare = cacheKnown && bucket.countedPromptSum > 0
-      ? bucket.cachedTokensSum / bucket.countedPromptSum
-      : null;
-    const cacheHitPercent = cacheShare !== null ? Math.round(cacheShare * 100) : null;
-    const peakFillPercent = Math.min(100, Math.round((peakPromptTokens / Math.max(1, windowTokens)) * 100));
-
-    const totalGaps = quickGaps + pause5mTo1hGaps + awayGaps;
-    const pauseProfile = totalGaps > 0
-      ? {
-          quickUnder5mPercent: Math.round((quickGaps / totalGaps) * 100),
-          pause5mTo1hPercent: Math.round((pause5mTo1hGaps / totalGaps) * 100),
-          awayOver1hPercent: Math.max(
-            0,
-            100 - Math.round((quickGaps / totalGaps) * 100) - Math.round((pause5mTo1hGaps / totalGaps) * 100),
-          ),
-        }
-      : null;
-
-    // 4-Dimension 100-Point Harness Scorecard (Cache 35 + Lean 25 + Pace 20 + Reliable 20)
-    const cacheNorm = cacheShare !== null ? clamp01(cacheShare / 0.9) : 0.6;
-    const baselineRatio = baselineTokens / Math.max(1, windowTokens);
-    const leanNorm = clamp01(1 - (baselineRatio - 0.05) / 0.25);
-    const growthRatio = medianGrowthTokens / Math.max(1, windowTokens);
-    const paceNorm = clamp01(1 - (growthRatio - 0.01) / 0.05);
-
-    const turnHealth = turnHealthByHarness.get(harnessId);
-    const errorRate = turnHealth && turnHealth.evaluated > 0
-      ? turnHealth.failed / turnHealth.evaluated
-      : 0;
-    const reliableNorm = clamp01(1 - errorRate / 0.2);
-
-    const subScores: HarnessScorePart[] = [
-      { key: "cache", points: Math.round(cacheNorm * 35), maxPoints: 35 },
-      { key: "lean", points: Math.round(leanNorm * 25), maxPoints: 25 },
-      { key: "pace", points: Math.round(paceNorm * 20), maxPoints: 20 },
-      { key: "reliable", points: Math.round(reliableNorm * 20), maxPoints: 20 },
-    ];
-    const score = subScores.reduce((sum, item) => sum + item.points, 0);
-
-    const tags: HarnessDiagnosticTag[] = [];
-    if (cacheHitPercent !== null) {
-      if (cacheHitPercent >= 80) {
-        tags.push({ key: "cache-friendly", tone: "good", value: cacheHitPercent });
-      } else if (cacheHitPercent < 45 && bucket.totalCalls >= 5) {
-        tags.push({ key: "cache-misses", tone: "warn", value: cacheHitPercent });
-      }
-    }
-    if (baselineRatio <= 0.06) {
-      tags.push({ key: "lean-start", tone: "good", value: baselineTokens });
-    } else if (baselineRatio >= 0.18) {
-      tags.push({ key: "heavy-baseline", tone: "warn", value: baselineTokens });
-    }
-    if (growthRatio >= 0.035 && medianGrowthTokens >= 5_000) {
-      tags.push({ key: "fast-bloat", tone: "warn", value: medianGrowthTokens });
-    }
-    if (pauseProfile && pauseProfile.pause5mTo1hPercent >= 18 && totalGaps >= 6) {
-      tags.push({ key: "pause-5m-window", tone: "info", value: pauseProfile.pause5mTo1hPercent });
-    }
-    if (compactions >= 3) {
-      tags.push({ key: "frequent-compact", tone: "info", value: compactions });
-    }
-
-    const compactionTune = simulateCompactionWindow(
-      cleanStreams,
-      harnessId,
-      primaryModel,
-      windowTokens,
-      baselineTokens,
-      medianGrowthTokens,
-      compactionPeaks,
-      postCompactions,
-    );
-    const cacheTtlTune = simulateCacheTtl(cleanStreams, harnessId, primaryModel);
-
-    cards.push({
-      harnessId,
-      label: bucket.info.label,
-      iconSource: bucket.info.iconSource,
-      sessionCount: bucket.allSessions.size,
-      callCount: bucket.totalCalls,
-      topModels,
-      windowTokens,
-      baselineTokens,
-      medianPromptTokens,
-      p90PromptTokens,
-      peakPromptTokens,
-      peakFillPercent,
-      medianGrowthTokens,
-      compactionCount: compactions,
-      cacheHitPercent,
-      cleanTurnPercent: turnHealth && turnHealth.evaluated > 0
-        ? Math.round((1 - errorRate) * 100)
-        : null,
-      pauseProfile,
-      score,
-      subScores,
-      tags,
-      compactionTune,
-      cacheTtlTune,
-      estimatedCostUsd: Math.round(bucket.estimatedCostUsd * 10_000) / 10_000,
-      cacheSavingsUsd: Math.round(bucket.cacheSavingsUsd * 10_000) / 10_000,
-    });
-  }
-
-  return cards.sort((a, b) => b.callCount - a.callCount || b.sessionCount - a.sessionCount);
-}
-
 export interface SessionPromptStreamSummary {
-  primaryModel: string | null;
-  windowTokens: number;
-  baselinePromptTokens: number;
-  medianGrowthTokens: number;
-  peakPromptTokens: number;
-  latestPromptTokens: number;
-  peakFillPercent: number;
   callCount: number;
-  compactionCount: number;
   /** Cached share of prompt tokens excluding the first call, which can never hit a cache. */
   steadyCacheHitPercent: number | null;
   promptTokens: number;
   cachedPromptTokens: number;
   cacheBreaks: ObservabilityCacheBreak[];
   estimatedCostUsd: number;
-  costByModel: Map<string, number>;
   lastCallAtMs: number;
-  points: number[];
 }
 
 /** Smaller predecessors are too cheap for a lost cache to matter. */
@@ -839,7 +275,6 @@ export function countToolLoads(sessions: Iterable<readonly RawHarnessCallRecord[
 /** `stream` is one conversation in chronological order. */
 function findCacheBreaks(stream: readonly PricedStreamCall[], source: SessionSource, lifetimes: CacheLifetimes): ObservabilityCacheBreak[] {
   const breaks: ObservabilityCacheBreak[] = [];
-  const breakIndexes = new Set<number>();
   for (let i = 1; i < stream.length; i += 1) {
     const prev = stream[i - 1]!;
     const curr = stream[i]!;
@@ -860,7 +295,6 @@ function findCacheBreaks(stream: readonly PricedStreamCall[], source: SessionSou
       ? (rewritten * (rate.cacheWrite ?? rate.input) + (lost - rewritten) * rate.input - lost * (rate.cacheRead ?? rate.input)) / 1_000_000
       : 0;
     const missing = prev.prompt + prev.output - curr.prompt;
-    breakIndexes.add(i);
     breaks.push({
       callIndex: i + 1,
       occurredAtMs: curr.occurredAtMs,
@@ -876,45 +310,29 @@ function findCacheBreaks(stream: readonly PricedStreamCall[], source: SessionSou
       previousModel: prev.rawModel,
       promptTokens: curr.prompt,
       cachedTokens: curr.cached,
-      expectedCachedTokens: expected,
       costUsd: curr.costUsd,
-      typicalCostUsd: null,
       extraCostUsd,
     });
   }
-  if (breaks.length === 0) return breaks;
-  const normalCosts = stream.filter((_, index) => index > 0 && !breakIndexes.has(index)).map((call) => call.costUsd);
-  const sorted = normalCosts.sort((a, b) => a - b);
-  const typicalCostUsd = sorted.length > 0 ? sorted[Math.floor(sorted.length / 2)]! : null;
-  for (const entry of breaks) entry.typicalCostUsd = typicalCostUsd;
   return breaks;
 }
 
 /**
- * Summarizes one session's model calls in chronological order. Cost covers every call;
- * context metrics use the main conversation stream so helper calls do not fake compactions.
+ * Summarizes one session's model calls. Cost covers every call; the cache share uses the main
+ * conversation, so helper calls do not count as misses.
  */
-export function summarizeSessionPromptCalls(
-  calls: readonly RawHarnessCallRecord[],
-  maxSparklinePoints = 32,
-  lifetimes: CacheLifetimes = new Map(),
-): SessionPromptStreamSummary {
+export function summarizeSessionPromptCalls(calls: readonly RawHarnessCallRecord[], lifetimes: CacheLifetimes = new Map()): SessionPromptStreamSummary {
   const sorted = [...calls].sort((a, b) => a.occurredAtMs - b.occurredAtMs);
-  const modelCounts = new Map<string, number>();
-  const costByModel = new Map<string, number>();
-  let costSum = 0;
-  let lastCallAtMs = 0;
+  let estimatedCostUsd = 0;
+  let promptTokens = 0;
+  let cachedPromptTokens = 0;
   let reportsCacheReads = false;
-  const rawStream: PricedStreamCall[] = [];
-
+  const stream: PricedStreamCall[] = [];
   for (const call of sorted) {
-    if (call.occurredAtMs > lastCallAtMs) lastCallAtMs = call.occurredAtMs;
     const canonical = canonicalModelName(call.model);
-    const modelKey = canonical ?? call.model ?? "unknown";
-    modelCounts.set(modelKey, (modelCounts.get(modelKey) ?? 0) + 1);
     const cached = Math.max(0, call.cachedInputTokens);
     if (cached > 0) reportsCacheReads = true;
-    const breakdown = estimateTokenCostBreakdown(
+    const costUsd = estimateTokenCostBreakdown(
       {
         inputTokens: Math.max(0, call.inputTokens),
         outputTokens: Math.max(0, call.outputTokens),
@@ -923,97 +341,36 @@ export function summarizeSessionPromptCalls(
         reasoningOutputTokens: 0,
       },
       canonical ?? call.model,
-    );
-    if (breakdown) {
-      costSum += breakdown.totalUsd;
-      costByModel.set(modelKey, (costByModel.get(modelKey) ?? 0) + breakdown.totalUsd);
-    }
-    const prompt = Math.max(0, call.inputTokens) + cached + Math.max(0, call.cacheCreationInputTokens);
+    )?.totalUsd ?? 0;
+    estimatedCostUsd += costUsd;
+    const prompt = promptTokensOf(call);
     if (prompt <= 0) continue;
-    rawStream.push({
+    promptTokens += prompt;
+    cachedPromptTokens += Math.min(prompt, cached);
+    stream.push({
       occurredAtMs: call.occurredAtMs,
-      reportedWindow: call.reportedWindow,
       prompt,
       cached,
       wrote: Math.max(0, call.cacheCreationInputTokens),
       output: Math.max(0, call.outputTokens),
-      model: modelKey,
-      costUsd: breakdown?.totalUsd ?? 0,
+      model: canonical ?? call.model ?? "unknown",
+      costUsd,
       rawModel: call.model,
       conversationId: call.conversationId ?? null,
       contextChange: call.contextChange ?? null,
     });
   }
 
-  const conversations = groupByConversation(rawStream);
-  const stream = filterMainConversationCalls(conversations.get(null) ?? []);
-  let peak: StreamCall | null = null;
-  let compactionCount = 0;
-  const growths: number[] = [];
+  const conversations = groupByConversation(stream);
   let steadyPrompt = 0;
   let steadyCached = 0;
-  let promptTokens = 0;
-  let cachedPromptTokens = 0;
-  for (const call of rawStream) {
-    promptTokens += call.prompt;
-    cachedPromptTokens += Math.min(call.prompt, call.cached);
+  for (const { prompt, cached } of filterMainConversationCalls(conversations.get(null) ?? []).slice(1)) {
+    steadyPrompt += prompt;
+    steadyCached += Math.min(prompt, cached);
   }
-  for (let i = 0; i < stream.length; i += 1) {
-    const curr = stream[i]!;
-    if (!peak || curr.prompt > peak.prompt) peak = curr;
-    if (i === 0) continue;
-    steadyPrompt += curr.prompt;
-    steadyCached += Math.min(curr.prompt, curr.cached);
-    const prev = stream[i - 1]!;
-    if (prev.prompt >= COMPACTION_MIN_FROM_TOKENS && curr.prompt < prev.prompt * COMPACTION_DROP_RATIO) {
-      compactionCount += 1;
-    } else if (curr.prompt > prev.prompt) {
-      growths.push(curr.prompt - prev.prompt);
-    }
-  }
-  const peakPromptTokens = peak?.prompt ?? 0;
-  const latestPromptTokens = stream.at(-1)?.prompt ?? 0;
-  const primaryModel = [...modelCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
-  const windowTokens = peakWindow(peak, primaryModel);
-  const peakFillPercent = Math.min(100, Math.round((peakPromptTokens / Math.max(1, windowTokens)) * 100));
-  const steadyCacheHitPercent = reportsCacheReads && steadyPrompt > 0
-    ? Math.round((steadyCached / steadyPrompt) * 100)
-    : null;
-
-  const rawPoints = stream.map((c) => c.prompt);
-  let points = rawPoints;
-  if (rawPoints.length > maxSparklinePoints && maxSparklinePoints >= 4) {
-    const sampled: number[] = [];
-    const bucketSize = rawPoints.length / maxSparklinePoints;
-    for (let b = 0; b < maxSparklinePoints; b += 1) {
-      const start = Math.floor(b * bucketSize);
-      const end = Math.min(rawPoints.length, Math.max(start + 1, Math.floor((b + 1) * bucketSize)));
-      // Keep the extremum in each bucket so compaction drops and peaks stay crisp.
-      let minVal = rawPoints[start]!;
-      let maxVal = rawPoints[start]!;
-      for (let j = start; j < end; j += 1) {
-        const val = rawPoints[j]!;
-        if (val < minVal) minVal = val;
-        if (val > maxVal) maxVal = val;
-      }
-      const prevSample = sampled.at(-1);
-      sampled.push(prevSample !== undefined && minVal < prevSample * COMPACTION_DROP_RATIO ? minVal : maxVal);
-    }
-    sampled[sampled.length - 1] = latestPromptTokens;
-    points = sampled;
-  }
-
   return {
-    primaryModel,
-    windowTokens,
-    baselinePromptTokens: stream[0]?.prompt ?? 0,
-    medianGrowthTokens: medianInt(growths),
-    peakPromptTokens,
-    latestPromptTokens,
-    peakFillPercent,
     callCount: sorted.length,
-    compactionCount,
-    steadyCacheHitPercent,
+    steadyCacheHitPercent: reportsCacheReads && steadyPrompt > 0 ? Math.round((steadyCached / steadyPrompt) * 100) : null,
     promptTokens,
     cachedPromptTokens,
     cacheBreaks: reportsCacheReads
@@ -1021,10 +378,8 @@ export function summarizeSessionPromptCalls(
           .flatMap((conversation) => findCacheBreaks(filterMainConversationCalls(conversation), sorted[0]!.source, lifetimes))
           .sort((a, b) => a.occurredAtMs - b.occurredAtMs)
       : [],
-    estimatedCostUsd: costSum,
-    costByModel,
-    lastCallAtMs,
-    points,
+    estimatedCostUsd,
+    lastCallAtMs: sorted.at(-1)?.occurredAtMs ?? 0,
   };
 }
 

@@ -3,15 +3,14 @@ import type { ReactElement } from "react";
 import { RefreshCw } from "lucide-react";
 import type { IndexStatus } from "../../../../core/indexer";
 import type { ObservabilityIssueReport, ObservabilityIssueScope } from "../../../../core/observability-issues";
-import type { SessionStats, SessionStatsPeriod, SessionTurnSummary } from "../../../../core/types";
+import type { SessionStatsPeriod } from "../../../../core/types";
 import { localize, type LanguageMode } from "../../language";
 import { statsPeriodLabel } from "../../session-ui";
 import { ModelDiagnostics } from "./model-diagnostics";
 import { ObservabilityIssues, type LoadIssueSteps, type TurnFocus } from "./observability-issues";
-import { ObservabilityStatistics } from "./observability-statistics";
 
 const PERIODS: SessionStatsPeriod[] = ["today", "sevenDay", "thirtyDay", "allTime"];
-const VIEWS = ["issues", "statistics", "models"] as const;
+const VIEWS = ["issues", "models"] as const;
 
 export interface AgentObservabilityPageProps {
   active?: boolean;
@@ -19,21 +18,14 @@ export interface AgentObservabilityPageProps {
   indexStatus?: IndexStatus | null;
   /** Opens a session, focused on `focus` (tool calls or a Turn) when given. */
   onOpenSessionByKey: (sessionKey: string, focus?: readonly string[] | TurnFocus) => void;
-  /** Opens the Session at its first Turn that ended in an error without an answer. */
-  onOpenFailedTurn: (sessionKey: string) => void;
   loadIssues?: (scope: ObservabilityIssueScope) => Promise<ObservabilityIssueReport>;
   loadIssueSteps?: LoadIssueSteps;
-  loadStats?: (period: SessionStatsPeriod) => Promise<SessionStats>;
-  loadSessionTurns?: (sessionKey: string) => Promise<SessionTurnSummary[]>;
   /** Shows one agent's problems, or everyone's for `all`. */
   focusRequest?: { harnessId: string; requestId: number };
 }
 
 const defaultLoadIssues = (scope: ObservabilityIssueScope) => window.sessionSearch.listObservabilityIssues(scope);
 const defaultLoadIssueSteps: LoadIssueSteps = (target) => window.sessionSearch.getObservabilityIssueSteps(target);
-const defaultLoadStats = (period: SessionStatsPeriod) =>
-  window.sessionSearch.getStats({ period, origin: "ordinary", includeObservability: true });
-const defaultLoadSessionTurns = (sessionKey: string) => window.sessionSearch.listSessionTurns(sessionKey);
 
 interface Loaded<T> {
   data: T | null;
@@ -88,11 +80,8 @@ export function AgentObservabilityPage({
   language,
   indexStatus,
   onOpenSessionByKey,
-  onOpenFailedTurn,
   loadIssues = defaultLoadIssues,
   loadIssueSteps = defaultLoadIssueSteps,
-  loadStats = defaultLoadStats,
-  loadSessionTurns = defaultLoadSessionTurns,
   focusRequest,
 }: AgentObservabilityPageProps): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
@@ -104,8 +93,6 @@ export function AgentObservabilityPage({
   const issues = useViewData<ObservabilityIssueReport, ObservabilityIssueScope>(
     active && view === "issues", period === "allTime" ? "allTime" : "thirtyDay", revision, loadIssues, true,
   );
-  const stats = useViewData(active && view === "statistics", period, revision, loadStats);
-  const current = view === "statistics" ? stats : issues;
 
   useEffect(() => {
     if (!focusRequest) return;
@@ -115,7 +102,6 @@ export function AgentObservabilityPage({
 
   const viewLabels = {
     issues: l("Problems", "问题"),
-    statistics: l("Statistics", "详细统计"),
     models: l("Model checks", "模型检测"),
   } satisfies Record<(typeof VIEWS)[number], string>;
 
@@ -141,14 +127,14 @@ export function AgentObservabilityPage({
   };
 
   const renderData = (): ReactElement | null => {
-    if (!current.data) {
+    if (!issues.data) {
       return (
         <div className="obs-page-content">
-          {current.error !== null ? (
+          {issues.error !== null ? (
             <div className="obs-state" role="alert">
               <strong>{l("Couldn't load observability data", "观测数据加载失败")}</strong>
-              <span className="obs-muted">{current.error}</span>
-              <button type="button" className="obs-button" onClick={() => void current.reload()}>{l("Retry", "重试")}</button>
+              <span className="obs-muted">{issues.error}</span>
+              <button type="button" className="obs-button" onClick={() => void issues.reload()}>{l("Retry", "重试")}</button>
             </div>
           ) : (
             <div className="obs-skeleton" aria-busy="true" aria-label={l("Loading", "加载中")}>
@@ -160,36 +146,22 @@ export function AgentObservabilityPage({
     }
     return (
       <>
-        {current.error !== null ? (
+        {issues.error !== null ? (
           <div className="obs-banner" role="alert">
-            <span>{l(`Refresh failed: ${current.error}`, `刷新失败：${current.error}`)}</span>
-            <button type="button" className="obs-link" onClick={() => void current.reload()}>{l("Retry", "重试")}</button>
+            <span>{l(`Refresh failed: ${issues.error}`, `刷新失败：${issues.error}`)}</span>
+            <button type="button" className="obs-link" onClick={() => void issues.reload()}>{l("Retry", "重试")}</button>
           </div>
         ) : null}
-        {view === "statistics" && stats.data ? (
-          <ObservabilityStatistics
-            stats={stats.data}
-            harnessId={harnessId}
-            onHarnessChange={setHarnessId}
-            isIndexing={indexStatus?.running === true}
-            language={language}
-            onOpenSession={onOpenSessionByKey}
-            onOpenFailedTurn={onOpenFailedTurn}
-            loadSessionTurns={loadSessionTurns}
-          />
-        ) : null}
-        {view === "issues" && issues.data ? (
-          <ObservabilityIssues
-            report={issues.data}
-            loadedAt={issues.loadedAt}
-            period={period}
-            harnessId={harnessId}
-            onHarnessChange={setHarnessId}
-            language={language}
-            loadSteps={loadIssueSteps}
-            onOpenSession={onOpenSessionByKey}
-          />
-        ) : null}
+        <ObservabilityIssues
+          report={issues.data}
+          loadedAt={issues.loadedAt}
+          period={period}
+          harnessId={harnessId}
+          onHarnessChange={setHarnessId}
+          language={language}
+          loadSteps={loadIssueSteps}
+          onOpenSession={onOpenSessionByKey}
+        />
       </>
     );
   };
@@ -225,12 +197,12 @@ export function AgentObservabilityPage({
           <button
             type="button"
             className="workbench-icon-button"
-            disabled={current.isLoading}
-            onClick={() => void current.reload()}
+            disabled={issues.isLoading}
+            onClick={() => void issues.reload()}
             aria-label={l("Refresh", "刷新")}
             title={l("Refresh", "刷新")}
           >
-            <RefreshCw size={14} className={current.isLoading ? "obs-spin" : undefined} />
+            <RefreshCw size={14} className={issues.isLoading ? "obs-spin" : undefined} />
           </button>
         </div>}
       </header>

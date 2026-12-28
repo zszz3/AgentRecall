@@ -688,6 +688,10 @@
 .workbench-model-dot[data-tone="gemini"],
 .workbench-model-share-track > i[data-tone="gemini"] { background: var(--warning); }
 
+.workbench-model-stack-bar > i[data-tone="project"],
+.workbench-model-dot[data-tone="project"],
+.workbench-model-share-track > i[data-tone="project"] { background: var(--brand); }
+
 .workbench-model-stack-bar > i[data-tone="other"],
 .workbench-model-dot[data-tone="other"],
 .workbench-model-share-track > i[data-tone="other"] { background: var(--codebuddy); }

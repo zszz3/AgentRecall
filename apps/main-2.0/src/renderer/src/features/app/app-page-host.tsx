@@ -1,15 +1,16 @@
 import { lazy, useCallback, useState } from "react";
 import type { Dispatch, MouseEvent as ReactMouseEvent, ReactElement, ReactNode, SetStateAction } from "react";
 
-import { isUnansweredTurn } from "../../../../core/agent-observability-report";
 import type { IndexStatus } from "../../../../core/indexer";
 import type { AppSettings } from "../../../../core/platform";
 import type {
+  ProjectLocation,
   SessionDailyTokenUsage,
   SessionEnvironment,
   SessionMatchHit,
   SessionModelFilter,
   SessionSearchResult,
+  SessionStats,
 } from "../../../../core/types";
 import type { TeamPushDraft } from "../../../../shared/team-push";
 import type { AppPage } from "../../components/app-navigation";
@@ -154,20 +155,22 @@ export function AppPageHost({
     catalog.showModelSessions(filter);
     navigateToPage("sessions");
   }, [catalog.showModelSessions, navigateToPage]);
-  const handleSelectTrendDay = useCallback((day: SessionDailyTokenUsage) => {
+  const showSessionsActiveIn = useCallback((days: Pick<SessionDailyTokenUsage, "dayStart" | "dayEndExclusive"> | null, project?: ProjectLocation) => {
     catalog.setQuery("");
     catalog.setSource("all");
     catalog.selectEnvironment("all");
-    catalog.clearProjectFilter();
+    if (project) catalog.selectProject(project);
+    else catalog.clearProjectFilter();
     catalog.setTag(undefined);
     catalog.setVisibility("default");
     catalog.setLiveStatus("all");
     catalog.setDateRange("all");
-    catalog.setCustomDateRange({ dayStart: day.dayStart, dayEndExclusive: day.dayEndExclusive });
+    catalog.setCustomDateRange(days);
     navigateToPage("sessions");
   }, [
     catalog.clearProjectFilter,
     catalog.selectEnvironment,
+    catalog.selectProject,
     catalog.setCustomDateRange,
     catalog.setDateRange,
     catalog.setLiveStatus,
@@ -177,6 +180,13 @@ export function AppPageHost({
     catalog.setVisibility,
     navigateToPage,
   ]);
+  const handleSelectTrendDay = useCallback(({ dayStart, dayEndExclusive }: SessionDailyTokenUsage) => {
+    showSessionsActiveIn({ dayStart, dayEndExclusive });
+  }, [showSessionsActiveIn]);
+  const handleShowProject = useCallback((project: ProjectLocation, { since, until }: SessionStats["range"]) => {
+    // Sessions that went on after the statistics were read still belong to the period.
+    showSessionsActiveIn(since === null ? null : { dayStart: since, dayEndExclusive: new Date(until).setHours(24, 0, 0, 0) }, project);
+  }, [showSessionsActiveIn]);
   const handleShowGateway = useCallback(() => {
     navigateToPage("providers");
   }, [navigateToPage]);
@@ -221,15 +231,6 @@ export function AppPageHost({
       openTargetSession(session, hit, isSpanFocus ? focus : undefined);
     })().catch(reportSessionDetailError);
   };
-  const openFirstFailedTurn = (sessionKey: string): void => {
-    void (async () => {
-      const session = await window.sessionSearch.getSession(sessionKey);
-      if (!session) throw new Error(localize(language, "This Session is no longer indexed. Refresh and try again.", "该会话已不在索引中，请刷新后重试。"));
-      const turn = (await window.sessionSearch.listSessionTurns(sessionKey)).find(isUnansweredTurn);
-      openTargetSession(session, turn ? turnHit(turn) : undefined);
-    })().catch(reportSessionDetailError);
-  };
-
   return (
     <div className="app-page-host">
       {visitedPages.has("workbench") || activePage === "workbench" ? (
@@ -250,6 +251,7 @@ export function AppPageHost({
             onRefreshStats={handleWorkbenchRefreshStats}
             onRefreshQuotas={handleWorkbenchRefreshQuotas}
             onShowSessions={handleShowModelSessions}
+            onShowProject={handleShowProject}
             onSelectTrendDay={handleSelectTrendDay}
             savedProviders={feeds.savedProviders}
             modelImports={feeds.modelImports}
@@ -386,7 +388,6 @@ export function AppPageHost({
             language={language}
             indexStatus={indexStatus}
             onOpenSessionByKey={openIndexedSessionByKey}
-            onOpenFailedTurn={openFirstFailedTurn}
             focusRequest={observabilityFocus}
           />
         </KeepAlivePane>
