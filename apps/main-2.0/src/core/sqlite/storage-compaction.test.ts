@@ -61,8 +61,8 @@ async function readAll(database: SqliteDatabase) {
     limited: await turns.getTraceEvents(session.sessionKey, { limit: 3 }),
     positions: await turns.getAssistantTextPositions(session.sessionKey),
     codex: await turns.getCodexIncrementalState(session.sessionKey),
-    stats: (await new SqliteSessionStatsRepository(database)
-      .getStats({ period: "allTime", includeObservability: true }, Date.parse(at(100)))).observability,
+    stats: await new SqliteSessionStatsRepository(database)
+      .getRecentAgentObservability({ sessionsPerAgent: 1, minTurns: 1, maxAgents: 1 }, Date.parse(at(100))),
   };
 }
 

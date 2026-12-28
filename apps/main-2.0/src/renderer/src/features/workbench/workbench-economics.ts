@@ -2,6 +2,7 @@ import type { AgentModelImport, AgentModelImportSource } from "../../../../core/
 import { canonicalModelName } from "../../../../core/model-pricing";
 import type {
   SessionPeriodModelStats,
+  SessionPeriodProjectStats,
   SessionSearchResult,
   SessionSource,
   SessionSourceStats,
@@ -168,14 +169,31 @@ export interface WorkbenchModelSpendRow extends SessionPeriodModelStats {
   gatewayP50TtftMs: number | null;
 }
 
+type SpendUsage = Pick<SessionPeriodModelStats, "estimatedCostUsd" | "totalTokens" | "inputTokens" | "cachedInputTokens" | "cacheCreationInputTokens">;
+
+/** Share of the spend, or of the tokens when nothing has a known price, and how much of the prompts came from cache. */
+function withSpendShare<T extends SpendUsage>(items: readonly T[]): Array<T & { costSharePercent: number; cacheHitPercent: number | null }> {
+  const totalCost = items.reduce((sum, item) => sum + Math.max(0, item.estimatedCostUsd), 0);
+  const totalTokens = items.reduce((sum, item) => sum + Math.max(0, item.totalTokens), 0);
+  return items.map((item) => {
+    const share = totalCost > 0
+      ? Math.max(0, item.estimatedCostUsd) / totalCost
+      : totalTokens > 0
+        ? Math.max(0, item.totalTokens) / totalTokens
+        : 0;
+    const promptTokens = Math.max(0, item.inputTokens + item.cachedInputTokens + (item.cacheCreationInputTokens ?? 0));
+    return {
+      ...item,
+      costSharePercent: Math.round(share * 1000) / 10,
+      cacheHitPercent: promptTokens > 0 ? Math.round((Math.max(0, item.cachedInputTokens) / promptTokens) * 100) : null,
+    };
+  });
+}
+
 export function buildWorkbenchModelSpendRows(
-  byModel: readonly SessionPeriodModelStats[] | undefined,
+  byModel: readonly SessionPeriodModelStats[] = [],
   gatewaySnapshot?: GatewaySnapshot | null,
 ): WorkbenchModelSpendRow[] {
-  if (!byModel || byModel.length === 0) return [];
-  const totalCost = byModel.reduce((sum, item) => sum + Math.max(0, item.estimatedCostUsd), 0);
-  const totalTokens = byModel.reduce((sum, item) => sum + Math.max(0, item.totalTokens), 0);
-
   const gatewayByModel = new Map<string, number[]>();
   for (const req of gatewaySnapshot?.requests ?? []) {
     if (req.statusCode >= 400) continue;
@@ -187,40 +205,29 @@ export function buildWorkbenchModelSpendRows(
     gatewayByModel.set(model, ttfts);
   }
 
-  return [...byModel]
+  return withSpendShare(byModel)
     .sort((left, right) =>
       right.estimatedCostUsd - left.estimatedCostUsd
       || right.totalTokens - left.totalTokens
       || left.model.localeCompare(right.model),
     )
     .map((item) => {
-      const shareRatio = totalCost > 0
-        ? Math.max(0, item.estimatedCostUsd) / totalCost
-        : totalTokens > 0
-          ? Math.max(0, item.totalTokens) / totalTokens
-          : 0;
-      const promptDenom = Math.max(
-        0,
-        item.inputTokens + item.cachedInputTokens + (item.cacheCreationInputTokens ?? 0),
-      );
-      const cacheHitPercent = promptDenom > 0
-        ? Math.round((Math.max(0, item.cachedInputTokens) / promptDenom) * 100)
-        : null;
       const ttfts = gatewayByModel.get(item.model);
       let gatewayP50TtftMs: number | null = null;
       if (ttfts && ttfts.length > 0) {
         const sorted = [...ttfts].sort((a, b) => a - b);
         gatewayP50TtftMs = Math.round(sorted[Math.max(0, Math.ceil(sorted.length * 0.5) - 1)]!);
       }
-
-      return {
-        ...item,
-        tone: classifyModelSpendTone(item.model),
-        costSharePercent: Math.round(shareRatio * 1000) / 10,
-        cacheHitPercent,
-        gatewayP50TtftMs,
-      };
+      return { ...item, tone: classifyModelSpendTone(item.model), gatewayP50TtftMs };
     });
+}
+
+/** Projects by spend, named by their folder and, where that is not unique, by the one above it too. */
+export function buildWorkbenchProjectSpendRows(byProject: readonly SessionPeriodProjectStats[] = []) {
+  const name = (path: string, depth: number) => path.split(/[\\/]/u).filter(Boolean).slice(-depth).join("/") || path;
+  const uses = new Map<string, number>();
+  for (const { projectPath } of byProject) uses.set(name(projectPath, 1), (uses.get(name(projectPath, 1)) ?? 0) + 1);
+  return withSpendShare(byProject).map((item) => ({ ...item, label: name(item.projectPath, uses.get(name(item.projectPath, 1))! > 1 ? 2 : 1) }));
 }
 
 export function formatUsd(amount: number): string {

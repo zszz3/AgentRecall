@@ -229,6 +229,7 @@ describe("workbench economics and multi-account quota pool", () => {
           onRefreshStats={vi.fn()}
           onRefreshQuotas={vi.fn()}
           onShowSessions={vi.fn()}
+          onShowProject={vi.fn()}
           onSelectTrendDay={vi.fn()}
           gatewaySnapshot={gatewaySnapshot}
           savedProviders={savedProviders}
@@ -244,7 +245,7 @@ describe("workbench economics and multi-account quota pool", () => {
     expect(host.querySelector(".workbench-page-head")).toBeNull();
     expect(host.querySelector('[aria-label="筛选账号池"]')).toBeNull();
     expect(host.querySelector(".workbench-usage-grid > .workbench-quota-card")).not.toBeNull();
-    expect(host.querySelector('[aria-label="各模型花费总览"]')).not.toBeNull();
+    expect(host.querySelector('[aria-label="花费总览"]')).not.toBeNull();
     expect(host.querySelector('[aria-label="本机 Agent"]')).toBeNull();
     expect(host.querySelector('[aria-label="共用配置"]')).toBeNull();
 
@@ -260,11 +261,17 @@ describe("workbench economics and multi-account quota pool", () => {
 
     // Renders the global per-model spend overview when stats.byModel is populated and routes clicks to Session filter
     const onShowSessions = vi.fn();
+    const onShowProject = vi.fn();
+    const project = (projectPath: string, estimatedCostUsd: number) => ({
+      environmentId: "local", projectPath, sessionCount: 3, estimatedCostUsd,
+      inputTokens: 1_000_000, cachedInputTokens: 3_000_000, outputTokens: 0, reasoningOutputTokens: 0, totalTokens: 4_000_000,
+    });
     await act(async () => {
       root.render(
         <WorkbenchPage
           stats={{
             ...sampleStats,
+            byProject: [project("/work/a/app", 30), project("/work/b/app", 9), project("/work/site", 1), project("", 0)],
             byModel: [
               {
                 model: "claude-opus-5-5",
@@ -315,6 +322,7 @@ describe("workbench economics and multi-account quota pool", () => {
           onRefreshStats={vi.fn()}
           onRefreshQuotas={vi.fn()}
           onShowSessions={onShowSessions}
+          onShowProject={onShowProject}
           onSelectTrendDay={vi.fn()}
         />,
       );
@@ -326,6 +334,15 @@ describe("workbench economics and multi-account quota pool", () => {
     expect(modelRows[0]?.textContent).toContain("$32.00");
     await act(async () => modelRows[0]?.click());
     expect(onShowSessions).toHaveBeenCalledWith({ model: "claude-opus-5-5", range: sampleStats.range });
+
+    await act(async () => trendTab("按项目")?.click());
+    const projectRows = [...host.querySelectorAll<HTMLButtonElement>(".workbench-model-row.is-interactive")];
+    // Folders of the same name are told apart by the one above them.
+    expect(projectRows.map((row) => row.querySelector("code")?.textContent)).toEqual(["a/app", "b/app", "site", "没有项目"]);
+    expect(projectRows[0]!.textContent).toContain("3 会话4M (75%)75%$30.00");
+    await act(async () => projectRows[1]!.click());
+    expect(onShowProject).toHaveBeenCalledWith({ path: "/work/b/app", environmentId: "local" }, sampleStats.range);
+    expect(projectRows[3]!.disabled).toBe(true);
 
     // Agent health lives in the overview card; the separate Harness panel is gone.
     expect(host.textContent).not.toContain("Harness 架构观测");

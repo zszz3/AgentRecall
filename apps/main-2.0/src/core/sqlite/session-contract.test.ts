@@ -1,5 +1,4 @@
 import path from "node:path";
-import { isUnansweredTurn } from "../agent-observability-report";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type {
@@ -288,17 +287,15 @@ describe("SQLite core session/search/stats/family contract", () => {
     await h.close();
   });
 
-  it("counts consecutive repeats of a call within the chosen period", async () => {
+  const recentSession = async () => (await h.stats.getRecentAgentObservability({ sessionsPerAgent: 1, minTurns: 1, maxAgents: 1 })).agents[0]!.detail.sessions[0]!;
+
+  it("counts consecutive repeats of a call", async () => {
     const traces = Array.from({ length: 3 }, (_, n) => baseTraces.map((trace, offset) => ({
       ...trace, index: 2 * n + offset, callId: "repeat-" + n,
       timestamp: new Date(Date.parse(trace.timestamp) + n * 3000).toISOString(),
     }))).flat();
     await h.sessions.upsertIndexedSession(makeSession(), baseMessages, baseTokens, traces);
-    const stats = await h.stats.getStats({ period: "allTime", includeObservability: true }, Date.parse("2026-07-30T09:00:00Z"));
-    const row = stats.observability!.sessions[0]!;
-    expect(row.repeatedToolCallCount).toBe(2);
-    const nextDay = await h.stats.getStats({ period: "today", includeObservability: true }, Date.parse("2026-07-31T09:00:00Z"));
-    expect(nextDay.observability!.sessions).toHaveLength(0);
+    expect((await recentSession()).repeatedToolCallCount).toBe(2);
   });
 
   it("counts a Turn as failed only when an error left it without an answer", async () => {
@@ -312,12 +309,9 @@ describe("SQLite core session/search/stats/family contract", () => {
       ...failure(0, "2026-07-20T08:00:00.500Z"),
       ...failure(1, "2026-07-20T08:01:30.000Z"),
     ]);
-    const { observability } = await h.stats.getStats({ period: "allTime", includeObservability: true });
-    const row = observability!.sessions[0]!;
+    const row = await recentSession();
     // The first Turn also had a failing tool, but it ended with an answer.
     expect([row.turnCount, row.toolErrorCount, row.errorTurnCount]).toEqual([3, 2, 1]);
-    const turns = await h.turns.listSessionTurns(row.sessionKey);
-    expect(turns.map((turn) => [turn.status, isUnansweredTurn(turn)])).toEqual([["failed", false], ["failed", true], ["completed", false]]);
   });
 
   it("matches workbench model calls by event time, canonical name and winning usage before pagination", async () => {
@@ -377,6 +371,30 @@ describe("SQLite core session/search/stats/family contract", () => {
     expect((await h.search.searchSessions({ modelUsage })).map(row => row.rawId).sort()).toEqual(["worker-1", "worker-2"]);
     await h.sessions.setHidden("codex:session-a", true);
     expect(await h.search.searchSessions(visible)).toEqual([]);
+  });
+
+  it("adds up spend by project and counts subagents toward the project they were started from", async () => {
+    const now = Date.parse("2026-07-21T12:00:00Z");
+    const call = (dedupeKey: string, model: string, estimatedCostUsd?: number): TokenUsageEvent => ({
+      ...baseTokens[0], timestamp: now - 1_000, dedupeKey, model, estimatedCostUsd, inputTokens: 1_000_000, outputTokens: 0, cachedInputTokens: 0,
+      cacheCreationInputTokens: 0, reasoningOutputTokens: 0, totalTokens: 1_000_000,
+    });
+    const add = (rawId: string, projectPath: string, events: TokenUsageEvent[], overrides: Partial<Parameters<typeof makeSession>[0]> = {}) =>
+      h.sessions.upsertIndexedSession(makeSession({ rawId, sessionKey: `codex:${rawId}`, filePath: `/fixtures/${rawId}.jsonl`, projectPath, ...overrides }), baseMessages, events);
+    await add("app-1", "/work/app", [call("a", "claude-opus-5-5"), call("b", "private-model", 0.5)]);
+    await add("app-2", "/work/app", [call("c", "claude-opus-5-5")]);
+    await add("worker", "/tmp/worktree", [call("d", "claude-opus-5-5")], { isSubagent: true, parentSessionId: "app-1" });
+    // Some agents name the model of a call but not its usage.
+    await add("unmeasured", "/work/batch", [{ ...call("g", "private-model"), inputTokens: 0, totalTokens: 0 }]);
+    await add("site", "/work/site", [call("e", "claude-opus-5-5"), { ...call("f", "claude-opus-5-5"), timestamp: now - 9 * 86_400_000 }]);
+
+    const stats = await h.stats.getStats({ origin: "all", period: "sevenDay", excludeSubagents: true }, now);
+    expect(stats.byProject).toMatchObject([
+      { environmentId: "local", projectPath: "/work/app", sessionCount: 2, totalTokens: 4_000_000, estimatedCostUsd: 12.5 },
+      { environmentId: "local", projectPath: "/work/site", sessionCount: 1, totalTokens: 1_000_000, estimatedCostUsd: 4 },
+    ]);
+    const total = (rows: ReadonlyArray<{ estimatedCostUsd: number }> = []) => rows.reduce((sum, row) => sum + row.estimatedCostUsd, 0);
+    expect(total(stats.byProject)).toBe(total(stats.byModel));
   });
 
   it("refreshes summaries for changed conversation text, not changed file metadata", async () => {
@@ -529,12 +547,6 @@ describe("SQLite core session/search/stats/family contract", () => {
       },
     );
 
-    const stats = await h.stats.getStats(
-      { period: "allTime", includeObservability: true },
-      Date.parse("2026-07-30T09:00:00.000Z"),
-    );
-    expect(stats.byHarness?.[0]?.windowTokens).toBe(828_400);
-    expect(stats.observability?.sessions[0]?.windowTokens).toBe(828_400);
     expect((await h.turns.listSessionContext("codex:lifecycle")).map((sample) => sample.reportedWindow)).toEqual([828_400]);
 
     const turns = await h.turns.listSessionTurns("codex:lifecycle");
@@ -1464,7 +1476,7 @@ describe("SQLite incremental indexing write avoidance", () => {
 
       const statsRepo = new SqliteSessionStatsRepository(db);
       const periodStats = await statsRepo.getStats(
-        { period: "allTime", includeObservability: true },
+        { period: "allTime" },
         Date.parse("2026-07-21T10:00:00.000Z"),
       );
       expect(periodStats.byModel).toEqual([
@@ -1493,20 +1505,6 @@ describe("SQLite incremental indexing write avoidance", () => {
           estimatedCostUsd: 0,
         }),
       ]);
-      expect(periodStats.byHarness).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            harnessId: "claude-code",
-            label: "Claude Code",
-            score: expect.any(Number),
-          }),
-        ]),
-      );
-      expect(periodStats.observability?.sessions.length).toBeGreaterThan(0);
-      expect(periodStats.observability?.sessions[0]).toMatchObject({
-        harnessId: "claude-code",
-        points: expect.any(Array),
-      });
     } finally {
       await db.close();
     }

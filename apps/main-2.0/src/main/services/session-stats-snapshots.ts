@@ -33,7 +33,7 @@ export class SessionStatsSnapshots {
 
   async getStats(options: SessionStatsOptions, fresh: boolean, now = Date.now()): Promise<SessionStats> {
     const { period } = options;
-    if (options.includeObservability || options.origin !== "all" || options.dailyHistoryDays !== 365 || !options.excludeSubagents
+    if (options.origin !== "all" || options.dailyHistoryDays !== 365 || !options.excludeSubagents
       || (period !== "today" && period !== "sevenDay" && period !== "thirtyDay" && period !== "allTime")) {
       return this.repository.getStats(options, now);
     }

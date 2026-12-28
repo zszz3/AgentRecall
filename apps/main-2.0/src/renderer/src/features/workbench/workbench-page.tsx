@@ -10,6 +10,7 @@ import type { AgentModelImport } from "../../../../core/agent-model-config";
 import type {
   RecentAgentObservability,
   SessionDailyTokenUsage,
+  ProjectLocation,
   SessionModelFilter,
   SessionSearchResult,
   SessionStats,
@@ -37,6 +38,7 @@ import { TokenTrendChart } from "./token-trend-chart";
 import {
   buildQuotaPoolRows,
   buildWorkbenchModelSpendRows,
+  buildWorkbenchProjectSpendRows,
   computeDailyCostMultiplier,
   computeWorkbenchEconomics,
   estimateCalibratedUsageCostUsd,
@@ -65,6 +67,7 @@ const EMPTY_USAGE_STATS: SessionStats = {
 const PERIODS: SessionStatsPeriod[] = ["today", "sevenDay", "thirtyDay", "allTime"];
 
 type TrendView = "daily" | "heatmap";
+type SpendView = "model" | "project";
 
 export interface WorkbenchPageProps {
   stats: SessionStats | null;
@@ -83,6 +86,7 @@ export interface WorkbenchPageProps {
   onRefreshStats: () => void;
   onRefreshQuotas: () => void;
   onShowSessions: (filter: SessionModelFilter) => void;
+  onShowProject: (project: ProjectLocation, range: SessionStats["range"]) => void;
   onSelectTrendDay: (day: SessionDailyTokenUsage) => void;
   savedProviders?: SavedProvider[] | null;
   modelImports?: AgentModelImport[] | null;
@@ -113,6 +117,7 @@ export const WorkbenchPage = memo(function WorkbenchPage({
   onRefreshStats,
   onRefreshQuotas,
   onShowSessions,
+  onShowProject,
   onSelectTrendDay,
   savedProviders,
   modelImports,
@@ -128,6 +133,7 @@ export const WorkbenchPage = memo(function WorkbenchPage({
 }: WorkbenchPageProps): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
   const [trendView, setTrendView] = useState<TrendView>("daily");
+  const [spendView, setSpendView] = useState<SpendView>("model");
 
   // Numbers collected for another period must not be labelled with the selected one.
   const usageFailed = statsFeedback?.kind === "error" && (stats === null || stats.range.period !== statsPeriod);
@@ -135,10 +141,31 @@ export const WorkbenchPage = memo(function WorkbenchPage({
   const usage = stats ?? EMPTY_USAGE_STATS;
   const statsReady = !usageLoading && !usageFailed;
 
-  const modelSpendRows = useMemo(
-    () => (usageLoading || usageFailed ? [] : buildWorkbenchModelSpendRows(usage.byModel, gatewaySnapshot)),
-    [gatewaySnapshot, usage.byModel, usageFailed, usageLoading],
-  );
+  const spendRows = useMemo(() => {
+    if (!statsReady) return [];
+    if (spendView === "project") {
+      return buildWorkbenchProjectSpendRows(usage.byProject).map((row) => ({
+        ...row,
+        key: `${row.environmentId}:${row.projectPath}`,
+        name: row.label || localize(language, "No project", "没有项目"),
+        title: row.projectPath,
+        tone: "project" as const,
+        count: localize(language, `${row.sessionCount}`, `${row.sessionCount} 会话`),
+        // Sessions without a project cannot be listed by it.
+        onClick: row.projectPath ? () => onShowProject({ path: row.projectPath, environmentId: row.environmentId }, usage.range) : undefined,
+      }));
+    }
+    return buildWorkbenchModelSpendRows(usage.byModel, gatewaySnapshot).map((row) => ({
+      ...row,
+      key: row.model,
+      name: row.model,
+      title: localize(language, `Filter sessions by ${row.model}`, `查看使用 ${row.model} 的会话`),
+      count: row.callCount > 0
+        ? localize(language, `${row.sessionCount} / ${formatCompactNumber(row.callCount)}`, `${row.sessionCount} 会话 · ${formatCompactNumber(row.callCount)} 次`)
+        : localize(language, `${row.sessionCount} / subagent`, `${row.sessionCount} 会话 · 子代理`),
+      onClick: () => onShowSessions({ model: row.model, range: usage.range }),
+    }));
+  }, [gatewaySnapshot, language, onShowProject, onShowSessions, spendView, statsReady, usage]);
   const cacheRate = usageLoading || usageFailed ? null : usageCacheRate(usage.total);
 
   const economics = useMemo(
@@ -510,16 +537,18 @@ export const WorkbenchPage = memo(function WorkbenchPage({
 
           <section
             className="workbench-surface-card workbench-model-spend"
-            aria-label={l("Model spend overview", "各模型花费总览")}
+            aria-label={l("Spend overview", "花费总览")}
           >
             <header className="workbench-panel-head">
               <div className="workbench-panel-title-group">
-                <strong>{l("Model spend overview", "各模型花费总览")}</strong>
-                {modelSpendRows.length > 0 ? (
-                  <span className="workbench-pill is-accent">
-                    {l(`${modelSpendRows.length} models`, `${modelSpendRows.length} 个模型`)}
-                  </span>
-                ) : null}
+                <strong>{l("Spend overview", "花费总览")}</strong>
+                <div className="workbench-pool-tabs" role="tablist" aria-label={l("Group spend by", "花费归类")}>
+                  {(["model", "project"] as const).map((view) => (
+                    <button key={view} type="button" role="tab" aria-selected={spendView === view} className={spendView === view ? "is-active" : ""} onClick={() => setSpendView(view)}>
+                      {view === "model" ? l("By model", "按模型") : l("By project", "按项目")}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               <div className="workbench-panel-actions">
@@ -556,15 +585,15 @@ export const WorkbenchPage = memo(function WorkbenchPage({
               </div>
             </header>
 
-            {modelSpendRows.length > 0 ? (
+            {spendRows.length > 0 ? (
               <>
                 <div className="workbench-model-stack-bar" aria-hidden="true">
-                  {modelSpendRows.map((row) => (
+                  {spendRows.map((row) => (
                     <i
-                      key={row.model}
+                      key={row.key}
                       data-tone={row.tone}
                       style={{ width: `${Math.max(1.5, row.costSharePercent)}%` } as CSSProperties}
-                      title={`${row.model} · ${formatUsd(row.estimatedCostUsd)} (${row.costSharePercent}%)`}
+                      title={`${row.name} · ${formatUsd(row.estimatedCostUsd)} (${row.costSharePercent}%)`}
                     />
                   ))}
                 </div>
@@ -572,40 +601,28 @@ export const WorkbenchPage = memo(function WorkbenchPage({
                 <div className="workbench-model-table">
                   <div className="workbench-model-scroll" role="list">
                     <div className="workbench-model-row is-head" aria-hidden="true">
-                      <span>{l("Model", "模型名称")}</span>
-                      <span>{l("Sess / Prompts", "会话 / 提问")}</span>
+                      <span>{spendView === "model" ? l("Model", "模型名称") : l("Project", "项目")}</span>
+                      <span>{spendView === "model" ? l("Sess / Prompts", "会话 / 提问") : l("Sessions", "会话")}</span>
                       <span>{l("Tokens (Cache)", "Token (缓存)")}</span>
                       <span>{l("Share", "花费占比")}</span>
                       <span className="is-end">{l("Est. Cost", "估算花费")}</span>
                     </div>
-                    {modelSpendRows.map((row) => (
+                    {spendRows.map((row) => (
                       <button
-                        key={row.model}
+                        key={row.key}
                         type="button"
                         className="workbench-model-row is-interactive"
                         role="listitem"
-                        onClick={() => onShowSessions({ model: row.model, range: usage.range })}
-                        title={l(
-                          `Filter sessions by ${row.model}`,
-                          `查看使用 ${row.model} 的会话`,
-                        )}
+                        disabled={!row.onClick}
+                        onClick={row.onClick}
+                        title={row.title}
                       >
                         <span className="workbench-model-name">
                           <i className="workbench-model-dot" data-tone={row.tone} aria-hidden="true" />
-                          <code>{row.model}</code>
+                          <code>{row.name}</code>
                         </span>
 
-                        <span className="workbench-model-cell">
-                          {row.callCount > 0
-                            ? l(
-                                `${row.sessionCount} / ${formatCompactNumber(row.callCount)}`,
-                                `${row.sessionCount} 会话 · ${formatCompactNumber(row.callCount)} 次`,
-                              )
-                            : l(
-                                `${row.sessionCount} / subagent`,
-                                `${row.sessionCount} 会话 · 子代理`,
-                              )}
-                        </span>
+                        <span className="workbench-model-cell">{row.count}</span>
 
                         <span className="workbench-model-cell">
                           {formatTokenCount(row.totalTokens)}
@@ -636,10 +653,10 @@ export const WorkbenchPage = memo(function WorkbenchPage({
               <div className="workbench-pool-empty">
                 <span>
                   {usageLoading
-                    ? l("Aggregating per-model spend…", "正在统计各模型花费明细…")
+                    ? l("Adding up spend…", "正在统计花费…")
                     : l(
-                        "No per-model usage recorded in this period yet. Switch the time range or inspect daily usage below.",
-                        "当前统计周期暂无具体模型调用明细，可切换右上角时间范围或查看下方每日消耗。",
+                        "No usage recorded in this period yet. Switch the time range or inspect daily usage below.",
+                        "这段时间没有模型调用，可切换右上角时间范围或查看下方每日消耗。",
                       )}
                 </span>
               </div>

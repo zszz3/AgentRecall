@@ -1,16 +1,127 @@
 import { memo, useMemo } from "react";
-import type { ReactElement } from "react";
+import type { ReactElement, ReactNode } from "react";
 import { ArrowRight } from "lucide-react";
 import {
   HEALTH_SAMPLE_SESSIONS,
   HEALTH_MIN_TURNS,
-  buildObservabilityReport,
   healthGrade,
+  summarizeAgent,
+  type AgentSummary,
+  type Finding,
+  type HealthDimensionKey,
 } from "../../../../core/agent-observability-report";
 import type { RecentAgentObservability } from "../../../../core/types";
 import { localize, type LanguageMode } from "../../language";
-import { agentColor, agentTopIssue, findingText } from "../observability/observability-sections";
 import { formatUsd } from "./workbench-economics";
+
+const KNOWN_AGENT_COLORS: Record<string, string> = {
+  "deepseek-harness": "var(--accent-indigo)",
+  antigravity: "#0ea5e9",
+  "claude-code": "var(--claude)",
+  codex: "var(--codex)",
+  codebuddy: "var(--codebuddy)",
+  zcode: "var(--zcode)",
+};
+const FALLBACK_AGENT_COLORS = ["#8b5cf6", "#ec4899", "#14b8a6", "#64748b", "#f43f5e", "#84cc16"];
+
+function agentColor(harnessId: string, order: readonly string[]): string {
+  const known = KNOWN_AGENT_COLORS[harnessId];
+  if (known) return known;
+  const index = Math.max(0, order.indexOf(harnessId));
+  return FALLBACK_AGENT_COLORS[index % FALLBACK_AGENT_COLORS.length]!;
+}
+
+function formatRate(numerator: number, denominator: number): string {
+  if (denominator <= 0) return "—";
+  const rate = (numerator / denominator) * 100;
+  return rate > 0 && rate < 1 ? `${rate.toFixed(1)}%` : `${Math.round(rate)}%`;
+}
+
+function formatDuration(ms: number | null): string {
+  if (ms === null) return "—";
+  return ms < 1_000 ? `${ms}ms` : `${(ms / 1_000).toFixed(1)}s`;
+}
+
+function dimensionLabel(key: HealthDimensionKey, language: LanguageMode): string {
+  switch (key) {
+    case "stability":
+      return localize(language, "Stability", "稳定");
+    case "redundancy":
+      return localize(language, "Redundancy", "冗余");
+    case "cache":
+      return localize(language, "Cache", "缓存");
+  }
+}
+
+/** Plain-language meaning of losing points on a dimension. */
+function dimensionHint(key: HealthDimensionKey, language: LanguageMode): string {
+  switch (key) {
+    case "stability":
+      return localize(language, "Turns failed or were interrupted, or tools errored often", "有轮次失败或被中断，或工具经常报错");
+    case "redundancy":
+      return localize(language, "The agent repeats identical tool calls", "反复发起完全相同的工具调用");
+    case "cache":
+      return localize(language, "Little of each prompt is served from cache, so repeated context is billed again", "每次请求只有少量内容命中缓存，重复内容被重新计费");
+  }
+}
+
+/** The dimension costing the most points, or null when nothing is lost or the agent is unscored. */
+function agentTopIssue(
+  agent: AgentSummary,
+  language: LanguageMode,
+): { label: string; hint: string } | null {
+  const worst = agent.health.dimensions
+    .filter((dimension) => dimension.pointsLost !== null && dimension.pointsLost > 0)
+    .sort((a, b) => (b.pointsLost ?? 0) - (a.pointsLost ?? 0))[0];
+  if (!worst) return null;
+  return { label: dimensionLabel(worst.key, language), hint: dimensionHint(worst.key, language) };
+}
+
+function findingText(finding: Finding, language: LanguageMode): ReactNode {
+  const l = (en: string, zh: string) => localize(language, en, zh);
+  switch (finding.kind) {
+    case "tool-errors":
+      return (
+        <>
+          <code>{finding.toolName}</code>
+          {l(
+            ` failed ${formatRate(finding.errorCount, finding.callCount)} (${finding.errorCount} / ${finding.callCount})`,
+            ` 报错 ${formatRate(finding.errorCount, finding.callCount)}（${finding.errorCount} / ${finding.callCount}）`,
+          )}
+        </>
+      );
+    case "mcp-slow":
+      return (
+        <>
+          <code>{finding.server}</code>
+          {l(
+            ` slowest tool P95 ${formatDuration(finding.p95Ms)} over ${finding.callCount} calls`,
+            ` 最慢工具 P95 ${formatDuration(finding.p95Ms)}，共 ${finding.callCount} 次调用`,
+          )}
+        </>
+      );
+    case "subagent-heavy":
+      return l(
+        `"${finding.title}" spawned ${finding.subagentCount} subagents, ${finding.sharePercent}% of its spend`,
+        `「${finding.title}」派发了 ${finding.subagentCount} 个子代理，占该会话花费 ${finding.sharePercent}%`,
+      );
+    case "low-cache":
+      return l(
+        `${finding.label} cache hit is only ${finding.cacheHitPercent}%`,
+        `${finding.label} 缓存命中只有 ${finding.cacheHitPercent}%`,
+      );
+    case "cache-breaks":
+      return l(
+        `${finding.count} calls suddenly lost the cache, costing about ${formatUsd(finding.extraCostUsd)} extra`,
+        `${finding.count} 次调用突然掉缓存，多花了约 ${formatUsd(finding.extraCostUsd)}`,
+      );
+    case "repeated-calls":
+      return l(
+        `${finding.count} of ${finding.total} sessions repeat ≥ 15% of their tool calls`,
+        `${finding.count} / ${finding.total} 个会话有 ≥15% 的工具调用是重复的`,
+      );
+  }
+}
 
 export interface WorkbenchObservabilityCardProps {
   /** The most recently used agents, newest first; null while the first request is pending. */
@@ -32,17 +143,8 @@ export const WorkbenchObservabilityCard = memo(function WorkbenchObservabilityCa
   onOpenObservability,
 }: WorkbenchObservabilityCardProps): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
-  const rows = useMemo(() => {
-    if (!recentAgents) return null;
-    return recentAgents.agents.flatMap(({ harnessId, detail }) => {
-      const report = buildObservabilityReport(detail, harnessId);
-      const agent = report.agents.find((candidate) => candidate.harnessId === harnessId);
-      if (!agent) return [];
-      const lastActivityAt = Math.max(0, ...detail.sessions.map((session) => session.lastActivityAt));
-      return [{ agent, findings: report.findings, lastActivityAt }];
-    });
-  }, [recentAgents]);
-  const agentOrder = useMemo(() => rows?.map(({ agent }) => agent.harnessId) ?? [], [rows]);
+  const rows = useMemo(() => recentAgents?.agents.flatMap(({ detail }) => summarizeAgent(detail) ?? []) ?? null, [recentAgents]);
+  const agentOrder = rows?.map(({ agent }) => agent.harnessId) ?? [];
   // Findings are ranked by severity within an agent; the card surfaces the single most severe one overall.
   const topFinding = useMemo(() => {
     const rank = { high: 0, medium: 1, low: 2 } as const;
@@ -73,10 +175,9 @@ export const WorkbenchObservabilityCard = memo(function WorkbenchObservabilityCa
         </p>
       );
     }
-    const topText = topFinding ? findingText(topFinding.finding, language) : null;
     return (
       <>
-      {topFinding && topText ? (
+      {topFinding ? (
         <button
           type="button"
           className="workbench-obs-top"
@@ -85,7 +186,7 @@ export const WorkbenchObservabilityCard = memo(function WorkbenchObservabilityCa
           onClick={() => onOpenObservability?.(topFinding.harnessId)}
         >
           <span className="workbench-obs-top-label">{l("Fix first", "最值得先处理")}</span>
-          <span className="workbench-obs-top-text">{topFinding.label} · {topText.text}</span>
+          <span className="workbench-obs-top-text">{topFinding.label} · {findingText(topFinding.finding, language)}</span>
           <ArrowRight size={12} aria-hidden="true" />
         </button>
       ) : null}
@@ -162,7 +263,7 @@ export const WorkbenchObservabilityCard = memo(function WorkbenchObservabilityCa
         </div>
         {onOpenObservability ? (
           <button type="button" className="workbench-inline-btn" onClick={() => onOpenObservability()}>
-            <span>{l("Full report", "完整报告")}</span>
+            <span>{l("View problems", "查看问题")}</span>
             <ArrowRight size={12} />
           </button>
         ) : null}
