@@ -377,7 +377,8 @@ export function AppPageHost({
         </KeepAlivePane>
       ) : null}
 
-      {visitedPages.has("observability") || activePage === "observability" ? (
+      {/* Its first list takes a while to read, so it starts once the sessions are indexed instead of on the first visit. */}
+      {visitedPages.has("observability") || activePage === "observability" || typeof indexStatus?.lastIndexedAt === "number" ? (
         <KeepAlivePane active={activePage === "observability"} fallback={pageLoadingFallback}>
           <AgentObservabilityPage
             active={activePage === "observability"}

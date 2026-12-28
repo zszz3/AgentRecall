@@ -35,51 +35,52 @@ const defaultLoadStats = (period: SessionStatsPeriod) =>
   window.sessionSearch.getStats({ period, origin: "ordinary", includeObservability: true });
 const defaultLoadSessionTurns = (sessionKey: string) => window.sessionSearch.listSessionTurns(sessionKey);
 
-interface Loaded<T, K> {
-  key: K;
-  revision: unknown;
+interface Loaded<T> {
   data: T | null;
   loadedAt: number;
   error: string | null;
   isLoading: boolean;
 }
 
+const NOT_LOADED: Loaded<never> = { data: null, loadedAt: 0, error: null, isLoading: false };
+
 /**
- * Loads one view's data while it is shown, and again when `key` or `revision` changes. A refresh
- * keeps the previous data on screen; data of another key is never shown under the new one.
+ * Loads one view's data while it is shown, and again when `revision` changes. What was read for each
+ * key is kept: returning to a key shows it at once, and a refresh leaves it on screen meanwhile.
+ * With `isLoadedAhead`, the first load does not wait for the view to be shown.
  */
-function useViewData<T, K>(isShown: boolean, key: K, revision: unknown, load: (key: K) => Promise<T>) {
-  const [state, setState] = useState<Loaded<T, K>>({ key, revision: undefined, data: null, loadedAt: 0, error: null, isLoading: false });
-  const requestId = useRef(0);
-  const settled = useRef<Pick<Loaded<T, K>, "key" | "revision"> | null>(null);
+function useViewData<T, K>(isShown: boolean, key: K, revision: unknown, load: (key: K) => Promise<T>, isLoadedAhead = false) {
+  const [loaded, setLoaded] = useState<ReadonlyMap<K, Loaded<T>>>(new Map());
+  /** The latest request of each key; one that failed is removed so that showing the view tries again. */
+  const requests = useRef(new Map<K, { revision: unknown }>());
 
   const reload = useCallback(async () => {
-    const id = ++requestId.current;
-    settled.current = { key, revision };
-    setState((previous) => previous.key === key
-      ? { ...previous, isLoading: true, error: null }
-      : { key, revision, data: null, loadedAt: 0, error: null, isLoading: true });
+    const request = { revision };
+    requests.current.set(key, request);
+    const update = (changes: Partial<Loaded<T>>) => {
+      if (requests.current.get(key) !== request) return;
+      setLoaded((previous) => new Map(previous).set(key, { ...previous.get(key) ?? NOT_LOADED, ...changes }));
+    };
+    update({ isLoading: true, error: null });
     try {
       const data = await load(key);
-      if (id === requestId.current) setState({ key, revision, data, loadedAt: Date.now(), error: null, isLoading: false });
+      update({ data, loadedAt: Date.now(), isLoading: false });
     } catch (error) {
-      if (id !== requestId.current) return;
-      const message = error instanceof Error ? error.message : String(error);
-      setState((previous) => ({ ...previous, error: message, isLoading: false }));
+      update({ error: error instanceof Error ? error.message : String(error), isLoading: false });
+      if (requests.current.get(key) === request) requests.current.delete(key);
     }
   }, [key, load, revision]);
 
   useEffect(() => {
-    if (!isShown || (settled.current?.key === key && settled.current.revision === revision)) return;
+    const latest = requests.current.get(key);
+    if (latest ? !isShown || latest.revision === revision : !isShown && !isLoadedAhead) return;
     void reload();
-  }, [isShown, key, reload, revision]);
+  }, [isLoadedAhead, isShown, key, reload, revision]);
 
-  useEffect(() => () => {
-    // Results of a request that outlives the page are ignored.
-    requestId.current += 1;
-  }, []);
+  // Results of a request that outlives the page are ignored.
+  useEffect(() => () => requests.current.clear(), []);
 
-  return { ...state, data: state.key === key ? state.data : null, reload };
+  return { ...loaded.get(key) ?? NOT_LOADED, reload };
 }
 
 export function AgentObservabilityPage({
@@ -101,7 +102,7 @@ export function AgentObservabilityPage({
   const revision = indexStatus?.lastIndexedAt ?? null;
   // Shorter periods are parts of the same 30 days, so choosing one needs no new request.
   const issues = useViewData<ObservabilityIssueReport, ObservabilityIssueScope>(
-    active && view === "issues", period === "allTime" ? "allTime" : "thirtyDay", revision, loadIssues,
+    active && view === "issues", period === "allTime" ? "allTime" : "thirtyDay", revision, loadIssues, true,
   );
   const stats = useViewData(active && view === "statistics", period, revision, loadStats);
   const current = view === "statistics" ? stats : issues;
