@@ -150,6 +150,7 @@ function userSources(home: string, env: Env): Source[] {
   const codex = directory(env, "CODEX_HOME", path.join(home, ".codex"));
   const opencode = path.join(directory(env, "XDG_CONFIG_HOME", path.join(home, ".config")), "opencode");
   const qwen = directory(env, "QWEN_HOME", path.join(home, ".qwen"));
+  const omp = directory(env, "PI_CODING_AGENT_DIR", path.join(home, ".omp", "agent"));
   const user = { scope: "user" as const, project: null };
   return [
     {
@@ -161,6 +162,7 @@ function userSources(home: string, env: Env): Source[] {
       ],
     },
     { ...user, agent: "Codex", file: path.join(codex, "config.toml"), format: "toml", read: (document) => entries(document.mcp_servers) },
+    { ...user, agent: "Oh My Pi", file: path.join(omp, "mcp.json"), format: "json", read: (document) => entries(document.mcpServers) },
     { ...user, agent: "Gemini CLI", file: path.join(home, ".gemini", "settings.json"), format: "json", read: (document) => entries(document.mcpServers) },
     { ...user, agent: "Qwen Code", file: path.join(qwen, "settings.json"), format: "json", read: (document) => entries(document.mcpServers) },
     { ...user, agent: "OpenCode", file: path.join(opencode, "opencode.json"), format: "json", read: (document) => entries(document.mcp) },
@@ -174,6 +176,7 @@ function projectSources(project: string): Source[] {
   return [
     { ...source, agent: "Claude Code", file: path.join(project, ".mcp.json"), format: "json", read: (document) => entries(document.mcpServers, project) },
     { ...source, agent: "Codex", file: path.join(project, ".codex", "config.toml"), format: "toml", read: (document) => entries(document.mcp_servers, project) },
+    { ...source, agent: "Oh My Pi", file: path.join(project, ".omp", "mcp.json"), format: "json", read: (document) => entries(document.mcpServers, project) },
     { ...source, agent: "Gemini CLI", file: path.join(project, ".gemini", "settings.json"), format: "json", read: (document) => entries(document.mcpServers, project) },
     { ...source, agent: "Qwen Code", file: path.join(project, ".qwen", "settings.json"), format: "json", read: (document) => entries(document.mcpServers, project) },
     { ...source, agent: "OpenCode", file: path.join(project, "opencode.json"), format: "json", read: (document) => entries(document.mcp, project) },

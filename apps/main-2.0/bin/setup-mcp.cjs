@@ -19,6 +19,7 @@ const LEGACY_CLAUDE_PERMISSION = "mcp__agent-recall-v2__*";
 const CLIENT_CATALOG = [
   { clientId: "codex", label: "Codex", executable: "codex", supportsStdio: true, defaultEnabled: true },
   { clientId: "claude", label: "Claude Code", executable: "claude", supportsStdio: true, defaultEnabled: true },
+  { clientId: "omp", label: "Oh My Pi", executable: "omp", supportsStdio: true, defaultEnabled: false },
   { clientId: "cursor", label: "Cursor", executable: "cursor", supportsStdio: false, defaultEnabled: false },
   { clientId: "gemini", label: "Gemini CLI", executable: "gemini", supportsStdio: false, defaultEnabled: false },
   { clientId: "opencode", label: "OpenCode", executable: "opencode", supportsStdio: false, defaultEnabled: false },
@@ -76,6 +77,10 @@ function codexConfigPath(home = homeDir()) {
   return path.join(configDir, "config.toml");
 }
 
+function ompConfigPath(home = homeDir()) {
+  return path.join(absoluteEnvDir("PI_CODING_AGENT_DIR", path.join(home, ".omp", "agent")), "mcp.json");
+}
+
 function cursorConfigPath(home = homeDir()) {
   return path.join(home, ".cursor", "mcp.json");
 }
@@ -102,6 +107,7 @@ function configPathForClient(clientId, home = homeDir()) {
   switch (clientId) {
     case "codex": return codexConfigPath(home);
     case "claude": return claudeConfigPath(home);
+    case "omp": return ompConfigPath(home);
     case "cursor": return cursorConfigPath(home);
     case "gemini": return geminiConfigPath(home);
     case "opencode": return opencodeConfigPath(home);
@@ -395,6 +401,34 @@ function removeCodexBlock(toml) {
   return out.join("\n");
 }
 
+// --- Oh My Pi (~/.omp/agent/mcp.json, JSON) ---------------------------------
+
+function applyOmpConfig(config, scriptPath, remove, command = "node", bridgePath, hub) {
+  const next = config && typeof config === "object" && !Array.isArray(config) ? { ...config } : {};
+  const servers = next.mcpServers && typeof next.mcpServers === "object" ? { ...next.mcpServers } : {};
+  if (remove) delete servers[SERVER_NAME];
+  else {
+    const headers = hubAuthHeaders(hub);
+    servers[SERVER_NAME] = hub?.url
+      ? { type: "http", url: clientHubUrl(hub, "omp"), ...(headers ? { headers } : {}) }
+      : {
+          type: "stdio",
+          command,
+          args: [scriptPath],
+          ...(bridgePath ? { env: { AGENT_RECALL_MCP_BRIDGE: bridgePath } } : {}),
+        };
+    // omp's denylist wins over the entry itself, so connecting has to lift it.
+    if (Array.isArray(next.disabledServers)) {
+      const disabled = next.disabledServers.filter((name) => name !== SERVER_NAME);
+      if (disabled.length > 0) next.disabledServers = disabled;
+      else delete next.disabledServers;
+    }
+  }
+  if (Object.keys(servers).length > 0) next.mcpServers = servers;
+  else delete next.mcpServers;
+  return next;
+}
+
 // --- HTTP-native JSON clients (Cursor, Gemini CLI, Qwen Code, OpenCode, ZCode) ---
 
 function applyHttpClientConfig(clientId, config, remove, hub) {
@@ -488,8 +522,8 @@ function clientDetected(clientId, home = homeDir()) {
 function detectWrittenTransport(clientId, home = homeDir()) {
   home = resolveClientHome(clientId, home);
   try {
-    if (clientId === "claude") {
-      const entry = readJson(claudeConfigPath(home))?.mcpServers?.[SERVER_NAME];
+    if (clientId === "claude" || clientId === "omp") {
+      const entry = readJson(configPathForClient(clientId, home))?.mcpServers?.[SERVER_NAME];
       if (!entry || typeof entry !== "object") return undefined;
       if (entry.type === "http" || typeof entry.url === "string") return "http";
       if (typeof entry.command === "string") return "stdio";
@@ -558,6 +592,14 @@ function clientConfigured(clientId, home = homeDir(), expectedTransport) {
     const doc = readJson(configPath);
     if (clientId === "opencode") return Boolean(doc?.mcp?.[SERVER_NAME]);
     if (clientId === "zcode") return Boolean(doc?.mcp?.servers?.[SERVER_NAME]);
+    if (clientId === "omp") {
+      const entry = doc?.mcpServers?.[SERVER_NAME];
+      if (!entry || entry.enabled === false) return false;
+      if (Array.isArray(doc.disabledServers) && doc.disabledServers.includes(SERVER_NAME)) return false;
+      if (expectedTransport === "http") return typeof entry.url === "string";
+      if (expectedTransport === "stdio") return typeof entry.command === "string";
+      return true;
+    }
     return Boolean(doc?.mcpServers?.[SERVER_NAME]);
   } catch {
     return false;
@@ -609,7 +651,9 @@ function setClientEnabled(clientId, enabled, options = {}) {
   const configPath = configPathForClient(clientId, home);
   if (!enabled && !fs.existsSync(configPath)) return;
   const current = fs.existsSync(configPath) ? fs.readFileSync(configPath, "utf8") : "";
-  const updated = applyHttpClientConfig(clientId, readJson(configPath), !enabled, hub);
+  const updated = clientId === "omp"
+    ? applyOmpConfig(readJson(configPath), scriptPath, !enabled, command, bridgePath, hub)
+    : applyHttpClientConfig(clientId, readJson(configPath), !enabled, hub);
   const next = `${JSON.stringify(updated, null, 2)}\n`;
   if (current !== next) writeFileAtomic(configPath, next);
 }

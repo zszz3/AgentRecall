@@ -49,6 +49,8 @@ describe("findAgentMcpServers", () => {
     await put(path.join(home, ".config", "opencode", "opencode.json"), JSON.stringify({ mcp: { browser: { type: "local", command: ["npx", "browser-mcp"], environment: { BROWSER: "chrome" }, enabled: true } } }));
     await put(path.join(project, ".mcp.json"), JSON.stringify({ mcpServers: { db: { type: "http", url: "https://db.example.com/mcp" } } }));
     await put(path.join(project, ".cursor", "mcp.json"), JSON.stringify({ mcpServers: { db: { url: "https://db.example.com/mcp" } } }));
+    await put(path.join(home, ".omp", "agent", "mcp.json"), JSON.stringify({ mcpServers: { search: { type: "http", url: "https://search.example.com/mcp" } } }));
+    await put(path.join(project, ".omp", "mcp.json"), JSON.stringify({ mcpServers: { db: { type: "http", url: "https://db.example.com/mcp" } } }));
 
     const { servers, problems } = await findAgentMcpServers({ home, env: {}, projects: [project, path.join(home, "missing")] });
 
@@ -66,10 +68,12 @@ describe("findAgentMcpServers", () => {
       disabled: true,
     });
     expect(servers.find((server) => server.name === "search")).toMatchObject({ transport: "http", headerNames: ["Authorization"] });
+    expect(servers.find((server) => server.name === "search")!.locations.map((location) => location.agent)).toEqual(["Oh My Pi", "Gemini CLI"]);
     expect(servers.find((server) => server.name === "browser")).toMatchObject({ command: "npx", args: ["browser-mcp"], envNames: ["BROWSER"], disabled: false });
     const db = servers.find((server) => server.name === "db")!;
     expect(db.locations).toEqual([
       { agent: "Claude Code", scope: "project", project, file: path.join(project, ".mcp.json") },
+      { agent: "Oh My Pi", scope: "project", project, file: path.join(project, ".omp", "mcp.json") },
       { agent: "Cursor", scope: "project", project, file: path.join(project, ".cursor", "mcp.json") },
     ]);
     expect(servers.find((server) => server.name === "local")!.locations).toEqual([
