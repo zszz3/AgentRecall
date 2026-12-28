@@ -22,6 +22,7 @@ AgentRecall 2.0 早期 MCP Gateway 仅通过 STDIO 入口（`out/mcp/gateway-ent
    - 若端口冲突（`EADDRINUSE`），在 Hub 状态中暴露可读错误而不阻断桌面端启动。
 2. **保留原有 STDIO Gateway 入口兼容**：
    - Codex 与 Claude Code 默认维持 STDIO 兼容（保证离线本机会话检索能力不回退），并可在「连接客户端」弹窗中一键切换至 HTTP Hub；
+   - Oh My Pi 同样支持 STDIO（默认）与 HTTP Hub 切换，但默认 opt-in；
    - Cursor、Gemini CLI、OpenCode、Qwen Code、ZCode 默认 opt-in（不主动改写用户已有配置），启用时写入各自原生的 Streamable HTTP 配置字段（如 Gemini/Qwen 的 `httpUrl`、OpenCode 的 `mcp.<name>.type = "remote"`）。
 3. **第三方工具源支持按源选择 `exposureMode`（`indexed` | `direct`）**：
    - PostgreSQL 迁移 #65 为 `agent_recall.mcp_servers` 增加 `exposure_mode` 列，默认 `indexed` 保证升级无破坏；

@@ -41,9 +41,10 @@ search_tools 默认页长 20，上限 50；cursor 是非负安全整数的字符
 
 Hub 声明 `tools.listChanged = true`，在工具源保存、测试、删除、重启或客户端工具源过滤变化时自动广播 `notifications/tools/list_changed`。若端口被占用，应用继续正常启动并在客户端连接面板中报告错误。
 
-AgentRecall 支持为 **Codex、Claude Code、Cursor、Gemini CLI、OpenCode、Qwen Code、ZCode** 管理名为 `agent-recall` 的入口：
+AgentRecall 支持为 **Codex、Claude Code、Oh My Pi、Cursor、Gemini CLI、OpenCode、Qwen Code、ZCode** 管理名为 `agent-recall` 的入口：
 
-- Codex 与 Claude Code 支持在 **STDIO**（桌面未运行时仍可检索本机会话、Skill 与资源）与 **HTTP Hub** 之间切换；其余 5 个客户端默认 opt-in，开启后写入各自原生的 Streamable HTTP 配置格式。
+- Codex、Claude Code 与 Oh My Pi 支持在 **STDIO**（默认，桌面未运行时仍可检索本机会话、Skill 与资源）与 **HTTP Hub** 之间切换；其余 5 个客户端只写入各自原生的 Streamable HTTP 配置格式。除 Codex 与 Claude Code 外都默认 opt-in。
+- Oh My Pi 写入 `$PI_CODING_AGENT_DIR/mcp.json` 或 `~/.omp/agent/mcp.json`，不处理命名 profile。连接时会把 `agent-recall` 移出该文件的 `disabledServers`；在 omp 中停用后，连接面板显示为未连接。工具审批沿用 omp 自己的设置。
 - 客户端连接与工具源开关是两个维度：连接成功只表示客户端配置写入，工具是否开放仍由服务器端当前状态与客户端允许列表实时决定。
 - 连接动作同时授权 Claude Code / Codex 的客户端信任配置，断开时移除对应配置与信任。应用启动修复已启用且检测到的客户端连接；手动断开不能在下次启动被无条件恢复。客户端可能需要重启才能读取新配置，AgentRecall 需要运行才能提供 HTTP Hub 与第三方工具调用。
 
@@ -90,6 +91,7 @@ MCP 页的「Agent 与团队」视图只读列出各个 Agent 自己配置的 MC
 | --- | --- | --- |
 | Claude Code | `$CLAUDE_CONFIG_DIR/.claude.json` 或 `~/.claude.json` 的 `mcpServers`，以及其中按项目记录的 `projects.<目录>.mcpServers` | `.mcp.json` |
 | Codex | `$CODEX_HOME/config.toml` 的 `mcp_servers` | `.codex/config.toml` |
+| Oh My Pi | `$PI_CODING_AGENT_DIR/mcp.json` 或 `~/.omp/agent/mcp.json` | `.omp/mcp.json` |
 | Gemini CLI | `~/.gemini/settings.json` | `.gemini/settings.json` |
 | Qwen Code | `$QWEN_HOME/settings.json` | `.qwen/settings.json` |
 | OpenCode | `$XDG_CONFIG_HOME/opencode/opencode.json` 的 `mcp` | `opencode.json` |

@@ -18,6 +18,7 @@ export const DEFAULT_MCP_HUB_PORT = 4326;
 export const MCP_HUB_CLIENT_IDS = new Set<McpExternalClientId>([
   "codex",
   "claude",
+  "omp",
   "cursor",
   "gemini",
   "opencode",
