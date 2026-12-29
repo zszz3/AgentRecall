@@ -373,6 +373,21 @@ describe("SQLite core session/search/stats/family contract", () => {
     expect(await h.search.searchSessions(visible)).toEqual([]);
   });
 
+  it("lists the models an agent's local sessions called recently", async () => {
+    const now = Date.parse("2026-07-21T12:00:00Z");
+    const call = (dedupeKey: string, model: string | null, secondsAgo: number, outputTokens = 5): TokenUsageEvent =>
+      ({ ...baseTokens[0], dedupeKey, model, timestamp: now - secondsAgo * 1000, outputTokens });
+    const add = (rawId: string, source: "antigravity" | "antigravity-cli" | "codex-cli", events: TokenUsageEvent[]) =>
+      h.sessions.upsertIndexedSession(makeSession({ rawId, source, sessionKey: `${source}:${rawId}`, filePath: `/fixtures/${rawId}` }), baseMessages, events);
+    await add("desktop", "antigravity", [call("a", "gemini-4-neon-high", 60), call("b", "gemini-4-neon-high", 30), call("c", "failed", 10, 0), call("d", null, 10), call("e", "old", 700_000)]);
+    await add("cli", "antigravity-cli", [call("f", "gemini-4-carbon-high", 90)]);
+    await add("other", "codex-cli", [call("g", "gpt-x", 5)]);
+    expect(await h.stats.listRecentModels(["antigravity", "antigravity-cli"], now - 7 * 86_400_000)).toEqual([
+      { model: "gemini-4-neon-high", lastUsedAt: now - 30_000 },
+      { model: "gemini-4-carbon-high", lastUsedAt: now - 90_000 },
+    ]);
+  });
+
   it("adds up spend by project and counts subagents toward the project they were started from", async () => {
     const now = Date.parse("2026-07-21T12:00:00Z");
     const call = (dedupeKey: string, model: string, estimatedCostUsd?: number): TokenUsageEvent => ({

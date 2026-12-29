@@ -395,6 +395,18 @@ export class SqliteSessionStatsRepository {
     return { agents };
   }
 
+  /** Models that answered in local sessions of these sources, most recently used first. */
+  async listRecentModels(sources: readonly SessionSource[], since: number): Promise<Array<{ model: string; lastUsedAt: number }>> {
+    return this.database.all<{ model: string; last_used: number | string }>(
+      `select events.model, max(events.occurred_at) as last_used
+       from token_events events join local_sessions sessions on sessions.session_key = events.session_key
+       where events.occurred_at >= ? and events.output_tokens > 0 and trim(coalesce(events.model, '')) <> ''
+         and sessions.source in (select value from json_each(?))
+       group by events.model order by last_used desc`,
+      Math.trunc(since), JSON.stringify(sources),
+    ).map((row) => ({ model: row.model, lastUsedAt: timeValue(row.last_used) }));
+  }
+
   private queryDailyUsageRows(
     days: readonly DailyRangeBucket[],
     untilMs: number,

@@ -41,6 +41,8 @@ export const ANTIGRAVITY_DIR = "antigravity";
 
 // The `agy` CLI stores the same layout under its own sibling directory.
 export const ANTIGRAVITY_CLI_DIR = "antigravity-cli";
+/** Model checks ask their questions from temporary directories with this name; those are not the user's conversations. */
+export const MODEL_CHECK_DIRECTORY_PREFIX = "agent-recall-probe-";
 
 // Antigravity appends transcript entries when a step finishes writing, so a tool
 // result can precede the planner response that requested it in file order.
@@ -665,6 +667,7 @@ export function loadAntigravitySessionRows(
   }
 
   if (!messages.length) return null;
+  if (path.basename(path.dirname(conversationDb.projectPath ?? "")).startsWith(MODEL_CHECK_DIRECTORY_PREFIX)) return null;
   const question = firstUserQuestion;
   // A subagent run stores its spawning conversation as owner; a self-reference
   // (an older build wrote the conversation id here) is not a parent.

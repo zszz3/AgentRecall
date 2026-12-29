@@ -734,6 +734,11 @@ export class SessionStore {
     return this.stats.getRecentAgentObservability(options, now);
   }
 
+  async listRecentModels(sources: readonly SessionSource[], since: number): Promise<Array<{ model: string; lastUsedAt: number }>> {
+    await this.ready;
+    return this.stats.listRecentModels(sources, since);
+  }
+
   async listSyncCandidates(rawId?: string, transcriptPath?: string | null): Promise<SessionSearchResult[]> {
     await this.ready;
     return this.search.listSyncCandidates(rawId, transcriptPath);

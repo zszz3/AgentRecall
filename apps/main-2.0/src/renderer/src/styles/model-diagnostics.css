@@ -1,4 +1,6 @@
 .diagnostic-page {
+  gap: 14px;
+  padding-top: 16px;
   font-size: var(--type-sm);
   font-variant-numeric: tabular-nums;
 }
@@ -92,6 +94,7 @@
 }
 
 .diagnostic-targets small {
+  white-space: normal;
   display: block;
   color: var(--ink-muted);
   font-size: var(--type-xs);
@@ -105,6 +108,21 @@
 .diagnostic-page [data-verdict="unknown"] { color: var(--ink-muted); }
 .diagnostic-page [data-verdict="questionable"] { color: var(--warning); }
 .diagnostic-page [data-verdict="untrustworthy"] { color: var(--danger); }
+
+.diagnostic-untestable {
+  color: var(--ink-muted);
+  font-size: var(--type-xs);
+}
+
+.diagnostic-untestable strong { font-weight: 500; }
+
+.diagnostic-untestable ul {
+  display: grid;
+  gap: 4px;
+  margin: 6px 0 0;
+  padding-left: 18px;
+  overflow-wrap: anywhere;
+}
 
 .diagnostic-findings,
 .diagnostic-notes {

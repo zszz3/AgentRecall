@@ -15,7 +15,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import type { AgentModelImport, AgentModelImports } from "../../../../core/agent-model-config";
+import { AGENT_MODEL_IMPORT_SOURCE_LABELS, type AgentModelImport, type AgentModelImports } from "../../../../core/agent-model-config";
 import type { SessionSource } from "../../../../core/types";
 import {
   DEFAULT_GATEWAY_PORT,
@@ -38,16 +38,6 @@ const AGENT_SOURCE_ICON: Record<GatewayAgentId, SessionSource> = {
   "deepseek-harness": "deepseek-cli",
   pi: "pi-cli",
   opencode: "opencode-cli",
-};
-
-const IMPORT_SOURCE_LABELS: Record<string, string> = {
-  zcode: "ZCode",
-  dsh: "DeepSeek Harness",
-  codex: "Codex",
-  claude: "Claude Code",
-  "cc-switch": "CC Switch",
-  pi: "Pi",
-  opencode: "OpenCode",
 };
 
 const GATEWAY_PRESETS: ReadonlyArray<{
@@ -539,7 +529,7 @@ export function GatewayPanel({
                 >
                   <Download size={12} aria-hidden="true" />
                   <strong>{item.name}</strong>
-                  <span>{item.choices[0]?.config.model} · {item.sources.map((src) => IMPORT_SOURCE_LABELS[src] ?? src).join("/")}</span>
+                  <span>{item.choices[0]?.config.model} · {item.sources.map((src) => AGENT_MODEL_IMPORT_SOURCE_LABELS[src]).join("/")}</span>
                 </button>
               ))}
             </div>

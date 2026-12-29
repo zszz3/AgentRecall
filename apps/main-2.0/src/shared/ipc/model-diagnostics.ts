@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AGENT_MODEL_IMPORT_SOURCES } from "../../core/agent-model-config";
 import { defineIpcRequest } from "./contract";
 
 const targetId = z.string().regex(/^[a-f0-9]{64}$/);
@@ -10,7 +11,9 @@ export const diagnosticErrors = ["request", "timeout", "quota", "auth", "unsuppo
 const target = z.object({
   id: targetId,
   name: z.string().min(1).max(128),
-  source: z.enum(["gateway", "saved", "import", "codex", "claude"]),
+  source: z.enum(["gateway", "saved", "import", "codex", "claude", "antigravity"]),
+  /** Where the key comes from when PI-Desktop used this channel: it keeps its own encrypted. */
+  keyFrom: z.array(z.enum([...AGENT_MODEL_IMPORT_SOURCES, "gateway", "saved"])).min(1).max(9).optional(),
   model: diagnosticModel,
   lastUsedAt: z.number().int().positive(),
 });
@@ -54,8 +57,16 @@ export type DiagnosticTarget = z.infer<typeof target>;
 export type DiagnosticError = (typeof diagnosticErrors)[number];
 export type DiagnosticReport = z.infer<typeof diagnosticReport>;
 
+/** Models used recently that cannot be checked: no readable key for the channel, or no command line tool to run them. */
+export interface UntestableChannel {
+  name: string;
+  models: string[];
+  reason: "key" | "cli";
+}
+
 export interface DiagnosticSnapshot {
   targets: DiagnosticTarget[];
+  untestable: UntestableChannel[];
   history: DiagnosticReport[];
   requestsPerTarget: number;
 }

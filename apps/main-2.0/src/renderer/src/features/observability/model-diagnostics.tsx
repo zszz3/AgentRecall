@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { CircleAlert, Gauge, RefreshCw, ScanLine } from "lucide-react";
+import { AGENT_MODEL_IMPORT_SOURCE_LABELS } from "../../../../core/agent-model-config";
 import { formatRelativeTime } from "../../../../core/format-session";
 import {
   MAX_DIAGNOSTIC_TARGETS,
@@ -7,6 +8,7 @@ import {
   type DiagnosticReport,
   type DiagnosticSnapshot,
   type DiagnosticTarget,
+  type UntestableChannel,
 } from "../../../../shared/ipc/model-diagnostics";
 import { localize, type LanguageMode } from "../../language";
 
@@ -32,8 +34,23 @@ function labels(language: LanguageMode) {
     request: label("Request failed", "请求失败"), timeout: label("Timed out", "超时"), quota: label("Quota limit", "额度不足"),
     auth: label("Auth failed", "鉴权失败"), unsupported: label("Unsupported", "不支持"),
     gateway: label("Gateway", "网关"), saved: label("Saved", "已保存"), import: label("Imported", "导入"),
-    claude: label("Subscription", "订阅"), codex: label("Subscription", "订阅"),
+    claude: label("Subscription", "订阅"), codex: label("Subscription", "订阅"), antigravity: label("Subscription", "订阅"),
   };
+}
+
+/** What kind of channel this is, or whose key a check of PI-Desktop's channel uses. */
+function sourceText({ source, keyFrom }: DiagnosticTarget, language: LanguageMode): string {
+  const text = labels(language);
+  if (!keyFrom) return text[source];
+  const names = keyFrom.map((from) => (from === "gateway" || from === "saved" ? text[from] : AGENT_MODEL_IMPORT_SOURCE_LABELS[from]));
+  return localize(language, `Used by PI-Desktop, key from ${names.join(", ")}`, `PI-Desktop 在用，密钥取自 ${names.join("、")}`);
+}
+
+function untestableText({ name, models, reason }: UntestableChannel, language: LanguageMode): string {
+  const why = reason === "key"
+    ? localize(language, "PI-Desktop keeps its keys encrypted. Add the same channel in Gateway to check it.", "PI-Desktop 的密钥是加密的，读不到。在“网关”里添加同一个渠道就能检测。")
+    : localize(language, "Checks run through the `agy` command line tool, which was not found.", "检测要通过命令行工具 agy 进行，本机没有找到。");
+  return localize(language, `${name} (${models.join(", ")}): ${why}`, `${name}（${models.join("、")}）：${why}`);
 }
 
 const percent = (rate: number | null) => rate === null ? "—" : `${Math.round(rate * 100)}%`;
@@ -139,6 +156,10 @@ function CheckConsent({ language, targets, requests, onClose, onConfirm }: {
         `Up to ${requests} requests using your own channels, including one long-context request of about 8,000 tokens per model. API charges or subscription usage apply.`,
         `将通过以下渠道发起最多 ${requests} 次请求，每个模型含一次约 8000 token 的长上下文请求，会产生 API 费用或消耗订阅额度。`,
       )}</p>
+      {targets.some((target) => target.source === "antigravity") && <p>{label(
+        "Antigravity adds its own instructions of about 18,000 tokens to every request, which count toward your subscription.",
+        "Antigravity 每次请求还会带上约 1.8 万 token 的自带提示词，也算在订阅额度里。",
+      )}</p>}
       <ul>{targets.map((target) => <li key={target.id}>{target.name} / {target.model}</li>)}</ul>
       <p>{label("Requests contain ccfingerprint probe questions, never your conversations. A batch takes several minutes; leaving this view stops remaining checks.", "请求内容是 ccfingerprint 探针题，不发送会话内容。每批需要数分钟，离开此页面会停止后续检测。")}</p>
       <footer>
@@ -163,7 +184,7 @@ export function ModelDiagnostics({ language }: { language: LanguageMode }) {
   const [outcome, setOutcome] = useState<{ completed: number; total: number; partial: number } | null>(null);
   const generation = useRef(0);
   const running = useRef(false);
-  const { targets = [], history = [], requestsPerTarget = 0 } = snapshot ?? {};
+  const { targets = [], untestable = [], history = [], requestsPerTarget = 0 } = snapshot ?? {};
   const batch = chosen.length ? targets.filter((target) => chosen.includes(target.id)) : targets;
   const busy = loading || Boolean(progress);
   const current = targets.find((target) => target.id === progress?.targetId);
@@ -262,7 +283,7 @@ export function ModelDiagnostics({ language }: { language: LanguageMode }) {
             )}
           </div>
         </div>
-        <p>{label("Only successful local calls tied to a specific channel and model count. Unverified accounts and test calls are excluded.", "只列出能确认渠道和模型的本机成功调用。账号不明的记录和检测请求不计入。")}</p>
+        <p>{label("Asks a channel questions with known answers to see whether it serves the model you asked for.", "向渠道提一组有标准答案的问题，看它给的是不是你要的模型。")}</p>
         {targets.length > MAX_DIAGNOSTIC_TARGETS && <p>{label(`Select up to ${MAX_DIAGNOSTIC_TARGETS} rows per run.`, `请勾选要检测的模型，每批最多 ${MAX_DIAGNOSTIC_TARGETS} 项。`)}</p>}
         {error && (
           <div role="alert" className="obs-banner">
@@ -291,8 +312,11 @@ export function ModelDiagnostics({ language }: { language: LanguageMode }) {
         {snapshot && !targets.length && (
           <div className="diagnostic-empty">
             <Gauge size={24} aria-hidden="true" />
-            <strong>{label("No verified activity yet", "暂无可确认的使用记录")}</strong>
-            <p>{label("Use a model through a connected channel, then refresh this list. A saved configuration alone is not enough.", "请先通过已接入的渠道使用模型，再刷新列表。仅保存配置不会出现在这里。")}</p>
+            <strong>{label("No model to check", "没有能检测的模型")}</strong>
+            <p>{label(
+              "Models show up here after you use them in PI-Desktop, DeepSeek Harness, Antigravity, ZCode, CC Switch, Magpie, Codex, or this app's gateway.",
+              "在 PI-Desktop、DeepSeek Harness、Antigravity、ZCode、CC Switch、Magpie、Codex 或本应用的网关里用过的模型，会出现在这里。",
+            )}</p>
           </div>
         )}
         {!!targets.length && (
@@ -314,7 +338,7 @@ export function ModelDiagnostics({ language }: { language: LanguageMode }) {
                           onChange={() => setChosen(checked ? chosen.filter((id) => id !== target.id) : [...chosen, target.id])} />
                         <strong title={target.model}>{target.model}</strong>
                       </label></td>
-                      <td><strong title={target.name}>{target.name}</strong><small>{text[target.source]}</small></td>
+                      <td><strong title={target.name}>{target.name}</strong><small>{sourceText(target, language)}</small></td>
                       <td title={new Date(target.lastUsedAt).toLocaleString(language)}>{formatRelativeTime(target.lastUsedAt, language)}</td>
                       <td>{report?.identity?.confidence ?? "—"}</td>
                       <td>{report?.ability.score ?? "—"}</td>
@@ -329,6 +353,12 @@ export function ModelDiagnostics({ language }: { language: LanguageMode }) {
                 })}
               </tbody>
             </table>
+          </div>
+        )}
+        {untestable.length > 0 && (
+          <div className="diagnostic-untestable">
+            <strong>{label("Cannot be checked", "测不了的")}</strong>
+            <ul>{untestable.map((channel) => <li key={`${channel.reason}:${channel.name}`}>{untestableText(channel, language)}</li>)}</ul>
           </div>
         )}
       </section>

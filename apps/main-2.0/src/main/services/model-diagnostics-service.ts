@@ -2,16 +2,19 @@ import { createHmac, randomInt } from "node:crypto";
 import { z } from "zod";
 import { resolveAgentModel } from "../../core/agent-model";
 import { AGENT_MODEL_APIS, type AgentModelConfig } from "../../core/agent-model-config";
-import { readRecentRelayUsage, RELAY_PROTOCOLS, scanAgentModelImports } from "../../core/agent-model-imports";
+import { readPiDesktopRelayUsage, readRecentRelayUsage, RELAY_PROTOCOLS, scanAgentModelImports, type KeylessRelayUsage } from "../../core/agent-model-imports";
 import { diagnosticRelayUrl, relaySender, type AccountGate, type DiagnosticRelay, type DiagnosticSend } from "../../core/diagnostic-relay";
 import { FINGERPRINT_REQUESTS, revealsKey, runFingerprint, type FingerprintEndpoint } from "../../core/model-fingerprint";
 import type { SummaryEndpoint } from "../../core/session-summarizer";
 import {
   diagnosticModel, diagnosticReport, type DiagnosticProgress, type DiagnosticReport, type DiagnosticSnapshot, type DiagnosticTarget,
+  type UntestableChannel,
 } from "../../shared/ipc/model-diagnostics";
 import type { GatewayConfig, GatewayProviderProtocol } from "../../shared/ipc/model-gateway";
 import type { SavedProvider } from "../../shared/ipc/providers";
-import { listDiagnosticSubscriptions, readDiagnosticAccountId, type SubscriptionAnswer, type SubscriptionRun } from "./diagnostic-subscriptions";
+import {
+  antigravityRunner, listDiagnosticSubscriptions, readDiagnosticAccountId, UnsupportedModelError, type SubscriptionAnswer, type SubscriptionRun,
+} from "./diagnostic-subscriptions";
 import { hashAccountKey } from "./pool-quota-collector";
 import type { QuotaService } from "./quota-service";
 
@@ -34,6 +37,14 @@ interface DiagnosticDependencies {
   gatewayKey: (id: string) => Promise<string>;
   saved: () => Promise<SavedProvider[]>;
   balances: () => ReturnType<QuotaService["currentBalances"]>;
+  /** Models Antigravity's indexed sessions called since then, most recently used first. */
+  antigravityModels: (since: number) => Promise<Array<{ model: string; lastUsedAt: number }>>;
+}
+
+interface KnownRelay extends DiagnosticRelay {
+  source: DiagnosticTarget["source"];
+  name: string;
+  keyFrom: NonNullable<DiagnosticTarget["keyFrom"]>;
 }
 
 interface Channel {
@@ -51,11 +62,25 @@ function testableRelay(relay: DiagnosticRelay): boolean {
 }
 
 /**
+ * The relay whose key opens the channel an agent used without showing its own. The address and the API must match; where
+ * several keys or several of the agent's channels share them, only an equal name tells which key belongs to which channel.
+ */
+function relayFor(channel: KeylessRelayUsage, channels: readonly KeylessRelayUsage[], relays: readonly KnownRelay[]): KnownRelay | null {
+  const endpoint = ({ protocol, baseUrl }: Pick<KeylessRelayUsage, "protocol" | "baseUrl">) => JSON.stringify([protocol, baseUrl.trim().replace(/\/+$/, "").replace(/\/v1$/, "")]);
+  const isAlone = channels.filter((other) => endpoint(other) === endpoint(channel)).length === 1;
+  const matches = relays.filter((relay) => endpoint(relay) === endpoint(channel));
+  const only = (candidates: KnownRelay[]) => (new Set(candidates.map((relay) => relay.apiKey)).size === 1 ? candidates[0]! : null);
+  return (isAlone ? only(matches) : null) ?? only(matches.filter((relay) => relay.name.trim().toLowerCase() === channel.name.trim().toLowerCase()));
+}
+
+/**
  * Presents a subscription CLI as a Chat Completions endpoint to ccfingerprint. The CLI returns text without usage
  * data, and its failures carry no HTTP status, so they are reported as a bad gateway.
  */
 function cliSender(run: SubscriptionRun, signal: AbortSignal): DiagnosticSend {
+  let isUnsupported = false;
   return async (_url, init) => {
+    if (isUnsupported) return new Response(null, { status: 404 });
     const stop = init.signal ? AbortSignal.any([signal, init.signal]) : signal;
     stop.throwIfAborted();
     const { model, messages } = cliRequest.parse(JSON.parse(String(init.body)));
@@ -64,7 +89,8 @@ function cliSender(run: SubscriptionRun, signal: AbortSignal): DiagnosticSend {
       answer = await run(model, messages.map((message) => message.content).join("\n\n"), stop);
     } catch (error) {
       if (stop.aborted) throw error;
-      return new Response(null, { status: 502 });
+      isUnsupported ||= error instanceof UnsupportedModelError;
+      return new Response(null, { status: isUnsupported ? 404 : 502 });
     }
     return Response.json({
       model: answer.model ?? null,
@@ -140,93 +166,106 @@ export class ModelDiagnosticsService {
     return historySchema.parse(this.deps.storage.get("reports") ?? []);
   }
 
-  private async channels(): Promise<Map<string, Channel>> {
+  private async channels(): Promise<{ channels: Map<string, Channel>; untestable: UntestableChannel[] }> {
     const { home, env, salt } = this.deps;
     const since = Date.now() - WEEK;
     const activity = this.activity();
-    const [recent, subscriptions] = await Promise.all([
-      readRecentRelayUsage(home, since), listDiagnosticSubscriptions(home, env),
+    const [recent, keyless, subscriptions, antigravityModels] = await Promise.all([
+      readRecentRelayUsage(home, since, env), readPiDesktopRelayUsage(home, env, since), listDiagnosticSubscriptions(home, env), this.deps.antigravityModels(since),
     ]);
     const { pool, usage } = this.deps.balances();
     const unavailable = new Set(Object.values(pool?.entries ?? {}).filter((entry) =>
       entry.kind === "auth_error" || (entry.remaining ?? 1) <= 0 || (entry.remainingPercent ?? 1) <= 0
       || (entry.secondaryPercent ?? 1) <= 0 || (entry.expiresAt && Date.parse(entry.expiresAt) <= Date.now()),
     ).map((entry) => entry.accountKeyId));
-    const result = new Map<string, Channel>();
-    const add = (account: string, source: DiagnosticTarget["source"], name: string, model: string, lastUsedAt: number, connection: Pick<Channel, "endpoint" | "send">) => {
+    const channels = new Map<string, Channel>();
+    const untestable: UntestableChannel[] = [];
+    const add = (account: string, target: Omit<DiagnosticTarget, "id">, connection: Pick<Channel, "endpoint" | "send">) => {
+      const { model, lastUsedAt } = target;
       if (!diagnosticModel.safeParse(model).success || lastUsedAt < since || lastUsedAt > Date.now()) return;
       const id = this.fingerprint(account, model);
-      const existing = result.get(id);
-      if (existing) {
-        existing.target.lastUsedAt = Math.max(existing.target.lastUsedAt, lastUsedAt);
-        return;
-      }
-      result.set(id, { account, target: { id, source, name, model, lastUsedAt }, ...connection });
+      const existing = channels.get(id);
+      if (existing) existing.target.lastUsedAt = Math.max(existing.target.lastUsedAt, lastUsedAt);
+      else channels.set(id, { account, target: { id, ...target }, ...connection });
     };
-    const byAccount = new Map<string, Map<string, number>>();
-    const group = (account: string, model: string, time: number) => {
-      const models = byAccount.get(account) ?? new Map<string, number>();
-      models.set(model, Math.max(models.get(model) ?? 0, time));
+    const byAccount = new Map<string, Map<string, { time: number; keyFrom?: KnownRelay["keyFrom"] }>>();
+    const group = (account: string, model: string, time: number, keyFrom?: KnownRelay["keyFrom"]) => {
+      const models = byAccount.get(account) ?? new Map<string, { time: number; keyFrom?: KnownRelay["keyFrom"] }>();
+      const known = models.get(model);
+      models.set(model, { time: Math.max(known?.time ?? 0, time), keyFrom: keyFrom ?? known?.keyFrom });
       byAccount.set(account, models);
     };
     for (const item of activity) group(item.account, item.model, item.lastUsedAt);
     for (const item of recent) group(this.relayId(item), item.model, item.lastUsedAt);
-    const addRelay = (relay: DiagnosticRelay, source: DiagnosticTarget["source"], label: string) => {
-      if (!testableRelay(relay) || unavailable.has(hashAccountKey(salt, relay.apiKey))) return;
-      const account = this.relayId(relay);
-      const name = label.trim() && !revealsKey(label, relay.apiKey) && !/https?:\/\/|sk-|ar-gw-/i.test(label)
-        ? label.trim().slice(0, 128) : "API";
-      const connection = {
-        endpoint: { protocol: PROTOCOLS[relay.protocol], url: diagnosticRelayUrl(relay), apiKey: relay.apiKey, metered: true },
-        send: relaySender,
-      };
-      for (const [model, lastUsedAt] of byAccount.get(account) ?? []) {
-        if (!revealsKey(model, relay.apiKey)) add(account, source, name, model, lastUsedAt, connection);
-      }
-      byAccount.delete(account);
-    };
-    for (const subscription of subscriptions) {
-      const { source, accountId, run } = subscription;
-      const connection = {
-        endpoint: { protocol: "openai" as const, url: `cli:${source}/chat/completions`, apiKey: "", metered: false },
-        send: (signal: AbortSignal) => cliSender(run, signal),
-      };
+    const cliConnection = (source: string, run: SubscriptionRun) => ({
+      endpoint: { protocol: "openai" as const, url: `cli:${source}/chat/completions`, apiKey: "", metered: false },
+      send: (signal: AbortSignal) => cliSender(run, signal),
+    });
+    for (const { source, accountId, run, usage: used } of subscriptions) {
       const account = this.fingerprint(source, accountId);
       const recorded = byAccount.get(account);
       byAccount.delete(account);
       const quota = usage?.providers.find((card) => card.provider === (source === "claude" ? "claude-code" : "codex"));
       if (quota?.quotas.some((item) => !item.stale && item.remainingPercent <= 0 && (!item.resetsAt || Date.parse(item.resetsAt) > Date.now()))) continue;
       const name = source === "codex" ? "Codex" : "Claude Code";
-      for (const [model, time] of recorded ?? []) add(account, source, name, model, time, connection);
-      for (const item of subscription.usage) add(account, source, name, item.model, item.lastUsedAt, connection);
+      for (const { model, lastUsedAt } of [...[...recorded ?? []].map(([model, { time }]) => ({ model, lastUsedAt: time })), ...used]) {
+        add(account, { source, name, model, lastUsedAt }, cliConnection(source, run));
+      }
     }
-    if (byAccount.size) {
-      for (const provider of this.deps.gateway().providers) {
-        if (!provider.enabled) continue;
-        addRelay({ ...provider, apiKey: await this.deps.gatewayKey(provider.id) }, "gateway", provider.name);
+    if (antigravityModels.length > 0) {
+      const run = antigravityRunner(home, env);
+      if (!run) untestable.push({ name: "Antigravity", models: antigravityModels.map(({ model }) => model), reason: "cli" });
+      else for (const used of antigravityModels) add(this.fingerprint("antigravity"), { source: "antigravity", name: "Antigravity", ...used }, cliConnection("antigravity", run));
+    }
+
+    const relays: KnownRelay[] = [];
+    if (byAccount.size > 0 || keyless.length > 0) {
+      for (const { id, enabled, name, baseUrl, protocol } of this.deps.gateway().providers) {
+        if (enabled) relays.push({ baseUrl, protocol, apiKey: await this.deps.gatewayKey(id), source: "gateway", name, keyFrom: ["gateway"] });
       }
       for (const { name, config } of await this.deps.saved()) {
         if (config.activeProvider !== "custom" || config.customApiFormat === "gemini_native") continue;
-        addRelay({ baseUrl: config.customBaseUrl, apiKey: config.customApiKey, protocol: config.customApiFormat }, "saved", name);
+        relays.push({ baseUrl: config.customBaseUrl, apiKey: config.customApiKey, protocol: config.customApiFormat, source: "saved", name, keyFrom: ["saved"] });
       }
-      for (const relay of recent) addRelay(relay, "import", relay.name);
     }
-    if (byAccount.size && activity.length) {
-      const scanned = await scanAgentModelImports(home, env);
-      for (const { service, apiKey } of scanned.imports) {
+    if (activity.length > 0 || keyless.length > 0) {
+      for (const { service, apiKey } of (await scanAgentModelImports(home, env)).imports) {
         for (const { config } of service.choices) {
           const relay = modelRelay(config, apiKey);
-          if (relay) addRelay(relay, "import", service.name);
+          if (relay) relays.push({ ...relay, source: "import", name: service.name, keyFrom: service.sources });
         }
       }
     }
-    return result;
+    const testable = relays.filter(testableRelay);
+    for (const channel of keyless) {
+      const relay = relayFor(channel, keyless, testable);
+      if (relay) for (const { model, lastUsedAt } of channel.models) group(this.relayId(relay), model, lastUsedAt, relay.keyFrom);
+      else untestable.push({ name: channel.name || "PI-Desktop", models: channel.models.map(({ model }) => model), reason: "key" });
+    }
+    // Usage read from a log keeps the name the log's agent gives the relay, unless this app has its own.
+    const ownFirst = [...testable.filter((relay) => relay.source !== "import"), ...recent.filter(testableRelay).map((relay) => ({ ...relay, source: "import" as const })), ...testable.filter((relay) => relay.source === "import")];
+    for (const relay of ownFirst) {
+      if (unavailable.has(hashAccountKey(salt, relay.apiKey))) continue;
+      const account = this.relayId(relay);
+      const name = relay.name.trim() && !revealsKey(relay.name, relay.apiKey) && !/https?:\/\/|sk-|ar-gw-/i.test(relay.name)
+        ? relay.name.trim().slice(0, 128) : "API";
+      const connection = {
+        endpoint: { protocol: PROTOCOLS[relay.protocol], url: diagnosticRelayUrl(relay), apiKey: relay.apiKey, metered: true },
+        send: relaySender,
+      };
+      for (const [model, { time, keyFrom }] of byAccount.get(account) ?? []) {
+        if (!revealsKey(model, relay.apiKey)) add(account, { source: relay.source, name, model, lastUsedAt: time, ...(keyFrom ? { keyFrom } : {}) }, connection);
+      }
+      byAccount.delete(account);
+    }
+    return { channels, untestable };
   }
 
   async snapshot(): Promise<DiagnosticSnapshot> {
-    const channels = await this.channels();
+    const { channels, untestable } = await this.channels();
     return {
       targets: [...channels.values()].map(({ target }) => target).sort((left, right) => right.lastUsedAt - left.lastUsedAt),
+      untestable,
       history: this.history(),
       requestsPerTarget: FINGERPRINT_REQUESTS,
     };
@@ -252,7 +291,7 @@ export class ModelDiagnosticsService {
   }
 
   private async runBatch(ids: string[], signal: AbortSignal, progress: (event: DiagnosticProgress) => void) {
-    const channels = await this.channels();
+    const { channels } = await this.channels();
     if (ids.some((id) => !channels.has(id))) throw new Error("Model selection changed. Refresh before testing.");
     const seed = randomInt(1, 2 ** 31 - 1);
     const reports: DiagnosticReport[] = [];
@@ -260,7 +299,7 @@ export class ModelDiagnosticsService {
     const gates = new Map<string, AccountGate>();
     for (const [index, id] of ids.entries()) {
       if (signal.aborted) return reports;
-      const channel = (index ? await this.channels() : channels).get(id);
+      const channel = (index ? (await this.channels()).channels : channels).get(id);
       if (!channel) throw new Error("Model selection changed. Refresh before testing.");
       const { target, endpoint, send, account } = channel;
       const gate = gates.get(account) ?? {};

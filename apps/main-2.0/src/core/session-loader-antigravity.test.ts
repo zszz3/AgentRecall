@@ -453,6 +453,14 @@ describe("Antigravity sessions", () => {
     expect(loaded.session.tokenUsage).toMatchObject({ inputTokens: 11751, outputTokens: 225, totalTokens: 11976 });
   });
 
+  it("leaves out the questions a model check asked", () => {
+    const root = fixture();
+    const paths = antigravityPaths(root, CONVERSATION_ID, "antigravity-cli");
+    writeTranscript(paths.transcript, [{ step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", content: "Compute 47^61 mod 107" }]);
+    writeMetadataDb(paths.metadataDb, { folderUri: pathToFileURL(path.join(os.tmpdir(), "agent-recall-probe-x1", "work")).href });
+    expect(loadDefaultSessions({ homeDir: root, includeAntigravityCli: true })).toEqual([]);
+  });
+
   it("stays out of the default index until the optional source is enabled", () => {
     const root = fixture();
     const paths = antigravityPaths(root, CONVERSATION_ID);
