@@ -18,7 +18,7 @@ describe("AgentMcpCatalogService", () => {
     await fs.writeFile(path.join(home, ".claude.json"), "{ broken");
     const openPath = vi.fn(async () => "");
     const revealPath = vi.fn();
-    const service = new AgentMcpCatalogService({ home, env: {}, localProjects: async () => [repo], openPath, revealPath });
+    const service = new AgentMcpCatalogService({ home, env: {}, localProjects: async () => [repo], openPath, revealPath, listCalls: async () => [] });
 
     await service.open(path.join(repo, ".mcp.json"));
     // A file that could not be parsed is still listed so the user can open and fix it.

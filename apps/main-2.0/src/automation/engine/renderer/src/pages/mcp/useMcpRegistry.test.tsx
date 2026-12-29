@@ -61,7 +61,7 @@ async function mountRegistry(): Promise<{ ref: { current: Registry } }> {
   return { ref };
 }
 
-describe("useMcpRegistry.toggleServerEnabled", () => {
+describe("useMcpRegistry.toggleServer", () => {
   test("disables a server straight from the list without changing selection", async () => {
     const docs = server({ id: "team-docs", name: "Team docs", enabled: true });
     const other = server({ id: "team-wiki", name: "Team wiki", enabled: true });
@@ -70,7 +70,7 @@ describe("useMcpRegistry.toggleServerEnabled", () => {
 
     // "team-docs" is selected first (first non-managed). Toggle the OTHER one.
     const selectedBefore = ref.current.draft?.id;
-    await act(async () => ref.current.toggleServerEnabled("team-wiki"));
+    await act(async () => ref.current.toggleServer("team-wiki"));
 
     expect(saveMcpServer).toHaveBeenCalledTimes(1);
     expect(saveMcpServer.mock.calls[0][0]).toMatchObject({ id: "team-wiki", enabled: false });
@@ -89,7 +89,7 @@ describe("useMcpRegistry.toggleServerEnabled", () => {
     await act(async () => ref.current.update({ ...ref.current.draft!, command: "uvx" }));
     expect(ref.current.dirty).toBe(true);
 
-    await act(async () => ref.current.toggleServerEnabled("team-docs"));
+    await act(async () => ref.current.toggleServer("team-docs"));
 
     // the in-flight command edit is carried into the saved payload
     expect(saveMcpServer).toHaveBeenCalledTimes(1);

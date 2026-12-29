@@ -10,9 +10,6 @@ export const AUTOMATION_CHANNELS = {
   mcpOAuthRevoke: "automation:mcp:oauth:revoke",
   mcpClientConnections: "automation:mcp:client-connections",
   mcpClientSet: "automation:mcp:client:set",
-  mcpCallLogs: "automation:mcp:call-logs",
-  mcpCallLogsClear: "automation:mcp:call-logs:clear",
-  mcpCallLogsChanged: "automation:mcp:call-logs:changed",
 } as const;
 
 export interface AutomationHealth {

@@ -37,50 +37,6 @@
   color: var(--ink);
 }
 
-.mcp-page-head-actions {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: var(--space-2);
-  -webkit-app-region: no-drag;
-}
-
-.mcp-unified-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  padding: var(--space-3) var(--space-6);
-}
-
-.mcp-unified-head .catalog-head-title {
-  display: flex;
-  min-width: 0;
-  align-items: baseline;
-  gap: 10px;
-}
-
-.mcp-unified-head h2 {
-  margin: 0;
-  font-size: var(--type-lg);
-  font-weight: 600;
-  line-height: var(--leading-lg);
-  white-space: nowrap;
-  color: var(--ink);
-}
-
-.mcp-unified-head .catalog-head-meta {
-  overflow: hidden;
-  color: var(--ink-muted);
-  font-size: var(--type-sm);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.mcp-team-view {
-  background: var(--canvas);
-}
-
 .control-btn {
   white-space: nowrap;
   flex-shrink: 0;
@@ -114,210 +70,9 @@
   from { opacity: 0; transform: translateY(6px) scale(.99); }
 }
 
-.automation-mcp-page > .mcp-workbench {
-  width: 100%;
-  min-width: 0;
-  min-height: 0;
-  flex: 1;
-  border: 0;
-  border-radius: 0;
-  box-shadow: none;
-}
-
 /* MCP tool disable / preview / JSON import */
-.workbench-browser-header-actions {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-
-.mcp-workbench .workbench-browser {
-  padding: 12px 10px;
-  border-right: 0;
-  background: var(--surface);
-}
-
-.mcp-workbench .workbench-browser-header {
-  padding: 0 10px 8px;
-  border-bottom: 1px solid var(--line-subtle);
-  margin-bottom: 8px;
-}
-
-.mcp-workbench .workbench-detail {
-  background: var(--canvas);
-}
-
-.mcp-workbench .workbench-section {
-  border: 0;
-  border-radius: var(--corner-card);
-  background: var(--surface);
-  box-shadow: var(--card-shadow);
-}
-
-.mcp-browser-group {
-  display: grid;
-  gap: 2px;
-}
-
-.mcp-browser-group + .mcp-browser-group {
-  margin-top: 14px;
-  padding-top: 14px;
-  border-top: 1px solid var(--line-subtle);
-}
-
-.mcp-browser-group > header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 10px 6px;
-  color: var(--ink-muted);
-  font-size: var(--type-xs);
-  font-weight: 600;
-}
-
-.mcp-browser-group > header small {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 6px;
-  border-radius: 999px;
-  background: var(--muted);
-  color: var(--ink-muted);
-  font-size: var(--type-xs);
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-}
-
-.mcp-browser-group-empty {
-  margin: 0;
-  padding: 7px 10px;
-  color: var(--ink-faint);
-  font-size: var(--type-xs);
-}
-
-.mcp-workbench .workbench-form-note {
-  display: grid;
-  gap: 3px;
-}
-
-.mcp-workbench .workbench-form-note strong {
-  color: var(--ink-2);
-  font-size: var(--type-xs);
-  font-weight: 600;
-}
-
-.mcp-workbench .workbench-form-note span {
-  color: var(--ink-faint);
-}
-
-.mcp-tool-table td { vertical-align: middle; }
-
-.mcp-tool-table tr.is-disabled td {
-  color: var(--auto-muted);
-}
-
-.mcp-tool-table tr.is-disabled td.mono strong {
-  color: var(--auto-muted);
-  text-decoration: line-through;
-}
-
-.mcp-tool-table .mcp-tool-actions {
-  width: 44px;
-  text-align: right;
-  white-space: nowrap;
-}
-
-.mcp-exposure-badge {
-  display: inline-flex;
-  padding: 2px 6px;
-  border-radius: 999px;
-  background: var(--inset);
-  color: var(--ink-muted);
-  font-size: var(--type-xs);
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.mcp-exposure-badge.is-direct {
-  background: var(--selected);
-  color: var(--ink);
-}
-
-/*
- * MCP 服务器列表行：整行承载 hover/选中背景，右侧放启用开关。
- * 注意不要改名为 .mcp-server-row —— 该类名已被 automation-upstream 占用
- * （三列网格 + 自带背景），会把这里的两列布局覆盖掉。
- */
-.mcp-registry-row {
-  position: relative;
-  display: grid;
-  align-items: center;
-  overflow: hidden;
-  border: 0;
-  border-radius: var(--corner);
-  /* 文字列吃掉全部剩余宽度，开关列固定在右侧，与名字长短无关 */
-  grid-template-columns: minmax(0, 1fr) auto;
-  transition: background-color var(--duration-fast), box-shadow var(--duration-fast);
-}
-
-.mcp-registry-row::before {
-  position: absolute;
-  top: 50%;
-  left: 3px;
-  width: 3px;
-  height: 18px;
-  border-radius: 999px;
-  background: var(--accent-indigo);
-  opacity: 0;
-  transform: translateY(-50%) scaleY(0.5);
-  transition: opacity var(--duration-fast), transform var(--duration-fast);
-  content: "";
-}
-
-.mcp-registry-row:hover {
-  background: color-mix(in oklab, var(--foreground) 4%, transparent);
-}
-
-.mcp-registry-row:has(> .workbench-browser-item.is-active) {
-  background: color-mix(in oklab, var(--accent-indigo) 8%, var(--surface));
-  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent-indigo) 16%, transparent);
-}
-
-:root[data-theme="dark"] .mcp-registry-row:has(> .workbench-browser-item.is-active) {
-  background: color-mix(in oklab, var(--accent-indigo) 14%, var(--surface));
-  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent-indigo) 24%, transparent);
-}
-
-.mcp-registry-row:has(> .workbench-browser-item.is-active)::before {
-  opacity: 1;
-  transform: translateY(-50%) scaleY(1);
-}
-
-/* 背景与描边由整行承载，按钮保持透明，避免行内再出现一层高亮 */
-.mcp-registry-row > .workbench-browser-item,
-.mcp-registry-row > .workbench-browser-item:hover,
-.mcp-registry-row > .workbench-browser-item.is-active {
-  min-width: 0;
-  border-color: transparent;
-  background: transparent;
-}
 
 /* 标题占满文字列，状态圆点贴其右端，各行圆点因此落在同一列 */
-.mcp-registry-row > .workbench-browser-item > .workbench-browser-item-main {
-  flex: 1;
-  min-width: 0;
-}
-
-.mcp-registry-row > .mcp-registry-row-switch {
-  margin: 0 10px 0 2px;
-}
-
-.mcp-registry-row.is-disabled > .workbench-browser-item .workbench-browser-item-main {
-  opacity: 0.5;
-}
 
 .mcp-modal-backdrop {
   position: fixed;
@@ -382,17 +137,6 @@
   font-size: var(--type-xs);
 }
 
-.mcp-tool-state {
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: var(--type-xs);
-  font-weight: 600;
-}
-
-.mcp-tool-state.is-on { background: var(--selected); color: var(--ink); }
-
-.mcp-tool-state.is-off { background: var(--danger-tint); color: var(--danger); }
-
 .mcp-modal-body {
   display: grid;
   gap: 14px;
@@ -400,34 +144,11 @@
   overflow: auto;
 }
 
-.mcp-modal-section { display: grid; gap: 6px; }
-
-.mcp-modal-label {
-  color: var(--auto-muted);
-  font-size: var(--type-xs);
-  font-weight: 600;
-}
-
 .mcp-modal-description {
   margin: 0;
   color: var(--ink);
   font-size: var(--type-xs);
   line-height: 1.55;
-}
-
-.mcp-schema-view {
-  margin: 0;
-  max-height: 320px;
-  padding: 12px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--panel-soft);
-  color: var(--ink);
-  font-family: var(--font-mono);
-  font-size: var(--type-xs);
-  line-height: 1.5;
-  white-space: pre;
-  overflow: auto;
 }
 
 .mcp-json-input {
@@ -504,15 +225,6 @@
   white-space: nowrap;
 }
 
-.automation-page .workbench-header {
-  min-height: 64px;
-  padding: 14px 18px 12px;
-}
-
-.automation-page .workbench-heading h2 {
-  font-size: var(--type-md);
-}
-
 .automation-page .icon-btn {
   display: inline-grid;
   width: 30px;
@@ -559,28 +271,3 @@
 /* The editor's available width, not the window, decides where actions fit. */
 .automation-page .app-page-head > div:first-child { min-width: 0; flex: 1; }
 .automation-page .app-page-head > button { flex-shrink: 0; }
-
-/* Resizable MCP panels follow their available width, including interface zoom. */
-.mcp-workbench .workbench-layout.resizable-split { display: grid; }
-.mcp-workbench .resizable-split > .workbench-browser {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  max-height: none;
-}
-.mcp-workbench .resizable-split .workbench-browser-header { flex-shrink: 0; }
-/* The list owns scrolling within the space left below the header, including
-   when the upstream narrow-viewport rules switch its height to auto. */
-.mcp-workbench .resizable-split .workbench-browser-list {
-  display: block;
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  height: auto;
-  overflow: auto;
-}
-.mcp-workbench .resizable-split .workbench-browser-item { min-width: 0; }
-.mcp-workbench .resizable-split[data-stacked="true"] > .workbench-browser {
-  border-right: 0;
-  border-bottom: 1px solid var(--line-subtle);
-}

@@ -12,6 +12,7 @@ import type { SessionSource } from "../../../../core/types";
 import type { TeamPayload } from "../../../../shared/ipc/team-workspace";
 import type { TeamWorkspaceApi } from "../../../../preload/team-workspace";
 import type { SkillsFeedback } from "../../app-types";
+import { LIBRARY_DAYS } from "../../components/day-chart";
 import { localize, type LanguageMode } from "../../language";
 import { Markdown } from "../../markdown";
 import { markdownPreview, skillMarkdownBody } from "../../markdown-preview";
@@ -31,7 +32,7 @@ import { SkillFileTabs } from "./skill-file-tabs";
 import { SkillList, type SkillSelection, type TeamSkillRow } from "./skill-list";
 import { SkillSyncPanel } from "./skill-sync-panel";
 import { SkillTargetDialog, TARGET_LABELS } from "./skill-target-dialog";
-import { SKILL_USE_DAYS, SkillTriggerChart, SkillTriggerList } from "./skill-trigger-history";
+import { SkillTriggerChart, SkillTriggerList } from "./skill-trigger-history";
 
 type Team = TeamCatalogEntry["team"];
 type LocalPlace = Exclude<SkillPlace, { kind: "cloud" }>;
@@ -111,7 +112,7 @@ export function SkillsPage({
     let current = true;
     onEnsureLocalLoaded();
     onRefreshLoadedLocal();
-    window.sessionSearch.listSkillTriggers(SKILL_USE_DAYS).then(
+    window.sessionSearch.listSkillTriggers(LIBRARY_DAYS).then(
       (next) => { if (current) { setTriggers(next); setTriggersError(null); } },
       (cause) => { if (current) setTriggersError(ipcErrorText(cause)); },
     );
@@ -268,7 +269,7 @@ export function SkillsPage({
     onRefresh();
     void onRefreshLocal();
     setTeamRefresh((value) => value + 1);
-    void window.sessionSearch.listSkillTriggers(SKILL_USE_DAYS).then(setTriggers, (cause) => setTriggersError(ipcErrorText(cause)));
+    void window.sessionSearch.listSkillTriggers(LIBRARY_DAYS).then(setTriggers, (cause) => setTriggersError(ipcErrorText(cause)));
   }
 
   function libraryChanged(managedId: string) {

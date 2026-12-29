@@ -1,6 +1,5 @@
 import type { IpcRenderer } from "electron";
 import type {
-  McpCallLogEntry,
   McpExternalClientConnections,
   McpExternalClientUpdate,
   McpSecretDeleteRequest,
@@ -24,13 +23,6 @@ export function createAutomationApi(ipc: AutomationIpcRenderer) {
     revokeMcpOAuth: (serverId: string): Promise<McpServerDefinition> => ipc.invoke(AUTOMATION_CHANNELS.mcpOAuthRevoke, serverId),
     getMcpClientConnections: (): Promise<McpExternalClientConnections> => ipc.invoke(AUTOMATION_CHANNELS.mcpClientConnections),
     setMcpClientConnection: (request: McpExternalClientUpdate): Promise<McpExternalClientConnections> => ipc.invoke(AUTOMATION_CHANNELS.mcpClientSet, request),
-    listMcpCallLogs: (): Promise<McpCallLogEntry[]> => ipc.invoke(AUTOMATION_CHANNELS.mcpCallLogs),
-    clearMcpCallLogs: (): Promise<McpCallLogEntry[]> => ipc.invoke(AUTOMATION_CHANNELS.mcpCallLogsClear),
-    onMcpCallLogs: (callback: (logs: McpCallLogEntry[]) => void): (() => void) => {
-      const listener = (_event: Electron.IpcRendererEvent, logs: McpCallLogEntry[]) => callback(logs);
-      ipc.on(AUTOMATION_CHANNELS.mcpCallLogsChanged, listener);
-      return () => ipc.removeListener(AUTOMATION_CHANNELS.mcpCallLogsChanged, listener);
-    },
   };
 }
 

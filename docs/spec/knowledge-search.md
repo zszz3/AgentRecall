@@ -62,6 +62,8 @@ MCP 调用方的会话 ID 可识别时，当前会话排在其他会话之后，
 
 本机搜索在会话结果前返回匹配的[经验卡](memory.md)：查询非空时，按项目筛选后在问题、做法、无效做法和关键词中匹配查询词，只返回 `active` 卡片。卡片至少包含一半查询词才返回，因此查询里多写了卡片没有的细节也能找到；包含的词越多越靠前，相同时最近被会话创建、修改或确认的卡片在前。每张卡片含 id、kind、problem、solution、failedAttempts、keywords、project、updatedAt 和 sources（sessionKey、firstTurnIndex、lastTurnIndex、lastTurnAt），调用方可用 get_session 的 turnIndex 读取来源原文，用 lastTurnAt 判断结论的新旧。团队搜索不返回经验卡。
 
+读取会话时，分页参数是 `maxMessages`；Agent 常把搜索用的 `limit` 带过来，读取接口也接受它。参数不对时，报错写明是哪个参数以及有哪些可用参数，因为 Agent 只能看到这段文字。实现见 [session-read-request.ts](../../apps/main-2.0/src/core/session-read-request.ts)。
+
 会话与资源不混排；会话的本机响应沿用已有查询接口，不能假定它与团队 items 具有同样封装。团队搜索的一项是一份分享，match 可指向其中某个子会话的轮次；不得把它拆成多份虚构分享。
 
 默认 scope 为 local。team 必须指定 teamId；local 带 teamId 会拒绝。团队会话不接受 source/project 筛选；本机会话不接受团队分页或 includeTools。分页方式与数值上限由 [CLI 参考](../v2/cli.md#分开搜索会话与资源)维护，调用方不能混用。

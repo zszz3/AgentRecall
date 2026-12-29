@@ -1647,4 +1647,12 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
       "DROP TABLE skill_usage_sources",
     ],
   },
+  {
+    version: 27,
+    name: "Index MCP calls",
+    statements: [
+      `CREATE INDEX trace_spans_mcp_idx ON trace_spans (turn_id)
+        WHERE kind = 'tool' AND substr(name, 1, 4) = 'mcp_'`,
+    ],
+  },
 ];

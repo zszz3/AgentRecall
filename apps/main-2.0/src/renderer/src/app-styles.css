@@ -24,6 +24,7 @@
 @import "./styles/model-diagnostics.css" layer(pages);
 @import "./styles/skills-page.css" layer(pages);
 @import "./styles/skill-library.css" layer(pages);
+@import "./styles/mcp-page.css" layer(pages);
 @import "./styles/memory.css" layer(pages);
 @import "./styles/automation-upstream/part-01.css" layer(pages);
 @import "./styles/automation-upstream/part-02.css" layer(pages);

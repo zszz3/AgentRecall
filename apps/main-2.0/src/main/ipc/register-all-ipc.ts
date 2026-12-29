@@ -284,12 +284,8 @@ export function registerDesktopIpc(deps: RegisterDesktopIpcDependencies): Regist
     showJsonExportNotice: (exportPath, fidelity) => nativeDialogs.showJsonExportNotice(exportPath, fidelity),
   }));
 
+  registerAutomationIpc({ ipc: ipcMain, service: automationService });
   const dispose = combineIpcDisposers([
-    registerAutomationIpc({
-      ipc: ipcMain,
-      service: automationService,
-      send: (channel, payload) => mainWindow.send(channel, payload),
-    }),
     registerCoreIpc(ipcMain, {
       store,
       providerService,

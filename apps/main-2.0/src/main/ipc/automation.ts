@@ -76,10 +76,9 @@ const mcpServerSchema = z.object({
 interface RegisterAutomationIpcOptions {
   ipc: Pick<IpcMain, "handle">;
   service: NativeAutomationService;
-  send: (channel: string, payload: unknown) => void;
 }
 
-export function registerAutomationIpc({ ipc, service, send }: RegisterAutomationIpcOptions): () => void {
+export function registerAutomationIpc({ ipc, service }: RegisterAutomationIpcOptions): void {
   const ready = <Args extends unknown[], Result>(
     channel: string,
     handler: (...args: Args) => Result | Promise<Result>,
@@ -110,11 +109,4 @@ export function registerAutomationIpc({ ipc, service, send }: RegisterAutomation
   ready(AUTOMATION_CHANNELS.mcpClientConnections, () => service.mcp.clientConnections());
   ready(AUTOMATION_CHANNELS.mcpClientSet, (value: unknown) =>
     service.mcp.setClientConnection(mcpExternalClientUpdateSchema.parse(value) as McpExternalClientUpdate));
-  ready(AUTOMATION_CHANNELS.mcpCallLogs, () => service.mcp.listCallLogs());
-  ready(AUTOMATION_CHANNELS.mcpCallLogsClear, () => service.mcp.clearCallLogs());
-
-  const unsubscribeCallLogs = service.mcp.onCallLogsChanged?.((logs) => send(AUTOMATION_CHANNELS.mcpCallLogsChanged, logs));
-  return () => {
-    unsubscribeCallLogs?.();
-  };
 }

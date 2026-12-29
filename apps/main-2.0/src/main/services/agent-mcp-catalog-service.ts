@@ -1,6 +1,7 @@
 import path from "node:path";
 
 import { findAgentMcpServers, type AgentMcpCatalog } from "../../core/agent-mcp-servers";
+import { summarizeMcpCalls, type McpCallRecord, type McpServerUsage } from "../../core/mcp-usage";
 
 export interface AgentMcpCatalogDependencies {
   home: string;
@@ -12,6 +13,10 @@ export interface AgentMcpCatalogDependencies {
   revealPath(file: string): void;
 }
 
+export interface AgentMcpServiceDependencies extends AgentMcpCatalogDependencies {
+  listCalls(since: number, servers: readonly string[]): Promise<McpCallRecord[]>;
+}
+
 /**
  * Lists the MCP servers configured in the agents on this machine and lets the renderer open
  * only the configuration files that declare them; any other path is refused.
@@ -19,7 +24,7 @@ export interface AgentMcpCatalogDependencies {
 export class AgentMcpCatalogService {
   private listed = new Set<string>();
 
-  constructor(private readonly dependencies: AgentMcpCatalogDependencies) {}
+  constructor(private readonly dependencies: AgentMcpServiceDependencies) {}
 
   async list(): Promise<AgentMcpCatalog> {
     const { home, env, localProjects } = this.dependencies;
@@ -29,6 +34,12 @@ export class AgentMcpCatalogService {
       ...catalog.problems.map((problem) => problem.file),
     ]);
     return catalog;
+  }
+
+  /** What the servers were used for in the last `days` days, from the indexed Sessions. */
+  async usage(days: number): Promise<McpServerUsage[]> {
+    const { servers } = await this.list();
+    return summarizeMcpCalls(await this.dependencies.listCalls(Date.now() - days * 86_400_000, servers.map(({ name }) => name)));
   }
 
   async open(file: string): Promise<void> {

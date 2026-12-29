@@ -6,8 +6,6 @@
  * without leaking that layout across the rest of AgentRecall.
  */
 export type {
-  McpCallLogEntry,
-  McpCallMode,
   McpClientTransportPreference,
   McpExposureMode,
   McpExternalClientConnections,

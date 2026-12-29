@@ -39,16 +39,6 @@
       "sha256": "fcd99e5714c73b135a2e38bc191e87e9b7ab1b47f8982c39f77850feca25011b"
     },
     {
-      "path": "renderer/src/pages/mcp/McpPage.test.tsx",
-      "kind": "test",
-      "sha256": "2b51ebf0dc9bc58932170b7429baf4b8afde40529c563272fd4ce0466418951c"
-    },
-    {
-      "path": "renderer/src/pages/mcp/McpPage.tsx",
-      "kind": "source",
-      "sha256": "c658981a7af56cffebaacdb67750c834f4cce1ce1fd30dc37fb4fc0e98d2896f"
-    },
-    {
       "path": "renderer/src/pages/mcp/useMcpRegistry.ts",
       "kind": "source",
       "sha256": "56a01bdca0dc70f71179c27107d97c05746b93df0e3e061a51d18034de91b4dd"

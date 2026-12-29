@@ -3,6 +3,7 @@ import type { WorkspaceService } from "@agentrecall/workspace-core";
 import { bounded, requireTeam } from "./resource-search-service";
 import type { TeamWorkspaceService } from "./team-workspace-service";
 import type { TeamRequest } from "../../shared/ipc/team-workspace";
+import { parseReadRequest } from "../../core/session-read-request";
 
 const scope = { scope: z.enum(["local", "team"]).default("local"), teamId: z.string().min(1).max(64).optional() };
 const query = z.string().trim().min(1).max(1000);
@@ -51,7 +52,7 @@ export class KnowledgeSearchService {
   }
 
   async getSession(input: unknown): Promise<unknown> {
-    const args = sessionRead.parse(input);
+    const args = parseReadRequest(sessionRead, input);
     if (!args.sessionKey.startsWith("shared:")) {
       if (args.turnId || args.record) throw new Error("record 和 turnId 仅用于团队会话。");
       return bounded(await this.deps.localRead({ sessionKey: args.sessionKey, offset: args.offset, maxMessages: args.maxMessages,

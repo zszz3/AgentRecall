@@ -23,6 +23,37 @@ afterEach(async () => {
 });
 
 describe("findAgentMcpServers", () => {
+  it("reads the servers of PI-Desktop, DeepSeek Harness and Antigravity from where each keeps them", async () => {
+    const home = await tempDir();
+    const project = path.join(home, "work", "app");
+    const shared = path.join(home, ".agents", "servers");
+    const registry = path.join(home, ".dsh", "mcp-registry", "registry.json");
+    const antigravity = path.join(home, ".gemini", "config", "mcp_config.json");
+    await put(path.join(shared, "filesystem.json"), JSON.stringify({ id: "filesystem", label: "Files", transport: "stdio", command: "npx", args: ["server-filesystem", "/work"] }));
+    await put(path.join(shared, "broken.json"), "{");
+    await put(path.join(shared, "notes.txt"), "not a server");
+    await put(path.join(project, ".agents", "servers", "db.json"), JSON.stringify({ id: "db", transport: "http", url: "https://db.example.com/mcp" }));
+    await put(registry, JSON.stringify({ version: 1, connectors: [
+      { id: "c1", name: "agent-recall", transport: "stdio", command: "node", args: ["gateway.js"], url: "", env: { TOKEN: "secret" }, headers: {}, enabled: true },
+      { id: "c2", name: "search", transport: "http", command: "", args: [], url: "https://search.example.com/mcp", env: {}, headers: {}, enabled: false },
+    ] }));
+    await put(antigravity, "");
+
+    const { servers, problems } = await findAgentMcpServers({ home, env: {}, projects: [project] });
+
+    expect(problems).toEqual([{ file: path.join(shared, "broken.json"), message: "broken.json is not valid JSON." }]);
+    expect(servers.map(({ name, disabled, locations }) => [name, disabled, locations])).toEqual([
+      ["agent-recall", false, [{ agent: "DeepSeek Harness", scope: "user", project: null, file: registry }]],
+      ["db", false, [{ agent: "PI-Desktop", scope: "project", project, file: path.join(project, ".agents", "servers", "db.json") }]],
+      ["filesystem", false, [{ agent: "PI-Desktop", scope: "user", project: null, file: path.join(shared, "filesystem.json") }]],
+      ["search", true, [{ agent: "DeepSeek Harness", scope: "user", project: null, file: registry }]],
+    ]);
+
+    await fs.writeFile(antigravity, JSON.stringify({ mcpServers: { herd: { command: "herd" } } }));
+    const after = await findAgentMcpServers({ home, env: {}, projects: [] });
+    expect(after.servers.find(({ name }) => name === "herd")?.locations).toEqual([{ agent: "Antigravity", scope: "user", project: null, file: antigravity }]);
+  });
+
   it("lists the servers each agent and project configures once, without the values of variables, headers or secrets", async () => {
     const home = await tempDir();
     const project = path.join(home, "work", "app");

@@ -5,6 +5,7 @@ import { combineIpcDisposers, registerIpcHandler, type IpcMainRegistrar } from "
 export function registerAgentMcpIpc(ipc: IpcMainRegistrar, service: AgentMcpCatalogService): () => void {
   return combineIpcDisposers([
     registerIpcHandler(ipc, AGENT_MCP_IPC.list, () => service.list()),
+    registerIpcHandler(ipc, AGENT_MCP_IPC.usage, (_event, days) => service.usage(days)),
     registerIpcHandler(ipc, AGENT_MCP_IPC.open, (_event, file) => service.open(file)),
     registerIpcHandler(ipc, AGENT_MCP_IPC.reveal, (_event, file) => service.reveal(file)),
   ]);

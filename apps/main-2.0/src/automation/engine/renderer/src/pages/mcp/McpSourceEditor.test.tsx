@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { McpServerDefinition } from "../../../../shared/mcp/types";
 
-const model = vi.hoisted(() => ({
+const model = {
   servers: [] as McpServerDefinition[],
   draft: undefined as McpServerDefinition | undefined,
   dirty: false,
@@ -27,11 +27,9 @@ const model = vi.hoisted(() => ({
   remove: vi.fn(),
   importServers: vi.fn(),
   setDirty: vi.fn(),
-}));
+};
 
-vi.mock("./useMcpRegistry", () => ({ useMcpRegistry: () => model }));
-
-import { McpPage } from "./McpPage";
+import { McpSourceEditor } from "./McpSourceEditor";
 
 function server(overrides: Partial<McpServerDefinition>): McpServerDefinition {
   return {
@@ -61,7 +59,7 @@ function findArgumentsInput(container: HTMLElement): HTMLInputElement {
   return input;
 }
 
-describe("McpPage STDIO arguments input", () => {
+describe("McpSourceEditor STDIO arguments input", () => {
   let container: HTMLDivElement;
   let root: Root;
 
@@ -98,7 +96,7 @@ describe("McpPage STDIO arguments input", () => {
     });
     model.servers = [first, second];
     model.draft = first;
-    const renderPage = () => root.render(<McpPage language="en" />);
+    const renderPage = () => root.render(<McpSourceEditor language="en" model={{ ...model } as never} />);
     model.update.mockImplementation((next: McpServerDefinition) => {
       model.draft = next;
       model.dirty = true;

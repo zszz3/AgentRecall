@@ -24,6 +24,14 @@ export function unpackPayload(value: StoredPayload): string {
   return typeof value === "string" ? value : inflateRawSync(value).toString("utf8");
 }
 
+/** Loaders wrap plain text as `{ "text": … }`; other payloads keep their recorded JSON. */
+export function storedText(value: StoredPayload | null): string {
+  if (value === null) return "";
+  const json = unpackPayload(value);
+  const { text } = JSON.parse(json) as { text?: unknown };
+  return typeof text === "string" ? text : json;
+}
+
 /**
  * Packs a trace event body. Lifecycle events and reported context windows stay plain because
  * SQL reads their fields and `codex_turn_window_idx` indexes them; no query may apply JSON

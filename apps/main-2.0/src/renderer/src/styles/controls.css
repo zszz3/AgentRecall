@@ -56,19 +56,19 @@ select:not([multiple]):not([size]) {
 button:disabled { cursor: not-allowed; }
 
 /* Search fields already have an icon-bearing surface; avoid nested boxes. */
-:where(.searchbox, .remote-search, .mcp-search, .runtime-provider-search,
+:where(.searchbox, .remote-search, .runtime-provider-search,
   .palette-input-row) {
   border: 0;
   border-radius: var(--control-radius);
   background: var(--surface);
   box-shadow: var(--control-shadow);
 }
-:where(.searchbox, .remote-search, .mcp-search, .runtime-provider-search,
+:where(.searchbox, .remote-search, .runtime-provider-search,
   .palette-input-row):focus-within {
   outline: none;
   box-shadow: var(--focus-ring);
 }
-:where(.searchbox, .remote-search, .mcp-search, .runtime-provider-search,
+:where(.searchbox, .remote-search, .runtime-provider-search,
   .palette-input-row, .trajectory-search, .obs-search, .cmd-palette-input-row) input {
   background: transparent;
   border: 0;
@@ -79,7 +79,7 @@ button:disabled { cursor: not-allowed; }
 }
 .cmd-palette-input-row input { padding: 0; border-radius: 0; }
 /* The container shows focus, so the field inside must not add its own ring. */
-:where(.searchbox, .remote-search, .mcp-search, .runtime-provider-search,
+:where(.searchbox, .remote-search, .runtime-provider-search,
   .palette-input-row, .trajectory-search, .obs-search, .cmd-palette-input-row) input:focus-visible {
   border: 0;
   box-shadow: none;

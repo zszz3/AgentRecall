@@ -169,7 +169,6 @@ function builtinToolSource(name: string): "agent-recall-session-search" | "agent
 function createHubProtocolServer(
   gateway: McpHttpHubGateway,
   getAllowedServerIds: () => readonly string[] | undefined,
-  clientLabel: string,
 ): Server {
   const server = new Server(
     { name: "agent-recall", version: "2.0.0" },
@@ -185,7 +184,6 @@ function createHubProtocolServer(
     const allowedServerIds = getAllowedServerIds();
     const scopeOptions: McpGatewayScopeOptions = {
       ...(allowedServerIds ? { allowedServerIds } : {}),
-      clientLabel,
     };
     const builtins: Tool[] = [];
     let directTools: McpDirectHubTool[];
@@ -235,7 +233,6 @@ function createHubProtocolServer(
     const allowedServerIds = getAllowedServerIds();
     const scopeOptions: McpGatewayScopeOptions = {
       ...(allowedServerIds ? { allowedServerIds } : {}),
-      clientLabel,
     };
 
     try {
@@ -409,7 +406,6 @@ export async function startMcpHttpHub(options: StartMcpHttpHubOptions): Promise<
         const mcpServer = createHubProtocolServer(
           options.gateway,
           () => (route.clientId ? options.resolveAllowedServerIds?.(route.clientId) : undefined),
-          route.clientId ?? "http-hub",
         );
         transport.onclose = () => {
           const id = transport.sessionId ?? registeredId;
