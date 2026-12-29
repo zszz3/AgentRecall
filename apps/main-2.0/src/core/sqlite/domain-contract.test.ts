@@ -9,7 +9,7 @@ import type {
   SkillRepository,
   TeamSessionRepository,
 } from "../storage/repositories";
-import type { IndexedSession } from "../types";
+import type { IndexedSession, SessionSource } from "../types";
 import { SqliteDatabase } from "./database";
 import { SqliteMemoryCardRepository } from "./memory-card-repository";
 import { SQLITE_MIGRATIONS } from "./schema";
@@ -48,6 +48,10 @@ interface DomainContractHarness {
     name: string;
     status: string;
     error?: string | null;
+    /** Arguments; a string is stored as the loader left it. */
+    input?: unknown;
+    callId?: string;
+    startedAt?: number;
     attributes: Record<string, unknown>;
   }): Promise<void>;
   deleteSessionRaw(sessionKey: string): Promise<void>;
@@ -107,11 +111,12 @@ async function createHarness(): Promise<DomainContractHarness> {
       if (input.toolText) insertToolOutput(db, input.id, input.toolText);
     },
     async insertToolSpan(input) {
+      const payload = packSpanPayload(input.input === undefined ? null : { text: typeof input.input === "string" ? input.input : JSON.stringify(input.input) }, null, input.error ?? null);
       db.run(
         `
           insert into trace_spans (
-            id, turn_id, span_index, kind, name, status, error, attributes
-          ) values (?, ?, ?, 'tool', ?, ?, ?, ?)
+            id, turn_id, span_index, kind, name, status, error, attributes, input, payload_summary, call_id, started_at
+          ) values (?, ?, ?, 'tool', ?, ?, ?, ?, ?, ?, ?, ?)
         `,
         input.id,
         input.turnId,
@@ -120,6 +125,10 @@ async function createHarness(): Promise<DomainContractHarness> {
         input.status,
         input.error ?? null,
         JSON.stringify(input.attributes),
+        payload.input,
+        payload.summary,
+        input.callId ?? null,
+        input.startedAt ?? null,
       );
     },
     async deleteSessionRaw(sessionKey) {
@@ -218,64 +227,67 @@ describe("SQLite domain repositories contract", () => {
     await h.close();
   });
 
-  it("SkillRepository: triggers, tool outcomes, live report overview/medians/versions, and sync bindings", async () => {
+  it("SkillRepository: lists every Skill an agent started, once, with the step and message behind it", async () => {
     const now = Date.now();
-    await h.sessions.upsertIndexedSession(makeSession("local:claude:live", {
-      rawId: "claude-live", source: "claude-cli", filePath: "/fixtures/claude-live.jsonl", originalTitle: "Fix login bug",
-    }), []);
-    await h.sessions.upsertIndexedSession(makeSession("local:codex:eval-tools", {
-      rawId: "codex-eval-tools", filePath: "/fixtures/codex-rollout.jsonl", originalTitle: "Codex rollout",
-    }), []);
-    await h.insertTurn({ id: "live-turn-1", sessionKey: "local:claude:live", turnIndex: 7, startedAt: now - 60_000, endedAt: now + 60_000, totalTokens: 30_000, errorCount: 1 });
-    await h.insertTurn({ id: "live-turn-2", sessionKey: "local:claude:live", turnIndex: 8, startedAt: now + 120_000, endedAt: now + 180_000, totalTokens: 1_000, errorCount: 0 });
-    await h.insertTurn({ id: "eval-turn", sessionKey: "local:codex:eval-tools", turnIndex: 0, startedAt: 900, endedAt: 1_100 });
-    await h.insertToolSpan({ id: "runtime-failed", turnId: "eval-turn", spanIndex: 0, name: "web", status: "failed", error: "timeout 504", attributes: { tool: { canonicalName: "web.run", executionEvidence: "runtime-confirmed" } } });
-    await h.insertToolSpan({ id: "static-failed", turnId: "eval-turn", spanIndex: 1, name: "exec_command", status: "failed", attributes: { tool: { canonicalName: "exec_command", executionEvidence: "static-only" } } });
-    await h.insertToolSpan({ id: "request-running", turnId: "eval-turn", spanIndex: 2, name: "skills.read", status: "running", attributes: { tool: { canonicalName: "skills.read", executionEvidence: "recorded-request" } } });
-    await h.insertToolSpan({ id: "request-completed", turnId: "eval-turn", spanIndex: 3, name: "shell", status: "completed", attributes: { tool: { canonicalName: "exec_command", executionEvidence: "recorded-request" } } });
-    await h.insertToolSpan({ id: "legacy-failed", turnId: "eval-turn", spanIndex: 4, name: "legacy_tool", status: "failed", error: "boom", attributes: {} });
+    const add = async (source: SessionSource, turns: Array<{ prompt: string; calls?: Array<{ name: string; input: unknown; status?: string; callId?: string }> }>, session: Partial<Parameters<typeof makeSession>[1]> = {}) => {
+      const key = `local:${source}:${session.rawId ?? source}`;
+      await h.sessions.upsertIndexedSession(makeSession(key, { rawId: source, source, originalTitle: `${source} session`, ...session }), []);
+      for (const [turnIndex, turn] of turns.entries()) {
+        const turnId = `${key}:${turnIndex}`;
+        await h.insertTurn({ id: turnId, sessionKey: key, turnIndex, startedAt: now - 60_000 + turnIndex, userText: turn.prompt });
+        for (const [spanIndex, call] of (turn.calls ?? []).entries()) {
+          await h.insertToolSpan({
+            id: `${turnId}:${spanIndex}`, turnId, spanIndex, name: call.name, status: call.status ?? "completed", input: call.input,
+            callId: call.callId ?? `${turnId}:${spanIndex}`, startedAt: now - 50_000 + spanIndex, attributes: {},
+          });
+        }
+      }
+      return key;
+    };
+    const file = "/Users/a/.agents/skills/lark-doc/SKILL.md";
+    const pi = await add("pi-desktop", [{ prompt: "ship it", calls: [
+      { name: "Skill", input: { id: "test-driven-development" } },
+      { name: "Skill", input: { id: "missing" }, status: "failed" },
+      // An agent with a Skill tool reads the file to work on it, not to follow it.
+      { name: "Read", input: { path: file } },
+    ] }]);
+    await add("zcode-cli", [{ prompt: "z", calls: [{ name: "Skill", input: { input: { skill: "lark-im" }, output: "x".repeat(4_000) } }] }]);
+    // Loaders cut a long record off, which leaves arguments that no longer parse.
+    await add("qoder", [{ prompt: "q", calls: [{ name: "Skill", input: `{"input": {"skill": "lark-base"}, "output": "${"x".repeat(4_000)}` }] }]);
+    await add("antigravity", [{ prompt: "a", calls: [{ name: "read_file", input: { Path: file } }, { name: "read_file", input: { Path: "/a/notes.md" } }] }]);
+    await add("codex-cli", [
+      { prompt: "$review please" },
+      { prompt: "<skill>\n<name>review</name>\n<path>/Users/a/.codex/skills/review/SKILL.md</path>\nBody\n</skill>", calls: [
+        { name: "exec_command", input: { cmd: `sed -n '1,200p' ${file}` } },
+        { name: "exec_command", input: { cmd: `rm ${file}` } },
+      ] },
+    ]);
+    // DeepSeek Harness copies the parent's records into each subagent it forks.
+    const copied = { prompt: "go on", calls: [{ name: "skill", input: { name: "brainstorming" }, callId: "shared" }] };
+    await add("deepseek-cli", [copied], { rawId: "child", isSubagent: true, parentSessionId: "parent" });
+    const parent = await add("deepseek-cli", [copied], { rawId: "parent" });
+    await add("deepseek-cli", [{ prompt: "Check the pages", calls: [{ name: "skill", input: { name: "genui" } }] }], { rawId: "worker", isSubagent: true, parentSessionId: "parent" });
 
-    await expect(h.skills.hasClaudeHookUsageEvents()).resolves.toBe(false);
+    const triggers = await h.skills.listSkillTriggers(now - 86_400_000);
+    expect(triggers.map(({ source, skill, prompt }) => [source, skill, prompt]).sort()).toEqual([
+      ["antigravity", "lark-doc", "a"],
+      ["codex-cli", "lark-doc", "$review please"],
+      ["codex-cli", "review", "$review please"],
+      ["deepseek-cli", "brainstorming", "go on"],
+      ["deepseek-cli", "genui", null],
+      ["pi-desktop", "test-driven-development", "ship it"],
+      ["qoder", "lark-base", "q"],
+      ["zcode-cli", "lark-im", "z"],
+    ]);
+    expect(triggers.find((item) => item.skill === "test-driven-development")).toEqual({
+      skill: "test-driven-development", source: "pi-desktop", occurredAt: now - 50_000, sessionKey: pi, sessionTitle: "pi-desktop session",
+      projectPath: expect.any(String), turnId: `${pi}:0`, turnIndex: 0, spanId: `${pi}:0:0`, prompt: "ship it",
+    });
+    expect(triggers.find((item) => item.skill === "brainstorming")?.sessionKey).toBe(parent);
+    await expect(h.skills.listSkillTriggers(now)).resolves.toEqual([]);
+  });
 
-    await h.skills.upsertSkillUsageSource(
-      { agent: "claude", kind: "claude-session", path: "/fixtures/claude-session.jsonl", mtimeMs: 1, fileSize: 1 },
-      [
-        { agent: "claude", skill: "review", timestamp: now, sessionId: "claude-live", skillHash: "hash-b" },
-        { agent: "claude", skill: "review", timestamp: now - 10 * 86_400_000, skillHash: "hash-a" },
-        { agent: "claude", skill: "review", timestamp: now - 40 * 86_400_000 },
-      ],
-    );
-    await h.skills.upsertSkillUsageSource(
-      { agent: "codex", kind: "codex-session", path: "/fixtures/codex-rollout.jsonl", mtimeMs: 1, fileSize: 1 },
-      [
-        { agent: "codex", skill: "review", timestamp: 1_000, sessionId: "codex-eval-tools" },
-        { agent: "codex", skill: "other", timestamp: 2_000 },
-      ],
-    );
-    await expect(h.skills.hasClaudeHookUsageEvents()).resolves.toBe(true);
-    await expect(h.skills.isSkillUsageSourceFresh({ agent: "codex", kind: "codex-session", path: "/fixtures/codex-rollout.jsonl", mtimeMs: 1, fileSize: 1 })).resolves.toBe(true);
-
-    const triggers = await h.skills.listRecentSkillTriggers({ skill: "Review" });
-    expect(triggers).toHaveLength(4);
-    expect(triggers[0]).toMatchObject({ agent: "claude", linkState: "linked-turn", sessionKey: "local:claude:live", sessionTitle: "Fix login bug", turnId: "live-turn-1" });
-    expect(triggers[1]).toMatchObject({ agent: "claude", linkState: "unlinked", sessionKey: null, turnId: null });
-    expect(triggers[3]).toMatchObject({ agent: "codex", linkState: "linked-turn", sessionKey: "local:codex:eval-tools", turnId: "eval-turn" });
-    await expect(h.skills.listSkillTriggersForSession("local:codex:eval-tools")).resolves.toEqual(["other", "review"]);
-
-    const overview = await h.skills.listSkillUsageOverview();
-    const review = overview.find((row) => row.skill === "review");
-    expect(review).toMatchObject({ agent: "claude", totalTriggers: 4, triggers7d: 1, triggers30d: 2, linkedTriggers: 2 });
-
-    const signals = await h.skills.getSkillPerformanceSignals("Review");
-    expect(signals.sampleSize).toBe(2);
-    expect(signals.medianTotalTokens).toBe(15_000);
-    expect(signals.baselineTurnCount).toBe(3);
-    expect(signals.baselineMedianTotalTokens).toBe(1_000);
-
-    const groups = await h.skills.listSkillVersionGroups("review");
-    expect(groups.map((g) => g.skillHash)).toEqual(["hash-b", "hash-a", null]);
-
-    // Sync bindings move cleanly on remoteSkillId / portableIdentity reassignment
+  it("SkillRepository: sync bindings move cleanly on remoteSkillId and portableIdentity reassignment", async () => {
     await h.skills.upsertSkillSyncBinding({
       localSkillPath: "/skills/old/SKILL.md", portableIdentity: "codex-user/review", remoteSkillId: "remote-1",
       remoteUpdatedAt: "2026-07-16T00:00:00.000Z", remoteVersion: 1, lastContentHash: "old", lastSyncedAt: 1, direction: "upload",
@@ -290,33 +302,6 @@ describe("SQLite domain repositories contract", () => {
     });
     await h.skills.deleteSkillSyncBindingsForRemoteIds(["remote-1"]);
     await expect(h.skills.listSkillSyncBindings()).resolves.toEqual([]);
-
-    await h.skills.pruneSkillUsageSources([]);
-    await expect(h.skills.getSkillUsageSnapshot()).resolves.toMatchObject({ exists: false, totalEvents: 0 });
-
-    // Snapshot preserves deterministic first-seen casing by (source_path, event_index) across agents & Unicode
-    await h.skills.upsertSkillUsageSource(
-      { agent: "claude", kind: "claude-session", path: "/fixtures/z-later.jsonl", mtimeMs: 2, fileSize: 1 },
-      [
-        { agent: "claude", skill: "review", timestamp: 2_000 },
-        { agent: "claude", skill: "éclair", timestamp: 2_500 },
-      ],
-    );
-    await h.skills.upsertSkillUsageSource(
-      { agent: "codex", kind: "codex-session", path: "/fixtures/a-earlier.jsonl", mtimeMs: 1, fileSize: 1 },
-      [
-        { agent: "codex", skill: "Review", timestamp: 1_000 },
-        { agent: "codex", skill: "review", timestamp: 3_000 },
-        { agent: "claude", skill: "Éclair", timestamp: 1_500 },
-      ],
-    );
-    const snapshot = await h.skills.getSkillUsageSnapshot();
-    expect(snapshot.totalEvents).toBe(5);
-    expect(snapshot.byName["review"]).toEqual({ skill: "Review", count: 3, lastUsedAt: 3_000 });
-    expect(snapshot.byAgentName["codex:review"]).toEqual({ skill: "Review", count: 2, lastUsedAt: 3_000 });
-    expect(snapshot.byAgentName["claude:review"]).toEqual({ skill: "review", count: 1, lastUsedAt: 2_000 });
-    expect(snapshot.byName["éclair"]).toEqual({ skill: "Éclair", count: 2, lastUsedAt: 2_500 });
-    expect(snapshot.byAgentName["claude:éclair"]).toEqual({ skill: "Éclair", count: 2, lastUsedAt: 2_500 });
   });
 
   it("MemoryCardRepository: CRUD, supersede, rollback, orphan trigger, FTS5/CJK search, scheduling & backoff", async () => {

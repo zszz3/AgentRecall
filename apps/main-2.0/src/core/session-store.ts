@@ -13,11 +13,6 @@ import {
   readSessionSourceArtifacts,
   type SessionSourceArtifact,
 } from "./session-source-archive";
-import type {
-  SkillUsageEvent,
-  SkillUsageSnapshot,
-  SkillUsageSource,
-} from "./skill-usage";
 import { SqliteDatabase } from "./sqlite/database";
 import { SqliteEnvironmentRepository } from "./sqlite/environment-repository";
 import { SqliteMemoryCardRepository } from "./sqlite/memory-card-repository";
@@ -49,11 +44,8 @@ import type {
   SearchHistoryEntry,
   SessionFamily as SessionFamilyResult,
   SessionSyncBinding,
-  SkillPerformanceSignals,
   SkillSyncBinding,
-  SkillTriggerLink,
-  SkillUsageOverviewRow,
-  SkillVersionGroup,
+  SkillTrigger,
   TraceEventQueryOptions,
 } from "./storage/types";
 import type {
@@ -101,14 +93,9 @@ export type {
   SessionFamily,
   SessionSyncBinding,
   SessionSyncDirection,
-  SkillPerformanceBaseline,
-  SkillPerformanceSignals,
   SkillSyncBinding,
   SkillSyncDirection,
-  SkillTriggerLink,
-  SkillTriggerLinkState,
-  SkillUsageOverviewRow,
-  SkillVersionGroup,
+  SkillTrigger,
   SubagentSessionNode,
   SubagentSessionSummary,
   TraceEventQueryOptions,
@@ -578,59 +565,9 @@ export class SessionStore {
     return this.sessions.getTokenEvents(sessionKey);
   }
 
-  async isSkillUsageSourceFresh(source: SkillUsageSource): Promise<boolean> {
+  async listSkillTriggers(since: number): Promise<SkillTrigger[]> {
     await this.ready;
-    return this.skills.isSkillUsageSourceFresh(source);
-  }
-
-  async upsertSkillUsageSource(
-    source: SkillUsageSource,
-    events: readonly SkillUsageEvent[],
-  ): Promise<void> {
-    await this.ready;
-    await this.skills.upsertSkillUsageSource(source, events);
-  }
-
-  async pruneSkillUsageSources(activePaths: readonly string[]): Promise<void> {
-    await this.ready;
-    await this.skills.pruneSkillUsageSources(activePaths);
-  }
-
-  async listRecentSkillTriggers(
-    options: { skill?: string; limit?: number } = {},
-  ): Promise<SkillTriggerLink[]> {
-    await this.ready;
-    return this.skills.listRecentSkillTriggers(options);
-  }
-
-  async listSkillTriggersForSession(sessionKey: string): Promise<string[]> {
-    await this.ready;
-    return this.skills.listSkillTriggersForSession(sessionKey);
-  }
-
-  async listSkillUsageOverview(): Promise<SkillUsageOverviewRow[]> {
-    await this.ready;
-    return this.skills.listSkillUsageOverview();
-  }
-
-  async getSkillPerformanceSignals(skill: string): Promise<SkillPerformanceSignals> {
-    await this.ready;
-    return this.skills.getSkillPerformanceSignals(skill);
-  }
-
-  async listSkillVersionGroups(skill: string): Promise<SkillVersionGroup[]> {
-    await this.ready;
-    return this.skills.listSkillVersionGroups(skill);
-  }
-
-  async hasClaudeHookUsageEvents(): Promise<boolean> {
-    await this.ready;
-    return this.skills.hasClaudeHookUsageEvents();
-  }
-
-  async getSkillUsageSnapshot(): Promise<SkillUsageSnapshot> {
-    await this.ready;
-    return this.skills.getSkillUsageSnapshot();
+    return this.skills.listSkillTriggers(since);
   }
 
   async upsertSkillSyncBinding(binding: SkillSyncBinding): Promise<void> {

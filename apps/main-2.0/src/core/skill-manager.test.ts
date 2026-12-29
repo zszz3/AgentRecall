@@ -54,11 +54,38 @@ describe("listInstalledSkills", () => {
       "codex-shared",
       "claude-user",
       "antigravity-user",
+      "deepseek-user",
+      "zcode-user",
       "cursor-user",
       "codebuddy-user",
       "qoder-user",
       "trae-user",
       "pi-user",
+    ]);
+  });
+
+  it("reports every place a Skill is in, including linked folders and single files", () => {
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-recall-skill-copies-"));
+    temporaryDirectories.push(homeDir);
+    const shared = path.join(homeDir, ".agents", "skills");
+    const claude = path.join(homeDir, ".claude", "skills");
+    writeSkill(path.join(shared, "lark-doc"), "lark-doc");
+    writeSkill(path.join(homeDir, "repos", "diataxis"), "diataxis");
+    fs.mkdirSync(claude, { recursive: true });
+    for (const [target, name] of [[path.join(shared, "lark-doc"), "lark-doc"], [path.join(homeDir, "repos", "diataxis"), "diataxis"], [homeDir, "loop"]] as const) {
+      fs.symlinkSync(target, path.join(claude, name), process.platform === "win32" ? "junction" : "dir");
+    }
+    fs.writeFileSync(path.join(shared, "tdd.md"), "---\nname: tdd\ndescription: Write the test first\n---\nBody\n");
+    fs.writeFileSync(path.join(shared, "README.md"), "# Not a Skill\n");
+
+    const snapshot = listInstalledSkills({ homeDir, codexHome: path.join(homeDir, ".codex"), localAgentRootsOnly: true });
+
+    expect(snapshot.skills.map((skill) => skill.name)).toEqual(["diataxis", "lark-doc", "tdd"]);
+    expect(snapshot.copies).toEqual([
+      { name: "lark-doc", folder: "lark-doc", source: "codex-shared", path: path.join(shared, "lark-doc") },
+      { name: "tdd", folder: "tdd", source: "codex-shared", path: path.join(shared, "tdd.md") },
+      { name: "diataxis", folder: "diataxis", source: "claude-user", path: path.join(claude, "diataxis") },
+      { name: "lark-doc", folder: "lark-doc", source: "claude-user", path: path.join(claude, "lark-doc") },
     ]);
   });
 
@@ -139,6 +166,24 @@ describe("deleteInstalledSkill", () => {
       retainedBackupPaths: [],
     });
     expect(fs.existsSync(directoryPath)).toBe(false);
+  });
+
+  it("deletes a single-file Skill or a link without touching anything else", () => {
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-recall-skill-delete-"));
+    temporaryDirectories.push(homeDir);
+    const options = { homeDir, codexHome: path.join(homeDir, ".codex"), localAgentRootsOnly: true };
+    const shared = path.join(homeDir, ".agents", "skills");
+    const source = path.join(homeDir, "repos", "linked");
+    writeSkill(path.join(shared, "kept"), "kept");
+    writeSkill(source, "linked");
+    fs.writeFileSync(path.join(shared, "tdd.md"), "---\nname: tdd\ndescription: Write the test first\n---\n");
+    fs.symlinkSync(source, path.join(shared, "linked"), process.platform === "win32" ? "junction" : "dir");
+
+    deleteInstalledSkill(path.join(shared, "tdd.md"), options);
+    deleteInstalledSkill(path.join(shared, "linked", "SKILL.md"), options);
+
+    expect(fs.readdirSync(shared)).toEqual(["kept"]);
+    expect(fs.existsSync(path.join(source, "SKILL.md"))).toBe(true);
   });
 
   it("refuses to delete bundled Codex system Skills", () => {

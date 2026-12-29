@@ -129,6 +129,7 @@ describe("storage compaction", () => {
       drop table storage_compaction;
       drop index trace_spans_failed_idx;
       drop index trace_spans_read_idx;
+      drop index trace_spans_skill_idx;
       alter table trace_spans drop column payload_summary;
       alter table session_turns add column tool_text text not null default '';
       delete from schema_migrations where version in (21, 24);

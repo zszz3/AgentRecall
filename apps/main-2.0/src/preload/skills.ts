@@ -11,13 +11,10 @@ import type {
 import type { SkillsShDetail, SkillsShPage } from "../core/skills-sh";
 import type { SkillDiffSnapshot } from "../core/skill-diff";
 import type { RemoteSkill, SkillSyncBatchResult, SkillSyncInstallResult, SkillSyncSnapshot, SkillSyncUploadOutcome } from "../core/skill-sync";
-import type { SkillUsageRefreshStatus } from "../core/skill-usage";
-import type { SkillTriggerLink } from "../core/session-store";
+import type { SkillTrigger } from "../core/session-store";
 import type {
   LibrarySkillCreateResult,
   LibrarySkillDraft,
-  SkillPerformanceDetail,
-  SkillPerformanceOverview,
 } from "../shared/ipc/skills";
 import { SKILLS_IPC } from "../shared/ipc/skills";
 
@@ -59,7 +56,6 @@ export function createSkillsApi(ipc: SkillsIpcRenderer) {
     importDiscoveredSkill: (id: string): Promise<ManagedSkillImportResult> =>
       ipc.invoke(SKILLS_IPC.importDiscovered.channel, id),
     createLibrarySkill: (draft: LibrarySkillDraft): Promise<LibrarySkillCreateResult> => ipc.invoke(SKILLS_IPC.create.channel, draft),
-    refreshSkillUsage: (): Promise<SkillUsageRefreshStatus> => ipc.invoke(SKILLS_IPC.refreshUsage.channel),
     getSkillSyncSnapshot: (): Promise<SkillSyncSnapshot> => ipc.invoke(SKILLS_IPC.getSyncSnapshot.channel),
     uploadSkillToSync: (skillPath: string, force?: boolean): Promise<SkillSyncUploadOutcome> =>
       ipc.invoke(SKILLS_IPC.upload.channel, skillPath, force),
@@ -77,14 +73,7 @@ export function createSkillsApi(ipc: SkillsIpcRenderer) {
     copySkillPath: (skillPath: string): Promise<void> => ipc.invoke(SKILLS_IPC.copyPath.channel, skillPath),
     revealSkill: (targetPath: string): Promise<void> => ipc.invoke(SKILLS_IPC.reveal.channel, targetPath),
     deleteSkill: (skillPath: string): Promise<DeleteInstalledSkillResult> => ipc.invoke(SKILLS_IPC.delete.channel, skillPath),
-    getSkillUsageHookStatus: (): Promise<boolean> => ipc.invoke(SKILLS_IPC.getUsageHookStatus.channel),
-    installSkillUsageHook: (): Promise<string> => ipc.invoke(SKILLS_IPC.installUsageHook.channel),
-    uninstallSkillUsageHook: (): Promise<string> => ipc.invoke(SKILLS_IPC.uninstallUsageHook.channel),
-    listSkillTriggers: (options?: { skill?: string; limit?: number }): Promise<SkillTriggerLink[]> =>
-      options ? ipc.invoke(SKILLS_IPC.listTriggers.channel, options) : ipc.invoke(SKILLS_IPC.listTriggers.channel),
-    getSkillPerformanceOverview: (): Promise<SkillPerformanceOverview> => ipc.invoke(SKILLS_IPC.getPerformanceOverview.channel),
-    getSkillPerformanceDetail: (skill: string): Promise<SkillPerformanceDetail> =>
-      ipc.invoke(SKILLS_IPC.getPerformanceDetail.channel, skill),
+    listSkillTriggers: (days: number): Promise<SkillTrigger[]> => ipc.invoke(SKILLS_IPC.listTriggers.channel, days),
   };
 }
 

@@ -254,6 +254,9 @@
   overflow-wrap: anywhere;
 }
 
+/* Inside a card that already frames the text. */
+.skill-content .catalog-markdown { padding: 0; border-radius: 0; background: none; box-shadow: none; }
+
 .catalog-section {
   display: grid;
   gap: var(--space-2);
@@ -339,8 +342,4 @@
 
 .catalog-confirm > span {
   flex: 1 1 240px;
-}
-
-.skills-cloud-detail {
-  padding: 0;
 }

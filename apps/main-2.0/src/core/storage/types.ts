@@ -1,4 +1,3 @@
-import type { SkillUsageAgent } from "../skill-usage";
 import type { SearchOptions, SessionSource } from "../types";
 
 /**
@@ -82,48 +81,20 @@ export interface AssistantTextPosition {
 }
 
 export type SkillSyncDirection = "upload" | "download";
-export type SkillTriggerLinkState = "linked-turn" | "linked-session" | "unlinked";
-
-export interface SkillTriggerLink {
-  agent: SkillUsageAgent;
+/** One time an agent started a Skill. */
+export interface SkillTrigger {
   skill: string;
+  source: SessionSource;
   occurredAt: number;
-  linkState: SkillTriggerLinkState;
-  sessionKey: string | null;
-  sessionTitle: string | null;
-  projectPath: string | null;
-  turnId: string | null;
-}
-
-export interface SkillUsageOverviewRow {
-  agent: SkillUsageAgent;
-  skill: string;
-  totalTriggers: number;
-  triggers7d: number;
-  triggers30d: number;
-  lastTriggeredAt: number;
-  linkedTriggers: number;
-}
-
-export interface SkillPerformanceBaseline {
-  baselineTurnCount: number;
-  baselineMedianTotalTokens: number | null;
-  baselineMedianDurationMs: number | null;
-  baselineErrorTurnRatio: number | null;
-}
-
-export interface SkillPerformanceSignals extends SkillPerformanceBaseline {
-  sampleSize: number;
-  medianTotalTokens: number | null;
-  medianDurationMs: number | null;
-  errorTurnRatio: number | null;
-}
-
-export interface SkillVersionGroup {
-  skillHash: string | null;
-  triggerCount: number;
-  firstTriggeredAt: number;
-  lastTriggeredAt: number;
+  sessionKey: string;
+  sessionTitle: string;
+  projectPath: string;
+  turnId: string;
+  turnIndex: number;
+  /** The step that started it; null when it came with the prompt itself. */
+  spanId: string | null;
+  /** The start of what the user had asked for; null in a subagent, whose prompt an agent wrote. */
+  prompt: string | null;
 }
 
 export interface SkillSyncBinding {

@@ -1,4 +1,4 @@
-# Skill 库、安装与控制中心
+# Skill 库、安装与 Skill 页
 
 范围：统一桌面端管理的 Skill 库、本机多 Agent 分发、团队浏览与可选个人云端同步（架构决策见 [ADR 0028](../adr/0028-streamlined-team-space-and-skills.md)）。团队目录内的 Git Pull/Push 另见 [团队资产](team-assets.md)。
 
@@ -8,20 +8,45 @@
 | --- | --- | --- |
 | 本机发现的 Skill | 用户、项目、插件或系统已有内容 | 来源工具或用户维护 |
 | Skill 库 | AgentRecall 管理的源副本及来源信息 | 导入、新建、编辑、删除 |
-| 编码客户端安装目标 | 客户端可发现的安装入口（支持 Codex、`codex-shared`、Claude Code、Antigravity / `agy`、Cursor、CodeBuddy、Qoder、Trae、Pi，定义见 [agent-skill-registry.ts](../../apps/main-2.0/src/core/agent-skill-registry.ts)） | 明确切换目标开关或授权覆盖 |
+| 编码客户端安装目标 | 客户端可发现的安装入口（支持 Codex、`codex-shared`、Claude Code、Antigravity、DeepSeek Harness、ZCode、Cursor、CodeBuddy、Qoder、Trae、Pi，定义见 [agent-skill-registry.ts](../../apps/main-2.0/src/core/agent-skill-registry.ts)） | 明确切换目标开关或授权覆盖 |
 | 个人云端版本 | Supabase 中的版本化副本（默认收起，仅在已配置或从更多操作开启时显示） | 明确上传、恢复或加入库 |
 
 「加入 Skill 库」不自动安装到其他编码客户端，「安装到 Agent」不等同于分享给团队。
 
-## Skills 控制中心
+## Skill 页
 
-Skills 页提供四个顶层视图：**我的 Skills**（默认）、**团队 Skills**（接入团队时可用）、**表现**与 **发现市场**（公共 `skills.sh` 榜单、搜索与 AI 探索）。顶部支持新建 Skill、从本地目录导入与重新查找。
+左边是 Skill 名单，右边是选中的一个。名单只有名字和近 90 天的触发次数，分区一次展开一个，搜索时跨所有分区：
 
-- **双视角与清晰分组**：「我的 Skills」按作用域拆分为 **全局** 与 **项目级** 两个独立视角，并将同名 Skill（不区分大小写）跨托管库、用户目录、软链与项目目录去重聚合（托管库优先，保留全部生效位置）。全局视角提供按本机已有 Agent 与状态（`未启用`、`系统/插件`、`云端`）轻筛选及可折叠分组，并将只读系统/插件 Skill（`codex-system`、`claude-plugin`）与用户 Skill 分开展示；项目级视角按项目仓库独立分组（可折叠、支持下拉按项目筛选与一键展开/收起，并标注「全局已有」）；搜索框始终跨全局与所有项目联合检索。
-- **无感纳管（Auto-Adopt）**：对尚未入库的本机用户级 Skill 直接点击任意 Agent 开关时，先安全导入托管库并校验内容哈希一致，再将原路径平滑替换为托管软链并同步目标 Agent，避免「先入库即报冲突」。
-- **按本机检测折叠 Agent**：详情页内联开关条优先展示本机已检测到的常用客户端（Codex / 共享目录 / Claude / Antigravity / Cursor），其余未安装目标收入 `+ 更多` 菜单。
-- **表现**：只读已索引会话中的 Skill 触发记录，按 Skill 显示触发次数、已装未用或观测不到的状态、触发轮次的 token / 时长 / 错误占比与全库中位数对比、按内容 hash 切分的版本，以及可打开对应会话的最近触发。未安装使用统计 Hook 时提示安装，已索引会话中的触发仍会显示。实现见 [skill-performance-view.tsx](../../apps/main-2.0/src/renderer/src/features/skills/skill-performance-view.tsx)。
-- **多文件包预览与编辑**：支持在详情区切换查看 `SKILL.md` 及附属脚本/参考文件（文件数较多时默认折叠为带搜索筛选的抽屉），支持内联编辑 `SKILL.md`、在外部编辑器打开与一键「分享到团队」。
+| 分区 | 内容 |
+| --- | --- |
+| 用过的 | 近 90 天触发过的本机 Skill 和项目 Skill，次数多的在前 |
+| 没用过 | 全局可用但近 90 天没触发过的，包括系统和插件自带的 |
+| 项目自带 | 按项目列出所有项目 Skill；同一个 Skill 在多个项目里时，打开和删除都针对所选项目的那一份 |
+| 团队、只在云端 | 接入团队或配置个人云端后出现 |
+
+同名 Skill（不区分大小写，按名称、目录名和库标识匹配）合并成一条，库里的副本优先。右边依次是：
+
+- **装在哪**：每个能用它的 Agent 一个标签，点开可以在文件夹中显示，由 AgentRecall 安装的还可以移除。「装到其他 Agent」只列本机已有、并且不会让任何 Agent 得到第二份的目录。
+- **触发分布**：近 90 天每天的触发次数。
+- **触发记录**：按天列出时间、Agent、会话、当时的提问和项目；点一行打开会话并定位到触发的那一步。子代理的提示词由 Agent 编写，不当作用户提问显示。
+- **内容**：`SKILL.md` 和附属文件；库里的 Skill 可以直接编辑。
+
+「+」里有从 skills.sh 查找、从本地目录导入、新建和重新查找。实现见 [skills-page.tsx](../../apps/main-2.0/src/renderer/src/features/skills/skills-page.tsx)，合并与安装位置的规则在 [skill-entries.ts](../../apps/main-2.0/src/renderer/src/features/skills/skill-entries.ts)。
+
+**无感纳管**：把还没入库的 Skill 装到别的 Agent 时，先复制进库并核对内容，再把原目录换成指向库的链接。原来就是链接或单个文件的 Skill 保持原样。
+
+## 触发记录从哪里来
+
+触发直接从已索引的会话步骤里查，不另外扫描会话文件，也不需要安装 Hook；早期版本写进 Claude Code 设置的统计 Hook 在启动时移除。规则在 [skill-triggers.ts](../../apps/main-2.0/src/core/skill-triggers.ts)：
+
+- 有 Skill 工具的 Agent（Claude Code、PI-Desktop、DeepSeek Harness、ZCode 等）：每次成功调用算一次。它们读 `SKILL.md` 只算处理文件。
+- 没有 Skill 工具的 Agent（Codex、Antigravity、Cursor、OpenClaw、Pi、Oh My Pi）：读一次 `SKILL.md` 算一次；命令行只认单纯显示该文件的命令。
+- Codex 里用 `$名称` 触发的 Skill 按它插入的消息识别。
+- DeepSeek Harness 创建子代理时会把父会话的记录复制过去，同一次调用只算一次，归父会话。
+
+## 各 Agent 的 Skill 目录
+
+除了自己的目录，Codex、Antigravity、DeepSeek Harness 和 PI-Desktop 还读共用的 `~/.agents/skills`，其中 DeepSeek Harness 和 PI-Desktop 也认放在那里的单个 `.md` 文件。Antigravity 自己的目录是 `~/.gemini/config/skills`；它会沿项目的上级目录查找 `.agents/skills`，所以用户主目录下的项目都能用到共用目录。目录里的符号链接会跟随，但不会继续往链接内部查找。
 
 「重新查找」刷新 Skill 库、强制重新扫描本机 Agent 目录并重读团队目录；打开页面默认读取缓存的本机扫描结果，不会每次重扫。团队 Skill 的新增和发布流程另见 [团队资产](team-assets.md)。
 
@@ -72,10 +97,12 @@ AI 探索先由 [AgentRecall 模型](providers.md#agentrecall-模型)把自然�
 | 安装链接创建失败 | 原冲突内容被恢复或给出恢复信息 |
 | 删除时后续目标失败 | 已处理的目标按阶段恢复 |
 | 删除系统 Skill | 拒绝操作 |
+| 删除链接或单文件 Skill | 只删链接或该文件，不动链接指向的目录和其他 Skill |
+| 子代理复制了父会话的调用 | 只算一次，点开是父会话 |
 | 云端路径包含越界段 | 不在受管根目录外写入 |
 
 ## 验证入口
 
-[Skills 页测试](../../apps/main-2.0/src/renderer/src/features/skills/skills-page.test.tsx)覆盖同名合并、分组、加入 Skill 库、删除确认和重新查找；[管理库测试](../../apps/main-2.0/src/core/managed-skill-library.test.ts)覆盖安装别名、逐目标强制授权及删除恢复；[发现与基础操作测试](../../apps/main-2.0/src/core/skill-manager.test.ts)覆盖候选和系统 Skill 保护。
+[Skills 页测试](../../apps/main-2.0/src/renderer/src/features/skills/skills-page.test.tsx)覆盖名单、触发记录、装上与移除、编辑、分享、删除确认和团队 Skill；[合并规则测试](../../apps/main-2.0/src/renderer/src/features/skills/skill-entries.test.ts)覆盖同名合并、项目命名和安装位置；[管理库测试](../../apps/main-2.0/src/core/managed-skill-library.test.ts)覆盖安装别名、逐目标强制授权及删除恢复；[发现与基础操作测试](../../apps/main-2.0/src/core/skill-manager.test.ts)覆盖候选和系统 Skill 保护。
 
 上述测试应使用临时目录。不能用开发者真实 Skill 库验证卸载、覆盖或清理，也不能把成功导入视作 Skill 本身质量或脚本安全性的保证。

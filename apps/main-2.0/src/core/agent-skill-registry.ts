@@ -6,7 +6,7 @@
 // mapping functions elsewhere.
 
 /** Stable identifier of an agent AgentRecall can manage Skills for. */
-export type SkillAgent = "codex" | "claude" | "antigravity" | "cursor" | "codebuddy" | "qoder" | "trae" | "pi";
+export type SkillAgent = "codex" | "claude" | "antigravity" | "deepseek" | "zcode" | "pi-desktop" | "cursor" | "codebuddy" | "qoder" | "trae" | "pi";
 
 /** An agent directory a managed Skill can be installed into. */
 export type SkillInstallTarget =
@@ -14,6 +14,8 @@ export type SkillInstallTarget =
   | "codex-shared"
   | "claude"
   | "antigravity"
+  | "deepseek"
+  | "zcode"
   | "cursor"
   | "codebuddy"
   | "qoder"
@@ -33,6 +35,9 @@ export type SkillSource =
   | "claude-project"
   | "claude-plugin"
   | "antigravity-user"
+  | "deepseek-user"
+  | "deepseek-project"
+  | "zcode-user"
   | "cursor-user"
   | "cursor-project"
   | "codebuddy-user"
@@ -56,8 +61,8 @@ export interface AgentSkillRegistryEntry {
   detectDir: string | null;
   /** Portable sync scope; null when Skills are not syncable. */
   portableScope: SkillPortableScope | null;
-  /** Whether skill usage tracking supports this agent. */
-  hasSkillUsage: boolean;
+  /** What the agent takes from ~/.agents/skills: nothing, Skill folders, or also Skills that are a single file. */
+  sharedSkills: "none" | "folders" | "folders-and-files";
   /** Whether this agent has a user-level scan source (e.g. codex-user). */
   hasUserSource: boolean;
   /** Whether this agent has a project-level scan source (e.g. codex-project). */
@@ -72,7 +77,7 @@ export const AGENT_SKILL_REGISTRY: readonly AgentSkillRegistryEntry[] = [
     skillDir: ".codex/skills",
     detectDir: ".codex",
     portableScope: "codex-user",
-    hasSkillUsage: true,
+    sharedSkills: "folders",
     hasUserSource: true,
     hasProjectSource: true,
   },
@@ -83,18 +88,40 @@ export const AGENT_SKILL_REGISTRY: readonly AgentSkillRegistryEntry[] = [
     skillDir: ".claude/skills",
     detectDir: ".claude",
     portableScope: "claude-user",
-    hasSkillUsage: true,
+    sharedSkills: "none",
     hasUserSource: true,
     hasProjectSource: true,
   },
   {
     id: "antigravity",
     installTarget: "antigravity",
-    label: "Antigravity (agy)",
-    skillDir: ".gemini/antigravity/skills",
+    label: "Antigravity",
+    skillDir: ".gemini/config/skills",
     detectDir: ".gemini/antigravity",
     portableScope: null,
-    hasSkillUsage: false,
+    sharedSkills: "folders",
+    hasUserSource: true,
+    hasProjectSource: false,
+  },
+  {
+    id: "deepseek",
+    installTarget: "deepseek",
+    label: "DeepSeek Harness",
+    skillDir: ".dsh/skills",
+    detectDir: ".dsh",
+    portableScope: null,
+    sharedSkills: "folders-and-files",
+    hasUserSource: true,
+    hasProjectSource: true,
+  },
+  {
+    id: "zcode",
+    installTarget: "zcode",
+    label: "ZCode",
+    skillDir: ".zcode/skills",
+    detectDir: ".zcode",
+    portableScope: null,
+    sharedSkills: "none",
     hasUserSource: true,
     hasProjectSource: false,
   },
@@ -105,7 +132,7 @@ export const AGENT_SKILL_REGISTRY: readonly AgentSkillRegistryEntry[] = [
     skillDir: ".cursor/skills",
     detectDir: ".cursor",
     portableScope: null,
-    hasSkillUsage: false,
+    sharedSkills: "none",
     hasUserSource: true,
     hasProjectSource: true,
   },
@@ -116,7 +143,7 @@ export const AGENT_SKILL_REGISTRY: readonly AgentSkillRegistryEntry[] = [
     skillDir: ".codebuddy/skills",
     detectDir: ".codebuddy",
     portableScope: null,
-    hasSkillUsage: false,
+    sharedSkills: "none",
     hasUserSource: true,
     hasProjectSource: true,
   },
@@ -127,7 +154,7 @@ export const AGENT_SKILL_REGISTRY: readonly AgentSkillRegistryEntry[] = [
     skillDir: ".qoder/skills",
     detectDir: ".qoder",
     portableScope: "qoder-user",
-    hasSkillUsage: true,
+    sharedSkills: "none",
     hasUserSource: true,
     hasProjectSource: true,
   },
@@ -138,7 +165,7 @@ export const AGENT_SKILL_REGISTRY: readonly AgentSkillRegistryEntry[] = [
     skillDir: ".trae/skills",
     detectDir: ".trae",
     portableScope: null,
-    hasSkillUsage: false,
+    sharedSkills: "none",
     hasUserSource: true,
     hasProjectSource: true,
   },
@@ -149,8 +176,19 @@ export const AGENT_SKILL_REGISTRY: readonly AgentSkillRegistryEntry[] = [
     skillDir: ".pi/agent/skills",
     detectDir: ".pi",
     portableScope: null,
-    hasSkillUsage: false,
+    sharedSkills: "none",
     hasUserSource: true,
+    hasProjectSource: false,
+  },
+  {
+    id: "pi-desktop",
+    installTarget: null,
+    label: "PI-Desktop",
+    skillDir: null,
+    detectDir: ".pi-desktop",
+    portableScope: null,
+    sharedSkills: "folders-and-files",
+    hasUserSource: false,
     hasProjectSource: false,
   },
 ];

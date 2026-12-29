@@ -14,7 +14,7 @@
 | [会话与资源检索](knowledge-search.md) | 桌面端 + CLI + MCP | 范围、结果模型、分页、权限与本地读取 |
 | [Runtime、Agent 与 Eval 的移除](runtime.md) | 桌面端 | 保留的数据表、历史调用读取与旧设置清理 |
 | [MCP](mcp.md) | 桌面端 + Gateway | 工具发现、当前开关、调用与客户端连接 |
-| [Skills](skills.md) | 桌面端 | 控制中心视图、无感纳管、去重、客户端安装与删除恢复 |
+| [Skills](skills.md) | 桌面端 | 页面、触发记录、各 Agent 的目录、客户端安装与删除恢复 |
 | [目录 Memory 的移除](memory.md) | 桌面端 | 旧 Hook 清理、旧数据库记录与磁盘数据删除 |
 | [指令](instructions.md) | 桌面端 | 查找各 Agent 用户级、项目与团队指令文件的范围、只读访问与页面 |
 | [服务商配置](providers.md) | 桌面端 | 命名配置、凭据隔离、客户端启用、摘要复用与模型检测 |

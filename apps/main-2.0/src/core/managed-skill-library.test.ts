@@ -1166,6 +1166,27 @@ describe("ManagedSkillLibrary conflicting installation targets", () => {
       entry.includes(".agent-recall-backup-"))).toBe(true);
   });
 
+  it("copies a linked folder or a single file into the library and leaves the original as it is", () => {
+    const { homeDir, library } = createManagedSkillFixture();
+    const shared = path.join(homeDir, ".agents", "skills");
+    const repository = path.join(homeDir, "repos", "diataxis");
+    const link = path.join(homeDir, ".claude", "skills", "diataxis");
+    writeBundledSkill(path.dirname(repository), "diataxis", "1");
+    fs.mkdirSync(shared, { recursive: true });
+    fs.mkdirSync(path.dirname(link), { recursive: true });
+    fs.symlinkSync(repository, link, process.platform === "win32" ? "junction" : "dir");
+    const file = path.join(shared, "tdd.md");
+    fs.writeFileSync(file, "---\nname: tdd\ndescription: Write the test first\n---\nBody\n");
+
+    expect(library.adoptLocalSkill(path.join(link, "SKILL.md"), "codex-shared").managedId).toBe("diataxis");
+    expect(library.adoptLocalSkill(file, "claude").managedId).toBe("tdd");
+
+    expect(fs.realpathSync(link)).toBe(fs.realpathSync(repository));
+    expect(fs.readFileSync(file, "utf8")).toContain("Body");
+    expect(fs.readFileSync(path.join(shared, "diataxis", "SKILL.md"), "utf8")).toContain("diataxis");
+    expect(fs.readFileSync(path.join(homeDir, ".claude", "skills", "tdd", "SKILL.md"), "utf8")).toContain("Body");
+  });
+
   it("auto-adopts an unmanaged local Skill, converts its original path cleanly without conflict, and toggles another target", () => {
     const root = fs.mkdtempSync(path.join(tmpdir(), "agent-recall-adopt-skill-"));
     temporaryDirectories.push(root);

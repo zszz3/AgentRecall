@@ -11,11 +11,8 @@ import type {
   SearchHistoryEntry,
   SessionFamily,
   SessionSyncBinding,
-  SkillPerformanceSignals,
   SkillSyncBinding,
-  SkillTriggerLink,
-  SkillUsageOverviewRow,
-  SkillVersionGroup,
+  SkillTrigger,
   TraceEventQueryOptions,
 } from "./types";
 import type {
@@ -25,7 +22,6 @@ import type {
   TeamSessionTurnsPage,
   TeamSharedSession,
 } from "../../shared/team-sessions";
-import type { SkillUsageEvent, SkillUsageSnapshot, SkillUsageSource } from "../skill-usage";
 import type { MaterializedAttachment } from "../session-attachments";
 import type { SessionBulkDeleteTarget } from "../session-bulk-delete";
 import type { DerivedSessionTimeline } from "../turns/derive-turns";
@@ -227,16 +223,8 @@ export interface SessionStatsRepository {
 export type SessionFamilyFinder = (sessionKey: string) => Promise<SessionFamily>;
 
 export interface SkillRepository {
-  isSkillUsageSourceFresh(source: SkillUsageSource): Promise<boolean>;
-  upsertSkillUsageSource(source: SkillUsageSource, events: readonly SkillUsageEvent[]): Promise<void>;
-  pruneSkillUsageSources(activePaths: readonly string[]): Promise<void>;
-  listRecentSkillTriggers(options?: { skill?: string; limit?: number }): Promise<SkillTriggerLink[]>;
-  listSkillTriggersForSession(sessionKey: string): Promise<string[]>;
-  listSkillUsageOverview(): Promise<SkillUsageOverviewRow[]>;
-  getSkillPerformanceSignals(skill: string): Promise<SkillPerformanceSignals>;
-  listSkillVersionGroups(skill: string): Promise<SkillVersionGroup[]>;
-  hasClaudeHookUsageEvents(): Promise<boolean>;
-  getSkillUsageSnapshot(): Promise<SkillUsageSnapshot>;
+  /** Every Skill started since then, newest first. */
+  listSkillTriggers(since: number): Promise<SkillTrigger[]>;
   upsertSkillSyncBinding(binding: SkillSyncBinding): Promise<void>;
   getSkillSyncBindingForLocalPath(localSkillPath: string): Promise<SkillSyncBinding | null>;
   getSkillSyncBindingForPortableIdentity(portableIdentity: string): Promise<SkillSyncBinding | null>;

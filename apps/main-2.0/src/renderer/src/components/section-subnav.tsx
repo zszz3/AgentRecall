@@ -1,5 +1,4 @@
 import type { ReactElement } from "react";
-import { BrainCircuit, FileText, Library, PackageSearch, PlugZap } from "lucide-react";
 import type { LanguageMode } from "../language";
 import type { AppPage } from "./app-navigation";
 
@@ -28,20 +27,11 @@ export function SectionSubnav({
   const section = sectionOfPage(activePage);
   if (!section) return null;
 
-  const title = { icon: <Library size={15} aria-hidden="true" />, label: l("Library", "资产库"), region: l("Library sections", "资产库分区") };
-  const tabLabels: Record<string, { label: string; icon: ReactElement }> = {
-    skills: { label: "Skills", icon: <PackageSearch size={13} aria-hidden="true" /> },
-    mcp: { label: "MCP", icon: <PlugZap size={13} aria-hidden="true" /> },
-    instructions: { label: l("Instructions", "指令"), icon: <FileText size={13} aria-hidden="true" /> },
-    memories: { label: "Memory", icon: <BrainCircuit size={13} aria-hidden="true" /> },
-  };
+  const tabLabels: Partial<Record<AppPage, string>> = { skills: "Skill", mcp: "MCP", instructions: l("Instructions", "指令"), memories: "Memory" };
 
   return (
-    <nav className="section-subnav" aria-label={title.region}>
-      <div className="section-subnav-title">
-        {title.icon}
-        <span>{title.label}</span>
-      </div>
+    <nav className="section-subnav" aria-label={l("Library sections", "资产库分区")}>
+      <span className="section-subnav-title">{l("Library", "资产库")}</span>
       <div className="section-subnav-tabs">
         {SECTION_PAGES[section].map((page) => (
           <button
@@ -51,8 +41,7 @@ export function SectionSubnav({
             className={`section-subnav-tab${activePage === page ? " is-active" : ""}`}
             onClick={() => onNavigate(page)}
           >
-            {tabLabels[page].icon}
-            <span>{tabLabels[page].label}</span>
+            {tabLabels[page]}
           </button>
         ))}
       </div>

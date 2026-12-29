@@ -1,7 +1,5 @@
 import { z } from "zod";
 import { SKILL_INSTALL_TARGETS, type SkillInstallTarget } from "../../core/agent-skill-registry";
-import type { SkillPerformanceSignals, SkillVersionGroup } from "../../core/session-store";
-import type { SkillUsageAgent } from "../../core/skill-usage";
 import { defineIpcRequest } from "./contract";
 
 const noInput = z.tuple([]);
@@ -17,43 +15,6 @@ const managedSkillIdInput = z.string().trim().min(1).max(80)
 export interface LibrarySkillDraft { id: string; description: string; body: string; originLabel?: string }
 /** `conflict`: the library already has a different Skill with this ID; nothing was written. */
 export interface LibrarySkillCreateResult { status: "imported" | "existing" | "conflict"; managedId: string }
-
-// Evidence-ladder state for a skill in the performance overview. "unobserved"
-// means the collection pipeline cannot see this skill yet, which must never be
-// presented as "never used".
-export type SkillPerformanceObservation = "exercised" | "never-used" | "unobserved";
-
-export interface SkillPerformanceOverviewItem {
-  skill: string;
-  // Agent of the most recent trigger; null when the skill has none yet.
-  agent: SkillUsageAgent | null;
-  installed: boolean;
-  totalTriggers: number;
-  triggers7d: number;
-  triggers30d: number;
-  lastTriggeredAt: number | null;
-  linkedTriggers: number;
-  observation: SkillPerformanceObservation;
-}
-
-export interface SkillPerformanceOverview {
-  hookInstalled: boolean;
-  // Whether the claude hook pipeline has demonstrably produced records.
-  claudeHookObservable: boolean;
-  skills: SkillPerformanceOverviewItem[];
-}
-
-export interface SkillPerformanceVersionGroup extends SkillVersionGroup {
-  current: boolean;
-}
-
-export interface SkillPerformanceDetail {
-  skill: string;
-  signals: SkillPerformanceSignals;
-  versions: SkillPerformanceVersionGroup[];
-  currentHash: string | null;
-  remoteVersion: number | null;
-}
 
 const librarySkillDraftInput = z.object({
   id: z.string().trim().min(1).max(80).regex(/^[a-z0-9][a-z0-9._-]*$/),
@@ -101,15 +62,6 @@ const discoveredSkillIdInput = z.string().trim().min(1).max(512).refine((value) 
 const optionalBooleanInput = z
   .union([z.tuple([pathInput]), z.tuple([pathInput, z.boolean().optional()])])
   .transform((input): [string, boolean] => [input[0], input[1] ?? false]);
-const triggersQueryInput = z
-  .union([
-    z.tuple([]),
-    z.tuple([z.object({
-      skill: z.string().trim().max(200).optional(),
-      limit: z.number().int().min(1).max(500).optional(),
-    }).strict().optional()]),
-  ])
-  .transform((input): [{ skill?: string; limit?: number }] => [input[0] ?? {}]);
 export const SKILLS_IPC = {
   list: defineIpcRequest("skills:list", noInput),
   listImportCandidates: defineIpcRequest("skills:import-candidates", optionalRefreshInput),
@@ -126,7 +78,6 @@ export const SKILLS_IPC = {
   getDiscovered: defineIpcRequest("skills:discover-detail", z.tuple([discoveredSkillIdInput])),
   importDiscovered: defineIpcRequest("skills:discover-import", z.tuple([discoveredSkillIdInput])),
   create: defineIpcRequest("skills:create", z.tuple([librarySkillDraftInput])),
-  refreshUsage: defineIpcRequest("skills:refresh-usage", noInput),
   getSyncSnapshot: defineIpcRequest("skills:sync-snapshot", noInput),
   upload: defineIpcRequest("skills:sync-upload", optionalBooleanInput),
   install: defineIpcRequest("skills:sync-install", z.tuple([remoteIdInput])),
@@ -138,10 +89,5 @@ export const SKILLS_IPC = {
   copyPath: defineIpcRequest("skills:copy-path", z.tuple([pathInput])),
   reveal: defineIpcRequest("skills:reveal", z.tuple([pathInput])),
   delete: defineIpcRequest("skills:delete", z.tuple([pathInput])),
-  getUsageHookStatus: defineIpcRequest("skills:usage-hook-status", noInput),
-  installUsageHook: defineIpcRequest("skills:install-usage-hook", noInput),
-  uninstallUsageHook: defineIpcRequest("skills:uninstall-usage-hook", noInput),
-  listTriggers: defineIpcRequest("skills:list-triggers", triggersQueryInput),
-  getPerformanceOverview: defineIpcRequest("skills:performance-overview", noInput),
-  getPerformanceDetail: defineIpcRequest("skills:performance-detail", z.tuple([z.string().trim().min(1).max(200)])),
+  listTriggers: defineIpcRequest("skills:list-triggers", z.tuple([z.number().int().min(1).max(3650)])),
 } as const;

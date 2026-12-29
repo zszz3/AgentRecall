@@ -27,8 +27,8 @@ automation 中只保留 MCP 部分：MCP 客户端、内置 MCP 服务、工具�
 | 从包含 Eval 数据的版本升级 | 应用正常启动，Eval 表与数据保留，界面中没有 Runtime、Agent 或 Eval 入口 |
 | 会话页切换到「AgentRecall 调用」 | 历史调用创建的会话仍可列出、按场景筛选并打开 |
 | 设置文件含 `evalEnabled: true` | 加载成功；下一次保存后文件中不再出现该键 |
-| 打开 Skill 页「表现」 | 无需开启任何开关即可查看触发统计 |
+| 打开 Skill 页 | 无需开启任何开关即可查看触发记录 |
 
 ## 实现与测试入口
 
-[NativeAutomationService](../../apps/main-2.0/src/main/services/automation-service.ts)、[automation IPC](../../apps/main-2.0/src/main/ipc/automation.ts)、[automation preload](../../apps/main-2.0/src/preload/automation.ts)、[设置加载测试](../../apps/main-2.0/src/core/platform.test.ts)、[Skill 表现视图](../../apps/main-2.0/src/renderer/src/features/skills/skill-performance-view.tsx)。
+[NativeAutomationService](../../apps/main-2.0/src/main/services/automation-service.ts)、[automation IPC](../../apps/main-2.0/src/main/ipc/automation.ts)、[automation preload](../../apps/main-2.0/src/preload/automation.ts)、[设置加载测试](../../apps/main-2.0/src/core/platform.test.ts)、[Skill 页](../../apps/main-2.0/src/renderer/src/features/skills/skills-page.tsx)。
