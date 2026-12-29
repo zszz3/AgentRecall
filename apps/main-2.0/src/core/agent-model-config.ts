@@ -33,6 +33,15 @@ export interface AgentModelProviderOption {
 /** Local agents whose model settings AgentRecall can import. */
 export const AGENT_MODEL_IMPORT_SOURCES = ["zcode", "dsh", "codex", "claude-code", "cc-switch", "pi", "opencode"] as const;
 export type AgentModelImportSource = (typeof AGENT_MODEL_IMPORT_SOURCES)[number];
+export const AGENT_MODEL_IMPORT_SOURCE_LABELS: Record<AgentModelImportSource, string> = {
+  zcode: "ZCode",
+  dsh: "DeepSeek Harness",
+  codex: "Codex",
+  "claude-code": "Claude Code",
+  "cc-switch": "CC Switch",
+  pi: "Pi",
+  opencode: "OpenCode",
+};
 
 /**
  * A model service another local agent is set up with: one host and one API

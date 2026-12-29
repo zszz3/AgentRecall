@@ -3,7 +3,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { listDiagnosticSubscriptions, readDiagnosticAccountId } from "./diagnostic-subscriptions";
+import { antigravityRunner, listDiagnosticSubscriptions, readDiagnosticAccountId, UnsupportedModelError } from "./diagnostic-subscriptions";
 
 let home: string;
 let env: NodeJS.ProcessEnv;
@@ -46,6 +46,43 @@ else if (codex) {
 `);
   if (windows) await put(`${source}.cmd`, `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`);
   else await chmod(script, 0o755);
+}
+
+const CONVERSATION = "83d3487e-70d8-484b-bd68-93c39fcff6bb";
+
+/** Stands in for `agy`: it announces a conversation, leaves its files behind and deletes only the database. */
+async function fakeAntigravity() {
+  const windows = process.platform === "win32";
+  const script = path.join(home, "antigravity.cjs");
+  await writeFile(script, `const fs = require('node:fs');
+const path = require('node:path');
+const args = process.argv.slice(2);
+const root = path.join(process.env.HOME, '.gemini', 'antigravity-cli');
+if (args[0] === 'conversations') {
+  fs.appendFileSync(path.join(__dirname, 'cleaned.txt'), args.join(' ') + '\\n');
+  process.exit(0);
+}
+fs.writeFileSync(path.join(__dirname, 'call.json'), JSON.stringify({ args, cwd: process.cwd() }));
+const prompt = args[args.indexOf('--print') + 1];
+const model = args[args.indexOf('--model') + 1];
+const say = (event) => console.log(JSON.stringify(event));
+if (model === 'unknown') {
+  say({ event: 'result', result: { conversation_id: '', status: 'ERROR', response: '', error: 'model unknown is not recognized as a known model or custom model in settings' } });
+  process.exit(1);
+}
+fs.mkdirSync(path.join(root, 'brain', '${CONVERSATION}'), { recursive: true });
+say({ event: 'init', conversation_id: '${CONVERSATION}' });
+if (prompt === 'wait') setInterval(() => {}, 1000);
+else say({ event: 'result', result: { conversation_id: '${CONVERSATION}', status: 'SUCCESS', response: prompt === 'tool' ? '' : '42\\n' } });
+`);
+  if (windows) await put("agy.cmd", `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`);
+  else {
+    await put("agy", `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`);
+    await chmod(path.join(home, "agy"), 0o755);
+  }
+  const kept = path.join(home, ".gemini/antigravity-cli/brain/kept-conversation");
+  await mkdir(kept, { recursive: true });
+  return kept;
 }
 
 beforeEach(async () => {
@@ -147,5 +184,39 @@ describe("subscription diagnostics", () => {
       await expect(running).rejects.toMatchObject({ name: "AbortError" });
     }
     expect(existsSync(JSON.parse(await readFile(callPath, "utf8")).home)).toBe(false);
+  });
+
+  it("runs Antigravity without tools and removes only the conversation it created", async () => {
+    const kept = await fakeAntigravity();
+    const run = antigravityRunner(home, env)!;
+    const signal = new AbortController().signal;
+    expect(await run("gemini-4-neon-low", "math", signal)).toEqual({ text: "42" });
+    const call = JSON.parse(await readFile(path.join(home, "call.json"), "utf8"));
+    expect(call.args).toEqual(expect.arrayContaining(["--model", "gemini-4-neon-low", "--settings", '{"toolPermission":"strict"}', "--no-server"]));
+    expect(path.basename(path.dirname(call.cwd))).toMatch(/^agent-recall-probe-/);
+    expect(existsSync(call.cwd)).toBe(false);
+    const created = path.join(home, ".gemini/antigravity-cli/brain", CONVERSATION);
+    expect(existsSync(created)).toBe(false);
+    expect(existsSync(kept)).toBe(true);
+    expect((await readFile(path.join(home, "cleaned.txt"), "utf8")).trim()).toBe(`conversations clean --yes ${CONVERSATION}`);
+
+    // A refused tool leaves no answer, which is a failed request rather than a wrong answer.
+    await expect(run("gemini-4-neon-low", "tool", signal)).rejects.toThrow(/^Subscription CLI/);
+    await expect(run("unknown", "math", signal)).rejects.toThrow(UnsupportedModelError);
+
+    const controller = new AbortController();
+    const waiting = run("gemini-4-neon-low", "wait", controller.signal);
+    try {
+      await expect.poll(() => existsSync(created), { timeout: 2500 }).toBe(true);
+    } finally {
+      controller.abort();
+      await expect(waiting).rejects.toMatchObject({ name: "AbortError" });
+    }
+    expect(existsSync(created)).toBe(false);
+    expect((await readFile(path.join(home, "cleaned.txt"), "utf8")).trim().split("\n")).toHaveLength(3);
+  });
+
+  it("offers no Antigravity runner without its command line tool", () => {
+    expect(antigravityRunner(home, env)).toBeNull();
   });
 });

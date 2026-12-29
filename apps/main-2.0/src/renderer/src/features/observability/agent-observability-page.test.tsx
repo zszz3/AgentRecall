@@ -539,7 +539,7 @@ describe("Model diagnostics", () => {
   function bridge() {
     const api = {
       getModelDiagnostics: vi.fn().mockResolvedValue({
-        targets: [first, second], history: [{ ...report, seed: 3, ability: { ...report.ability, score: 70 }, finishedAt: 1000 }], requestsPerTarget: 33,
+        targets: [first, second], history: [{ ...report, seed: 3, ability: { ...report.ability, score: 70 }, finishedAt: 1000 }], requestsPerTarget: 33, untestable: [],
       }),
       runModelDiagnostics: vi.fn(),
       onModelDiagnosticProgress: vi.fn((_progress: (progress: DiagnosticProgress) => void) => vi.fn()),
@@ -578,6 +578,33 @@ describe("Model diagnostics", () => {
     expect(page.querySelector("dialog")?.textContent).not.toContain("North");
     await act(async () => buttonWithText(page.querySelector("dialog")!, "取消").click());
     expect(api.runModelDiagnostics).toHaveBeenCalledTimes(1);
+  });
+
+  it("says where a key came from, what a check costs Antigravity and why a channel cannot be checked", async () => {
+    const api = bridge();
+    const borrowed: DiagnosticTarget = { ...first, source: "import", keyFrom: ["dsh", "codex"] };
+    const antigravity: DiagnosticTarget = { ...second, name: "Antigravity", source: "antigravity", model: "gemini-4-carbon-high" };
+    api.getModelDiagnostics.mockResolvedValue({
+      targets: [borrowed, antigravity], history: [], requestsPerTarget: 34,
+      untestable: [{ name: "West", models: ["model-9", "model-8"], reason: "key" }],
+    });
+    const page = await renderPage();
+    await act(async () => buttonWithText(page, "模型检测").click());
+    expect([...page.querySelectorAll(".diagnostic-targets tbody small")].map((item) => item.textContent)).toEqual(["PI-Desktop 在用，密钥取自 DeepSeek Harness、Codex", "订阅"]);
+    expect(page.querySelector(".diagnostic-untestable")?.textContent).toContain("West（model-9、model-8）：PI-Desktop 的密钥是加密的");
+    const check = async (row: number) => {
+      await act(async () => page.querySelectorAll<HTMLElement>(".diagnostic-targets tbody tr")[row]!.querySelector<HTMLButtonElement>("button:last-of-type")!.click());
+      const text = page.querySelector("dialog")!.textContent;
+      await act(async () => buttonWithText(page.querySelector("dialog")!, "取消").click());
+      return text;
+    };
+    expect(await check(0)).not.toContain("Antigravity 每次请求");
+    expect(await check(1)).toContain("Antigravity 每次请求");
+
+    api.getModelDiagnostics.mockResolvedValue({ targets: [], history: [], requestsPerTarget: 34, untestable: [{ name: "Antigravity", models: ["gemini-4-carbon-high"], reason: "cli" }] });
+    await act(async () => page.querySelector<HTMLButtonElement>('[aria-label="刷新列表"]')!.click());
+    expect(page.querySelector(".diagnostic-untestable")?.textContent).toContain("agy");
+    expect(page.querySelector(".diagnostic-empty")?.textContent).toContain("没有能检测的模型");
   });
 
   it("shows progress and cancels a pending check when leaving, without resetting the report period", async () => {

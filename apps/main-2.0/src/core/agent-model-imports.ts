@@ -7,7 +7,7 @@ import { parse as parseToml } from "smol-toml";
 import { parse as parseYaml } from "yaml";
 
 import type { GatewayProviderProtocol } from "../shared/ipc/model-gateway";
-import { catalogProviderAt, catalogProviderOrigin, listAgentModelProviders } from "./agent-model";
+import { catalogProviderAt, catalogProviderOrigin, listAgentModelProviders, resolveAgentModel } from "./agent-model";
 import {
   AGENT_MODEL_APIS,
   AGENT_MODEL_CUSTOM_PROVIDER,
@@ -22,7 +22,9 @@ import {
 } from "./agent-model-config";
 import { loadClaudeApiConfigDefaults } from "./claude-profile";
 import { loadCodexConfigSnapshot, resolveCodexProviderCredential } from "./codex-profile";
+import { DEEPSEEK_HARNESS_LOG_NAMES, decompressDeepSeekZstdFrame, scanDeepSeekZstdFrames } from "./deepseek-harness";
 import type { CcSwitchUsageAuth } from "./pool-account-quota";
+import { resolvePiDesktopDataDir } from "./session-loaders/pi-desktop";
 
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as { DatabaseSync: typeof DatabaseSyncType };
 
@@ -198,15 +200,116 @@ function relayUsage(service: Pick<DeclaredService, "name" | "apiKey" | "baseUrl"
   return { name, apiKey, baseUrl, protocol: RELAY_PROTOCOLS[service.api], model, lastUsedAt };
 }
 
-export async function readRecentRelayUsage(home: string, since: number): Promise<RelayUsage[]> {
+export async function readRecentRelayUsage(home: string, since: number, env: NodeJS.ProcessEnv = {}): Promise<RelayUsage[]> {
   const now = Date.now();
-  const [ccSwitch, zcode, magpie] = await Promise.all([
+  const usage = await Promise.all([
     readCcSwitchRelayUsage(home, since, now), readZcodeRelayUsage(home, since, now), readMagpieRelayUsage(home, since, now),
+    readDeepSeekHarnessRelayUsage(home, env, since, now),
   ]);
-  return [...ccSwitch, ...zcode, ...magpie].sort((first, second) => second.lastUsedAt - first.lastUsedAt);
+  return usage.flat().sort((first, second) => second.lastUsedAt - first.lastUsedAt);
 }
 
-function columnsOf(db: DatabaseSyncType, table: "providers" | "proxy_request_logs" | "model_usage" | "message"): Set<string> {
+/** Every reply names its provider and model, so it counts for the service that provider is set up with now. */
+async function readDeepSeekHarnessRelayUsage(home: string, env: NodeJS.ProcessEnv, since: number, now: number): Promise<RelayUsage[]> {
+  const services = new Map<string, DeclaredService | null>();
+  for (const { providerId, ...service } of await readDeepSeekHarnessProviders(home, env)) {
+    const known = services.get(providerId);
+    const isSame = !known || (known.apiKey === service.apiKey && known.provider === service.provider && known.api === service.api && known.baseUrl === service.baseUrl);
+    // Profiles that set one provider up differently leave open which of them served a reply.
+    if (known !== null) services.set(providerId, isSame ? service : null);
+  }
+  if (services.size === 0) return [];
+  const latest = new Map<string, { providerId: string; model: string; lastUsedAt: number }>();
+  const sessions = path.join(env.DSH_HOME?.trim() || path.join(home, ".dsh"), "sessions");
+  for (const project of await listDirectories(sessions)) {
+    for (const session of await listDirectories(path.join(sessions, project))) {
+      const log = await latestDeepSeekHarnessLog(path.join(sessions, project, session), since);
+      if (!log) continue;
+      for (const frame of scanDeepSeekZstdFrames(log).reverse()) {
+        let earliest = Infinity;
+        for (const line of decompressDeepSeekZstdFrame(log, frame).split("\n")) {
+          if (!line.includes('"assistant/message"')) continue;
+          const event = record(JSON.parse(line));
+          const lastUsedAt = Number(event.time);
+          earliest = Math.min(earliest, lastUsedAt);
+          const { provider, model } = record(record(record(event.data).message).source);
+          if (event.type !== "assistant/message" || !(lastUsedAt >= since && lastUsedAt <= now) || !str(provider) || !str(model)) continue;
+          const key = JSON.stringify([provider, model]);
+          if (lastUsedAt > (latest.get(key)?.lastUsedAt ?? 0)) latest.set(key, { providerId: str(provider), model: str(model), lastUsedAt });
+        }
+        // Frames are appended in order, so earlier ones are older still.
+        if (earliest < since) break;
+      }
+    }
+  }
+  return [...latest.values()].flatMap(({ providerId, model, lastUsedAt }) => {
+    const service = services.get(providerId);
+    if (!service) return [];
+    const { api, baseUrl } = resolveAgentModel({ provider: service.provider, model, api: service.api, baseUrl: service.baseUrl });
+    const supported = AGENT_MODEL_APIS.find((item) => item === api);
+    return (supported && relayUsage({ name: service.name, apiKey: service.apiKey, api: supported, baseUrl }, model, lastUsedAt)) ?? [];
+  });
+}
+
+/** The current log of a session, unless nothing was added to it since then. */
+async function latestDeepSeekHarnessLog(directory: string, since: number): Promise<Buffer | null> {
+  for (const name of DEEPSEEK_HARNESS_LOG_NAMES) {
+    const file = path.join(directory, name);
+    const time = await modifiedTime(file);
+    if (time !== null) return time >= since ? readFile(file) : null;
+  }
+  return null;
+}
+
+/** A channel another agent used whose key it keeps encrypted. */
+export interface KeylessRelayUsage {
+  name: string;
+  /** Null when the channel does not speak an API that takes a key. */
+  protocol: GatewayProviderProtocol | null;
+  baseUrl: string;
+  /** Most recently used first. */
+  models: Array<{ model: string; lastUsedAt: number }>;
+}
+
+const PI_DESKTOP_PROTOCOLS: Record<string, GatewayProviderProtocol> = {
+  anthropic_messages: "anthropic", chat_completions: "openai_chat", responses: "openai_responses",
+};
+
+/** Reads which of its channels answered PI-Desktop. The keys stay where they are: they are encrypted, and this app never decrypts a store. */
+export async function readPiDesktopRelayUsage(home: string, env: NodeJS.ProcessEnv, since: number): Promise<KeylessRelayUsage[]> {
+  const file = path.join(resolvePiDesktopDataDir(home, env), "pi.sqlite");
+  if (await modifiedTime(file) === null) return [];
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    const providers = columnsOf(db, "providers");
+    const turns = columnsOf(db, "turns");
+    if (!["id", "name", "api_style", "base_url", "enabled"].every((column) => providers.has(column)) ||
+        !["usage_json", "started_at"].every((column) => turns.has(column))) return [];
+    // A turn lists its requests in `operations`; one with a single request is that request itself.
+    const rows = db.prepare(`
+      with recent as (select usage_json as usage, started_at from turns where started_at between ? and ? and json_valid(usage_json))
+      select p.id, p.name, p.api_style, p.base_url, call.value ->> '$.modelId' as model, max(recent.started_at) as last_used
+      from recent
+      join json_each(case when json_type(usage, '$.operations') = 'array' then usage -> '$.operations' else json_array(json(usage)) end) call
+      join providers p on p.id = call.value ->> '$.providerId'
+      where p.enabled <> 0 and call.value ->> '$.outputTokens' > 0 and trim(coalesce(call.value ->> '$.modelId', '')) <> ''
+      group by p.id, model order by last_used desc
+    `).all(since, Date.now());
+    const channels = new Map<string, KeylessRelayUsage>();
+    for (const row of rows) {
+      const channel = channels.get(str(row.id)) ?? {
+        name: str(row.name), protocol: PI_DESKTOP_PROTOCOLS[str(row.api_style)] ?? null, baseUrl: str(row.base_url).replace(/\/+$/, ""), models: [],
+      };
+      channel.models.push({ model: str(row.model), lastUsedAt: Number(row.last_used) });
+      channels.set(str(row.id), channel);
+    }
+    return [...channels.values()];
+  } finally {
+    db.close();
+  }
+}
+
+function columnsOf(db: DatabaseSyncType, table: "providers" | "proxy_request_logs" | "model_usage" | "message" | "turns"): Set<string> {
   return new Set(db.prepare(`pragma table_info(${table})`).all().map((column) => str(column.name)));
 }
 
@@ -508,6 +611,11 @@ function deepSeekHarnessKeyRef(provider: string): string {
 }
 
 async function readDeepSeekHarness({ home, env }: ScanContext): Promise<DeclaredService[]> {
+  return (await readDeepSeekHarnessProviders(home, env)).map(({ providerId: _providerId, ...service }) => service);
+}
+
+/** Services by the provider id that the harness writes into its session logs. */
+async function readDeepSeekHarnessProviders(home: string, env: NodeJS.ProcessEnv): Promise<Array<DeclaredService & { providerId: string }>> {
   const root = env.DSH_HOME?.trim() || path.join(home, ".dsh");
   const profiles: Record<string, unknown>[][] = [];
   for (const profile of await listDirectories(path.join(root, "profiles"))) {
@@ -520,7 +628,7 @@ async function readDeepSeekHarness({ home, env }: ScanContext): Promise<Declared
   const refs = record(record(credentials === null ? {} : parse("YAML", credentials, "DeepSeek Harness .credentials.yaml")).refs);
   // DeepSeek Harness reads its own credential file first, then the environment.
   const keyOf = (name: string) => str(refs[name]) || str(env[name]);
-  const services: DeclaredService[] = [];
+  const services: Array<DeclaredService & { providerId: string }> = [];
 
   for (const entries of profiles) {
     // Every profile includes the DeepSeek API-key plugin; a patch that does not mention it keeps its default settings.
@@ -533,6 +641,7 @@ async function readDeepSeekHarness({ home, env }: ScanContext): Promise<Declared
       const baseUrl = str(settings.baseURL);
       if (!apiKey) continue;
       services.push({
+        providerId: "deepseek-official",
         source: "dsh",
         name: "DeepSeek",
         apiKey,
@@ -552,9 +661,9 @@ async function readDeepSeekHarness({ home, env }: ScanContext): Promise<Declared
         const baseUrl = str(provider.baseURL);
         const api = AGENT_MODEL_APIS.find((item) => item === provider.api);
         if (!baseUrl && catalogProviderOrigin(id)) {
-          services.push({ source: "dsh", name, apiKey, provider: id, api: defaultAgentModelConfig.api, baseUrl: "", models: modelIds(provider.models) });
+          services.push({ providerId: id, source: "dsh", name, apiKey, provider: id, api: defaultAgentModelConfig.api, baseUrl: "", models: modelIds(provider.models) });
         } else if (baseUrl && api) {
-          services.push({ source: "dsh", name, apiKey, provider: AGENT_MODEL_CUSTOM_PROVIDER, api, baseUrl, models: modelIds(provider.models) });
+          services.push({ providerId: id, source: "dsh", name, apiKey, provider: AGENT_MODEL_CUSTOM_PROVIDER, api, baseUrl, models: modelIds(provider.models) });
         }
       }
     }

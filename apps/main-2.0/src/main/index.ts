@@ -664,6 +664,7 @@ app.whenReady().then(async () => {
       ? Promise.all((await providerService.listSavedProviders()).map(({ id }) => providerService.readSavedProvider(id)))
       : [],
     balances: () => quotaService.currentBalances(),
+    antigravityModels: (since) => store.listRecentModels(["antigravity", "antigravity-cli"], since),
   });
   const registeredIpc = registerDesktopIpc({
     mainDir: __dirname,

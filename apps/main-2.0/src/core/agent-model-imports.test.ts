@@ -4,9 +4,10 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
+import { zstdCompressSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { readRecentRelayUsage, scanAgentModelImports } from "./agent-model-imports";
+import { readPiDesktopRelayUsage, readRecentRelayUsage, scanAgentModelImports } from "./agent-model-imports";
 
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as { DatabaseSync: typeof DatabaseSyncType };
 
@@ -167,6 +168,65 @@ describe("readRecentRelayUsage", () => {
     expect(await readRecentRelayUsage(home, since)).toEqual([
       { name: "Claude", apiKey: "claude-key", baseUrl: "https://claude.example.com", protocol: "anthropic", model: "opus", lastUsedAt: since + 5000 },
       { name: "Relay", apiKey: "relay-key", baseUrl: "https://relay.example.com/v1", protocol: "openai_chat", model: "model-a", lastUsedAt: since + 2000 },
+    ]);
+  });
+});
+
+describe("usage recorded by desktop agents", () => {
+  const since = Date.parse("2026-01-01T00:00:00Z");
+
+  it("attributes DeepSeek Harness replies to the provider each one names", async () => {
+    await put(".dsh/profiles/desktop/cordis.patch.yml", [
+      "- id: llm-deepseek",
+      "- id: llm-pi-ai",
+      "  config:",
+      "    providers:",
+      "      relay: { displayName: Relay, api: anthropic-messages, baseURL: 'https://relay.example.com/' }",
+      "      moved: { api: anthropic-messages, baseURL: 'https://first.example.com' }",
+    ].join("\n"));
+    // Two profiles that disagree about a provider leave open which one served a reply.
+    await put(".dsh/profiles/web/cordis.patch.yml", "- id: llm-pi-ai\n  config:\n    providers:\n      moved: { api: anthropic-messages, baseURL: 'https://second.example.com' }\n");
+    await put(".dsh/.credentials.yaml", "refs:\n  DEEPSEEK_API_KEY: ds-key\n  RELAY_API_KEY: relay-key\n  MOVED_API_KEY: moved-key\n");
+    const reply = (seconds: number, provider: string, model: string) =>
+      JSON.stringify({ type: "assistant/message", seq: seconds, time: since + seconds * 1000, data: { message: { role: "assistant", source: { provider, model } } } });
+    const log = path.join(home, ".dsh/sessions/project/session-1/session.v4.jsonl.zstd");
+    await mkdir(path.dirname(log), { recursive: true });
+    await writeFile(log, Buffer.concat([
+      [JSON.stringify({ type: "session", version: 4, id: "session-1" }), reply(-5, "relay", "expired")],
+      [reply(1, "relay", "claude-x"), reply(2, "deepseek-official", "deepseek-flash"), reply(3, "moved", "claude-x")],
+      [reply(4, "relay", "claude-x"), JSON.stringify({ type: "llm/retry", time: since + 5000, data: { provider: "relay", model: "failed" } }), reply(6, "removed", "claude-x")],
+    ].map((lines) => zstdCompressSync(Buffer.from(`${lines.join("\n")}\n`)))));
+
+    expect(await readRecentRelayUsage(home, since)).toEqual([
+      { name: "Relay", apiKey: "relay-key", baseUrl: "https://relay.example.com", protocol: "anthropic", model: "claude-x", lastUsedAt: since + 4000 },
+      { name: "DeepSeek", apiKey: "ds-key", baseUrl: "https://api.deepseek.com", protocol: "openai_chat", model: "deepseek-flash", lastUsedAt: since + 2000 },
+    ]);
+  });
+
+  it("reads which PI-Desktop channels answered without touching their encrypted keys", async () => {
+    await mkdir(path.join(home, ".pi-desktop"));
+    const db = new DatabaseSync(path.join(home, ".pi-desktop", "pi.sqlite"));
+    try {
+      db.exec(`create table providers (id text, name text, api_style text, base_url text, enabled integer, secret_ref text);
+        create table turns (id text, provider_id text, model_id text, usage_json text, started_at integer)`);
+      const provider = db.prepare("insert into providers values (?, ?, ?, ?, ?, 'secret')");
+      provider.run("p1", "Relay", "anthropic_messages", "https://relay.example.com/", 1);
+      provider.run("p2", "Off", "responses", "https://off.example.com", 0);
+      provider.run("p3", "Account", "account_login", null, 1);
+      const turn = db.prepare("insert into turns values (?, ?, ?, ?, ?)");
+      const call = (providerId: string, modelId: string, outputTokens: number) => ({ providerId, modelId, outputTokens });
+      turn.run("t0", null, "claude-x", JSON.stringify({ operations: [call("p1", "expired", 5)] }), since - 1);
+      turn.run("t1", null, "claude-x", JSON.stringify({ operations: [call("p1", "claude-x", 5), call("p1", "claude-y", 7), call("p1", "failed", 0), call("p2", "gpt-x", 9)] }), since + 1000);
+      turn.run("t2", "p1", "claude-x", JSON.stringify(call("p1", "claude-x", 3)), since + 2000);
+      turn.run("t3", "p3", "gpt-y", JSON.stringify(call("p3", "gpt-y", 3)), since + 500);
+      turn.run("t4", "p1", "claude-x", null, since + 9000);
+      turn.run("t5", "p1", "claude-x", "{", since + 9000);
+    } finally {
+      db.close();
+    }
+    expect(await readPiDesktopRelayUsage(home, {}, since)).toEqual([
+      { name: "Relay", protocol: "anthropic", baseUrl: "https://relay.example.com", models: [{ model: "claude-x", lastUsedAt: since + 2000 }, { model: "claude-y", lastUsedAt: since + 1000 }] },
+      { name: "Account", protocol: null, baseUrl: "", models: [{ model: "gpt-y", lastUsedAt: since + 500 }] },
     ]);
   });
 });

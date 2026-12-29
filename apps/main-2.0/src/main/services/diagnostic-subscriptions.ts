@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
+import { accessSync, constants } from "node:fs";
 import { mkdir, mkdtemp, open, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { z } from "zod";
+import { ANTIGRAVITY_CLI_DIR, MODEL_CHECK_DIRECTORY_PREFIX } from "../../core/session-loaders/antigravity";
 import { spawnCli } from "../../core/session-summarizer";
 
 type Source = "codex" | "claude";
@@ -185,11 +187,38 @@ function parseOutput(source: Source, stdout: string): SubscriptionAnswer {
   throw new Error("Subscription CLI returned no completed response");
 }
 
+/** Resolves once the process has ended; rejects only when cancelled. `onOutput` sees everything printed so far. */
+async function runCli(
+  command: string,
+  args: string[],
+  { signal, onOutput, ...options }: { cwd: string; isolatedEnv: NodeJS.ProcessEnv; signal: AbortSignal; input: string; onOutput?: (output: string) => void },
+): Promise<{ stdout: string; isFailed: boolean }> {
+  const limit = new AbortController();
+  const proc = spawnCli(command, args, { ...options, signal: AbortSignal.any([signal, limit.signal]) });
+  return new Promise((resolve, reject) => {
+    let stdout = "";
+    let hasError = false;
+    proc.once("error", () => { hasError = true; });
+    proc.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+      if (stdout.length + chunk.length > 1024 * 1024) limit.abort();
+      else {
+        stdout += chunk;
+        onOutput?.(stdout);
+      }
+    });
+    proc.stderr.resume();
+    proc.once("close", (code) => {
+      if (signal.aborted) reject(signal.reason);
+      else resolve({ stdout, isFailed: hasError || code !== 0 || limit.signal.aborted });
+    });
+  });
+}
+
 async function runProbe(source: Source, accountId: string, home: string, env: NodeJS.ProcessEnv, model: string, prompt: string, signal: AbortSignal): Promise<SubscriptionAnswer> {
   signal.throwIfAborted();
   const login = await loginFor(source, home, env);
   if (login?.accountId !== accountId || !modelName.test(model)) throw new Error("Subscription CLI target changed");
-  const root = await mkdtemp(path.join(os.tmpdir(), "agent-recall-probe-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), MODEL_CHECK_DIRECTORY_PREFIX));
   try {
     const cwd = path.join(root, "work");
     await mkdir(cwd);
@@ -216,23 +245,8 @@ async function runProbe(source: Source, accountId: string, home: string, env: No
         "--settings", '{"disableAllHooks":true}', "--max-turns", "1", "--permission-mode", "dontAsk"];
     }
     signal.throwIfAborted();
-    const limit = new AbortController();
-    const proc = spawnCli(source, args, { cwd, isolatedEnv, signal: AbortSignal.any([signal, limit.signal]), input: prompt });
-    const stdout = await new Promise<string>((resolve, reject) => {
-      let output = "";
-      let failed = false;
-      proc.once("error", () => { failed = true; });
-      proc.stdout.setEncoding("utf8").on("data", (chunk: string) => {
-        if (output.length + chunk.length > 1024 * 1024) limit.abort();
-        else output += chunk;
-      });
-      proc.stderr.resume();
-      proc.once("close", code => {
-        if (signal.aborted) reject(signal.reason);
-        else if (failed || code !== 0 || limit.signal.aborted) reject(new Error("Subscription CLI request failed"));
-        else resolve(output);
-      });
-    });
+    const { stdout, isFailed } = await runCli(source, args, { cwd, isolatedEnv, signal, input: prompt });
+    if (isFailed) throw new Error("Subscription CLI request failed");
     return parseOutput(source, stdout);
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -252,4 +266,74 @@ export async function listDiagnosticSubscriptions(home: string, env: NodeJS.Proc
     });
   }
   return subscriptions;
+}
+
+/** The subscription does not offer this model; asking again cannot help. */
+export class UnsupportedModelError extends Error {}
+
+const ANTIGRAVITY_COMMAND = "agy";
+const conversationId = z.uuid();
+const antigravityEvent = z.object({
+  event: z.string(), conversation_id: z.string().optional(),
+  result: z.object({ status: z.string(), response: z.string(), error: z.string().optional() }).optional(),
+});
+
+function hasCommand(command: string, env: NodeJS.ProcessEnv): boolean {
+  const extensions = process.platform === "win32" ? (env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";") : [""];
+  return (env.PATH ?? env.Path ?? "").split(path.delimiter).filter(Boolean).some((directory) => extensions.some((extension) => {
+    try {
+      accessSync(path.join(directory, `${command}${extension}`), constants.X_OK);
+      return true;
+    } catch {
+      // Not in this directory.
+      return false;
+    }
+  }));
+}
+
+/**
+ * Antigravity's login lives in the system keychain, so its CLI runs with the user's own home instead of an isolated one.
+ * It keeps every prompt as a conversation; each run deletes the one it created, by id, also when it is cancelled.
+ * Null when the CLI is not installed.
+ */
+export function antigravityRunner(home: string, env: NodeJS.ProcessEnv): SubscriptionRun | null {
+  if (!hasCommand(ANTIGRAVITY_COMMAND, env)) return null;
+  return async (model, prompt, signal) => {
+    signal.throwIfAborted();
+    if (!modelName.test(model)) throw new UnsupportedModelError("Subscription CLI cannot take this model name");
+    const root = await mkdtemp(path.join(os.tmpdir(), MODEL_CHECK_DIRECTORY_PREFIX));
+    const cwd = path.join(root, "work");
+    let created: string | undefined;
+    const parseEvents = (output: string) => output.split("\n").flatMap((line) => antigravityEvent.safeParse(parseJson(line)).data ?? []);
+    try {
+      await mkdir(cwd);
+      const { stdout, isFailed } = await runCli(ANTIGRAVITY_COMMAND, [
+        "--print", prompt, "--output-format", "stream-json", "--model", model, "--no-server", "--disable-slash-commands",
+        // The user may have allowed every tool; in this mode one that needs permission is refused instead of run.
+        "--settings", '{"toolPermission":"strict"}',
+      ], {
+        cwd, isolatedEnv: env, signal, input: "",
+        onOutput: (output) => { created ??= parseEvents(output).find((event) => conversationId.safeParse(event.conversation_id).success)?.conversation_id; },
+      });
+      const result = parseEvents(stdout).find((event) => event.event === "result")?.result;
+      if (result?.error?.includes("is not recognized as a known model")) throw new UnsupportedModelError("Subscription CLI does not offer this model");
+      if (isFailed || result?.status !== "SUCCESS" || !result.response.trim()) throw new Error("Subscription CLI returned no completed response");
+      return { text: result.response.trim() };
+    } finally {
+      if (created) await removeAntigravityConversation(created, home, env, root);
+      await rm(root, { recursive: true, force: true });
+    }
+  };
+}
+
+/** The CLI deletes the conversation but leaves its transcript behind. */
+async function removeAntigravityConversation(id: string, home: string, env: NodeJS.ProcessEnv, cwd: string): Promise<void> {
+  try {
+    const { isFailed } = await runCli(ANTIGRAVITY_COMMAND, ["conversations", "clean", "--yes", id], { cwd, isolatedEnv: env, signal: AbortSignal.timeout(30_000), input: "" });
+    if (isFailed) throw new Error("the command failed");
+    await rm(path.join(home, ".gemini", ANTIGRAVITY_CLI_DIR, "brain", id), { recursive: true, force: true });
+  } catch (error) {
+    // The answer still counts; the leftover conversation is named so that it can be deleted by hand.
+    console.warn(`Could not delete Antigravity test conversation ${id}: ${error instanceof Error ? error.message : String(error)}`);
+  }
 }

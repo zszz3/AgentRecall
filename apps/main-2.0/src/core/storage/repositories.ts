@@ -221,6 +221,7 @@ export interface SessionStatsRepository {
     options: { sessionsPerAgent: number; minTurns: number; maxAgents: number },
     now?: number,
   ): Promise<RecentAgentObservability>;
+  listRecentModels(sources: readonly SessionSource[], since: number): Promise<Array<{ model: string; lastUsedAt: number }>>;
 }
 
 export type SessionFamilyFinder = (sessionKey: string) => Promise<SessionFamily>;

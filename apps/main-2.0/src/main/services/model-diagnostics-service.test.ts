@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,6 +9,7 @@ import type { PoolAccountQuotaSnapshot } from "../../shared/ipc/quota";
 import { ModelDiagnosticsService } from "./model-diagnostics-service";
 import { hashAccountKey } from "./pool-quota-collector";
 
+const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
 const first = { baseUrl: "https://first.test/v1", apiKey: "credential-one", protocol: "openai_chat" as const, model: "gpt-5.4" };
 /** These fixtures report no token usage, so the hidden-prompt check never adds its request. */
 const STANDARD_REQUESTS = FINGERPRINT_REQUESTS - 1;
@@ -39,11 +41,77 @@ function fixture() {
   const deps = {
     home, env: {}, storage, salt: "fixture", gateway: () => config,
     gatewayKey: async (id: string) => keys[Number(id)], saved: async () => [], balances: () => ({ pool, usage: null }),
+    antigravityModels: async (): Promise<Array<{ model: string; lastUsedAt: number }>> => [],
   };
   return { service: new ModelDiagnosticsService(deps), deps, config, keys, pool, storage };
 }
 
+/** Channels PI-Desktop used just now; its keys are encrypted, so none is given here. */
+async function putPiDesktop(channels: Array<{ name: string; style: string; baseUrl: string; model: string }>) {
+  await mkdir(path.join(home, ".pi-desktop"));
+  const usedAt = Date.now() - 1000;
+  const db = new DatabaseSync(path.join(home, ".pi-desktop", "pi.sqlite"));
+  try {
+    db.exec(`create table providers (id text, name text, api_style text, base_url text, enabled integer);
+      create table turns (id text, provider_id text, model_id text, usage_json text, started_at integer)`);
+    for (const [index, { name, style, baseUrl, model }] of channels.entries()) {
+      db.prepare("insert into providers values (?, ?, ?, ?, 1)").run(`p${index}`, name, style, baseUrl);
+      db.prepare("insert into turns values (?, ?, ?, ?, ?)").run(`t${index}`, `p${index}`, model, JSON.stringify({ providerId: `p${index}`, modelId: model, outputTokens: 1 }), usedAt - index * 1000);
+    }
+  } finally {
+    db.close();
+  }
+}
+
 describe("local model diagnostics", () => {
+  it("checks a PI-Desktop channel with the key another agent holds for the same address", async () => {
+    const { service } = fixture();
+    await mkdir(path.join(home, ".dsh/profiles/desktop"), { recursive: true });
+    await writeFile(path.join(home, ".dsh/profiles/desktop/cordis.patch.yml"),
+      "- id: llm-pi-ai\n  config:\n    providers:\n      relay: { displayName: Relay, api: anthropic-messages, baseURL: 'https://relay.test', models: [{ id: claude-x }] }\n");
+    await writeFile(path.join(home, ".dsh/.credentials.yaml"), "refs:\n  RELAY_API_KEY: credential-dsh\n");
+    await putPiDesktop([
+      { name: "My relay", style: "anthropic_messages", baseUrl: "https://relay.test/v1/", model: "claude-opus-5-5" },
+      // The same host through another API is another channel.
+      { name: "Relay", style: "responses", baseUrl: "https://relay.test", model: "gpt-x" },
+      { name: "Provider 0", style: "chat_completions", baseUrl: first.baseUrl, model: "gpt-5.4" },
+    ]);
+    const { targets, untestable } = await service.snapshot();
+    expect(targets).toMatchObject([
+      { name: "Relay", model: "claude-opus-5-5", source: "import", keyFrom: ["dsh"] },
+      { name: "Provider 0", model: "gpt-5.4", source: "gateway", keyFrom: ["gateway"] },
+    ]);
+    expect(untestable).toEqual([{ name: "Relay", models: ["gpt-x"], reason: "key" }]);
+    fetchMock.mockImplementation(async () => new Response(null, { status: 401 }));
+    await service.run([targets[0]!.id], vi.fn());
+    expect(fetchMock.mock.calls[0]![0]).toBe("https://relay.test/v1/messages");
+    expect(fetchMock.mock.calls[0]![1]?.headers).toMatchObject({ "x-api-key": "credential-dsh" });
+  });
+
+  it("does not guess between two PI-Desktop channels at one address unless a name settles it", async () => {
+    const { service, config } = fixture();
+    config.providers[1]!.name = "main";
+    await putPiDesktop([
+      { name: "Main", style: "anthropic_messages", baseUrl: second.baseUrl, model: "claude-x" },
+      { name: "Spare", style: "anthropic_messages", baseUrl: second.baseUrl, model: "claude-x" },
+    ]);
+    const { targets, untestable } = await service.snapshot();
+    expect(targets).toMatchObject([{ name: "main", model: "claude-x" }]);
+    expect(untestable).toEqual([{ name: "Spare", models: ["claude-x"], reason: "key" }]);
+  });
+
+  it("lists Antigravity models only when its command line tool is there to run them", async () => {
+    const { deps } = fixture();
+    const env: NodeJS.ProcessEnv = { PATH: path.join(home, "bin") };
+    const service = new ModelDiagnosticsService({ ...deps, env, antigravityModels: async () => [{ model: "gemini-4-carbon-high", lastUsedAt: Date.now() - 1000 }] });
+    expect(await service.snapshot()).toMatchObject({ targets: [], untestable: [{ name: "Antigravity", models: ["gemini-4-carbon-high"], reason: "cli" }] });
+    await mkdir(path.join(home, "bin"));
+    const command = path.join(home, "bin", process.platform === "win32" ? "agy.cmd" : "agy");
+    await writeFile(command, "");
+    await chmod(command, 0o755);
+    expect(await service.snapshot()).toMatchObject({ targets: [{ name: "Antigravity", source: "antigravity", model: "gemini-4-carbon-high" }], untestable: [] });
+  });
+
   it("uses an imported account's exact successful model, not its configured default", async () => {
     const { service } = fixture();
     await mkdir(path.join(home, ".claude"));
