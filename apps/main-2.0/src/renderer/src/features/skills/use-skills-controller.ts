@@ -11,6 +11,8 @@ import { loadSkillsPanelData } from "../../skills-load";
 
 const EMPTY_SKILLS: InstalledSkillsSnapshot = {
   skills: [],
+  copies: [],
+  agents: [],
   roots: [],
   scannedAt: 0,
 };
@@ -35,7 +37,7 @@ export function useSkillsController(language: LanguageMode): {
   localSnapshot: InstalledSkillsSnapshot | null;
   localLoading: boolean;
   localError: string | null;
-  load(options?: { refreshUsage?: boolean; silent?: boolean }): Promise<void>;
+  load(options?: { silent?: boolean }): Promise<void>;
   ensureLoaded(): void;
   ensureLocalLoaded(): void;
   refreshLoadedLocal(): void;
@@ -74,26 +76,14 @@ export function useSkillsController(language: LanguageMode): {
   }, [syncSnapshot]);
 
   const load = useCallback(async (
-    options: { refreshUsage?: boolean; silent?: boolean } = {},
+    options: { silent?: boolean } = {},
   ): Promise<void> => {
     const requestId = ++loadSequenceRef.current;
-    const refreshUsage = options.refreshUsage ?? false;
     const silent = options.silent ?? false;
     const showLoading = !(silent && snapshotRef.current.scannedAt > 0);
     if (showLoading) setLoading(true);
-    setFeedback(refreshUsage && !silent
-      ? { kind: "running", message: t("Refreshing skill usage...", "正在刷新 Skill 使用统计...") }
-      : null);
+    setFeedback(null);
     try {
-      let usageStatus = null;
-      let usageError: unknown = null;
-      if (refreshUsage) {
-        try {
-          usageStatus = await window.sessionSearch.refreshSkillUsage();
-        } catch (error) {
-          usageError = error;
-        }
-      }
       const {
         skillSyncSnapshot: nextSyncSnapshot,
         syncError,
@@ -111,36 +101,9 @@ export function useSkillsController(language: LanguageMode): {
       if (requestId !== loadSequenceRef.current) return;
       loadedRef.current = true;
       setSyncSnapshot(nextSyncSnapshot);
-      if (usageError) {
-        if (!silent) {
-          setFeedback({
-            kind: "error",
-            message: usageError instanceof Error ? usageError.message : String(usageError),
-          });
-        }
-        return;
-      }
-      if (syncError) {
-        if (!silent) setFeedback({ kind: "error", message: syncError.message });
-        return;
-      }
-      if (usageStatus && !silent) {
-        const message = t(
-          `Skill usage refreshed. ${usageStatus.refreshed} changed, ${usageStatus.skipped} skipped.`,
-          `Skill 使用统计已刷新：${usageStatus.refreshed} 个文件有变化，${usageStatus.skipped} 个未变化。`,
-        );
-        setFeedback({ kind: "success", message });
-        window.setTimeout(() => {
-          setFeedback((current) =>
-            current?.kind === "success" && current.message === message ? null : current);
-        }, 2200);
-      }
+      if (syncError && !silent) setFeedback({ kind: "error", message: syncError.message });
     } catch (error) {
       if (requestId !== loadSequenceRef.current) return;
-      if (!refreshUsage) {
-        setSnapshot(EMPTY_SKILLS);
-        setSyncSnapshot(EMPTY_SKILL_SYNC);
-      }
       setFeedback({
         kind: "error",
         message: error instanceof Error ? error.message : String(error),

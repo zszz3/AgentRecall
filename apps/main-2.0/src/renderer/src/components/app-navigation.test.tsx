@@ -61,7 +61,7 @@ describe("navigation rail and section subnav", () => {
     const onNavigate = vi.fn();
     await act(async () => root.render(createElement(SectionSubnav, { activePage: "mcp", language: "en", onNavigate })));
     const tabs = [...container.querySelectorAll<HTMLButtonElement>(".section-subnav-tab")];
-    expect(tabs.map((tab) => tab.textContent)).toEqual(["Skills", "MCP", "Instructions", "Memory"]);
+    expect(tabs.map((tab) => tab.textContent)).toEqual(["Skill", "MCP", "Instructions", "Memory"]);
     expect(tabs[1].getAttribute("aria-current")).toBe("page");
     await act(async () => tabs[0].click());
     expect(onNavigate).toHaveBeenCalledWith("skills");

@@ -4,9 +4,7 @@ export const INITIAL_PROVIDER_RESTORE_DELAY_MS = 8_000;
 export const AUTO_INDEX_REFRESH_INTERVAL_MS = 10 * 60 * 1000;
 /** How often an idle search backend looks for session index storage that can still be compacted. */
 export const STORAGE_COMPACTION_IDLE_INTERVAL_MS = 30 * 1000;
-export const INITIAL_SKILL_USAGE_REFRESH_DELAY_MS = 16_000;
 export const INITIAL_APP_UPDATE_CHECK_DELAY_MS = 24_000;
-export const AUTO_SKILL_USAGE_REFRESH_INTERVAL_MS = 10 * 60 * 1000;
 export const AUTO_SESSION_SYNC_QUEUE_INTERVAL_MS = 5 * 1000;
 export const STALE_SESSION_SYNC_EVENT_AGE_MS = 5 * 60 * 1000;
 export const LIVE_SESSION_REFRESH_INTERVAL_MS = 30 * 1000;

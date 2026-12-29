@@ -10,14 +10,11 @@ import type {
 import type { SkillsShDetail, SkillsShPage } from "../../core/skills-sh";
 import type { SkillDiffSnapshot } from "../../core/skill-diff";
 import type { RemoteSkill, SkillSyncBatchResult, SkillSyncInstallResult, SkillSyncSnapshot, SkillSyncUploadOutcome } from "../../core/skill-sync";
-import type { SkillUsageRefreshStatus } from "../../core/skill-usage";
-import type { SkillTriggerLink } from "../../core/session-store";
+import type { SkillTrigger } from "../../core/session-store";
 import {
   SKILLS_IPC,
   type LibrarySkillCreateResult,
   type LibrarySkillDraft,
-  type SkillPerformanceDetail,
-  type SkillPerformanceOverview,
 } from "../../shared/ipc/skills";
 import { combineIpcDisposers, registerIpcHandler, type IpcMainRegistrar } from "./register-ipc-handler";
 
@@ -41,7 +38,6 @@ export interface SkillsIpcService {
   getDiscoveredSkill(id: string): Promise<SkillsShDetail>;
   importDiscoveredSkill(id: string): Promise<ManagedSkillImportResult>;
   createLibrarySkill(draft: LibrarySkillDraft): LibrarySkillCreateResult;
-  refreshUsage(): Promise<SkillUsageRefreshStatus>;
   getSyncSnapshot(): Promise<SkillSyncSnapshot>;
   upload(skillPath: string, force: boolean): Promise<SkillSyncUploadOutcome>;
   install(remoteSkillId: string): Promise<SkillSyncInstallResult>;
@@ -53,12 +49,8 @@ export interface SkillsIpcService {
   copyPath(skillPath: string): Promise<void>;
   reveal(skillPath: string): Promise<void>;
   delete(skillPath: string): Promise<DeleteInstalledSkillResult>;
-  getUsageHookStatus(): boolean;
-  installUsageHook(): string;
-  uninstallUsageHook(): string;
-  listSkillTriggers(options: { skill?: string; limit?: number }): Promise<SkillTriggerLink[]>;
-  getSkillPerformanceOverview(): Promise<SkillPerformanceOverview>;
-  getSkillPerformanceDetail(skill: string): Promise<SkillPerformanceDetail>;
+  /** Every Skill started in the last `days` days, newest first. */
+  listSkillTriggers(days: number): Promise<SkillTrigger[]>;
 }
 
 export function registerSkillsIpc(ipc: IpcMainRegistrar, service: SkillsIpcService): () => void {
@@ -79,7 +71,6 @@ export function registerSkillsIpc(ipc: IpcMainRegistrar, service: SkillsIpcServi
     registerIpcHandler(ipc, SKILLS_IPC.getDiscovered, (_event, id) => service.getDiscoveredSkill(id)),
     registerIpcHandler(ipc, SKILLS_IPC.importDiscovered, (_event, id) => service.importDiscoveredSkill(id)),
     registerIpcHandler(ipc, SKILLS_IPC.create, (_event, draft) => service.createLibrarySkill(draft)),
-    registerIpcHandler(ipc, SKILLS_IPC.refreshUsage, () => service.refreshUsage()),
     registerIpcHandler(ipc, SKILLS_IPC.getSyncSnapshot, () => service.getSyncSnapshot()),
     registerIpcHandler(ipc, SKILLS_IPC.upload, (_event, path, force) => service.upload(path, force)),
     registerIpcHandler(ipc, SKILLS_IPC.install, (_event, id) => service.install(id)),
@@ -91,11 +82,6 @@ export function registerSkillsIpc(ipc: IpcMainRegistrar, service: SkillsIpcServi
     registerIpcHandler(ipc, SKILLS_IPC.copyPath, (_event, path) => service.copyPath(path)),
     registerIpcHandler(ipc, SKILLS_IPC.reveal, (_event, path) => service.reveal(path)),
     registerIpcHandler(ipc, SKILLS_IPC.delete, (_event, path) => service.delete(path)),
-    registerIpcHandler(ipc, SKILLS_IPC.getUsageHookStatus, () => service.getUsageHookStatus()),
-    registerIpcHandler(ipc, SKILLS_IPC.installUsageHook, () => service.installUsageHook()),
-    registerIpcHandler(ipc, SKILLS_IPC.uninstallUsageHook, () => service.uninstallUsageHook()),
-    registerIpcHandler(ipc, SKILLS_IPC.listTriggers, (_event, options) => service.listSkillTriggers(options)),
-    registerIpcHandler(ipc, SKILLS_IPC.getPerformanceOverview, () => service.getSkillPerformanceOverview()),
-    registerIpcHandler(ipc, SKILLS_IPC.getPerformanceDetail, (_event, skill) => service.getSkillPerformanceDetail(skill)),
+    registerIpcHandler(ipc, SKILLS_IPC.listTriggers, (_event, days) => service.listSkillTriggers(days)),
   ]);
 }

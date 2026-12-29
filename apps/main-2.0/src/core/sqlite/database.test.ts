@@ -498,10 +498,6 @@ describe("SqliteDatabase & schema", () => {
       "raw-1",
     )).toContain("sessions_raw_id_idx");
     expect(planText(
-      `SELECT occurred_at FROM skill_usage_events WHERE lower(skill) = lower(?)`,
-      "review",
-    )).toContain("skill_usage_events_lower_skill_idx");
-    expect(planText(
       `SELECT sessions.session_key
        FROM local_sessions sessions
        JOIN environments ON environments.id = sessions.environment_id
@@ -514,18 +510,6 @@ describe("SqliteDatabase & schema", () => {
       1_000,
       25,
     )).toContain("sessions_mtime_idx");
-    expect(planText(
-      `WITH top_events AS MATERIALIZED (
-         SELECT agent, skill, occurred_at, source_path, event_index, session_id
-         FROM skill_usage_events events
-         WHERE lower(events.skill) = lower(?)
-         ORDER BY events.occurred_at DESC, events.source_path, events.event_index DESC
-         LIMIT ?
-       )
-       SELECT * FROM top_events`,
-      "review",
-      50,
-    )).toContain("skill_usage_events_lower_skill_idx");
   });
 
   it("backfills only local token-bearing sessions once when adding model and estimated cost columns", async () => {

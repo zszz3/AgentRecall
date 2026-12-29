@@ -1,14 +1,9 @@
-import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { createHash } from "node:crypto";
 import type { AppSettings } from "../../core/platform";
 import type {
-  SkillPerformanceSignals,
   SkillSyncBinding,
-  SkillTriggerLink,
-  SkillUsageOverviewRow,
-  SkillVersionGroup,
+  SkillTrigger,
 } from "../../core/session-store";
 import { runSkillAiSearch, type SkillAiSearchResult } from "../../core/skill-ai-search";
 import {
@@ -27,7 +22,6 @@ import {
   type SkillsShEntry,
   type SkillsShPage,
 } from "../../core/skills-sh";
-import { AGENT_SKILL_REGISTRY } from "../../core/agent-skill-registry";
 import {
   deleteInstalledSkill,
   installRemoteSkillLocally,
@@ -38,7 +32,6 @@ import {
   type DeleteInstalledSkillResult,
   type InstalledSkill,
   type InstalledSkillsSnapshot,
-  type SkillAgent,
 } from "../../core/skill-manager";
 import { buildSkillDiffSnapshot, type SkillContentSnapshot, type SkillDiffSnapshot } from "../../core/skill-diff";
 import {
@@ -59,46 +52,20 @@ import {
   type SkillSyncUploadOutcome,
   type SkillVersionBasePayload,
 } from "../../core/skill-sync";
-import {
-  listSkillUsageSourcesAsync,
-  readSkillUsageSourceEventsAsync,
-  usageForSkill,
-  type SkillUsageEvent,
-  type SkillUsageAgent,
-  type SkillUsageRefreshStatus,
-  type SkillUsageSnapshot,
-  type SkillUsageSource,
-} from "../../core/skill-usage";
-import {
-  AUTO_SKILL_USAGE_REFRESH_INTERVAL_MS,
-  INITIAL_SKILL_USAGE_REFRESH_DELAY_MS,
-} from "../../core/refresh-policy";
 import type { ProjectSummary } from "../../core/types";
 import type {
   LibrarySkillCreateResult,
   LibrarySkillDraft,
-  SkillPerformanceDetail,
-  SkillPerformanceOverview,
-  SkillPerformanceOverviewItem,
 } from "../../shared/ipc/skills";
 
 export interface SkillUsageHookSetup {
-  installSkillUsageHook(options?: Record<string, unknown>): { status: string; detail?: string };
   uninstallSkillUsageHook(options?: Record<string, unknown>): { status: string; detail?: string };
   skillUsageHookStatus(options?: Record<string, unknown>): { installed: boolean };
 }
 
 export interface SkillStorePort {
   listProjects(): Promise<ProjectSummary[]>;
-  getSkillUsageSnapshot(): Promise<SkillUsageSnapshot>;
-  isSkillUsageSourceFresh(source: SkillUsageSource): Promise<boolean>;
-  upsertSkillUsageSource(source: SkillUsageSource, events: SkillUsageEvent[]): Promise<void>;
-  pruneSkillUsageSources(activePaths: string[]): Promise<void>;
-  listRecentSkillTriggers(options: { skill?: string; limit?: number }): Promise<SkillTriggerLink[]>;
-  listSkillUsageOverview(): Promise<SkillUsageOverviewRow[]>;
-  getSkillPerformanceSignals(skill: string): Promise<SkillPerformanceSignals>;
-  listSkillVersionGroups(skill: string): Promise<SkillVersionGroup[]>;
-  hasClaudeHookUsageEvents(): Promise<boolean>;
+  listSkillTriggers(since: number): Promise<SkillTrigger[]>;
   listSkillSyncBindings(): Promise<SkillSyncBinding[]>;
   getSkillSyncBindingForPortableIdentity(identity: string): Promise<SkillSyncBinding | null>;
   upsertSkillSyncBinding(binding: SkillSyncBinding): Promise<void>;
@@ -141,9 +108,6 @@ export interface SkillsShClientPort {
 export interface SkillServiceOperations {
   listInstalledSkills: typeof listInstalledSkills;
   skillProjectDirsFromIndexedProjects: typeof skillProjectDirsFromIndexedProjects;
-  usageForSkill: typeof usageForSkill;
-  listSkillUsageSources: typeof listSkillUsageSourcesAsync;
-  readSkillUsageSourceEvents: typeof readSkillUsageSourceEventsAsync;
   isSyncableSkill: typeof isSyncableSkill;
   portableSkillLocation: typeof portableSkillLocation;
   skillSyncLocalContentHash: typeof skillSyncLocalContentHash;
@@ -177,20 +141,11 @@ export interface SkillServiceDependencies {
   homeDir?: string;
   codexHome?: string;
   operations?: Partial<SkillServiceOperations>;
-  timers?: {
-    setTimeout(callback: () => void, delayMs: number): ReturnType<typeof setTimeout>;
-    clearTimeout(timer: ReturnType<typeof setTimeout>): void;
-    setInterval(callback: () => void, delayMs: number): ReturnType<typeof setInterval>;
-    clearInterval(timer: ReturnType<typeof setInterval>): void;
-  };
 }
 
 const defaultOperations: SkillServiceOperations = {
   listInstalledSkills,
   skillProjectDirsFromIndexedProjects,
-  usageForSkill,
-  listSkillUsageSources: listSkillUsageSourcesAsync,
-  readSkillUsageSourceEvents: readSkillUsageSourceEventsAsync,
   isSyncableSkill,
   portableSkillLocation,
   skillSyncLocalContentHash,
@@ -204,31 +159,15 @@ const defaultOperations: SkillServiceOperations = {
   buildSkillSyncSetupSql,
 };
 
-const defaultTimers = {
-  setTimeout: (callback: () => void, delayMs: number) => setTimeout(callback, delayMs),
-  clearTimeout: (timer: ReturnType<typeof setTimeout>) => clearTimeout(timer),
-  setInterval: (callback: () => void, delayMs: number) => setInterval(callback, delayMs),
-  clearInterval: (timer: ReturnType<typeof setInterval>) => clearInterval(timer),
-};
-
-function isSkillUsageAgent(agent: SkillAgent): agent is SkillUsageAgent {
-  return AGENT_SKILL_REGISTRY.some((entry) => entry.id === agent && entry.hasSkillUsage);
-}
-
 export class SkillService {
   private readonly operations: SkillServiceOperations;
-  private readonly timers: NonNullable<SkillServiceDependencies["timers"]>;
   private readonly managedLibrary: ManagedSkillLibraryPort | null;
   private readonly skillsShClient: SkillsShClientPort | null;
   private readonly discoveredSkills = new Map<string, SkillsShEntry>();
   private importCandidatesCache: InstalledSkillsSnapshot | null = null;
-  private initialUsageTimer: ReturnType<typeof setTimeout> | null = null;
-  private autoUsageTimer: ReturnType<typeof setInterval> | null = null;
-  private usageRefreshPromise: Promise<SkillUsageRefreshStatus> | null = null;
 
   constructor(private readonly dependencies: SkillServiceDependencies) {
     this.operations = { ...defaultOperations, ...dependencies.operations };
-    this.timers = dependencies.timers ?? defaultTimers;
     const homeDir = dependencies.homeDir ?? os.homedir();
     this.managedLibrary = dependencies.managedLibrary ?? (dependencies.libraryRoot
       ? new ManagedSkillLibrary({
@@ -243,26 +182,9 @@ export class SkillService {
   }
 
   async listSkills(): Promise<InstalledSkillsSnapshot> {
-    const store = this.dependencies.getStore();
-    const snapshot = this.managedLibrary
+    return this.managedLibrary
       ? this.managedLibrary.list()
       : this.operations.listInstalledSkills({ projectDirs: await this.projectDirs() });
-    const usage = await store.getSkillUsageSnapshot();
-    const skills = snapshot.skills.map((skill) => {
-      const stat = this.managedLibrary || !isSkillUsageAgent(skill.agent)
-        ? this.operations.usageForSkill(usage, skill.name)
-        : this.operations.usageForSkill(usage, skill.name, skill.agent);
-      return { ...skill, usageCount: stat?.count ?? 0, lastUsedAt: stat?.lastUsedAt ?? null };
-    });
-    return {
-      ...snapshot,
-      skills,
-      usage: {
-        hookInstalled: this.getUsageHookStatus(),
-        logExists: usage.exists,
-        totalEvents: usage.totalEvents,
-      },
-    };
   }
 
   async listImportCandidates(forceRefresh = false): Promise<InstalledSkillsSnapshot> {
@@ -270,19 +192,7 @@ export class SkillService {
     if (forceRefresh || !this.importCandidatesCache) {
       this.importCandidatesCache = this.managedLibrary.listImportCandidates(await this.projectDirs());
     }
-    const snapshot = this.importCandidatesCache;
-    const usage = await this.dependencies.getStore().getSkillUsageSnapshot();
-    return {
-      ...snapshot,
-      skills: snapshot.skills.map((skill) => {
-        // Local candidates are deduped by skill name, so a skill installed for
-        // several agents collapses to one row. Count usage by name (total across
-        // agents) rather than per-agent — otherwise a Claude invocation of a
-        // skill whose surviving row is its Codex copy would read as zero.
-        const stat = this.operations.usageForSkill(usage, skill.name);
-        return { ...skill, usageCount: stat?.count ?? 0, lastUsedAt: stat?.lastUsedAt ?? null };
-      }),
-    };
+    return this.importCandidatesCache;
   }
 
   async importLocalSkills(skillPaths: string[]): Promise<ManagedSkillImportResult[]> {
@@ -441,88 +351,6 @@ export class SkillService {
 
   ensureBuiltinSkills(bundledSkillsPath: string): void {
     this.managedLibrary?.ensureBuiltinSkills(bundledSkillsPath);
-  }
-
-  async refreshUsage(): Promise<SkillUsageRefreshStatus> {
-    if (this.usageRefreshPromise) return this.usageRefreshPromise;
-    const request = this.performUsageRefresh();
-    this.usageRefreshPromise = request;
-    void request.finally(() => {
-      if (this.usageRefreshPromise === request) this.usageRefreshPromise = null;
-    }).catch(() => undefined);
-    return request;
-  }
-
-  private async performUsageRefresh(): Promise<SkillUsageRefreshStatus> {
-    const store = this.dependencies.getStore();
-    const settings = this.dependencies.getSettings();
-    const sources = await this.operations.listSkillUsageSources({
-      homeDir: this.dependencies.homeDir,
-      includeTclaude: settings.includeTclaude,
-      includeTcodex: settings.includeTcodex,
-      includeCodeBuddyCli: settings.includeCodeBuddyCli,
-      includeWorkBuddy: settings.includeWorkBuddy,
-      includeCodeWizCli: settings.includeCodeWizCli,
-      includeOpenClaw: settings.includeOpenClaw,
-      includeHermes: settings.includeHermes,
-      includeOpenCode: settings.includeOpenCode,
-      includeZcode: settings.includeZcode,
-      includeCursorAgent: settings.includeCursorAgent,
-      includeQoder: settings.includeQoder,
-    });
-    let refreshed = 0;
-    let skipped = 0;
-    for (const source of sources) {
-      if (await store.isSkillUsageSourceFresh(source)) {
-        skipped += 1;
-        continue;
-      }
-      await store.upsertSkillUsageSource(
-        source,
-        await this.operations.readSkillUsageSourceEvents(source),
-      );
-      refreshed += 1;
-    }
-    await store.pruneSkillUsageSources(sources.map((source) => source.path));
-    return {
-      refreshed,
-      skipped,
-      total: sources.length,
-      totalEvents: (await store.getSkillUsageSnapshot()).totalEvents,
-      lastRefreshedAt: this.dependencies.now(),
-    };
-  }
-
-  async refreshUsageSafely(): Promise<void> {
-    try {
-      await this.refreshUsage();
-    } catch (error) {
-      this.dependencies.logError(`Failed to refresh skill usage: ${error instanceof Error ? error.message : String(error)}`);
-    }
-  }
-
-  startUsageRefresh(): void {
-    if (!this.initialUsageTimer) {
-      this.initialUsageTimer = this.timers.setTimeout(() => {
-        this.initialUsageTimer = null;
-        void this.refreshUsageSafely();
-      }, INITIAL_SKILL_USAGE_REFRESH_DELAY_MS);
-    }
-    if (this.autoUsageTimer) return;
-    this.autoUsageTimer = this.timers.setInterval(
-      () => void this.refreshUsageSafely(),
-      AUTO_SKILL_USAGE_REFRESH_INTERVAL_MS,
-    );
-  }
-
-  stopUsageRefresh(): void {
-    if (this.initialUsageTimer) {
-      this.timers.clearTimeout(this.initialUsageTimer);
-      this.initialUsageTimer = null;
-    }
-    if (!this.autoUsageTimer) return;
-    this.timers.clearInterval(this.autoUsageTimer);
-    this.autoUsageTimer = null;
   }
 
   async getSyncSnapshot(): Promise<SkillSyncSnapshot> {
@@ -744,123 +572,20 @@ export class SkillService {
     return result;
   }
 
-  getUsageHookStatus(): boolean {
+  async listSkillTriggers(days: number): Promise<SkillTrigger[]> {
+    return this.dependencies.getStore().listSkillTriggers(this.dependencies.now() - days * 86_400_000);
+  }
+
+  /** Earlier versions recorded Skill use through a hook in the Claude Code settings; Sessions already hold it. */
+  removeUsageHook(): void {
     try {
-      return this.dependencies.getHookSetup().skillUsageHookStatus().installed;
-    } catch {
-      return false;
+      const hook = this.dependencies.getHookSetup();
+      if (!hook.skillUsageHookStatus().installed) return;
+      const result = hook.uninstallSkillUsageHook();
+      if (result.status === "error") throw new Error(result.detail);
+    } catch (error) {
+      this.dependencies.logError(`Failed to remove the Skill usage hook: ${error instanceof Error ? error.message : String(error)}`);
     }
-  }
-
-  async listSkillTriggers(
-    options: { skill?: string; limit?: number } = {},
-  ): Promise<SkillTriggerLink[]> {
-    return this.dependencies.getStore().listRecentSkillTriggers(options);
-  }
-
-  // Live-report overview: merges recorded triggers with the installed skill
-  // list so skills without any record still appear, labelled by what the
-  // pipeline can actually observe.
-  async getSkillPerformanceOverview(): Promise<SkillPerformanceOverview> {
-    const store = this.dependencies.getStore();
-    const [overview, installedSnapshot, hookEventsExist] = await Promise.all([
-      store.listSkillUsageOverview(),
-      this.listSkills(),
-      store.hasClaudeHookUsageEvents(),
-    ]);
-    const hookInstalled = this.getUsageHookStatus();
-    const claudeHookObservable = hookInstalled && hookEventsExist;
-    const byName = new Map<string, SkillPerformanceOverviewItem>();
-    for (const row of overview) {
-      byName.set(row.skill.trim().toLowerCase(), {
-        skill: row.skill,
-        agent: row.agent,
-        installed: false,
-        totalTriggers: row.totalTriggers,
-        triggers7d: row.triggers7d,
-        triggers30d: row.triggers30d,
-        lastTriggeredAt: row.lastTriggeredAt,
-        linkedTriggers: row.linkedTriggers,
-        observation: "exercised",
-      });
-    }
-    for (const skill of installedSnapshot.skills) {
-      const key = skill.name.trim().toLowerCase();
-      const existing = byName.get(key);
-      if (existing) {
-        existing.installed = true;
-        continue;
-      }
-      // Skill triggers are recovered from each agent's own session transcripts,
-      // so "no records" genuinely means "never used" wherever those transcripts
-      // are scanned; the hook only adds the trigger-time version fingerprint on
-      // top. Trae keeps no scanned transcript, so its skills stay unobserved
-      // instead of being reported as unused.
-      const observable = skill.agent !== "trae";
-      byName.set(key, {
-        skill: skill.name,
-        agent: null,
-        installed: true,
-        totalTriggers: 0,
-        triggers7d: 0,
-        triggers30d: 0,
-        lastTriggeredAt: null,
-        linkedTriggers: 0,
-        observation: observable ? "never-used" : "unobserved",
-      });
-    }
-    const skills = [...byName.values()].sort((a, b) =>
-      (b.lastTriggeredAt ?? 0) - (a.lastTriggeredAt ?? 0) || a.skill.localeCompare(b.skill));
-    return { hookInstalled, claudeHookObservable, skills };
-  }
-
-  async getSkillPerformanceDetail(skillName: string): Promise<SkillPerformanceDetail> {
-    const name = skillName.trim();
-    if (!name) throw new Error("A skill name is required.");
-    const store = this.dependencies.getStore();
-    const [signals, groups, installedSnapshot, bindings] = await Promise.all([
-      store.getSkillPerformanceSignals(name),
-      store.listSkillVersionGroups(name),
-      this.listSkills(),
-      store.listSkillSyncBindings(),
-    ]);
-    const installed = installedSnapshot.skills.find(
-      (item) => item.name.trim().toLowerCase() === name.toLowerCase());
-    // Same invariant as skillMarkdownHash in bin/skill-usage-record.cjs:
-    // sha256 over the raw SKILL.md bytes. Keep the two in lockstep.
-    let currentHash: string | null = null;
-    if (installed) {
-      try {
-        currentHash = createHash("sha256").update(fs.readFileSync(installed.path)).digest("hex");
-      } catch {
-        currentHash = null;
-      }
-    }
-    const binding = installed
-      ? bindings.find((item) => path.resolve(item.localSkillPath) === path.resolve(installed.directoryPath)) ?? null
-      : null;
-    return {
-      skill: installed?.name ?? name,
-      signals,
-      versions: groups.map((group) => ({
-        ...group,
-        current: Boolean(currentHash && group.skillHash === currentHash),
-      })),
-      currentHash,
-      remoteVersion: binding?.remoteVersion ?? null,
-    };
-  }
-
-  installUsageHook(): string {
-    const result = this.dependencies.getHookSetup().installSkillUsageHook();
-    if (result.status === "error") throw new Error(result.detail || "Could not configure the skill usage hook.");
-    return result.status;
-  }
-
-  uninstallUsageHook(): string {
-    const result = this.dependencies.getHookSetup().uninstallSkillUsageHook();
-    if (result.status === "error") throw new Error(result.detail || "Could not remove the skill usage hook.");
-    return result.status;
   }
 
   private syncConfigured(settings: AppSettings): boolean {

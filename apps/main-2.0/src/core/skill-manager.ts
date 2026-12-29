@@ -25,17 +25,14 @@ export interface InstalledSkill {
   rootPath: string;
   markdown: string;
   mtimeMs: number;
-  // Populated from the skill-usage hook log; absent until usage is merged in.
-  usageCount?: number;
-  lastUsedAt?: number | null;
 }
 
-export interface SkillUsageSummary {
-  // Whether the Claude Code PostToolUse hook is installed in ~/.claude/settings.json.
-  hookInstalled: boolean;
-  // Whether any usage source has produced records yet.
-  logExists: boolean;
-  totalEvents: number;
+/** One place a Skill is in. `skills` keeps a single copy per name, so this is what tells which agents have it. */
+export interface SkillCopy {
+  name: string;
+  folder: string;
+  source: SkillSource;
+  path: string;
 }
 
 export interface SkillRootStatus {
@@ -48,9 +45,11 @@ export interface SkillRootStatus {
 
 export interface InstalledSkillsSnapshot {
   skills: InstalledSkill[];
+  copies: SkillCopy[];
+  /** Agents that are on this machine. */
+  agents: SkillAgent[];
   roots: SkillRootStatus[];
   scannedAt: number;
-  usage?: SkillUsageSummary;
 }
 
 export interface SkillManagerOptions {
@@ -168,6 +167,12 @@ export function listInstalledSkills(options: SkillManagerOptions = {}): Installe
   }
 
   return {
+    copies: skills.map(({ name, source, directoryPath }) => ({
+      name, folder: path.basename(directoryPath, ".md"), source, path: directoryPath,
+    })),
+    agents: AGENT_SKILL_REGISTRY
+      .filter(({ id, detectDir }) => detectDir && fs.existsSync(id === "codex" ? codexHome : path.join(homeDir, detectDir)))
+      .map(({ id }) => id),
     skills: dedupeSkills(skills).sort((a, b) => a.name.localeCompare(b.name) || a.source.localeCompare(b.source) || a.path.localeCompare(b.path)),
     roots: rootStatuses,
     scannedAt: Date.now(),
@@ -416,13 +421,22 @@ function readSkillsFromRoot(root: SkillRootConfig): InstalledSkill[] {
       return;
     }
     for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-      if (!entry.isDirectory()) continue;
+      if (root.source === "codex-shared" && directoryPath === root.path && entry.isFile() && entry.name.endsWith(".md")) {
+        // PI-Desktop and DeepSeek Harness also take a Skill that is one file in the shared folder.
+        const file = path.join(directoryPath, entry.name);
+        const skill = readSkillFile(file, path.basename(file, ".md"), root);
+        if (skill?.description) skills.push({ ...skill, directoryPath: file });
+        continue;
+      }
+      // A link is followed to a Skill but not searched: it may lead back up the tree.
+      const isLink = entry.isSymbolicLink();
+      if (!entry.isDirectory() && !isLink) continue;
       if (directoryPath === root.path && entry.name === ".system") continue;
       if (isManagedSkillBackupDirectoryName(entry.name)) continue;
       const childPath = path.join(directoryPath, entry.name);
       const skill = readSkillFile(path.join(childPath, "SKILL.md"), entry.name, root);
       if (skill) skills.push(skill);
-      else visit(childPath);
+      else if (!isLink) visit(childPath);
     }
   };
   visit(root.path);

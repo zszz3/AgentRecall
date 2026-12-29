@@ -32,7 +32,7 @@ AgentRecall 用来集中管理分散在不同 AI Coding Agent 中的会话，并
 - **顶部灵动岛提醒**：支持桌面与终端 Agent 的实时状态提醒与一键直达轨迹（默认关闭，可在 **设置 → 外观** 中开启）。
 - **Skills 与指令**：统一管理本机已启用、托管 Skill 库和团队 / 云端 Skills，支持一键分发到各 Agent 并检测冲突；只读预览本机与项目级 `AGENTS.md` / `CLAUDE.md` 等指令文件。
 - **MCP Gateway**：为 Codex 与 Claude Code 提供统一的 `agent-recall` MCP 入口，内置会话与 Skill 检索并按需代理外部 STDIO / HTTP MCP 服务。
-- **Skill 表现与经验卡**：按已索引会话统计各 Skill 的触发与表现，开启后自动从会话提炼项目经验卡。
+- **Skill 触发记录与经验卡**：看每个 Skill 什么时候、在哪个会话里触发过，开启后自动从会话提炼项目经验卡。
 - **团队空间与统一 CLI**：按团队管理共享会话、Skills 与文档，支持 Push 清单 Diff 审核与 Pull 冲突保护；随主包内置 `agent-recall` / `agentrecall` 统一 CLI，可在无窗口模式下配置团队、诊断环境与检索本地会话。
 
 ## 安装与启动

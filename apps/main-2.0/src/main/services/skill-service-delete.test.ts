@@ -5,8 +5,8 @@ import { SkillService } from "./skill-service";
 function makeDependencies() {
   const listProjects = vi.fn(async () => [{ path: "/workspace/project", environmentId: "local" }]);
   const managedLibrary = {
-    list: vi.fn(() => ({ skills: [], roots: [], scannedAt: 0 })),
-    listImportCandidates: vi.fn(() => ({ skills: [], roots: [], scannedAt: 0 })),
+    list: vi.fn(() => ({ skills: [], copies: [], agents: [], roots: [], scannedAt: 0 })),
+    listImportCandidates: vi.fn(() => ({ skills: [], copies: [], agents: [], roots: [], scannedAt: 0 })),
     importLocalSkill: vi.fn(),
     ensureBuiltinSkills: vi.fn(),
     importFiles: vi.fn(),

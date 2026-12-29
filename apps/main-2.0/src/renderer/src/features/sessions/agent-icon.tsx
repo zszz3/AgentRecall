@@ -1,4 +1,4 @@
-import type { ReactElement } from "react";
+import { useId, type ReactElement } from "react";
 import type { SessionSource } from "../../../../core/types";
 import { SOURCE_LABEL } from "../../session-ui";
 
@@ -51,7 +51,9 @@ function iconMarkup(source: SessionSource): string | null {
 /** The logo of the agent that wrote a Session; agents without a logo show their initial. */
 export function AgentIcon({ source, size = 16, decorative = false }: { source: SessionSource; size?: number; decorative?: boolean }): ReactElement {
   const label = SOURCE_LABEL[source] ?? source;
-  const svg = iconMarkup(source);
+  const instance = useId();
+  // Every copy needs ids of its own: a mask is looked up by id, and fails when the first copy with it is hidden.
+  const svg = iconMarkup(source)?.replace(/( id="|url\(#|href="#)([^")]+)/gu, `$1$2${instance}`);
   return (
     <span
       className="agent-icon inline-flex shrink-0 items-center justify-center text-foreground [&>svg]:size-full"

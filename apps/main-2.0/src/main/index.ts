@@ -750,7 +750,7 @@ app.whenReady().then(async () => {
     });
   });
   indexingRuntime.startAutoIndexRefresh();
-  startupTasks.whenSettled(initialIndexSettled, () => skillService.startUsageRefresh());
+  skillService.removeUsageHook();
   startupTasks.schedule(INITIAL_SESSION_SYNC_QUEUE_START_DELAY_MS, () => {
     startupTasks.whenSettled(initialIndexSettled, () => remoteSessionService.startQueue());
   });
@@ -798,7 +798,6 @@ app.on("before-quit", async (event) => {
   indexingRuntime.stop();
   islandService?.stop();
   islandService = null;
-  skillService.stopUsageRefresh();
   remoteSessionService.stopQueue();
   quotaService?.stop();
   disposeRegisteredIpc?.();

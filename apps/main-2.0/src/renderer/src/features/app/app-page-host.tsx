@@ -396,6 +396,7 @@ export function AppPageHost({
       {visitedPages.has("skills") || activePage === "skills" ? (
         <KeepAlivePane active={activePage === "skills"} fallback={pageLoadingFallback}>
           <SkillsPage
+            active={activePage === "skills"}
             onOpenTeamSpace={openTeamSpace}
             snapshot={skills.snapshot}
             syncSnapshot={skills.syncSnapshot}
@@ -406,7 +407,7 @@ export function AppPageHost({
             localError={skills.localError}
             language={language}
             revealLabel={revealLabel}
-            onRefresh={() => void skills.load({ refreshUsage: true })}
+            onRefresh={() => void skills.load({ silent: true })}
             onEnsureLocalLoaded={skills.ensureLocalLoaded}
             onRefreshLoadedLocal={skills.refreshLoadedLocal}
             onRefreshLocal={skills.refreshLocal}
@@ -423,7 +424,9 @@ export function AppPageHost({
               void sessionActions.runUtilityAction(t(`Opening ${revealLabel}`, `正在打开 ${revealLabel}`), () => window.sessionSearch.revealSkill(skillPath), t(`${revealLabel} opened.`, `已打开 ${revealLabel}。`))
             }
             onDelete={(skill) => skills.deleteSkill(skill)}
-            onOpenSession={openIndexedSessionByKey}
+            onOpenTrigger={(trigger) => openIndexedSessionByKey(trigger.sessionKey, trigger.spanId ? [trigger.spanId] : {
+              id: trigger.turnId, turnIndex: trigger.turnIndex, sourceMessageIndex: null, startedAt: new Date(trigger.occurredAt).toISOString(),
+            })}
             initialDiscoveryOpen={pageRequest?.page === "skills"}
             onInitialDiscoveryConsumed={consumePageRequest}
           />
@@ -478,7 +481,7 @@ export function AppPageHost({
           <TeamWorkspacePage
             drafts={teamPushDrafts}
             onPushed={(keys) => setTeamPushDrafts((previous) => previous.filter((item) => !keys.includes(item.item.key)))}
-            onSkillCopied={() => void skills.load({ refreshUsage: true })}
+            onSkillCopied={() => void skills.load({ silent: true })}
             language={language}
             settingsOpen={settingsOpen}
             onOpenSettings={() => { setSettingsInitialSection("team"); setSettingsOpen(true); }}

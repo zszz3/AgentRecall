@@ -1633,4 +1633,18 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
         WHERE source = 'pi-desktop' AND storage_environment_id = 'local' AND team_snapshot_key IS NULL`,
     ],
   },
+  {
+    version: 26,
+    name: "Index Skill use and drop the separate Skill usage scan",
+    statements: [
+      // Queries name these indexes, so their conditions must stay equal to the ones in the Skill repository.
+      `CREATE INDEX trace_spans_skill_idx ON trace_spans (turn_id)
+        WHERE kind = 'tool' AND status <> 'failed' AND (lower(name) IN ('skill', 'activate_skill') OR instr(
+          CASE WHEN payload_summary IS NULL THEN input ELSE payload_summary ->> '$.inputPreview' END, 'SKILL.md') > 0)`,
+      `CREATE INDEX session_turns_skill_idx ON session_turns (session_key, turn_index)
+        WHERE substr(user_text, 1, 7) = '<skill>'`,
+      "DROP TABLE skill_usage_events",
+      "DROP TABLE skill_usage_sources",
+    ],
+  },
 ];

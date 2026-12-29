@@ -1,27 +1,22 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactElement } from "react";
-import { Check, Download, ExternalLink, FolderInput, Plus, Search, Sparkles, Trophy } from "lucide-react";
+import { Check, Download, ExternalLink, Plus, Search, Sparkles, Trophy } from "lucide-react";
 import type { SkillAiSearchResult } from "../../../../core/skill-ai-search";
 import type { SkillsShDetail, SkillsShEntry } from "../../../../core/skills-sh";
 import type { SkillInstallTarget } from "../../../../core/managed-skill-library";
 import { formatCompactNumber } from "../../format-count";
 import { localize, type LanguageMode } from "../../language";
 import { Markdown } from "../../markdown";
-import { Button } from "../../ui/primitives";
 
 export function SkillDiscoveryPane({
   language,
   availableTargets,
   targetLabels,
   onImported,
-  onCreateNew,
-  onImportFolder,
 }: {
   language: LanguageMode;
   availableTargets: SkillInstallTarget[];
   targetLabels: Record<SkillInstallTarget, string>;
   onImported: (managedId: string, installedTargets: SkillInstallTarget[]) => void;
-  onCreateNew: () => void;
-  onImportFolder: () => void;
 }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
   const [input, setInput] = useState("");
@@ -35,7 +30,7 @@ export function SkillDiscoveryPane({
   const [aiResult, setAiResult] = useState<SkillAiSearchResult | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<SkillsShDetail | null>(null);
-  const [selectedTargets, setSelectedTargets] = useState<SkillInstallTarget[]>(() => availableTargets.slice(0, 2));
+  const [selectedTargets, setSelectedTargets] = useState<SkillInstallTarget[]>(() => availableTargets.slice(0, 1));
   const [loading, setLoading] = useState(false);
   const [aiSearching, setAiSearching] = useState(false);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -49,7 +44,7 @@ export function SkillDiscoveryPane({
     setSelectedTargets((current) => {
       const kept = current.filter((target) => availableTargets.includes(target));
       if (kept.length > 0) return kept;
-      return availableTargets.slice(0, 2);
+      return availableTargets.slice(0, 1);
     });
   }, [availableTargets]);
 
@@ -208,14 +203,6 @@ export function SkillDiscoveryPane({
             <Sparkles size={13} />{aiSearching ? l("Exploring…", "探索中…") : l("AI explore", "AI 探索")}
           </button>
         </form>
-        <div className="skill-discovery-local-actions">
-          <Button size="sm" icon={<FolderInput size={14} />} onClick={onImportFolder}>
-            {l("Import folder", "导入本地目录")}
-          </Button>
-          <Button size="sm" icon={<Plus size={14} />} onClick={onCreateNew}>
-            {l("New Skill", "新建 Skill")}
-          </Button>
-        </div>
       </div>
 
       {aiResult ? (

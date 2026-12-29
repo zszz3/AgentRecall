@@ -326,12 +326,18 @@ export class ManagedSkillLibrary {
       (candidate) => path.resolve(candidate.path) === normalizedSkillPath,
     );
     if (!sourceSkill) throw new Error("The selected path is not an available local Skill.");
-    const managedId = safeManagedSkillId(path.basename(sourceSkill.directoryPath));
-    return this.importDirectory(managedId, sourceSkill.directoryPath, {
+    const origin: ManagedSkillOrigin = {
       kind: "local",
       label: localSkillSourceLabel(sourceSkill.source),
       sourcePath: sourceSkill.directoryPath,
-    });
+    };
+    if (sourceSkill.path === sourceSkill.directoryPath) {
+      return this.importFiles({
+        suggestedId: path.basename(sourceSkill.path, ".md"), origin, files: [{ relativePath: "SKILL.md", contents: sourceSkill.markdown }],
+      });
+    }
+    const managedId = safeManagedSkillId(path.basename(sourceSkill.directoryPath));
+    return this.importDirectory(managedId, safeRealpath(sourceSkill.directoryPath), origin);
   }
 
   /**
@@ -355,8 +361,9 @@ export class ManagedSkillLibrary {
     const matchesOwnTargetPath = ownTarget !== null
       && comparablePath(this.installTargetPath(managed.managedId, ownTarget), this.platform)
         === comparablePath(sourceSkill.directoryPath, this.platform);
+    // A link leads to a folder the user keeps elsewhere; replacing it would cut that connection.
     const canLinkOriginal = matchesOwnTargetPath
-      && fs.existsSync(sourceSkill.directoryPath)
+      && fs.lstatSync(sourceSkill.directoryPath, { throwIfNoEntry: false })?.isDirectory()
       && directoryContentHash(sourceSkill.directoryPath) === directoryContentHash(managed.directoryPath);
 
     const nextTargets = new Set<SkillInstallTarget>(
