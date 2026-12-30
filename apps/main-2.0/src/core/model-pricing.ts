@@ -143,15 +143,22 @@ export function normalizeModelIdentifier(raw: string | null | undefined): string
   return value || null;
 }
 
-/** Looks up the built-in USD/1M token rate for a model identifier, or null when unpriced. */
+/** Models served from the user's own machine cost nothing per token, even when a hosted one shares their name. */
+const LOCAL_RUNTIME_PREFIX = /^(?:local|localhost|ollama|lmstudio|lm-studio|llama\.cpp|llama-cpp|llamacpp|vllm|mlx)\//;
+
+/**
+ * Looks up the built-in USD/1M token rate for a model identifier, or null when unpriced.
+ * Relay channels are named by the user (`gpt/gpt-6.2-sol`), so any prefix but a local runtime is ignored.
+ */
 export function lookupModelPrice(model: string | null | undefined): ModelPriceRate | null {
   const normalized = normalizeModelIdentifier(model);
-  if (!normalized) return null;
+  if (!normalized || LOCAL_RUNTIME_PREFIX.test(normalized)) return null;
+  const name = normalized.slice(normalized.lastIndexOf("/") + 1);
   for (const [prefix, rate] of MODEL_PRICE_ENTRIES) {
     if (
-      normalized === prefix
-      || normalized.startsWith(`${prefix}-`)
-      || normalized.startsWith(`${prefix}.`)
+      name === prefix
+      || name.startsWith(`${prefix}-`)
+      || name.startsWith(`${prefix}.`)
     ) {
       return rate;
     }
