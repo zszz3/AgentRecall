@@ -1357,6 +1357,22 @@ async function probeRelayTokenQuota(
     const expiresAt = expiresSec && expiresSec > 0 ? new Date(expiresSec * 1000).toISOString() : undefined;
 
     if (unlimited) {
+      // `unlimited_quota` only lifts the key's own cap; some NewAPI relays also report the account wallet that still pays.
+      const walletPoints = asNumber(tokenData.user_balance);
+      const walletDisplay = asNumber(tokenData.user_balance_display);
+      const wallet = walletDisplay ?? (walletPoints !== undefined ? walletPoints / NEW_API_QUOTA_PER_UNIT : undefined);
+      if (wallet !== undefined) {
+        // `*_display` amounts are in the relay's own currency, raw points are always USD.
+        const inDisplayCurrency = walletDisplay !== undefined;
+        const usedDisplay = inDisplayCurrency ? asNumber(tokenData.total_used_display) : rawUsed / NEW_API_QUOTA_PER_UNIT;
+        return {
+          kind: "balance",
+          currency: inDisplayCurrency && /^(?:[\u00a5\uffe5]|CNY|RMB)$/i.test(asString(tokenData.currency) ?? "") ? "CNY" : "USD",
+          remaining: wallet,
+          ...(usedDisplay !== undefined ? { used: usedDisplay } : {}),
+          ...(expiresAt ? { expiresAt } : {}),
+        };
+      }
       const usedUsd = rawUsed >= 1_000 ? rawUsed / NEW_API_QUOTA_PER_UNIT : rawUsed;
       if (hardLimitUsd !== undefined && hardLimitUsd > 0 && hardLimitUsd < UNLIMITED_USD_THRESHOLD) {
         return {

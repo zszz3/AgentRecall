@@ -195,6 +195,32 @@ describe("probePoolAccountQuotas", () => {
     });
   });
 
+  it("shows the account wallet of a NewAPI key without its own cap, and unlimited only when no wallet is reported", async () => {
+    const token = { object: "token_usage", total_granted: 0, total_used: 4_930_839, total_available: -4_930_839, unlimited_quota: true, expires_at: 0 };
+    const tokenByHost: Record<string, object> = {
+      "display.example.com": { ...token, currency: "¥", total_used_display: 9.861678, user_balance: 5_069_161, user_balance_display: 10.138322 },
+      "points.example.com": { ...token, currency: "¥", user_balance: 5_069_161, user_balance_display: null },
+      "empty.example.com": { ...token, currency: "$", user_balance: 0, user_balance_display: 0 },
+      "unlimited.example.com": token,
+    };
+    const mockFetch: typeof fetch = async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/api/usage/token") return jsonResponse({ code: true, data: tokenByHost[url.host] });
+      if (url.pathname === "/v1/dashboard/billing/subscription") return jsonResponse({ hard_limit_usd: 100_000_000 });
+      return new Response("Not Found", { status: 404 });
+    };
+
+    const snapshot = await probePoolAccountQuotas(
+      Object.keys(tokenByHost).map((host) => ({ key: host, name: host, baseUrl: `https://${host}`, apiKey: `sk-${host}` })),
+      { fetchImpl: mockFetch, now: () => 1_700_000_000_000 },
+    );
+
+    expect(snapshot.entries["display.example.com"]).toMatchObject({ kind: "balance", currency: "CNY", remaining: 10.138322, used: 9.861678 });
+    expect(snapshot.entries["points.example.com"]).toMatchObject({ kind: "balance", currency: "USD", remaining: 10.138322, used: 9.861678 });
+    expect(snapshot.entries["empty.example.com"]).toMatchObject({ kind: "balance", currency: "USD", remaining: 0 });
+    expect(snapshot.entries["unlimited.example.com"]).toMatchObject({ kind: "unlimited", used: 9.861678 });
+  });
+
   it("treats keys on one origin that report the same non-zero wallet as one account and sums their usage", async () => {
     // Sub2API-style wallet: the balance belongs to the account, the daily usage to the individual key.
     const walletByKey: Record<string, { balance: number; cost: number }> = {
