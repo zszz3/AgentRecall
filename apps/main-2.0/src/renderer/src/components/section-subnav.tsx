@@ -5,7 +5,7 @@ import type { AppPage } from "./app-navigation";
 type AppSection = "library";
 
 const SECTION_PAGES: Record<AppSection, readonly AppPage[]> = {
-  library: ["skills", "mcp", "instructions", "memories"],
+  library: ["skills", "mcp", "memories"],
 };
 
 /** The navigation rail shows one entry per section; the subnav switches between that section's pages. */
@@ -27,7 +27,7 @@ export function SectionSubnav({
   const section = sectionOfPage(activePage);
   if (!section) return null;
 
-  const tabLabels: Partial<Record<AppPage, string>> = { skills: "Skill", mcp: "MCP", instructions: l("Instructions", "指令"), memories: "Memory" };
+  const tabLabels: Partial<Record<AppPage, string>> = { skills: "Skill", mcp: "MCP", memories: "Memory" };
 
   return (
     <nav className="section-subnav" aria-label={l("Library sections", "资产库分区")}>

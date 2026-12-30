@@ -37,8 +37,6 @@ const SkillsPage = lazy(() =>
   import("../skills/skills-page").then((module) => ({ default: module.SkillsPage })));
 const McpPage = lazy(() =>
   import("../mcp/mcp-page").then((module) => ({ default: module.McpPage })));
-const InstructionsPage = lazy(() =>
-  import("../instructions/instructions-page").then((module) => ({ default: module.InstructionsPage })));
 const MemoryPage = lazy(() =>
   import("../memory/memory-page").then((module) => ({ default: module.MemoryPage })));
 const AgentObservabilityPage = lazy(() =>
@@ -460,12 +458,6 @@ export function AppPageHost({
               })().catch(reportSessionDetailError);
             }}
           />
-        </KeepAlivePane>
-      ) : null}
-
-      {visitedPages.has("instructions") || activePage === "instructions" ? (
-        <KeepAlivePane active={activePage === "instructions"} fallback={pageLoadingFallback}>
-          <InstructionsPage language={language} onOpenTeamSpace={openTeamSpace} />
         </KeepAlivePane>
       ) : null}
 

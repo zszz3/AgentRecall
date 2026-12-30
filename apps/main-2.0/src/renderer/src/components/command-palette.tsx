@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import {
   Activity,
   BrainCircuit,
-  FileText,
   LayoutDashboard,
   MessagesSquare,
   PackageSearch,
@@ -87,7 +86,6 @@ export function CommandPalette({
       page("providers", l("Models & Gateway", "模型与网关"), "models gateway providers api key", <Radio size={14} aria-hidden="true" />),
       page("skills", l("Library · Skills", "资产库 · Skills"), "library skills", <PackageSearch size={14} aria-hidden="true" />),
       page("mcp", l("Library · MCP", "资产库 · MCP"), "library mcp tools servers", <PlugZap size={14} aria-hidden="true" />),
-      page("instructions", l("Library · Instructions", "资产库 · 指令"), "library instructions agents claude md", <FileText size={14} aria-hidden="true" />),
       page("memories", l("Library · Memory", "资产库 · Memory"), "library memory experience cards", <BrainCircuit size={14} aria-hidden="true" />),
       page("team-space", l("Team Space", "团队空间"), "team workspace share", <UsersRound size={14} aria-hidden="true" />),
       { id: "settings", title: l("Settings", "设置"), keywords: "settings preferences theme terminal", icon: <Settings size={14} aria-hidden="true" />, run: onOpenSettings },

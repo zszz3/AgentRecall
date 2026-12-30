@@ -25,7 +25,7 @@
 
 - AgentRecall 第一次修改用户在所有项目中都会生效的文件。错误写入会影响每个会话，因此测试必须覆盖冲突、撤回、空 Library 和回滚，并且只用临时 `HOME`。
 - 不复用团队配置的写入代码：它的状态和备份都放在项目根目录，拒绝软链接，按团队清单整体发布；用户级文件常是软链接，且需要按 Agent 单独开关。两者只共享标记区块的写法约定，各自实现。
-- 新增「指令」页和 [个人指令规格](../spec/instructions.md)。卸载流程增加撤回步骤；启动时收回 v2-0.41.0 写入且未被改过的 MCP 条目、命令和子 Agent 文件，改过的保留并在「指令」页列出。
+- 新增「指令」页和 个人指令规格。卸载流程增加撤回步骤；启动时收回 v2-0.41.0 写入且未被改过的 MCP 条目、命令和子 Agent 文件，改过的保留并在「指令」页列出。
 - 各 Agent 的文件位置和格式会变化，AgentRecall 需要跟进；无法识别的格式报告为不支持，不猜测写入。
 
 ## 考虑过的替代方案
@@ -37,6 +37,5 @@
 
 ## 关联
 
-- 规格：[个人指令](../spec/instructions.md)。
 - 实现：`apps/main-2.0/src/main/services/personal-library-service.ts`、`apps/main-2.0/src/core/library-instructions.ts`、`apps/main-2.0/src/core/library-agents.ts`、`apps/main-2.0/bin/remove-library-blocks.cjs`（卸载撤回与启动时收回旧版本内容）；`apps/main-2.0/bin/setup-mcp.cjs` 的 `agent-recall` 为保留名。
 - 相关决策：[ADR 0002 团队资产的受管更新](0002-owned-team-asset-updates.md)。

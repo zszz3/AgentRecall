@@ -23,7 +23,6 @@ export type AppPage =
   | "mcp"
   | "memories"
   | "skills"
-  | "instructions"
   | "providers"
   | "team-space";
 
@@ -31,7 +30,7 @@ const BRAND_LOGO_URL = new URL("../../../../assets/logo.png", import.meta.url).h
 const RAIL_ICON = { size: 18, strokeWidth: 1.8, "aria-hidden": true } as const;
 
 /**
- * Icon rail. Library (Skills, MCP, Instructions, Memory) is a single entry that reopens the section page
+ * Icon rail. Library (Skills, MCP, Memory) is a single entry that reopens the section page
  * used last; SectionSubnav switches pages inside the section.
  */
 export const AppNavigation = memo(function AppNavigation({
@@ -135,7 +134,7 @@ export const AppNavigation = memo(function AppNavigation({
           page={lastLibraryPageRef.current}
           active={isActive(section === "library")}
           label={l("Library", "资产库")}
-          title={l("Library (Skills, MCP, Instructions, Memory)", "资产库（Skills · MCP · 指令 · Memory）")}
+          title={l("Library (Skills, MCP, Memory)", "资产库（Skills · MCP · Memory）")}
           icon={<Library {...RAIL_ICON} />}
           onClick={() => onNavigate(lastLibraryPageRef.current)}
         />
