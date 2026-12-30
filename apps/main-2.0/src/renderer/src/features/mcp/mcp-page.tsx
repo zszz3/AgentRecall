@@ -164,7 +164,7 @@ export function McpPage({ active, language, revealLabel, initialServers, onOpenS
     const failures = item.usage?.failures ?? 0;
     return (
       <SectionListRow
-        key={item.key} name={item.name} count={item.usage?.calls} selected={entry?.key === item.key}
+        key={item.key} name={item.name} count={item.usage?.calls ? l(`${item.usage.calls.toLocaleString()}×`, `${item.usage.calls.toLocaleString()} 次`) : undefined} selected={entry?.key === item.key}
         alert={missingProgram(item) ? l("Cannot start", "启动不了") : failures >= MARKED_FAILURES ? l(`${failures} failed`, `${failures} 失败`) : undefined}
         onSelect={() => select({ kind: "server", key: item.key })}
       />
@@ -389,8 +389,9 @@ export function McpPage({ active, language, revealLabel, initialServers, onOpenS
         label={l("MCP servers", "MCP 列表")} searchLabel={l("Search MCP servers", "搜索 MCP")} language={language}
         action={<MenuButton label={l("Add an MCP server", "添加 MCP")} icon={<Plus size={15} />} className={buttonClass("secondary", "sm", true)} items={addItems} />}
         emptyText={isReady ? l("No MCP servers yet.", "还没有 MCP。") : l("Looking for MCP servers…", "正在查找 MCP…")}
+        isFlat
         sections={isReady ? [
-          { id: "on", title: l("On", "已开启"), count: on.length, unit: l(`calls in ${LIBRARY_DAYS} days`, `近 ${LIBRARY_DAYS} 天调用`), content: <ul>{on.map(row)}</ul> },
+          { id: "on", title: l("On", "已开启"), count: on.length, content: <ul>{on.map(row)}</ul> },
           { id: "off", title: l("Off", "已关闭"), count: off.length, content: <ul>{off.map(row)}</ul> },
           { id: "gone", title: l("Removed", "已移除"), count: gone.length, content: <ul>{gone.map(row)}</ul> },
           { id: "team", title: l("Team", "团队"), count: teamItems.length, content: <ul>{teamItems.map(teamRow)}</ul> },

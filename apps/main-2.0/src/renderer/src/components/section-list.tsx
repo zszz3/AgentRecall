@@ -4,10 +4,10 @@ import { localize, type LanguageMode } from "../language";
 
 export interface ListSection { id: string; title: string; count: number; /** Says what the numbers in the open section mean. */ unit?: string; content: ReactNode }
 
-/** One name in a library list, with an optional number and a word about it. */
+/** One name in a library list, with an optional number and a word about it. A number that needs its unit comes as text. */
 export function SectionListRow({ name, count, hint, alert, selected, onSelect }: {
   name: string;
-  count?: number;
+  count?: number | string;
   hint?: string;
   alert?: string;
   selected: boolean;
@@ -25,21 +25,26 @@ export function SectionListRow({ name, count, hint, alert, selected, onSelect }:
   );
 }
 
-/** The narrow list of a library page: a search box over sections of which one is open. `search` returns the rows for a query. */
-export function SectionList({ label, searchLabel, language, action, sections, search, emptyText }: {
+/**
+ * The narrow list of a library page: a search box over sections. One section is open at a time, or
+ * all of them when they are short enough to stay in sight (`isFlat`). `search` returns the rows for a query.
+ */
+export function SectionList({ label, searchLabel, language, action, sections, isFlat = false, search, emptyText }: {
   label: string;
   searchLabel: string;
   language: LanguageMode;
   action: ReactNode;
   sections: readonly ListSection[];
+  isFlat?: boolean;
   search(needle: string): ReactNode[];
   emptyText: string;
 }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
   const [query, setQuery] = useState("");
-  const [chosen, setChosen] = useState<string | null>(null);
+  /** Undefined until the user picks a section, null when the open one was folded. */
+  const [chosen, setChosen] = useState<string | null>();
   const shown = sections.filter(({ count }) => count > 0);
-  const open = shown.some(({ id }) => id === chosen) ? chosen : shown[0]?.id;
+  const open = chosen === null || shown.some(({ id }) => id === chosen) ? chosen : shown[0]?.id;
   const needle = query.trim().toLowerCase();
   const found = needle ? search(needle) : null;
   return (
@@ -59,9 +64,18 @@ export function SectionList({ label, searchLabel, language, action, sections, se
         <div className="skill-list-scroll">
           {found.length ? <ul>{found}</ul> : <p className="skill-empty-note">{l("Nothing matches.", "没有匹配的结果。")}</p>}
         </div>
+      ) : isFlat ? (
+        <div className="skill-list-scroll">
+          {shown.map(({ id, title, content }) => (
+            <section key={id} className="skill-list-section is-flat" aria-label={title}>
+              <h3 className="skill-section-head">{title}</h3>
+              {content}
+            </section>
+          ))}
+        </div>
       ) : shown.map(({ id, title, count, unit, content }) => (
         <section key={id} className={`skill-list-section${id === open ? " is-open" : ""}`} aria-label={title}>
-          <button type="button" className="skill-section-head" aria-expanded={id === open} onClick={() => setChosen(id)}>
+          <button type="button" className="skill-section-head" aria-expanded={id === open} onClick={() => setChosen(id === open ? null : id)}>
             <ChevronRight size={13} aria-hidden="true" />
             <span>{title}</span>
             <em>{id === open && unit ? unit : count}</em>

@@ -68,6 +68,8 @@ async function click(label: string, selector = "button") {
 }
 
 const file = (name: string, agent = "PI-Desktop") => ({ agent, file: `/home/${agent}/${name}.json`, name, project: null });
+const sections = () => [...container.querySelectorAll(".skill-list-section")].map((node) =>
+  `${node.querySelector(".skill-section-head")?.textContent}: ${[...node.querySelectorAll(".skill-row")].map((row) => row.textContent).join(", ")}`);
 const toolRows = () => [...container.querySelectorAll(".mcp-tool-list li")].map((node) => node.textContent);
 
 it("says first what a server can do, with the tools in use on top", async () => {
@@ -81,14 +83,14 @@ it("shows which servers are on and turns one off in its agent", async () => {
   api.listAgentMcpServers.mockResolvedValue({ servers: [configured("filesystem", "PI-Desktop"), configured("docs", "Claude Code"), configured("old", "Codex", [], { disabled: true })], problems: [] });
   api.setAgentMcpEnabled.mockResolvedValue({ servers: [configured("filesystem", "PI-Desktop", [], { disabled: true }), configured("docs", "Claude Code")], problems: [] });
   await render();
-  expect([...container.querySelectorAll(".skill-section-head")].map((node) => node.textContent)).toEqual(["Oncalls in 90 days", "Off1"]);
-  expect(rows()).toEqual(["filesystem4 failed5", "agent-recall", "docs"]);
+  // A handful of servers fits on one screen, so every section is open and nothing looks as if it could be folded.
+  expect(sections()).toEqual(["On: filesystem4 failed5×, agent-recall, docs", "Off: old"]);
+  expect(container.querySelector(".skill-section-head[aria-expanded]")).toBeNull();
 
   await click("filesystem in PI-Desktop", '[role="switch"], input');
   expect(api.setAgentMcpEnabled).toHaveBeenCalledWith(file("filesystem"), false);
   expect(container.querySelector('[role="status"], .skill-detail')?.textContent).toContain("Restart PI-Desktop");
-  expect([...container.querySelectorAll(".skill-section-head")].map((node) => node.textContent)).toEqual(["Oncalls in 90 days", "Off1"]);
-  expect(rows()).toEqual(["agent-recall", "docs"]);
+  expect(sections()).toEqual(["On: agent-recall, docs", "Off: filesystem4 failed5×"]);
 
   // Claude Code has no such switch, so none is offered.
   await click("docs", ".skill-row");
@@ -133,7 +135,7 @@ it("says which server fails, why and what to change, and opens the call that fai
   await render();
   await click("Why it failed");
 
-  expect(rows()).toEqual(["filesystem4 failed5", "agent-recall"]);
+  expect(rows()).toEqual(["filesystem4 failed5×", "agent-recall"]);
   expect(container.querySelector(".skill-chart p")?.textContent).toBe("5calls4failed");
   expect(container.querySelector(".mcp-problem-body p")?.textContent).toBe("It may only use /playground. To let it read files elsewhere, add that folder to the end of its command and restart the agent.");
   expect([...container.querySelectorAll(".mcp-problem-head")].map((node) => node.textContent)).toEqual([
@@ -172,7 +174,7 @@ it.each([
 
 it("shows AgentRecall's own tools under the name agents use for it, however each writes it", async () => {
   await render();
-  expect(rows()).toEqual(["filesystem4 failed5", "agent-recall"]);
+  expect(rows()).toEqual(["filesystem4 failed5×", "agent-recall"]);
   await click("agent-recall", ".skill-row");
   expect([...container.querySelectorAll(".skill-place")].map((node) => node.textContent)).toEqual(["Codex", "ZCode", "Connect agents"]);
 
@@ -196,5 +198,5 @@ it("keeps showing the servers when the calls cannot be read, and reads both agai
   await render(false);
   await render();
   expect(container.textContent).not.toContain("Index is busy.");
-  expect(rows()).toEqual(["filesystem4 failed5", "agent-recall"]);
+  expect(rows()).toEqual(["filesystem4 failed5×", "agent-recall"]);
 });

@@ -29,6 +29,10 @@
 .skill-list-section.is-open { flex: 1; }
 .skill-list-section:not(.is-open) { border-top: 1px solid var(--border); }
 .skill-list-section.is-open + .skill-list-section { margin-top: 6px; }
+.skill-list-section.is-flat { border-top: 0; }
+.skill-list-section.is-flat + .is-flat { margin-top: 14px; }
+.skill-list-section.is-flat > .skill-section-head { height: 28px; margin: 0; color: var(--muted-foreground); font-weight: 500; cursor: default; }
+.skill-list-section.is-flat > .skill-section-head:hover { background: transparent; }
 .skill-list-scroll { min-height: 0; flex: 1; overflow-y: auto; }
 .skill-list ul { display: flex; flex-direction: column; gap: 1px; margin: 0; padding: 0; list-style: none; }
 
