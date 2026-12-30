@@ -40,9 +40,42 @@ export function buildMcpEntries({ servers, usage, sources }: {
   return [...entries.values()].sort((left, right) => (right.usage?.calls ?? 0) - (left.usage?.calls ?? 0) || left.name.localeCompare(right.name));
 }
 
-/** Whether any agent, or AgentRecall for the connected agents, offers the server's tools. */
+/** One agent that has the server, with every place where it declares it. */
+export interface EntryAgent {
+  agent: string;
+  places: Array<AgentMcpLocation & { name: string }>;
+  isOn: boolean;
+  /** The declarations that can be switched from here; empty when only the agent itself can do it. */
+  switchable: AgentMcpRef[];
+}
+
+export function entryAgents({ configs, builtin }: McpEntry): EntryAgent[] {
+  const agents = new Map<string, EntryAgent>();
+  for (const { name, locations } of configs) {
+    for (const location of locations) {
+      const { agent } = location;
+      const item = agents.get(agent) ?? agents.set(agent, { agent, places: [], isOn: false, switchable: [] }).get(agent)!;
+      item.places.push({ ...location, name });
+      item.isOn ||= !location.disabled;
+      // Codex is connected to AgentRecall in its own dialog, which would undo a switch set here.
+      if (location.canSwitch && !(builtin.length > 0 && agent === "Codex")) item.switchable.push({ agent, file: location.file, name, project: location.project });
+    }
+  }
+  return [...agents.values()];
+}
+
+/** Whether any agent can use the server. AgentRecall serves its own tools, so there its switch decides for every agent. */
 export function isEntryOn({ configs, source, builtin }: McpEntry): boolean {
-  return configs.some(({ disabled }) => !disabled) || Boolean(source?.enabled) || builtin.some(({ enabled }) => enabled);
+  if (builtin.length > 0) return builtin.some(({ enabled }) => enabled);
+  return configs.some(({ disabled }) => !disabled) || Boolean(source?.enabled);
+}
+
+/** The state of the one switch in the list; null when there is nothing that can be switched from here. */
+export function entrySwitch(entry: McpEntry): boolean | null {
+  if (entry.builtin.length > 0) return isEntryOn(entry);
+  const agents = entryAgents(entry).filter(({ switchable }) => switchable.length > 0);
+  if (agents.length === 0 && !entry.source) return null;
+  return agents.some(({ isOn }) => isOn) || Boolean(entry.source?.enabled);
 }
 
 /** Nothing on this machine declares the server any more; only its past calls are left. */
@@ -55,16 +88,12 @@ export function missingProgram({ configs }: McpEntry): string | null {
   return configs.find(({ commandMissing, disabled }) => commandMissing && !disabled)?.command ?? null;
 }
 
-export function locationRef(name: string, { agent, file, project }: AgentMcpLocation): AgentMcpRef {
-  return { agent, file, name, project };
-}
-
 /** The declaration to ask what the server can do; null when AgentRecall knows already or nothing can be started. */
 export function askableRef({ configs, source, builtin }: McpEntry): AgentMcpRef | null {
   if (builtin.length > 0 || source?.tools.length) return null;
   const places = configs.filter(({ commandMissing }) => !commandMissing).flatMap(({ name, locations }) => locations.map((location) => ({ name, location })));
   const best = places.find(({ location }) => !location.disabled && location.scope === "user") ?? places[0];
-  return best ? locationRef(best.name, best.location) : null;
+  return best ? { agent: best.location.agent, file: best.location.file, name: best.name, project: best.location.project } : null;
 }
 
 /** The folders a server named when it refused a path. */

@@ -1,11 +1,53 @@
-/* What the MCP page adds to the library page layout of skill-library.css. */
-.skill-chart strong.is-bad { margin-left: 12px; color: var(--danger); }
-.skill-head p code { font-family: var(--font-mono); font-size: var(--type-xs); }
+/* The MCP page: what every server is for and whether it is on at the left, one server in detail at the right. */
+.mcp-page { display: grid; height: 100%; min-height: 0; grid-template-columns: 340px minmax(0, 1fr); background: var(--background); }
 
-.mcp-failed { flex: none; color: var(--danger); font-size: var(--type-xs); }
+.mcp-list { min-height: 0; overflow-y: auto; padding: 16px 14px 20px; }
+.mcp-list-head { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+.mcp-list-head > :first-child { min-width: 0; flex: 1; }
+.mcp-list > [role="status"],
+.mcp-list > [role="alert"] { margin-bottom: 14px; }
+.mcp-list > section + section { margin-top: 20px; }
+.mcp-list h3 { margin: 0 2px 7px; color: var(--muted-foreground); font-size: var(--type-xs); font-weight: 500; }
+.mcp-list ul { margin: 0; padding: 0; overflow: hidden; border-radius: 12px; background: var(--card); box-shadow: var(--card-shadow); list-style: none; }
+.mcp-row { display: flex; align-items: center; padding-right: 14px; }
+.mcp-row + .mcp-row { border-top: 1px solid var(--border); }
+.mcp-row:hover { background: var(--accent); }
+.mcp-row.is-selected { background: color-mix(in srgb, var(--accent-indigo) 8%, transparent); box-shadow: inset 3px 0 0 var(--accent-indigo); }
+.mcp-row-main {
+  display: flex;
+  min-width: 0;
+  min-height: 58px;
+  flex: 1;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  padding: 0 14px;
+  border: 0;
+  background: transparent;
+  color: var(--foreground);
+  text-align: left;
+  cursor: pointer;
+}
+.mcp-row-main:focus-visible { box-shadow: inset 0 0 0 2px var(--focus-ring); outline: none; }
+.mcp-row-name { display: flex; min-width: 0; align-items: center; gap: 7px; }
+.mcp-row-name strong { overflow: hidden; margin-right: 3px; font-size: var(--type-base); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.mcp-row-summary { overflow: hidden; color: var(--muted-foreground); font-size: var(--type-xs); text-overflow: ellipsis; white-space: nowrap; }
+.mcp-row-summary.is-bad { color: var(--danger); }
+.mcp-row-state { flex: none; color: var(--muted-foreground); font-size: var(--type-xs); }
+.mcp-row.is-off strong { color: var(--muted-foreground); }
+.mcp-row.is-off .agent-icon { opacity: 0.5; }
+
+.mcp-detail { display: flex; min-width: 0; min-height: 0; flex-direction: column; gap: 14px; overflow-y: auto; padding: 20px 26px 26px; border-left: 1px solid var(--border); background: var(--card); }
+.mcp-detail > * { flex: none; }
+.skill-head p code { font-family: var(--font-mono); font-size: var(--type-xs); }
+.mcp-detail .skill-body { padding: 0; }
+.mcp-detail .skill-body > div:not(:first-child) { width: 100%; padding-top: 6px; }
+.mcp-places { display: grid; margin: 0; padding: 0; gap: 0 28px; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); list-style: none; }
+.mcp-place { display: flex; height: 40px; align-items: center; gap: 9px; border-bottom: 1px solid var(--border); font-size: var(--type-sm); }
+.mcp-place > span:not(.agent-icon) { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mcp-place.is-add { border-bottom: 0; }
+.mcp-place > em { color: var(--muted-foreground); font-size: var(--type-xs); font-style: normal; }
 .mcp-count { width: 58px; flex: none; color: var(--muted-foreground); font-size: var(--type-xs); font-variant-numeric: tabular-nums; text-align: right; }
-.mcp-page .skill-body > ul,
-.mcp-page .skill-body > div:not(:first-child) { width: 100%; }
 
 .mcp-sessions time { width: 78px; }
 .mcp-sessions .mcp-tools { font-family: var(--font-mono); font-size: var(--type-xs); }
@@ -59,19 +101,9 @@
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
-.mcp-tool-list li > .mcp-failed,
 .mcp-tool-list li > .mcp-count { line-height: 20px; }
-.mcp-page .mcp-tool-list { padding-top: 6px; }
 .mcp-ask { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 14px 6px 6px; }
 .mcp-ask p { margin: 0; color: var(--muted-foreground); font-size: var(--type-sm); }
-
-.mcp-page .skill-head h2 { display: flex; align-items: center; gap: 10px; }
-/* An agent and the switch for this server in it read as one control. */
-.mcp-place { display: inline-flex; height: 32px; align-items: center; gap: 4px; padding-right: 8px; border-radius: 999px; background: var(--card); box-shadow: var(--card-shadow); }
-.mcp-place .skill-place { height: 32px; padding-right: 6px; background: transparent; box-shadow: none; }
-.mcp-place.is-off .skill-place { color: var(--muted-foreground); }
-.mcp-page .skill-places { align-items: center; }
-.mcp-page .skill-place.is-add { height: 32px; }
 
 .mcp-configs { display: flex; flex-direction: column; gap: 18px; padding: 12px 6px 0; }
 .mcp-config { display: flex; min-width: 0; flex-direction: column; gap: 8px; }

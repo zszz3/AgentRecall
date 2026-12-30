@@ -307,7 +307,7 @@ export function useMcpRegistry(initialServers?: readonly McpServerDefinition[] |
       return sortServers([...items.filter((item) => !ids.has(item.id)), ...saved]);
     });
     if (saved[0]) setSelectedId(saved[0].id);
-    return saved.length;
+    return saved;
   }, []);
   return {
     servers,

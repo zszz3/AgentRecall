@@ -10,13 +10,24 @@ const require = createRequire(import.meta.url);
 const { uninstall } = require("../bin/uninstall.cjs");
 const temporaryDirectories = new Set();
 
+// The MCP setup also looks in the real home folder unless it is told that this is a test.
+const previousTestHome = process.env.AGENT_RECALL_TEST_HOME;
+
+async function temporaryHome(prefix) {
+  const homeDir = await mkdtemp(path.join(os.tmpdir(), prefix));
+  temporaryDirectories.add(homeDir);
+  process.env.AGENT_RECALL_TEST_HOME = homeDir;
+  return homeDir;
+}
+
 after(async () => {
+  if (previousTestHome === undefined) delete process.env.AGENT_RECALL_TEST_HOME;
+  else process.env.AGENT_RECALL_TEST_HOME = previousTestHome;
   await Promise.all([...temporaryDirectories].map((directory) => rm(directory, { recursive: true, force: true })));
 });
 
 test("uninstall removes current and legacy V2 integrations while preserving unrelated config", async () => {
-  const homeDir = await mkdtemp(path.join(os.tmpdir(), "agent-session-uninstall-"));
-  temporaryDirectories.add(homeDir);
+  const homeDir = await temporaryHome("agent-session-uninstall-");
   const claudeSettings = path.join(homeDir, ".claude", "settings.json");
   fs.mkdirSync(path.dirname(claudeSettings), { recursive: true });
   fs.writeFileSync(claudeSettings, JSON.stringify({
@@ -99,8 +110,7 @@ test("uninstall removes current and legacy V2 integrations while preserving unre
 });
 
 test("uninstall removes the generated macOS app launcher", { skip: process.platform !== "darwin" }, async () => {
-  const homeDir = await mkdtemp(path.join(os.tmpdir(), "agent-session-uninstall-app-"));
-  temporaryDirectories.add(homeDir);
+  const homeDir = await temporaryHome("agent-session-uninstall-app-");
   const appContents = path.join(homeDir, "Applications", "AgentRecall.app", "Contents");
   fs.mkdirSync(appContents, { recursive: true });
   fs.writeFileSync(path.join(appContents, "Info.plist"), "<key>CFBundleIdentifier</key><string>com.agent-recall.launcher</string>");

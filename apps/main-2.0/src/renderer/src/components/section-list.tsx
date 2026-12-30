@@ -4,12 +4,11 @@ import { localize, type LanguageMode } from "../language";
 
 export interface ListSection { id: string; title: string; count: number; /** Says what the numbers in the open section mean. */ unit?: string; content: ReactNode }
 
-/** One name in a library list, with an optional number and a word about it. A number that needs its unit comes as text. */
-export function SectionListRow({ name, count, hint, alert, selected, onSelect }: {
+/** One name in a library list, with an optional number and a word about it. */
+export function SectionListRow({ name, count, hint, selected, onSelect }: {
   name: string;
-  count?: number | string;
+  count?: number;
   hint?: string;
-  alert?: string;
   selected: boolean;
   onSelect(): void;
 }): ReactElement {
@@ -17,7 +16,6 @@ export function SectionListRow({ name, count, hint, alert, selected, onSelect }:
     <li>
       <button type="button" className="skill-row" aria-current={selected ? "true" : undefined} title={name} onClick={onSelect}>
         <span>{name}</span>
-        {alert ? <strong>{alert}</strong> : null}
         {hint ? <small>{hint}</small> : null}
         {count ? <em>{count.toLocaleString()}</em> : null}
       </button>
@@ -25,17 +23,13 @@ export function SectionListRow({ name, count, hint, alert, selected, onSelect }:
   );
 }
 
-/**
- * The narrow list of a library page: a search box over sections. One section is open at a time, or
- * all of them when they are short enough to stay in sight (`isFlat`). `search` returns the rows for a query.
- */
-export function SectionList({ label, searchLabel, language, action, sections, isFlat = false, search, emptyText }: {
+/** The narrow list of a library page: a search box over sections of which at most one is open. `search` returns the rows for a query. */
+export function SectionList({ label, searchLabel, language, action, sections, search, emptyText }: {
   label: string;
   searchLabel: string;
   language: LanguageMode;
   action: ReactNode;
   sections: readonly ListSection[];
-  isFlat?: boolean;
   search(needle: string): ReactNode[];
   emptyText: string;
 }): ReactElement {
@@ -63,15 +57,6 @@ export function SectionList({ label, searchLabel, language, action, sections, is
       {found ? (
         <div className="skill-list-scroll">
           {found.length ? <ul>{found}</ul> : <p className="skill-empty-note">{l("Nothing matches.", "没有匹配的结果。")}</p>}
-        </div>
-      ) : isFlat ? (
-        <div className="skill-list-scroll">
-          {shown.map(({ id, title, content }) => (
-            <section key={id} className="skill-list-section is-flat" aria-label={title}>
-              <h3 className="skill-section-head">{title}</h3>
-              {content}
-            </section>
-          ))}
         </div>
       ) : shown.map(({ id, title, count, unit, content }) => (
         <section key={id} className={`skill-list-section${id === open ? " is-open" : ""}`} aria-label={title}>

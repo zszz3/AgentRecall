@@ -3,31 +3,25 @@ import { localize, type LanguageMode } from "../language";
 
 /** The days the library pages look back. */
 export const LIBRARY_DAYS = 90;
-export interface DayCount { calls: number; failures: number }
 
-/** One bar per day, failures at the foot of it, so that when something is used shows at a glance. `days` is keyed by local midnight. */
-export function DayChart({ days, label, language, children }: { days: ReadonlyMap<number, DayCount>; label: string; language: LanguageMode; children: ReactNode }): ReactElement {
+/** One bar per day, so that when something is used shows at a glance. `days` is keyed by local midnight. */
+export function DayChart({ days, label, language, children }: { days: ReadonlyMap<number, number>; label: string; language: LanguageMode; children: ReactNode }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
   const today = new Date();
   const bars = Array.from({ length: LIBRARY_DAYS }, (_, index) => {
     const day = new Date(today.getFullYear(), today.getMonth(), today.getDate() - (LIBRARY_DAYS - 1 - index)).getTime();
-    return { day, ...(days.get(day) ?? { calls: 0, failures: 0 }) };
+    return { day, count: days.get(day) ?? 0 };
   });
-  const highest = Math.max(1, ...bars.map(({ calls }) => calls));
+  const highest = Math.max(1, ...bars.map(({ count }) => count));
   const date = (day: number) => new Date(day).toLocaleDateString(language === "zh" ? "zh-CN" : "en-US", { month: "numeric", day: "numeric" });
-  const title = ({ day, calls, failures }: typeof bars[number]) =>
-    l(`${date(day)}: ${calls}${failures ? `, ${failures} failed` : ""}`, `${date(day)}：${calls} 次${failures ? `，失败 ${failures} 次` : ""}`);
+  const title = ({ day, count }: typeof bars[number]) => l(`${date(day)}: ${count}`, `${date(day)}：${count} 次`);
   return (
     <section className="skill-card skill-chart" aria-label={label}>
       <p>{children}</p>
       <div className="skill-chart-bars" aria-hidden="true">
         {bars.map((bar) => (
-          <span key={bar.day} title={bar.calls ? title(bar) : undefined}>
-            {bar.calls ? (
-              <i className="is-used" style={{ height: `${Math.max(14, (bar.calls / highest) * 100)}%` }}>
-                {bar.failures ? <b style={{ height: `${Math.max(20, (bar.failures / bar.calls) * 100)}%` }} /> : null}
-              </i>
-            ) : <i />}
+          <span key={bar.day} title={bar.count ? title(bar) : undefined}>
+            {bar.count ? <i className="is-used" style={{ height: `${Math.max(14, (bar.count / highest) * 100)}%` }} /> : <i />}
           </span>
         ))}
       </div>

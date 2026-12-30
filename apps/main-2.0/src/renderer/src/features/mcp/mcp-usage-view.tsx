@@ -1,7 +1,6 @@
 import { useState, type ReactElement } from "react";
 import { ChevronRight } from "lucide-react";
-import type { McpProblem, McpServerUsage, McpSessionUsage } from "../../../../shared/ipc/agent-mcp";
-import { DayChart } from "../../components/day-chart";
+import type { McpProblem, McpSessionUsage } from "../../../../shared/ipc/agent-mcp";
 import { localize, type LanguageMode } from "../../language";
 import { Button } from "../../ui/primitives";
 import { issueKindLabel } from "../observability/issue-copy";
@@ -20,20 +19,9 @@ function ago(time: number, language: LanguageMode): string {
   return days === 1 ? localize(language, "Yesterday", "昨天") : localize(language, `${days} days ago`, `${days} 天前`);
 }
 
-export function McpUsageChart({ usage, language }: { usage: McpServerUsage; language: LanguageMode }): ReactElement {
-  const l = (en: string, zh: string) => localize(language, en, zh);
-  return (
-    <DayChart days={new Map(usage.days.map(({ day, ...counts }) => [day, counts]))} label={l("Calls per day", "每天调用次数")} language={language}>
-      <strong>{usage.calls.toLocaleString()}</strong>{l("calls", "次调用")}
-      {usage.failures ? <><strong className="is-bad">{usage.failures.toLocaleString()}</strong>{l("failed", "次失败")}</> : null}
-    </DayChart>
-  );
-}
-
-export function McpSessionList({ sessions, language, showFailures = false, onOpen }: {
+export function McpSessionList({ sessions, language, onOpen }: {
   sessions: readonly McpSessionUsage[];
   language: LanguageMode;
-  showFailures?: boolean;
   onOpen(sessionKey: string, spanId: string): void;
 }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
@@ -50,7 +38,6 @@ export function McpSessionList({ sessions, language, showFailures = false, onOpe
               <span className="skill-history-title">{session.title}</span>
               <span className="skill-history-prompt mcp-tools">{session.tools.slice(0, 3).join("  ")}{session.tools.length > 3 ? `  +${session.tools.length - 3}` : ""}</span>
               <span className="skill-history-project">{folderName(session.projectPath)}</span>
-              {showFailures && session.failures ? <span className="mcp-failed">{l(`${session.failures} failed`, `${session.failures} 失败`)}</span> : null}
               <span className="mcp-count">{l(`${session.count}×`, `${session.count} 次`)}</span>
             </button>
           </li>
