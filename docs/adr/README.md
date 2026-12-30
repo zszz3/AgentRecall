@@ -29,7 +29,7 @@ ADR 记录重要边界的背景、取舍和后果，当前行为由 [功能规�
 | 0023 | [V2 经验卡由桌面主进程从已索引会话提炼](0023-v2-experience-cards.md) | 已采用，渠道选择被 0024 替代 |
 | 0024 | [AgentRecall 自己的 AI 任务直接调用用户设置的模型 API](0024-agentrecall-model.md) | 已采用 |
 | 0025 | [V2 个人指令写入本机 Agent 的用户级文件](0025-v2-personal-library.md) | 已废弃，被 0026 取代 |
-| 0026 | [V2 资源页只查找和展示，不替用户编辑或同步](0026-v2-resource-catalogs.md) | 已采用（Skills 页已由 0028 升级为控制中心） |
+| 0026 | [V2 资源页只查找和展示，不替用户编辑或同步](0026-v2-resource-catalogs.md) | 已采用（Skills 页已由 0028 升级为控制中心，指令页已删除） |
 | 0027 | [退役 V1 并合并为统一的 AgentRecall 2.0](0027-unified-v2-product.md) | 已采用；显式 V1 导入已被 0036 替代 |
 | 0028 | [精简团队空间并重构 Skills 控制中心](0028-streamlined-team-space-and-skills.md) | 已采用 |
 | 0029 | [将独立 CLI 合并入统一的 `agent-recall` 发布包](0029-unified-cli-in-main-package.md) | 已采用 |

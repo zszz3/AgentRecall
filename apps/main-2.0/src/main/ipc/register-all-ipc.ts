@@ -30,7 +30,6 @@ import type { AgentModelService } from "../services/agent-model-service";
 import type { AppUpdateService } from "../services/app-update-service";
 import type { NativeAutomationService } from "../services/automation-service";
 import type { ExperienceCardService } from "../services/experience-card-service";
-import type { InstructionCatalogService } from "../services/instruction-catalog-service";
 import type { IslandService } from "../services/island-service";
 import { LegacyMemoryDataService } from "../services/legacy-memory-data-service";
 import type { ModelGatewayService } from "../services/model-gateway-service";
@@ -59,7 +58,6 @@ import { registerAutomationIpc } from "./automation";
 import { registerCoreIpc } from "./core-ipc";
 import { registerDiscoveryIpc, type DiscoveryIpcService } from "./discovery";
 import { registerExperienceCardsIpc } from "./experience-cards";
-import { registerInstructionsIpc } from "./instructions";
 import { registerIslandIpc } from "./island";
 import { registerLegacyMemoryDataIpc } from "./legacy-memory-data";
 import { registerModelGatewayIpc } from "./model-gateway";
@@ -95,7 +93,6 @@ export interface RegisterDesktopIpcDependencies {
   sessionAiService: SessionAiService;
   sessionMigration: SessionMigrationCoordinator;
   agentModelService: AgentModelService;
-  instructionCatalogService: InstructionCatalogService;
   agentMcpCatalogService: AgentMcpCatalogService;
   indexingRuntime: SessionIndexingRuntime;
   nativeDialogs: NativeDialogs;
@@ -156,7 +153,6 @@ export function registerDesktopIpc(deps: RegisterDesktopIpcDependencies): Regist
     sessionAiService,
     sessionMigration,
     agentModelService,
-    instructionCatalogService,
     agentMcpCatalogService,
     indexingRuntime,
     nativeDialogs,
@@ -313,7 +309,6 @@ export function registerDesktopIpc(deps: RegisterDesktopIpcDependencies): Regist
     })),
     registerExperienceCardsIpc(ipcMain, experienceCardService),
     registerAgentModelIpc(ipcMain, agentModelService),
-    registerInstructionsIpc(ipcMain, instructionCatalogService),
     registerAgentMcpIpc(ipcMain, agentMcpCatalogService),
     registerIslandIpc(ipcMain, islandService),
     registerModelGatewayIpc(ipcMain, modelGatewayService),

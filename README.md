@@ -30,7 +30,7 @@ AgentRecall 用来集中管理分散在不同 AI Coding Agent 中的会话，并
 - **工作台与会话管理**：统一索引 Claude Code、Codex、DeepSeek Harness、Gemini CLI、Pi、ZCode 以及可选的 CodeBuddy、WorkBuddy、CodeWiz、Cursor Agent、OpenCode、Hermes、OpenClaw、PI-Desktop、WSL、SSH 等来源；支持按轮次查看轨迹与上下文曲线、全文与 AI 检索、Resume、跨 Agent 迁移、导出和 Supabase 云端恢复。
 - **本地模型网关**：可选内置本机网关（默认 `127.0.0.1:4325`，默认关闭），支持 OpenAI Chat / Responses 与 Anthropic Messages 协议互转、多上游 Fallback、实时请求记录，以及为常见编码 Agent 一键接入与无损还原。
 - **顶部灵动岛提醒**：支持桌面与终端 Agent 的实时状态提醒与一键直达轨迹（默认关闭，可在 **设置 → 外观** 中开启）。
-- **Skills 与指令**：统一管理本机已启用、托管 Skill 库和团队 / 云端 Skills，支持一键分发到各 Agent 并检测冲突；只读预览本机与项目级 `AGENTS.md` / `CLAUDE.md` 等指令文件。
+- **Skills**：统一管理本机已启用、托管 Skill 库和团队 / 云端 Skills，支持一键分发到各 Agent 并检测冲突。
 - **MCP Gateway**：为 Codex 与 Claude Code 提供统一的 `agent-recall` MCP 入口，内置会话与 Skill 检索并按需代理外部 STDIO / HTTP MCP 服务。
 - **Skill 触发记录与经验卡**：看每个 Skill 什么时候、在哪个会话里触发过，开启后自动从会话提炼项目经验卡。
 - **团队空间与统一 CLI**：按团队管理共享会话、Skills 与文档，支持 Push 清单 Diff 审核与 Pull 冲突保护；随主包内置 `agent-recall` / `agentrecall` 统一 CLI，可在无窗口模式下配置团队、诊断环境与检索本地会话。

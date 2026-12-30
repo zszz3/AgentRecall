@@ -97,7 +97,7 @@ describe("CommandPalette", () => {
     await type("trajectory");
     expect(optionTitles()).toEqual(["Session"]);
     await type("library");
-    expect(optionTitles()).toEqual(["Library · Skills", "Library · MCP", "Library · Instructions", "Library · Memory"]);
+    expect(optionTitles()).toEqual(["Library · Skills", "Library · MCP", "Library · Memory"]);
 
     await press("ArrowUp");
     expect(container.querySelector('[aria-selected="true"]')?.textContent).toContain("Library · Memory");

@@ -2,7 +2,7 @@
 
 ## 文档状态
 
-- 状态：已实施。各页面的现行行为见 [指令](../spec/instructions.md)、[Memory](../spec/memory.md#memory-页)、[Skills](../spec/skills.md#skills-页)、[MCP](../spec/mcp.md#agent-与团队中的-mcp) 与 [服务商配置](../spec/providers.md) 规格。团队的 Skills、共享指令和 MCP 回到团队空间各自的标签页编辑，资源页只读列出团队条目。
+- 状态：已实施。各页面的现行行为见 [Memory](../spec/memory.md#memory-页)、[Skills](../spec/skills.md#skills-页)、[MCP](../spec/mcp.md#agent-与团队中的-mcp) 与 [服务商配置](../spec/providers.md) 规格。团队的 Skills、共享指令和 MCP 回到团队空间各自的标签页编辑，资源页只读列出团队条目。指令页已删除，见 [ADR 0026](../adr/0026-v2-resource-catalogs.md)。
 - 适用范围：`apps/main-2.0`。V1 不做。
 - 关联：决策见 [ADR 0026](../adr/0026-v2-resource-catalogs.md)；调整 [资源与范围设计](2026-11-22-v2-resources-and-scopes-design.md) 中资源页可编辑、个人与团队互相复制的部分；视觉规范沿用 [界面重做设计](2026-11-22-v2-ui-redesign-design.md)。
 

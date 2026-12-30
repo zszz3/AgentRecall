@@ -2,7 +2,7 @@
 
 ## 状态
 
-已采用（V2）。取代 [ADR 0025](0025-v2-personal-library.md)。页面与分阶段计划见 [资源目录设计](../designs/2026-11-23-v2-resource-catalogs-design.md)。
+已采用（V2）。取代 [ADR 0025](0025-v2-personal-library.md)。「指令」页后来已删除：规则文件写好后很少再看，要看或修改时直接用编辑器打开更快，单独一页没有回答用户会反复问的问题。AgentRecall 不再查找本机的指令文件，团队共享指令仍在团队空间查看和编辑。下文保留当时的决策。页面与分阶段计划见 [资源目录设计](../designs/2026-11-23-v2-resource-catalogs-design.md)。
 
 ## 背景
 
@@ -33,6 +33,5 @@
 
 ## 关联
 
-- [指令规格](../spec/instructions.md)
 - [资源目录设计](../designs/2026-11-23-v2-resource-catalogs-design.md)
 - [ADR 0025](0025-v2-personal-library.md)

@@ -2,7 +2,7 @@
 
 ## 文档状态
 
-- 状态：已废弃。MCP 服务器、斜杠命令与子 Agent 曾在 v2-0.41.0 实现，后按 [资源与范围设计](2026-11-22-v2-resources-and-scopes-design.md) 删除；个人指令同步也按 [资源目录设计](2026-11-23-v2-resource-catalogs-design.md) 删除，「指令」页改为只读查找，见 [指令规格](../spec/instructions.md)。
+- 状态：已废弃。MCP 服务器、斜杠命令与子 Agent 曾在 v2-0.41.0 实现，后按 [资源与范围设计](2026-11-22-v2-resources-and-scopes-design.md) 删除；个人指令同步也按 [资源目录设计](2026-11-23-v2-resource-catalogs-design.md) 删除，「指令」页先改为只读查找，后来也已删除，见 [ADR 0026](../adr/0026-v2-resource-catalogs.md)。
 - 适用范围：`apps/main-2.0`。V1 不做。
 - 决策记录：[ADR 0025](../adr/0025-v2-personal-library.md)。
 - 依据：本机 10 个 Agent 的用户级文件现状、magpie（`learn-agent/magpie`，MIT）`internal/library` 的实现，以及 AgentRecall 现有的团队配置写入（`packages/workspace-core/src/project-configuration.ts`）。

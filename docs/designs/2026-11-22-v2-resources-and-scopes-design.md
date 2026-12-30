@@ -2,7 +2,7 @@
 
 ## 文档状态
 
-- 状态：已实施，部分已由 [资源目录设计](2026-11-23-v2-resource-catalogs-design.md) 调整：个人指令不再保存和同步，「指令」页改为只读查找（[指令规格](../spec/instructions.md)），因此「团队指令加入个人指令」「从个人指令分享到团队」「经验卡提升为指令」一并删除，团队共享指令回到团队空间编辑。其余阶段的结果见 [团队资产规格](../spec/team-assets.md) 与 [Memory 规格](../spec/memory.md#提升为-skill)；复制后标出「与团队版本不同」未实现。
+- 状态：已实施，部分已由 [资源目录设计](2026-11-23-v2-resource-catalogs-design.md) 调整：个人指令不再保存和同步，「指令」页先改为只读查找，后来也已删除（[ADR 0026](../adr/0026-v2-resource-catalogs.md)），因此「团队指令加入个人指令」「从个人指令分享到团队」「经验卡提升为指令」一并删除，团队共享指令回到团队空间编辑。其余阶段的结果见 [团队资产规格](../spec/team-assets.md) 与 [Memory 规格](../spec/memory.md#提升为-skill)；复制后标出「与团队版本不同」未实现。
 - 适用范围：`apps/main-2.0`。V1 不做。
 - 关联：替代 [V2 个人 Library 设计](2026-11-18-v2-personal-library-design.md) 中的 MCP、斜杠命令和子 Agent 部分；个人指令保留。团队侧现有行为见 [团队资产](../spec/team-assets.md)，Skill 库见 [Skills](../spec/skills.md)，Gateway 见 [MCP](../spec/mcp.md)，经验卡见 [Memory](../spec/memory.md)。
 

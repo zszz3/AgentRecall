@@ -59,7 +59,6 @@ import { SshCredentialService } from "./services/ssh-credential-service";
 import { AgentModelService } from "./services/agent-model-service";
 import { completeWithAgentModel, type AgentModelReply } from "../core/agent-model";
 import { AGENT_MODEL_CUSTOM_PROVIDER } from "../core/agent-model-config";
-import { InstructionCatalogService } from "./services/instruction-catalog-service";
 import { AgentMcpCatalogService } from "./services/agent-mcp-catalog-service";
 import { createCachedAgentModelImportsScanner } from "../core/agent-model-imports";
 import { ExperienceCardService } from "./services/experience-card-service";
@@ -380,7 +379,7 @@ async function listVisibleProjects(options: ProjectQueryOptions = {}): Promise<P
   return mergeCodexDesktopProjects(indexed, await readCodexDesktopProjects(codexDesktopHome()));
 }
 
-const fileCatalogDependencies = {
+const agentMcpCatalogService = new AgentMcpCatalogService({
   home: app.getPath("home"),
   env: process.env,
   localProjects: async () => (await listVisibleProjects({ environmentId: "local" }))
@@ -388,9 +387,8 @@ const fileCatalogDependencies = {
     .map((project) => project.path),
   openPath: (file: string) => shell.openPath(file),
   revealPath: (file: string) => shell.showItemInFolder(file),
-};
-const instructionCatalogService = new InstructionCatalogService(fileCatalogDependencies);
-const agentMcpCatalogService = new AgentMcpCatalogService({ ...fileCatalogDependencies, listCalls: (since, servers) => store.listMcpCalls(since, servers) });
+  listCalls: (since, servers) => store.listMcpCalls(since, servers),
+});
 
 const skillLibraryRoot = path.join(app.getPath("userData"), "skills");
 const skillService = new SkillService({
@@ -687,7 +685,6 @@ app.whenReady().then(async () => {
     sessionAiService,
     sessionMigration,
     agentModelService,
-    instructionCatalogService,
     agentMcpCatalogService,
     indexingRuntime,
     nativeDialogs,
