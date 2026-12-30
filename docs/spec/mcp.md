@@ -63,13 +63,19 @@ AgentRecall 支持为 **Codex、Claude Code、Oh My Pi、Cursor、Gemini CLI、O
 
 团队 Pull 写入编码客户端的 MCP 配置，与此处 AgentRecall Gateway 注册是不同操作，见 [团队资产](team-assets.md)。
 
-## 调用日志与可观测性
+## 调用统计
 
-主进程在内存中维护一个最多保留 **200 条**的 MCP 调用环形缓冲（关闭应用后自动清空，不写入数据库），统一记录经由 Streamable HTTP Hub（`direct` / `indexed` / `builtin`）和 STDIO 网关发起的每次工具调用：
+MCP 页的次数和失败原因来自已索引的会话，不经过 Gateway 的调用也算；Gateway 自己不另外记录调用。近 90 天的 MCP 步骤由 [mcp-call-repository.ts](../../apps/main-2.0/src/core/sqlite/mcp-call-repository.ts) 读取，再由 [mcp-usage.ts](../../apps/main-2.0/src/core/mcp-usage.ts) 汇总：
 
-- 记录字段包括时间戳、调用客户端标识（如 `claude`、`cursor`、`http-hub`、`stdio-gateway`）、模式、工具源、工具名、耗时、响应字节数、状态（成功 / 失败）以及截断后的参数摘要和报错文本。
-- 参数摘要递归打码疑似密钥字段名（`key`、`token`、`secret`、`password`、`auth`、`credential`、`cookie`）并经过与经验卡一致的敏感值脱敏；报错文本同样脱敏，避免令牌泄漏到界面或剪贴板诊断 JSON 中。
-- 工具返回 `isError: true` 或 `{ ok: false, error }` 与抛出异常一样计为失败。调用日志通过 IPC 实时推送到 MCP 页的「调用日志」视图，支持按状态和关键词筛选、复制诊断 JSON，以及对失败的外部工具源一键「重启连接」和清空日志。
+- 工具名写法各不相同：`mcp__<服务>__<工具>` 直接拆开；PI-Desktop 和 Antigravity 的 `mcp_<服务>_<工具>` 按已配置的服务名取最长匹配；DeepSeek Harness 的 `mcp_bridge_call` 从参数里取服务和工具。服务名忽略大小写和 `-`、`_` 的差别。
+- Agent 没发出去的调用（被新消息跳过、PI-Desktop 还没激活工具）不计入。用户或 Agent 中止的调用计入次数，不算失败。
+- 失败原因由固定规则从报错文字判断，不调用模型：沿用观测页的分类，另加「调用了不存在的工具」和 MCP 特有的超时、参数错误写法；认不出的显示报错原文，按文字归并。套在 JSON、Gateway 或会话后台前缀里的报错先取出正文。
+- 只有知道该改什么时才给出改法：拒绝访问目录时指出允许的目录和要改的位置，Playwright 给出对应的启动参数。MCP 已不在任何 Agent 里时不给改法。
+- 子代理从父会话复制的调用只算一次。
+
+## MCP 页
+
+一个 MCP 一条，不论它装在哪些 Agent、各自怎么写名字。条目由三部分合并：各 Agent 的配置、调用统计，以及 AgentRecall 运行的工具源。内置工具源合并为 `agent-recall`。「给其他 Agent 用」把该服务的配置加为工具源，默认关闭，不写入任何 Agent 的配置。实现见 [mcp-page.tsx](../../apps/main-2.0/src/renderer/src/features/mcp/mcp-page.tsx) 和 [mcp-entries.ts](../../apps/main-2.0/src/renderer/src/features/mcp/mcp-entries.ts)。
 
 ## 验收场景
 
@@ -85,7 +91,7 @@ AgentRecall 支持为 **Codex、Claude Code、Oh My Pi、Cursor、Gemini CLI、O
 
 ## Agent 与团队中的 MCP
 
-MCP 页的「Agent 与团队」视图只读列出各个 Agent 自己配置的 MCP 服务和团队 MCP，不经过 Gateway，也不写入任何配置（[ADR 0026](../adr/0026-v2-resource-catalogs.md)）。主进程读取以下文件（[agent-mcp-servers.ts](../../apps/main-2.0/src/core/agent-mcp-servers.ts)）：
+MCP 页只读列出各个 Agent 自己配置的 MCP 服务和团队 MCP，不经过 Gateway，也不写入任何 Agent 的配置（[ADR 0026](../adr/0026-v2-resource-catalogs.md)）。主进程读取以下文件（[agent-mcp-servers.ts](../../apps/main-2.0/src/core/agent-mcp-servers.ts)）：
 
 | Agent | 用户级 | 项目（有会话记录的本机项目） |
 | --- | --- | --- |
@@ -97,8 +103,11 @@ MCP 页的「Agent 与团队」视图只读列出各个 Agent 自己配置的 MC
 | OpenCode | `$XDG_CONFIG_HOME/opencode/opencode.json` 的 `mcp` | `opencode.json` |
 | Cursor | `~/.cursor/mcp.json` | `.cursor/mcp.json` |
 | ZCode | `~/.zcode/cli/config.json` 的 `mcp.servers` | — |
+| PI-Desktop | `~/.agents/servers/*.json`，每个文件一个服务；是否启用由 PI-Desktop 另存，这里不显示 | `.agents/servers/*.json` |
+| DeepSeek Harness | `$DSH_HOME/mcp-registry/registry.json` 的 `connectors` | — |
+| Antigravity | `~/.gemini/config/mcp_config.json`，空文件视为没有服务 | — |
 
-- 名称、传输方式、命令、参数和地址都相同的服务合并为一项，详情列出全部配置位置；项目目录就是主目录时，用户级文件只读一次。
+- 名称、传输方式、命令、参数和地址都相同的配置只列一次，并列出全部位置；项目目录就是主目录时，用户级文件只读一次。
 - 环境变量和请求头只返回名称。名称像密钥的参数值、`NAME=value` 形式的参数、地址中的查询参数和用户信息替换为 `[redacted]`，再经过经验卡使用的同一套密钥打码。
 - 文件不存在时跳过；存在但无法读取或解析时显示原因，其他文件照常列出。
 - 「用编辑器打开」「在文件夹中显示」只接受最近一次列出的配置文件；文件已不在列表中时先重新读取一次，仍不在就拒绝。
@@ -106,7 +115,7 @@ MCP 页的「Agent 与团队」视图只读列出各个 Agent 自己配置的 MC
 
 ## 验证入口
 
-[服务测试](../../apps/main-2.0/src/main/services/mcp-automation-module.test.ts)覆盖目录分页、旧引用、开关、发现失败与调用日志打码/截断；[HTTP Hub 测试](../../apps/main-2.0/src/main/services/mcp-http-hub.test.ts)覆盖 Streamable HTTP 直出、按客户端路由与日志采集；[调用日志面板测试](../../apps/main-2.0/src/renderer/src/features/automation/mcp-call-logs-panel.test.tsx)覆盖状态/关键词筛选、一键重启与清空；[客户端测试](../../apps/main-2.0/src/automation/engine/main/mcp-client.test.ts)覆盖环境变量解析；[Gateway 入口](../../apps/main-2.0/src/mcp/gateway-entry.ts)负责外部工具暴露，[Gateway 测试](../../apps/main-2.0/src/automation/engine/mcp/server.test.ts)覆盖直接工具列表和初始化说明；[Agent MCP 读取测试](../../apps/main-2.0/src/core/agent-mcp-servers.test.ts)与[目录服务测试](../../apps/main-2.0/src/main/services/agent-mcp-catalog-service.test.ts)覆盖合并、打码、读取失败和打开文件。
+[服务测试](../../apps/main-2.0/src/main/services/mcp-automation-module.test.ts)覆盖目录分页、旧引用、开关与发现失败；[HTTP Hub 测试](../../apps/main-2.0/src/main/services/mcp-http-hub.test.ts)覆盖 Streamable HTTP 直出、按客户端路由；[MCP 页测试](../../apps/main-2.0/src/renderer/src/features/mcp/mcp-page.test.tsx)与[统计测试](../../apps/main-2.0/src/core/mcp-usage.test.ts)覆盖失败原因、改法、跳转、工具开关和共用；[客户端测试](../../apps/main-2.0/src/automation/engine/main/mcp-client.test.ts)覆盖环境变量解析；[Gateway 入口](../../apps/main-2.0/src/mcp/gateway-entry.ts)负责外部工具暴露，[Gateway 测试](../../apps/main-2.0/src/automation/engine/mcp/server.test.ts)覆盖直接工具列表和初始化说明；[Agent MCP 读取测试](../../apps/main-2.0/src/core/agent-mcp-servers.test.ts)与[目录服务测试](../../apps/main-2.0/src/main/services/agent-mcp-catalog-service.test.ts)覆盖合并、打码、读取失败和打开文件。
 
 新增工具仍需实现端到端权限和执行边界，不能仅增加 Schema 或依赖调用方提示词限制。
 

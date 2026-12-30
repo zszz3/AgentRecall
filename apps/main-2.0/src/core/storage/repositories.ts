@@ -1,3 +1,4 @@
+import type { McpCallRecord } from "../mcp-usage";
 import type { McpServerDefinition, McpToolDefinition } from "../../automation/engine/shared/mcp/types";
 import type {
   ApiProviderKeyTarget,
@@ -231,6 +232,11 @@ export interface SkillRepository {
   getSkillSyncBindingForRemoteId(remoteSkillId: string): Promise<SkillSyncBinding | null>;
   listSkillSyncBindings(): Promise<SkillSyncBinding[]>;
   deleteSkillSyncBindingsForRemoteIds(remoteSkillIds: readonly string[]): Promise<void>;
+}
+
+export interface McpCallRepository {
+  /** MCP calls since then; `servers` are the configured names, which some recorded names need to be taken apart. */
+  listMcpCalls(since: number, servers: readonly string[]): Promise<McpCallRecord[]>;
 }
 
 export interface MemoryCardRepository {

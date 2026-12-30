@@ -257,19 +257,6 @@
 /* Inside a card that already frames the text. */
 .skill-content .catalog-markdown { padding: 0; border-radius: 0; background: none; box-shadow: none; }
 
-.catalog-section {
-  display: grid;
-  gap: var(--space-2);
-  min-width: 0;
-}
-
-.catalog-section h4 {
-  margin: 0;
-  color: var(--ink-2);
-  font-size: var(--type-sm);
-  font-weight: 500;
-}
-
 .catalog-code {
   margin: 0;
   padding: var(--space-3) var(--space-4);
@@ -281,49 +268,6 @@
   font-family: var(--font-mono);
   font-size: var(--type-sm);
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.catalog-locations {
-  display: grid;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  border-radius: var(--corner-card);
-  background: var(--surface);
-  box-shadow: var(--card-shadow);
-  list-style: none;
-  overflow: hidden;
-}
-
-.catalog-locations > li {
-  display: grid;
-  grid-template-columns: minmax(120px, auto) minmax(0, 1fr) auto;
-  gap: var(--space-3);
-  align-items: center;
-  min-height: 40px;
-  padding: var(--space-1) var(--space-3);
-}
-
-.catalog-locations > li + li {
-  border-top: 1px solid var(--line-subtle);
-}
-
-.catalog-locations span {
-  display: grid;
-}
-
-.catalog-locations strong {
-  color: var(--ink);
-  font-size: var(--type-sm);
-  font-weight: 500;
-}
-
-.catalog-locations small,
-.catalog-locations code {
-  min-width: 0;
-  color: var(--ink-muted);
-  font-size: var(--type-xs);
   overflow-wrap: anywhere;
 }
 

@@ -44,7 +44,7 @@ agent-recall --update
 
 1. 如果只想搜索历史会话，打开 **Session**，点击 **更新索引**。Claude Code、Codex 和全部可选来源默认启用。
 2. 如果不想索引某些编码 Agent 的会话，在 **设置 → 可选来源** 中关闭对应来源。
-3. 如果要从 Codex、Claude Code 或 Oh My Pi 使用 AgentRecall 工具，打开 **MCP** 连接客户端。
+3. 如果要从 Codex、Claude Code 或 Oh My Pi 使用 AgentRecall 工具，打开 **资产库 → MCP**，在 `agent-recall` 里连接客户端。
 4. 如果要使用 AI 找会话、Memory 经验卡或 AI 探索 Skill，在 **网关 → 模型网关** 中导入或添加一个模型服务（无需开启本地网关端口即可直接供 AgentRecall 内置功能使用）。
 
 应用启动后会常驻菜单栏或系统托盘。默认终端、全局快捷键、主题和语言都可以在设置中调整。
@@ -227,11 +227,22 @@ Codex 压缩后的历史日志也支持搜索和分页。使用较旧 Python 的
 
 本地和云端都发生变化时会显示内容冲突。可以选择用本地版本更新云端，也可以把云端版本恢复成新的本地副本。删除云端副本不会删除本地会话。
 
-## 4. 通过 MCP Gateway 使用工具
+## 4. 看 MCP 哪里出了问题
 
-MCP 页面右上角在两个视图之间切换：**工具源** 管理 AgentRecall Gateway 开放的工具；**Agent 与团队** 列出各个 Agent 自己配置的 MCP 服务和团队 MCP（见下文）。AgentRecall 为 Codex 和 Claude Code 各维护一个名为 `agent-recall` 的 Gateway 配置。AgentRecall 需要保持运行，Gateway 才能访问页面中已启用的工具。
+打开 **资产库 → MCP**。左边列出本机 Agent 用到的所有 MCP，数字是近 90 天的调用次数，红字是失败次数；没用过的收在一个分区里。同一个 MCP 装在几个 Agent 里也只列一次。
 
-点击页面右上角的 **连接客户端**，可以在弹窗中查看 Codex、Claude Code、Oh My Pi 等客户端的检测状态、配置文件路径，并单独连接或断开。Oh My Pi 需要手动打开一次，工具审批沿用它自己的设置。连接即表示信任 AgentRecall Gateway：Codex 和 Claude Code 调用它开放的工具时不会重复请求批准；断开时会同时移除 Gateway 和这项信任。应用启动时会修复已启用且已检测到的客户端配置；手动断开后不会在下次启动时自动重连。修改连接后需重启对应客户端。
+选中一个，右边从上到下是：
+
+- **装在哪些 Agent**：点标签打开它的配置文件。AgentRecall 会读取 Claude Code、Codex、PI-Desktop、DeepSeek Harness、Antigravity、Oh My Pi、Gemini CLI、Qwen Code、OpenCode、Cursor 和 ZCode 的配置，以及有会话的项目里的 MCP 配置。
+- **每天的调用次数**，失败的部分是红色。
+- **失败原因**：按原因合并，由固定规则从报错里判断，不调用模型；认不出的直接显示报错原文，知道怎么改的会写明改法；下面列出发生在哪些会话，点一下打开会话并定位到失败的那一步。你发新消息打断的调用不算。
+- **用在哪些会话**、**工具**（每个工具用了多少次）和 **配置**。
+
+这些数据来自已索引的会话。环境变量和请求头只显示名称，像密钥的参数值显示为 `[redacted]`；AgentRecall 不修改其他 Agent 的 MCP 配置。
+
+### 连接 AgentRecall 自己的工具
+
+`agent-recall` 是 AgentRecall 自带的 MCP，让 Agent 搜索历史会话和 Skill。点 **连接其他 Agent**，可以查看 Codex、Claude Code、Oh My Pi 等客户端的检测状态和配置文件路径，并单独连接或断开。Oh My Pi 需要手动打开一次，工具审批沿用它自己的设置。连接即表示信任 AgentRecall Gateway：Codex 和 Claude Code 调用它开放的工具时不会重复请求批准；断开时会同时移除 Gateway 和这项信任。应用启动时会修复已启用且已检测到的客户端配置；手动断开后不会在下次启动时自动重连。修改连接后需重启对应客户端。AgentRecall 需要保持运行，Agent 才能用到这些工具。
 
 ### 两层工具入口
 
@@ -244,15 +255,13 @@ Gateway 对外固定开放七个工具：
 
 四个直接工具和三个 Gateway 工具不会重复出现在通用索引中。
 
-### 管理工具源
+### 让多个 Agent 共用一个 MCP
 
-点击 **新建 MCP Server** 可以添加 STDIO 或 HTTP 工具源。保存新连接或修改连接配置时，AgentRecall 会自动读取并保存工具目录；也可以随时手动测试。刷新失败时保留上一次成功目录，同时显示本次错误。
+选中一个 MCP，点 **给其他 Agent 用**，会把它加进 AgentRecall 网关，默认关闭。在 **配置** 里核对环境变量、测试连接后，点 **AgentRecall 网关** 标签打开；所有连了 AgentRecall 的 Agent 就都能用。也可以点左上角的 **+** 新建一个，或从 JSON 导入。
 
-页面中的工具源开关和单个工具开关是 Gateway 的开放边界：关闭后配置仍保留，但外部客户端无法再通过索引或直接工具调用它。内置 Session、Skill 工具源与自定义工具源都在同一页面管理。
+保存连接时会自动读取工具目录；刷新失败会保留上一次的目录并显示错误。**工具** 页签里可以关掉整组或单个工具：关闭后配置还在，但 Agent 不能再调用。
 
-### 查看 Agent 与团队的 MCP
-
-**Agent 与团队** 视图读取 Claude Code、Codex、Oh My Pi、Gemini CLI、Qwen Code、OpenCode、Cursor 和 ZCode 的用户级配置，以及有会话记录的本机项目里的 `.mcp.json`、`.codex/config.toml` 等项目配置；同一个服务在多处配置时只列一次，详情里列出所有配置位置。页面只读：点 **用编辑器打开** 修改配置文件。环境变量和请求头只显示名称，疑似密钥的参数值显示为 `[redacted]`。团队 MCP 也列在这里，可以 **加为工具源**，编辑请到团队空间。
+团队共享的 MCP 列在「团队」分区，可以 **加为工具源**，编辑请到团队空间。
 
 ## 5. Memory 经验卡
 

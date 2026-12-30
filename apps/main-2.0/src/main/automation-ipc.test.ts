@@ -15,7 +15,6 @@ type FakeBuiltin = {
 
 function setup(builtins?: FakeBuiltin[]) {
   const handlers = new Map<string, (...args: any[]) => unknown>();
-  const send = vi.fn();
   const ipc = {
     handle: vi.fn((channel: string, handler: (...args: any[]) => unknown) => handlers.set(channel, handler)),
   };
@@ -40,9 +39,9 @@ function setup(builtins?: FakeBuiltin[]) {
     requireReady: vi.fn(async () => undefined),
     mcp,
   } as unknown as NativeAutomationService;
-  const dispose = registerAutomationIpc({ ipc: ipc as never, service, send });
+  registerAutomationIpc({ ipc: ipc as never, service });
   const invoke = (channel: string, ...args: unknown[]) => handlers.get(channel)?.({}, ...args);
-  return { handlers, invoke, registry, service, discoverTools, mcpClients, send, dispose };
+  return { handlers, invoke, registry, service, discoverTools, mcpClients };
 }
 
 describe("registerAutomationIpc", () => {

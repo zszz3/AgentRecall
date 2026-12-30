@@ -20,6 +20,7 @@ import {
 import type { SessionIndexWorkerOptions } from "./session-index-worker-protocol";
 import { SessionBackendRequestError, type KnowledgeAction, type SessionBackend } from "./session-backend-host";
 import { searchLocalKnowledge } from "./session-backend-search";
+import { parseReadRequest } from "../core/session-read-request";
 
 const searchInput = z.object({
   query: z.string().trim().max(1000).default(""),
@@ -232,9 +233,12 @@ export async function createSessionBackend(options: { userDataPath: string; home
         return (await searchIndex(args, settings, usable)).remember();
       },
       get: async (input) => {
-        const parsed = readInput.safeParse(input);
-        if (!parsed.success) throw new SessionBackendRequestError(400, "读取参数无效，请检查 sessionKey 和消息分页。");
-        const args = parsed.data;
+        let args: z.infer<typeof readInput>;
+        try {
+          args = parseReadRequest(readInput, input);
+        } catch (error) {
+          throw new SessionBackendRequestError(400, (error as Error).message);
+        }
         const settings = await readSessionBackendSettings(options.userDataPath);
         await assertSessionToolEnabled(options.userDataPath, settings, "get_session");
 

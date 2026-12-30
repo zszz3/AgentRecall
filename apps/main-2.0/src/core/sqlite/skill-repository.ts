@@ -3,7 +3,7 @@ import type { SkillSyncBinding, SkillSyncDirection, SkillTrigger } from "../stor
 import type { SessionSource } from "../types";
 import type { SqliteDatabase } from "./database";
 import { optionalTimeMs, timeValue } from "./session-records";
-import { unpackPayload, type StoredPayload } from "./span-payload";
+import { storedText, type StoredPayload } from "./span-payload";
 
 interface SkillSyncBindingRow extends Record<string, unknown> {
   local_skill_path: string;
@@ -62,13 +62,6 @@ const TRIGGER_COLUMNS = `sessions.source, sessions.session_key, sessions.project
     where asked.session_key = turns.session_key and asked.turn_index < turns.turn_index and substr(asked.user_text, 1, 7) <> '<skill>'
     order by asked.turn_index desc limit 1) end, 1, ${PROMPT_CHARS}) as prompt`;
 
-/** Loaders wrap plain text as `{ "text": … }`; other payloads keep their recorded JSON. */
-function inputText(value: StoredPayload): string {
-  const json = unpackPayload(value);
-  const { text } = JSON.parse(json) as { text?: unknown };
-  return typeof text === "string" ? text : json;
-}
-
 const BINDING_COLUMNS = `
   local_skill_path, portable_identity, remote_skill_id, remote_updated_at,
   remote_version, last_content_hash, last_synced_at, direction
@@ -97,7 +90,7 @@ export class SqliteSkillRepository {
     for (const row of rows) {
       const skill = row.span_id === null
         ? skillOfCodexMessage(row.input as string)
-        : row.input === null ? null : triggeredSkill(row.source, row.name, inputText(row.input));
+        : row.input === null ? null : triggeredSkill(row.source, row.name, storedText(row.input));
       if (!skill) continue;
       const occurredAt = timeValue(row.occurred_at);
       // A forked subagent carries a copy of its parent's calls; the parent comes first.

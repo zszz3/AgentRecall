@@ -24,7 +24,7 @@ import type { SessionSource } from "../types";
 import type { SqliteDatabase } from "./database";
 import { readModelCalls } from "./model-calls";
 import { numberValue, sqliteSessionOriginPredicate } from "./session-records";
-import { unpackPayload, type StoredPayload } from "./span-payload";
+import { type StoredPayload, storedText } from "./span-payload";
 
 const THIRTY_DAYS_MS = 30 * 86_400_000;
 const MAX_MODEL_CALLS = 250_000;
@@ -88,14 +88,6 @@ const FILE_READS = {
 function spanDuration({ recorded_ms: recorded, started_at: start, ended_at: end }: SpanTiming): number | null {
   if (recorded !== null) return numberValue(recorded);
   return start !== null && end !== null && end >= start ? end - start : null;
-}
-
-/** Loaders wrap plain text as `{ "text": … }`; other payloads keep their recorded JSON. */
-function storedText(value: StoredPayload | null): string {
-  if (value === null) return "";
-  const json = unpackPayload(value);
-  const parsed = JSON.parse(json) as Record<string, unknown>;
-  return typeof parsed.text === "string" ? parsed.text : json;
 }
 
 function firstText(value: unknown, keys: readonly string[]): string | null {

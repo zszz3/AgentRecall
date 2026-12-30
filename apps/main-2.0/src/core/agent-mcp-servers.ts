@@ -167,6 +167,14 @@ function userSources(home: string, env: Env): Source[] {
     { ...user, agent: "Qwen Code", file: path.join(qwen, "settings.json"), format: "json", read: (document) => entries(document.mcpServers) },
     { ...user, agent: "OpenCode", file: path.join(opencode, "opencode.json"), format: "json", read: (document) => entries(document.mcp) },
     { ...user, agent: "Cursor", file: path.join(home, ".cursor", "mcp.json"), format: "json", read: (document) => entries(document.mcpServers) },
+    { ...user, agent: "Antigravity", file: path.join(home, ".gemini", "config", "mcp_config.json"), format: "json", read: (document) => entries(document.mcpServers) },
+    {
+      ...user, agent: "DeepSeek Harness", file: path.join(directory(env, "DSH_HOME", path.join(home, ".dsh")), "mcp-registry", "registry.json"), format: "json",
+      read: (document) => (Array.isArray(document.connectors) ? document.connectors : []).flatMap((connector): Array<[string, Fields, null]> => {
+        const name = text(record(connector)?.name);
+        return name ? [[name, connector as Fields, null]] : [];
+      }),
+    },
     { ...user, agent: "ZCode", file: path.join(home, ".zcode", "cli", "config.json"), format: "json", read: (document) => entries(record(document.mcp)?.servers) },
   ];
 }
@@ -184,6 +192,22 @@ function projectSources(project: string): Source[] {
   ];
 }
 
+/** PI-Desktop keeps one file per server, named after it. */
+async function piDesktopSources(folder: string, project: string | null): Promise<Source[]> {
+  const directory = path.join(folder, ".agents", "servers");
+  let files: string[];
+  try {
+    files = await fs.readdir(directory);
+  } catch {
+    // Without PI-Desktop there is no such folder.
+    return [];
+  }
+  return files.filter((file) => file.endsWith(".json")).sort().map((file) => ({
+    agent: "PI-Desktop", file: path.join(directory, file), format: "json", scope: project ? "project" : "user", project,
+    read: (document) => [[text(document.id) ?? path.basename(file, ".json"), document, project]],
+  }));
+}
+
 async function readSource(source: Source): Promise<{ found: Found[]; problem: AgentMcpProblem | null }> {
   let content: string;
   try {
@@ -194,6 +218,8 @@ async function readSource(source: Source): Promise<{ found: Found[]; problem: Ag
     if (code === "ENOENT" || code === "ENOTDIR") return { found: [], problem: null };
     return { found: [], problem: { file: source.file, message: `Could not read ${path.basename(source.file)}: ${(error as Error).message}` } };
   }
+  // Antigravity leaves its file empty until a server is added.
+  if (!content.trim()) return { found: [], problem: null };
   let document: Fields | null;
   try {
     document = record(source.format === "toml" ? parseToml(content) : JSON.parse(content));
@@ -224,10 +250,13 @@ export async function findAgentMcpServers(input: { home: string; env: Env; proje
   const user = userSources(input.home, input.env);
   // A project at the home folder would read `~/.codex/config.toml` a second time as a project file.
   const userFiles = new Set(user.map((source) => path.resolve(source.file)));
+  const projects = [...new Set(input.projects)].filter((project) => path.isAbsolute(project));
   const sources = [
     ...user,
-    ...[...new Set(input.projects)].filter((project) => path.isAbsolute(project)).flatMap(projectSources)
-      .filter((source) => !userFiles.has(path.resolve(source.file))),
+    ...await piDesktopSources(input.home, null),
+    ...projects.flatMap(projectSources).filter((source) => !userFiles.has(path.resolve(source.file))),
+    ...(await Promise.all(projects.filter((project) => path.resolve(project) !== path.resolve(input.home))
+      .map((project) => piDesktopSources(project, project)))).flat(),
   ];
   const results = await Promise.all(sources.map(readSource));
   const servers = new Map<string, AgentMcpServer>();

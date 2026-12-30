@@ -390,7 +390,7 @@ const fileCatalogDependencies = {
   revealPath: (file: string) => shell.showItemInFolder(file),
 };
 const instructionCatalogService = new InstructionCatalogService(fileCatalogDependencies);
-const agentMcpCatalogService = new AgentMcpCatalogService(fileCatalogDependencies);
+const agentMcpCatalogService = new AgentMcpCatalogService({ ...fileCatalogDependencies, listCalls: (since, servers) => store.listMcpCalls(since, servers) });
 
 const skillLibraryRoot = path.join(app.getPath("userData"), "skills");
 const skillService = new SkillService({

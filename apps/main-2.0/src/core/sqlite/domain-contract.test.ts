@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { TeamSessionContent } from "../../shared/team-sessions";
 import type {
+  McpCallRepository,
   MemoryCardRepository,
   SessionRepository,
   SessionSearchRepository,
@@ -11,6 +12,7 @@ import type {
 } from "../storage/repositories";
 import type { IndexedSession, SessionSource } from "../types";
 import { SqliteDatabase } from "./database";
+import { SqliteMcpCallRepository } from "./mcp-call-repository";
 import { SqliteMemoryCardRepository } from "./memory-card-repository";
 import { SQLITE_MIGRATIONS } from "./schema";
 import { packSpanPayload } from "./span-payload";
@@ -25,6 +27,7 @@ interface DomainContractHarness {
   search: SessionSearchRepository;
   stats: SessionStatsRepository;
   skills: SkillRepository;
+  mcpCalls: McpCallRepository;
   memoryCards: MemoryCardRepository;
   teamSessions: TeamSessionRepository;
   insertTurn(input: {
@@ -82,6 +85,7 @@ async function createHarness(): Promise<DomainContractHarness> {
     search: new SqliteSessionSearchRepository(db),
     stats: new SqliteSessionStatsRepository(db),
     skills: new SqliteSkillRepository(db),
+    mcpCalls: new SqliteMcpCallRepository(db),
     memoryCards: new SqliteMemoryCardRepository(db),
     teamSessions: new SqliteTeamSessionRepository(db),
     async insertTurn(input) {
@@ -285,6 +289,30 @@ describe("SQLite domain repositories contract", () => {
     });
     expect(triggers.find((item) => item.skill === "brainstorming")?.sessionKey).toBe(parent);
     await expect(h.skills.listSkillTriggers(now)).resolves.toEqual([]);
+  });
+
+  it("McpCallRepository: reads MCP calls once, with what went wrong", async () => {
+    const now = Date.now();
+    const insert = async (key: string, source: SessionSource, spans: Array<{ name: string; input?: unknown; status?: string; error?: string }>, session = {}) => {
+      await h.sessions.upsertIndexedSession(makeSession(key, { rawId: key, source, originalTitle: key, ...session }), []);
+      await h.insertTurn({ id: `${key}:0`, sessionKey: key, turnIndex: 0, startedAt: now - 1_000 });
+      for (const [spanIndex, span] of spans.entries()) {
+        await h.insertToolSpan({
+          id: `${key}:0:${spanIndex}`, turnId: `${key}:0`, spanIndex, status: "completed", input: {}, callId: `call-${spanIndex}`, startedAt: now - 900, attributes: {}, ...span,
+        });
+      }
+    };
+    const bridge = { name: "mcp_bridge_call", input: { connector: "agent-recall", tool: "get_session" }, status: "failed", error: "Error: AgentRecall is not running. Open it." };
+    await insert("fork", "deepseek-cli", [bridge], { isSubagent: true, parentSessionId: "main" });
+    await insert("main", "deepseek-cli", [bridge, { name: "bash" }]);
+    await insert("pi", "pi-desktop", [{ name: "mcp_agent_recall_search_sessions", input: { query: "x" } }]);
+
+    const calls = await h.mcpCalls.listMcpCalls(now - 86_400_000, ["agent-recall"]);
+    expect(calls.map(({ sessionKey, server, tool, failure, spanId }) => [sessionKey, server, tool, failure, spanId]).sort()).toEqual([
+      ["main", "agent-recall", "get_session", "Error: AgentRecall is not running. Open it.", "main:0:0"],
+      ["pi", "agent-recall", "search_sessions", null, "pi:0:0"],
+    ]);
+    await expect(h.mcpCalls.listMcpCalls(now, [])).resolves.toEqual([]);
   });
 
   it("SkillRepository: sync bindings move cleanly on remoteSkillId and portableIdentity reassignment", async () => {

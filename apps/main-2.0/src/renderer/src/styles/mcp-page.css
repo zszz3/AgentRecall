@@ -1,0 +1,68 @@
+/* What the MCP page adds to the library page layout of skill-library.css. */
+.skill-chart strong.is-bad { margin-left: 12px; color: var(--danger); }
+.skill-place.is-off { color: var(--muted-foreground); }
+.skill-head p code { font-family: var(--font-mono); font-size: var(--type-xs); }
+
+.mcp-failed { flex: none; color: var(--danger); font-size: var(--type-xs); }
+.mcp-count { width: 58px; flex: none; color: var(--muted-foreground); font-size: var(--type-xs); font-variant-numeric: tabular-nums; text-align: right; }
+.mcp-page .skill-body > ul,
+.mcp-page .skill-body > div:not(:first-child) { width: 100%; }
+
+.mcp-sessions time { width: 78px; }
+.mcp-sessions .mcp-tools { font-family: var(--font-mono); font-size: var(--type-xs); }
+
+.mcp-problems { margin: 6px 0 0; padding: 0; list-style: none; }
+.mcp-problems > li + li { border-top: 1px solid var(--border); }
+.mcp-problem-head {
+  display: flex;
+  width: 100%;
+  min-height: 44px;
+  align-items: center;
+  gap: 10px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--foreground);
+  font-size: var(--type-sm);
+  text-align: left;
+  cursor: pointer;
+}
+.mcp-problem-head:hover { background: var(--accent); }
+.mcp-problem-head:focus-visible { box-shadow: 0 0 0 2px var(--focus-ring); outline: none; }
+.mcp-problem-head svg { flex: none; color: var(--muted-foreground); transition: transform 120ms ease; }
+.mcp-problem-head[aria-expanded="true"] svg { transform: rotate(90deg); }
+.mcp-problem-head strong,
+.mcp-problem-head span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mcp-problem-head strong { min-width: 0; flex: 0 1 auto; font-weight: 600; }
+.mcp-problem-head span { min-width: 0; flex: 1 1 0; color: var(--muted-foreground); font-size: var(--type-xs); }
+.mcp-problem-head em { flex: none; font-style: normal; font-variant-numeric: tabular-nums; }
+.mcp-problem-head time { width: 70px; flex: none; color: var(--muted-foreground); font-size: var(--type-xs); text-align: right; }
+.mcp-problem-body { padding: 0 0 10px 24px; }
+.mcp-problem-body > p { margin: 0 6px 6px; padding: 9px 12px; border-radius: 8px; background: var(--warning-soft); font-size: var(--type-sm); line-height: 1.6; overflow-wrap: anywhere; }
+
+.mcp-tool-list section + section { margin-top: 8px; }
+.mcp-tool-list h4 { display: flex; align-items: center; justify-content: space-between; margin: 0; padding: 14px 6px 6px; font-size: var(--type-sm); font-weight: 600; }
+.mcp-tool-list ul { margin: 0; padding: 0; list-style: none; }
+.mcp-tool-list li { display: flex; min-height: 38px; align-items: center; gap: 12px; padding: 0 6px; border-top: 1px solid var(--border); }
+.mcp-tool-list li code { width: 210px; flex: none; overflow: hidden; font-family: var(--font-mono); font-size: var(--type-xs); font-weight: 600; text-overflow: ellipsis; }
+.mcp-tool-list li > span:not(.mcp-failed, .mcp-count) { min-width: 0; flex: 1; overflow: hidden; color: var(--muted-foreground); font-size: var(--type-sm); text-overflow: ellipsis; white-space: nowrap; }
+
+.mcp-configs { display: flex; flex-direction: column; gap: 18px; padding: 12px 6px 0; }
+.mcp-config { display: flex; min-width: 0; flex-direction: column; gap: 8px; }
+.mcp-config pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.mcp-config p { margin: 0; color: var(--text-dim); font-size: var(--type-sm); }
+.mcp-config code { font-family: var(--font-mono); font-size: var(--type-xs); }
+.mcp-config ul { margin: 0; padding: 0; list-style: none; }
+.mcp-config li { display: flex; min-height: 36px; align-items: center; gap: 9px; border-top: 1px solid var(--border); font-size: var(--type-sm); }
+.mcp-config li strong { flex: none; font-weight: 500; }
+.mcp-config li > span:not(.agent-icon) { flex: none; color: var(--muted-foreground); font-size: var(--type-xs); }
+.mcp-config li code { min-width: 0; flex: 1; overflow: hidden; color: var(--muted-foreground); text-overflow: ellipsis; white-space: nowrap; }
+.mcp-configs > .mcp-config-note { margin: 0; color: var(--muted-foreground); font-size: var(--type-xs); }
+
+/* The connection form and the dialogs take their styles from this scope but not its page layout. */
+.automation-page.is-inline { display: contents; }
+
+.mcp-source-editor { display: flex; flex-direction: column; gap: 14px; }
+.mcp-source-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.mcp-source-actions > :first-child { margin-right: auto; }

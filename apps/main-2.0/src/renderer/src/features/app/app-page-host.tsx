@@ -35,8 +35,8 @@ const TeamWorkspacePage = lazy(() =>
   import("../team-workspace/team-workspace-page").then((module) => ({ default: module.TeamWorkspacePage })));
 const SkillsPage = lazy(() =>
   import("../skills/skills-page").then((module) => ({ default: module.SkillsPage })));
-const McpFeaturePage = lazy(() =>
-  import("../automation/mcp-feature-page").then((module) => ({ default: module.McpFeaturePage })));
+const McpPage = lazy(() =>
+  import("../mcp/mcp-page").then((module) => ({ default: module.McpPage })));
 const InstructionsPage = lazy(() =>
   import("../instructions/instructions-page").then((module) => ({ default: module.InstructionsPage })));
 const MemoryPage = lazy(() =>
@@ -435,7 +435,10 @@ export function AppPageHost({
 
       {visitedPages.has("mcp") || activePage === "mcp" ? (
         <KeepAlivePane active={activePage === "mcp"} fallback={pageLoadingFallback}>
-          <McpFeaturePage language={language} onOpenTeamSpace={openTeamSpace} initialServers={feeds.workbenchMcpServers} />
+          <McpPage
+            active={activePage === "mcp"} language={language} revealLabel={revealLabel} initialServers={feeds.workbenchMcpServers}
+            onOpenStep={(sessionKey, spanId) => openIndexedSessionByKey(sessionKey, [spanId])} onOpenTeamSpace={openTeamSpace}
+          />
         </KeepAlivePane>
       ) : null}
 

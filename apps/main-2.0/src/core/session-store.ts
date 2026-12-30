@@ -13,8 +13,10 @@ import {
   readSessionSourceArtifacts,
   type SessionSourceArtifact,
 } from "./session-source-archive";
+import type { McpCallRecord } from "./mcp-usage";
 import { SqliteDatabase } from "./sqlite/database";
 import { SqliteEnvironmentRepository } from "./sqlite/environment-repository";
+import { SqliteMcpCallRepository } from "./sqlite/mcp-call-repository";
 import { SqliteMemoryCardRepository } from "./sqlite/memory-card-repository";
 import { SqliteMetadataRepository } from "./sqlite/metadata-repository";
 import { SqliteSavedSearchStore } from "./sqlite/saved-searches-store";
@@ -27,6 +29,7 @@ import { SqliteSessionTurnRepository } from "./sqlite/session-turn-repository";
 import { SqliteSkillRepository } from "./sqlite/skill-repository";
 import type {
   EnvironmentRepository,
+  McpCallRepository,
   MemoryCardRepository,
   MetadataRepository,
   SavedSearchRepository,
@@ -109,6 +112,7 @@ export class SessionStore {
   private readonly environments: EnvironmentRepository;
   private readonly metadata: MetadataRepository;
   private readonly skills: SkillRepository;
+  private readonly mcpCalls: McpCallRepository;
   private readonly savedSearches: SavedSearchRepository;
   private readonly historyStore: SearchHistoryRepository;
   private readonly memoryCards: MemoryCardRepository;
@@ -125,6 +129,7 @@ export class SessionStore {
     this.environments = new SqliteEnvironmentRepository(database);
     this.metadata = new SqliteMetadataRepository(database);
     this.skills = new SqliteSkillRepository(database);
+    this.mcpCalls = new SqliteMcpCallRepository(database);
     this.savedSearches = new SqliteSavedSearchStore(database);
     this.historyStore = new SqliteSearchHistoryStore(database);
     this.memoryCards = new SqliteMemoryCardRepository(database);
@@ -563,6 +568,11 @@ export class SessionStore {
   async getTokenEvents(sessionKey: string): Promise<TokenUsageEvent[]> {
     await this.ready;
     return this.sessions.getTokenEvents(sessionKey);
+  }
+
+  async listMcpCalls(since: number, servers: readonly string[]): Promise<McpCallRecord[]> {
+    await this.ready;
+    return this.mcpCalls.listMcpCalls(since, servers);
   }
 
   async listSkillTriggers(since: number): Promise<SkillTrigger[]> {

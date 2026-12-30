@@ -97,22 +97,13 @@ export function useMcpRegistry(initialServers?: readonly McpServerDefinition[] |
     setDraft(value);
     setDirty(true);
   }, []);
-  const toggleTool = useCallback((name: string) => {
-    setDraft((current) => {
-      if (!current) return current;
-      const disabled = new Set(current.disabledTools ?? []);
-      if (disabled.has(name)) disabled.delete(name);
-      else disabled.add(name);
-      return { ...current, disabledTools: [...disabled] };
-    });
-    setDirty(true);
-  }, []);
-  const create = useCallback(() => {
+  const create = useCallback((): string => {
     const value = createServer();
     setServers((items) => [...items, value]);
     setSelectedId(value.id);
     setDraft(value);
     setDirty(true);
+    return value.id;
   }, []);
   const select = useCallback((id: string) => setSelectedId(id), []);
   const save = useCallback(
@@ -139,15 +130,10 @@ export function useMcpRegistry(initialServers?: readonly McpServerDefinition[] |
     },
     [draft],
   );
-  const toggleEnabled = useCallback(async () => {
-    if (!draft) return;
-    await save({ ...draft, enabled: !draft.enabled });
-  }, [draft, save]);
-  const toggleServerEnabled = useCallback(
-    async (id: string) => {
-      // Toggle straight from the server list without changing the current
-      // selection. When the toggled server is the one being edited, keep its
-      // unsaved edits by flipping the draft; otherwise flip the stored copy.
+  const change = useCallback(
+    async (id: string, apply: (server: McpServerDefinition) => Partial<McpServerDefinition>) => {
+      // Saves a switch at once. When the server is the one being edited, its
+      // unsaved edits are saved with it; otherwise the stored copy changes.
       const base = draft?.id === id && dirty ? draft : servers.find((item) => item.id === id);
       if (!base?.name.trim()) return;
       setBusy("save");
@@ -155,7 +141,7 @@ export function useMcpRegistry(initialServers?: readonly McpServerDefinition[] |
       try {
         const saved = await agentRecallAutomationService().saveMcpServer({
           ...base,
-          enabled: !base.enabled,
+          ...apply(base),
           updatedAt: Date.now(),
         });
         setServers((items) =>
@@ -171,6 +157,10 @@ export function useMcpRegistry(initialServers?: readonly McpServerDefinition[] |
     },
     [draft, dirty, servers],
   );
+  const toggleServer = useCallback((id: string) => change(id, ({ enabled }) => ({ enabled: !enabled })), [change]);
+  const toggleTool = useCallback((id: string, name: string) => change(id, ({ disabledTools = [] }) => ({
+    disabledTools: disabledTools.includes(name) ? disabledTools.filter((tool) => tool !== name) : [...disabledTools, name],
+  })), [change]);
   const test = useCallback(async () => {
     if (!draft) return;
     setBusy("test");
@@ -328,10 +318,9 @@ export function useMcpRegistry(initialServers?: readonly McpServerDefinition[] |
     create,
     select,
     update,
-    toggleTool,
     save,
-    toggleEnabled,
-    toggleServerEnabled,
+    toggleServer,
+    toggleTool,
     test,
     restart,
     saveSecret,
