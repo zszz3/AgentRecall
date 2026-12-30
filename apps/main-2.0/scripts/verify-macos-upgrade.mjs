@@ -78,15 +78,21 @@ const result = await runMacosVerification(path.join(path.dirname(apps[1]), "upgr
       let state;
       while (Date.now() < deadline) {
         state = await evaluate(`(async () => {
-          const {app, BrowserWindow, Menu} = ${electron}; await app.whenReady();
+          let electron;
+          try { electron = ${electron}; } catch (error) {
+            // The inspector can answer before Electron registers its built-in module.
+            if (error.code === 'MODULE_NOT_FOUND') return null;
+            throw error;
+          }
+          const {app, BrowserWindow, Menu} = electron; await app.whenReady();
           const w = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('/renderer/index.html'));
           return {name:app.getName(), userData:app.getPath('userData'), home:app.getPath('home'), menu:Menu.getApplicationMenu()?.items[0]?.label,
             ready:w && !w.webContents.isLoading() && (await w.webContents.executeJavaScript('document.body.innerText')).length > 50};
         })()`);
-        if (state.ready) break;
+        if (state?.ready) break;
         await delay(200);
       }
-      assert.ok(state.ready); assert.equal(state.name, "agent-recall");
+      assert.ok(state?.ready); assert.equal(state.name, "agent-recall");
       assert.equal(state.userData, userData); assert.equal(state.home, home); assert.equal(state.menu, expectedVisibleName);
       const readiness = await waitForMacosAppReadiness(evaluate, electron);
       const db = await evaluate(`(async () => {

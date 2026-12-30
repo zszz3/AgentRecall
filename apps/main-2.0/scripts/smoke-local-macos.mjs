@@ -91,7 +91,13 @@ const report = await runMacosVerification(path.join(outputRoot, "smoke-result.js
     let state;
     while (Date.now() < deadline) {
       state = await evaluate(`globalThis.__agentRecallSmoke = (async () => {
-        const { app, BrowserWindow } = ${electron};
+        let electron;
+        try { electron = ${electron}; } catch (error) {
+          // The inspector can also answer before Electron registers its built-in module.
+          if (error.code === 'MODULE_NOT_FOUND') return null;
+          throw error;
+        }
+        const { app, BrowserWindow } = electron;
         const window = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('/renderer/index.html'));
         // The inspector can answer before the application entry point has set
         // the isolated paths. The renderer window is created after path setup.
