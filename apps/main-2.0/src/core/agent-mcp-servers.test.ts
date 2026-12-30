@@ -43,15 +43,15 @@ describe("findAgentMcpServers", () => {
 
     expect(problems).toEqual([{ file: path.join(shared, "broken.json"), message: "broken.json is not valid JSON." }]);
     expect(servers.map(({ name, disabled, locations }) => [name, disabled, locations])).toEqual([
-      ["agent-recall", false, [{ agent: "DeepSeek Harness", scope: "user", project: null, file: registry }]],
-      ["db", false, [{ agent: "PI-Desktop", scope: "project", project, file: path.join(project, ".agents", "servers", "db.json") }]],
-      ["filesystem", false, [{ agent: "PI-Desktop", scope: "user", project: null, file: path.join(shared, "filesystem.json") }]],
-      ["search", true, [{ agent: "DeepSeek Harness", scope: "user", project: null, file: registry }]],
+      ["agent-recall", false, [{ agent: "DeepSeek Harness", scope: "user", project: null, file: registry, disabled: false, canSwitch: true }]],
+      ["db", false, [{ agent: "PI-Desktop", scope: "project", project, file: path.join(project, ".agents", "servers", "db.json"), disabled: false, canSwitch: false }]],
+      ["filesystem", false, [{ agent: "PI-Desktop", scope: "user", project: null, file: path.join(shared, "filesystem.json"), disabled: false, canSwitch: true }]],
+      ["search", true, [{ agent: "DeepSeek Harness", scope: "user", project: null, file: registry, disabled: true, canSwitch: true }]],
     ]);
 
     await fs.writeFile(antigravity, JSON.stringify({ mcpServers: { herd: { command: "herd" } } }));
     const after = await findAgentMcpServers({ home, env: {}, projects: [] });
-    expect(after.servers.find(({ name }) => name === "herd")?.locations).toEqual([{ agent: "Antigravity", scope: "user", project: null, file: antigravity }]);
+    expect(after.servers.find(({ name }) => name === "herd")?.locations).toEqual([{ agent: "Antigravity", scope: "user", project: null, file: antigravity, disabled: false, canSwitch: false }]);
   });
 
   it("lists the servers each agent and project configures once, without the values of variables, headers or secrets", async () => {
@@ -103,12 +103,12 @@ describe("findAgentMcpServers", () => {
     expect(servers.find((server) => server.name === "browser")).toMatchObject({ command: "npx", args: ["browser-mcp"], envNames: ["BROWSER"], disabled: false });
     const db = servers.find((server) => server.name === "db")!;
     expect(db.locations).toEqual([
-      { agent: "Claude Code", scope: "project", project, file: path.join(project, ".mcp.json") },
-      { agent: "Oh My Pi", scope: "project", project, file: path.join(project, ".omp", "mcp.json") },
-      { agent: "Cursor", scope: "project", project, file: path.join(project, ".cursor", "mcp.json") },
+      { agent: "Claude Code", scope: "project", project, file: path.join(project, ".mcp.json"), disabled: false, canSwitch: false },
+      { agent: "Oh My Pi", scope: "project", project, file: path.join(project, ".omp", "mcp.json"), disabled: false, canSwitch: false },
+      { agent: "Cursor", scope: "project", project, file: path.join(project, ".cursor", "mcp.json"), disabled: false, canSwitch: false },
     ]);
     expect(servers.find((server) => server.name === "local")!.locations).toEqual([
-      { agent: "Claude Code", scope: "project", project, file: path.join(home, ".claude.json") },
+      { agent: "Claude Code", scope: "project", project, file: path.join(home, ".claude.json"), disabled: false, canSwitch: false },
     ]);
     expect(JSON.stringify(servers)).not.toContain("ghp_secretvalue");
     expect(JSON.stringify(servers)).not.toContain("Bearer secret");
@@ -133,7 +133,7 @@ describe("findAgentMcpServers", () => {
     const { servers } = await findAgentMcpServers({ home, env: {}, projects: [home] });
 
     expect(servers.map((server) => [server.name, server.locations])).toEqual([
-      ["repl", [{ agent: "Codex", scope: "user", project: null, file: path.join(home, ".codex", "config.toml") }]],
+      ["repl", [{ agent: "Codex", scope: "user", project: null, file: path.join(home, ".codex", "config.toml"), disabled: false, canSwitch: true }]],
     ]);
   });
 });
