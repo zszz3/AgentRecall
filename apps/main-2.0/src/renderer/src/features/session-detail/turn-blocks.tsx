@@ -16,6 +16,7 @@ import { markdownPreview } from "../../markdown-preview";
 import { MessageHead } from "./message-shell";
 import { collaborationMessageMetadata } from "./collaboration-message";
 import {
+  askFormHtml,
   buildTurnTimeline,
   durationLabel,
   durationMs,
@@ -350,6 +351,58 @@ function TurnSpanBlock({
   );
 }
 
+/** Reads the visible text of a form without rendering its markup; DOMParser documents run no scripts and load nothing. */
+function formText(html: string): string {
+  const { body } = new DOMParser().parseFromString(html, "text/html");
+  for (const element of body.querySelectorAll("script, style")) element.remove();
+  for (const element of body.querySelectorAll("p, legend, label, li, option, h1, h2, h3, h4, tr, pre, div")) {
+    if (element.matches("li, option, label:has(input[type=radio], input[type=checkbox])")) element.prepend("- ");
+    element.prepend("\n");
+    element.append("\n");
+  }
+  return (body.textContent ?? "").split("\n").map((line) => line.replace(/\s+/g, " ").trim()).filter(Boolean).join("\n");
+}
+
+function TurnQuestionBlock({
+  span,
+  html,
+  query,
+  language,
+  target,
+}: {
+  span: SessionTraceSpan;
+  html: string;
+  query: string;
+  language: LanguageMode;
+  target: boolean;
+}): ReactElement {
+  const question = useMemo(() => formText(html), [html]);
+  const terms = useMemo(() => searchHighlightTerms(query), [query]);
+  const answers = Array.isArray(span.output?.answers)
+    ? span.output.answers as Array<{ question: string; answer: string }>
+    : [];
+  const result = span.status === "aborted"
+    ? localize(language, "Cancelled without an answer", "已取消，未回答")
+    : span.error
+      ? span.error
+      : answers.length > 0
+        ? answers.map(({ question: label, answer }) =>
+            `${label}: ${answer || localize(language, "(blank)", "（未填写）")}`).join("\n")
+        : span.output
+          ? payloadText(span.output)
+          : localize(language, "No answer recorded", "没有记录到回答");
+  return (
+    <div className={`msg assistant turn-question ${target ? "match-target" : ""}`}>
+      <MessageHead role="assistant" timestamp={span.startedAt ?? ""} language={language} />
+      <pre className="msg-body msg-body-plain"><HighlightedSearchText text={question} terms={terms} /></pre>
+      <div className="msg-body turn-question-result">
+        <strong>{localize(language, "Your answer", "你的回答")}</strong>
+        <pre className="msg-body-plain"><HighlightedSearchText text={result} terms={terms} /></pre>
+      </div>
+    </div>
+  );
+}
+
 export function TurnDetailTimeline({
   sessionKey,
   turnId,
@@ -377,10 +430,14 @@ export function TurnDetailTimeline({
     () => buildTurnTimeline(detail, showTools, roleFilter),
     [detail, roleFilter, showTools],
   );
+  const interruptedWithoutReply = detail.status === "aborted"
+    && roleFilter !== "user"
+    && !detail.messages.some((message) => message.role === "assistant" && message.phase !== "commentary");
   return (
     <div className="turn-timeline">
       {timeline.map((item) => {
         const findKey = `${turnId}:${item.key}`;
+        const questionHtml = item.kind === "span" ? askFormHtml(item.span) : null;
         const target = activeFindMatchKey === findKey;
         return (
           <div
@@ -398,12 +455,19 @@ export function TurnDetailTimeline({
                 language={language}
                 target={target || (matchedMessageIndex !== null && item.message.sourceMessageIndex === matchedMessageIndex)}
               />
+            ) : questionHtml !== null ? (
+              <TurnQuestionBlock span={item.span} html={questionHtml} query={query} language={language} target={target} />
             ) : (
               <TurnSpanBlock span={item.span} children={item.childSpans} query={query} language={language} target={target} />
             )}
           </div>
         );
       })}
+      {interruptedWithoutReply ? (
+        <div className="turn-interrupted-note" role="note">
+          {localize(language, "Interrupted before the model replied", "已中断，模型未回复")}
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -189,7 +189,8 @@ function isStaleSourceTurnId(
 function isTurnLifecycleEvent(event: SessionTraceEvent): boolean {
   return event.eventType === "codex.turn.started"
     || event.eventType === "codex.turn.completed"
-    || event.eventType === "codex.turn.aborted";
+    || event.eventType === "codex.turn.aborted"
+    || event.eventType === "pi.turn.aborted";
 }
 
 function userStartedAt(turn: TurnDraft): number | null {
@@ -582,7 +583,7 @@ function lifecycleProjection(turn: TurnDraft): {
   const started = lifecycle.find((event) => event.eventType === "codex.turn.started");
   let terminal: SessionTraceEvent | undefined;
   for (const event of lifecycle) {
-    if (event.eventType === "codex.turn.completed" || event.eventType === "codex.turn.aborted") {
+    if (event.eventType !== "codex.turn.started") {
       terminal = event;
     }
   }

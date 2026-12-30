@@ -79,6 +79,27 @@ describe("TurnAccordion", () => {
     vi.restoreAllMocks();
   });
 
+  it("shows a cancelled form question and the interruption even when tool calls are hidden", async () => {
+    const turn = createTurn("turn-1", 0, { status: "aborted", assistantPreview: "" });
+    const span: SessionTraceSpan = {
+      id: "ask-1", parentSpanId: null, spanIndex: 0, kind: "tool", name: "ask", status: "aborted",
+      startedAt: turn.startedAt, endedAt: turn.endedAt, callId: "ask-1", error: null, output: null, attributes: { traceKind: "tool_call" },
+      input: { html: '<form><p>Which one?</p><label><input type="radio" name="a" value="k"> Official key</label><script>bad()</script></form>' },
+    };
+    const detail = createTurnDetail(turn, "question", "", [span]);
+    detail.messages = detail.messages.slice(0, 1);
+    await act(async () => {
+      root.render(<TurnAccordion sessionKey="omp:s1" turns={[turn]} loading={false} matchedTurnId="turn-1" matchedMessageIndex={null} showTools={false} query="" language="en" onLoadTurn={async () => detail} />);
+      await Promise.resolve();
+    });
+    await act(async () => { await Promise.resolve(); });
+
+    expect(container.querySelector(".turn-status.aborted")?.textContent).toBe("Interrupted");
+    expect(container.querySelector(".msg.assistant .msg-body")?.textContent).toBe("Which one?\n- Official key");
+    expect(container.querySelector(".turn-question-result")?.textContent).toContain("Cancelled without an answer");
+    expect(container.querySelector(".turn-interrupted-note")?.textContent).toBe("Interrupted before the model replied");
+  });
+
   it("opens the matching Turn, marks only exact matched message indexes, and separates subagent forks", async () => {
     const turn = createTurn("turn-1", 0, { sourceMessageIndex: 40, userPreview: "before", assistantPreview: "matched phrase" });
     const detail: SessionTurnDetail = {

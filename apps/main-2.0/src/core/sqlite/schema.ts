@@ -1663,4 +1663,12 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
         WHERE source = 'zcode-cli' AND storage_environment_id = 'local' AND team_snapshot_key IS NULL`,
     ],
   },
+  {
+    version: 29,
+    name: "Reread Pi and OMP sessions for interrupted turns and form questions",
+    statements: [
+      `UPDATE sessions SET content_indexed_mtime_ms = 0
+        WHERE source IN ('pi-cli', 'omp-cli') AND storage_environment_id = 'local' AND team_snapshot_key IS NULL`,
+    ],
+  },
 ];

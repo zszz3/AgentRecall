@@ -131,8 +131,32 @@ function piTokenEvents(rows: unknown[], keyPrefix: PiFamilyKeyPrefix): TokenUsag
   return events;
 }
 
+const ASK_CANCELLED_TEXT = "Ask input was cancelled";
+
+/** Status and answers of an omp `ask` result; a form the user dismissed is an interruption, not a tool error. */
+function ompAskResult(message: unknown): Pick<TraceEventDraft, "status" | "attributes"> {
+  const content = unknownField(message, "content");
+  const cancelled = Array.isArray(content)
+    && content.some((block) => stringField(block, "text").trim() === ASK_CANCELLED_TEXT);
+  if (cancelled) return { status: "aborted" };
+  const answers = unknownField(objectField(message, "details"), "answers");
+  if (!Array.isArray(answers)) return {};
+  return {
+    attributes: {
+      output: {
+        answers: answers.map((answer) => ({
+          question: stringField(answer, "question") || stringField(answer, "name"),
+          answer: stringField(answer, "answer"),
+        })),
+      },
+    },
+  };
+}
+
 function piTraceEvents(rows: unknown[]): SessionTraceEvent[] {
   const events: TraceEventDraft[] = [];
+  // An aborted reply ends its Turn only when no later reply follows before the next user message.
+  let abortedReply: TraceEventDraft | null = null;
 
   for (const row of rows) {
     if (!isRecord(row) || row.type !== "message") continue;
@@ -142,7 +166,29 @@ function piTraceEvents(rows: unknown[]): SessionTraceEvent[] {
     const timestamp = innerTimestamp !== null
       ? new Date(innerTimestamp).toISOString()
       : stringField(row, "timestamp");
+    if (role === "user" && abortedReply) {
+      events.push(abortedReply);
+      abortedReply = null;
+    }
     if (role === "assistant") {
+      const abortReason = stringField(message, "errorMessage");
+      abortedReply = stringField(message, "stopReason") === "aborted"
+        ? {
+            kind: "event",
+            source: "pi",
+            title: "Turn aborted",
+            detail: abortReason,
+            timestamp,
+            callId: null,
+            eventType: "pi.turn.aborted",
+            status: "aborted",
+            attributes: {
+              // The message carries its start time; the row is written when the reply ends.
+              endedAt: stringField(row, "timestamp") || timestamp,
+              ...(abortReason ? { abortReason } : {}),
+            },
+          }
+        : null;
       const content = unknownField(message, "content");
       if (!Array.isArray(content)) continue;
       for (const block of content) {
@@ -158,6 +204,8 @@ function piTraceEvents(rows: unknown[]): SessionTraceEvent[] {
           callId: stringField(block, "id") || null,
           eventType: null,
           status: "unknown",
+          // The form markup is shown as the question, so it must survive the detail length limit.
+          ...(name === "ask" && isRecord(args) ? { attributes: { input: args } } : {}),
         });
       }
       continue;
@@ -174,8 +222,10 @@ function piTraceEvents(rows: unknown[]): SessionTraceEvent[] {
       callId: stringField(message, "toolCallId") || null,
       eventType: null,
       status: typeof isError === "boolean" ? (isError ? "failed" : "completed") : "unknown",
+      ...(stringField(message, "toolName") === "ask" ? ompAskResult(message) : {}),
     });
   }
+  if (abortedReply) events.push(abortedReply);
 
   return events.map((event, index) => ({ ...event, index }));
 }

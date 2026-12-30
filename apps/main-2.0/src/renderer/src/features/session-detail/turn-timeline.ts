@@ -53,6 +53,11 @@ function spanWasParsedFromCodeMode(span: SessionTraceSpan): boolean {
     || spanToolAttributes(span)?.parsedFromCodeMode === true;
 }
 
+/** Markup of a question the model asked through omp's `ask` form, or null for any other span. */
+export function askFormHtml(span: SessionTraceSpan): string | null {
+  return span.name === "ask" && typeof span.input?.html === "string" ? span.input.html : null;
+}
+
 export function buildTurnTimeline(
   detail: SessionTurnDetail,
   showTools = true,
@@ -64,6 +69,8 @@ export function buildTurnTimeline(
   const visibleSpans = showTools
     ? detail.spans
     : detail.spans.filter((span) => {
+        // A form question is part of the conversation, so it stays when tool calls are hidden.
+        if (askFormHtml(span) !== null) return roleFilter !== "user";
         const traceKind = span.attributes.traceKind;
         const kind = traceKind === "tool_call" || traceKind === "tool_result" ? traceKind : "event";
         const eventType = typeof span.attributes.eventType === "string" ? span.attributes.eventType : null;
