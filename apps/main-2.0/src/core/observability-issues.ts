@@ -145,11 +145,11 @@ export function issueCostUnit(kind: IssueKind): IssueCostUnit | null {
 const ERROR_KINDS: ReadonlyArray<readonly [RegExp, IssueKind]> = [
   [/needs approval|permission mode|haven't granted|permission to use .+ denied/iu, "permission"],
   [/(?<!operation )timed out after|TOOL_TIMEOUT/iu, "timeout"],
-  [/anchors reference lines never displayed|has not been read yet/iu, "editUnread"],
+  [/anchors reference lines never displayed|edit anchors to lines .+ never displayed|has not been read yet/iu, "editUnread"],
   [/target content not found|(?:old_string|string to replace).*not found/iu, "editNoMatch"],
   [/no edits were applied/iu, "editEmpty"],
   [/\btask not found|teammate .*not found/iu, "taskMissing"],
-  [/file does not exist|^file not found|no such file|path does not exist|cannot read .*not found/iu, "fileMissing"],
+  [/file does not exist|^file not found|^path '.+' not found|no such file|path does not exist|cannot read .*not found/iu, "fileMissing"],
   [/path outside allowed|file access denied/iu, "pathDenied"],
   [/AgentRecall is not running/u, "appClosed"],
   [/no browser page is connected|browser guest is not available|no native browser tab/iu, "pageClosed"],
@@ -180,16 +180,42 @@ function parseJson(text: string): unknown {
   }
 }
 
+/** The first text block of an MCP-style result that was cut off after it. */
+const CUT_CONTENT = /^\s*(?:\{\s*"content"\s*:\s*)?\[\s*\{\s*"type"\s*:\s*"text"\s*,\s*"text"\s*:\s*("(?:[^"\\]|\\.)*")/u;
+
+/** The text of an MCP-style result, a list of `{ "type": "text", "text": … }` blocks. */
+function contentText(value: unknown): string {
+  if (!Array.isArray(value)) return "";
+  return value.map((block) => {
+    const { type, text } = (block ?? {}) as Record<string, unknown>;
+    return type === "text" && typeof text === "string" ? text : "";
+  }).filter(Boolean).join("\n");
+}
+
 function readable(value: unknown): string {
   if (typeof value === "string") {
-    if (!/^\s*[{"]/u.test(value)) return value;
+    if (!/^\s*[[{"]/u.test(value)) return value;
     const parsed = parseJson(value);
-    // An object that no longer parses was cut off while it was stored.
-    return parsed === undefined ? (/^\s*\{/u.test(value) ? "" : value) : readable(parsed);
+    if (Array.isArray(parsed)) return contentText(parsed) || value;
+    if (parsed !== undefined) return readable(parsed);
+    const cut = CUT_CONTENT.exec(value);
+    if (cut) return readable(parseJson(cut[1]!));
+    // An object or block list that no longer parses was cut off while it was stored.
+    return /^\s*(?:\{|\[\s*\{\s*"type"\s*:)/u.test(value) ? "" : value;
   }
   if (!value || typeof value !== "object") return "";
-  const { error, message, stderr } = value as Record<string, unknown>;
-  return readable(error) || readable(message) || readable(stderr);
+  if (Array.isArray(value)) return contentText(value);
+  const { error, message, stderr, content, preview } = value as Record<string, unknown>;
+  // Codex keeps the start of a long result as text in `preview`.
+  return readable(error) || readable(message) || readable(stderr) || contentText(content) || readable(preview);
+}
+
+/** Codex records some calls as `input:` and `output:` sections in one text. */
+function resultSection(text: string): string {
+  if (!text.startsWith("input:\n")) return text;
+  const marker = "\n\noutput:\n";
+  const start = text.indexOf(marker);
+  return start < 0 ? "" : text.slice(start + marker.length);
 }
 
 /** The call's own arguments, for agents that record a call and its result as one object. */
@@ -204,17 +230,17 @@ export function toolCallParts(input: string): { input: unknown; output: unknown 
 
 /** What a failed tool reported, or an empty string when only its arguments were recorded. */
 export function toolFailureText({ input, output, error }: { input: string; output: string; error: string }): string {
-  const recorded = readable(toolCallParts(input).output) || readable(output);
+  const recorded = readable(toolCallParts(input).output) || readable(resultSection(output));
   if (recorded) return recorded;
-  if (!/^\s*\{/u.test(error)) return error;
-  if (parseJson(error) !== undefined) return readable(error);
+  const result = resultSection(error);
+  if (!/^\s*\{/u.test(result) || parseJson(result) !== undefined) return readable(result);
   // The arguments come first and may quote an error themselves, so the last marker is the tool's.
-  const marker = error.lastIndexOf("\nError: ");
-  return marker >= 0 ? error.slice(marker + "\nError: ".length) : "";
+  const marker = result.lastIndexOf("\nError: ");
+  return marker >= 0 ? result.slice(marker + "\nError: ".length) : readable(result);
 }
 
 /** What bridges and agents put in front of the message; `Session backend` and `MCP bridge` are AgentRecall's own. */
-const MESSAGE_WRAPPERS = /^(?:Error:\s*|rpc error -?\d+:\s*|MCP tool returned an error:\s*|MCP bridge request failed with \d+:\s*|Session backend HTTP \d+:\s*)+/u;
+const MESSAGE_WRAPPERS = /^(?:Error:\s*|tool call error:\s*|tool call failed for `[^`]*`\s*Caused by:\s*|Mcp error:\s*-?\d+:\s*|rpc error -?\d+:\s*|MCP tool returned an error:\s*|MCP bridge request failed with \d+:\s*|Session backend HTTP \d+:\s*)+/u;
 
 /** The list a schema check returns: one entry for each argument that is wrong. */
 function schemaIssues(issues: readonly unknown[]): string {
@@ -240,7 +266,7 @@ export function classifyToolFailure(tool: string, text: string): Pick<IssueEvent
   const message = unwrapMessage(text.replace(/\u001b\[[0-9;]*m/gu, "").replace(/<\/?tool_use_error>/gu, ""))
     .split("\n")
     .map((line) => line.trim().replace(MESSAGE_WRAPPERS, ""))
-    .find((line) => line && !/^#+ Error$/u.test(line));
+    .find((line) => /[\p{L}\p{N}]/u.test(line) && !/^#+ Error$/u.test(line));
   if (!message || NOT_A_PROBLEM.test(message)) return null;
   const kind = ERROR_KINDS.find(([pattern]) => pattern.test(message))?.[1] ?? "other";
   if (SHELL_TOOL.test(tool) && PRINTED_BY_COMMANDS.has(kind)) return null;
