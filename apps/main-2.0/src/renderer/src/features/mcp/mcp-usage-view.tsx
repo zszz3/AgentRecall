@@ -84,6 +84,9 @@ function problemFix(problem: McpProblem, command: string, language: LanguageMode
     : l(`It could only use ${folders}. To let it use files elsewhere, allow that folder in its settings.`, `它当时只能访问 ${folders}。要让它用别处的文件，在它的配置里允许那个目录。`);
 }
 
+/** More reasons than this are folded into one line, unless they say what to change. */
+const SHOWN_REASONS = 3;
+
 /** Why calls failed, each reason with what to change, if known, and the Sessions it happened in. */
 export function McpProblemList({ problems, command, language, onOpen }: {
   problems: readonly McpProblem[];
@@ -94,11 +97,14 @@ export function McpProblemList({ problems, command, language, onOpen }: {
 }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
   const [open, setOpen] = useState<string | null>(problems[0]?.key ?? null);
+  const [showAll, setShowAll] = useState(false);
+  const reasons = problems.map((problem) => ({ problem, fix: command === null ? null : problemFix(problem, command, language) }));
+  const rest = reasons.filter(({ fix }, index) => index >= SHOWN_REASONS && !fix);
+  const folded = showAll || rest.length < 2 ? [] : rest;
   return (
     <ul className="mcp-problems">
-      {problems.map((problem) => {
+      {reasons.filter((reason) => !folded.includes(reason)).map(({ problem, fix }) => {
         const { title, detail } = problemText(problem, language);
-        const fix = command === null ? null : problemFix(problem, command, language);
         const isOpen = problem.key === open;
         return (
           <li key={problem.key}>
@@ -118,6 +124,17 @@ export function McpProblemList({ problems, command, language, onOpen }: {
           </li>
         );
       })}
+      {folded.length ? (
+        <li>
+          <button type="button" className="mcp-problem-head is-rest" aria-expanded={false} onClick={() => setShowAll(true)}>
+            <ChevronRight size={14} aria-hidden="true" />
+            <strong>{l(`${folded.length} other errors`, `其他 ${folded.length} 种报错`)}</strong>
+            <span />
+            <em>{l(`${folded.reduce((sum, { problem }) => sum + problem.count, 0)}×`, `${folded.reduce((sum, { problem }) => sum + problem.count, 0)} 次`)}</em>
+            <time />
+          </button>
+        </li>
+      ) : null}
     </ul>
   );
 }

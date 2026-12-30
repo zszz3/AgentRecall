@@ -60,6 +60,7 @@ import { AgentModelService } from "./services/agent-model-service";
 import { completeWithAgentModel, type AgentModelReply } from "../core/agent-model";
 import { AGENT_MODEL_CUSTOM_PROVIDER } from "../core/agent-model-config";
 import { AgentMcpCatalogService } from "./services/agent-mcp-catalog-service";
+import { readAgentMcpTools } from "./services/agent-mcp-tool-reader";
 import { createCachedAgentModelImportsScanner } from "../core/agent-model-imports";
 import { ExperienceCardService } from "./services/experience-card-service";
 import type { NativeAutomationService } from "./services/automation-service";
@@ -388,6 +389,8 @@ const agentMcpCatalogService = new AgentMcpCatalogService({
   openPath: (file: string) => shell.openPath(file),
   revealPath: (file: string) => shell.showItemInFolder(file),
   listCalls: (since, servers) => store.listMcpCalls(since, servers),
+  toolCacheFile: path.join(app.getPath("userData"), "mcp-tools.json"),
+  readTools: readAgentMcpTools,
 });
 
 const skillLibraryRoot = path.join(app.getPath("userData"), "skills");

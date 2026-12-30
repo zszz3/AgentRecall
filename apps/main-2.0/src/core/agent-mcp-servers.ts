@@ -3,6 +3,7 @@ import path from "node:path";
 import { parse as parseToml } from "smol-toml";
 
 import { redactSecrets } from "./experience-extraction";
+import { resolvePiDesktopDataDir } from "./session-loaders/pi-desktop";
 
 type Env = Record<string, string | undefined>;
 type Fields = Record<string, unknown>;
@@ -18,6 +19,24 @@ export interface AgentMcpLocation {
   project: string | null;
   /** The configuration file that declares the server. */
   file: string;
+  /** This agent does not start the server. */
+  disabled: boolean;
+  /** Whether the agent has a switch for one server that can be set from outside. */
+  canSwitch: boolean;
+}
+
+/** One declaration of a server: the same file may declare it for several projects. */
+export type AgentMcpRef = Pick<AgentMcpLocation, "agent" | "file" | "project"> & { name: string };
+export interface AgentMcpInput { home: string; env: Env; projects: readonly string[] }
+
+/** How to reach a server, with the real values. Never leaves the main process. */
+export interface AgentMcpConnection {
+  transport: "stdio" | "http";
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  url: string;
+  headers: Record<string, string>;
 }
 
 export interface AgentMcpServer {
@@ -32,8 +51,10 @@ export interface AgentMcpServer {
   envNames: string[];
   /** Names of the request headers the agent sends; values are never read out. */
   headerNames: string[];
-  /** The agent's configuration turns the server off. */
+  /** Every agent that has the server turns it off. */
   disabled: boolean;
+  /** The program it is started with does not exist, so it cannot start. */
+  commandMissing: boolean;
   locations: AgentMcpLocation[];
 }
 
@@ -47,10 +68,16 @@ export interface AgentMcpCatalog {
   problems: AgentMcpProblem[];
 }
 
+type ServerFields = Omit<AgentMcpServer, "locations" | "commandMissing">;
 interface Found {
-  server: Omit<AgentMcpServer, "locations">;
+  server: ServerFields;
   location: AgentMcpLocation;
+  fields: Fields;
 }
+
+/** Agents whose own configuration has a switch per server; Claude Code only turns servers off per project. */
+const SWITCHABLE: ReadonlySet<string> = new Set(["Codex", "ZCode", "OpenCode", "DeepSeek Harness"]);
+export const PI_DESKTOP = "PI-Desktop";
 
 interface Source {
   agent: string;
@@ -118,7 +145,7 @@ function redactUrl(value: string): string {
  * command line in `command` and the variables in `environment`, Gemini CLI and Qwen Code use
  * `httpUrl` for streamable HTTP, Codex names a bearer token variable and separate header tables.
  */
-function serverFrom(fields: Fields): Omit<AgentMcpServer, "name" | "locations"> | null {
+function serverFrom(fields: Fields): Omit<ServerFields, "name"> | null {
   const commandLine = Array.isArray(fields.command) ? texts(fields.command) : [];
   const command = commandLine[0] ?? text(fields.command);
   const url = text(fields.httpUrl) ?? text(fields.url) ?? text(fields.serverUrl);
@@ -208,6 +235,20 @@ async function piDesktopSources(folder: string, project: string | null): Promise
   }));
 }
 
+/** PI-Desktop keeps the switches of its shared servers apart from the servers, in its own data folder. */
+export async function piDesktopSwitches({ home, env }: Pick<AgentMcpInput, "home" | "env">): Promise<{ file: string; values: Record<string, unknown> }> {
+  const file = path.join(resolvePiDesktopDataDir(home, env), "agent-capabilities", "mcp.json");
+  try {
+    return { file, values: record(record(JSON.parse(await fs.readFile(file, "utf8")))?.values) ?? {} };
+  } catch {
+    // PI-Desktop writes the file with the first switch and treats a missing or broken one as "everything on".
+    return { file, values: {} };
+  }
+}
+
+/** The key PI-Desktop gives the switch of a server that applies to all projects. */
+export const piDesktopSwitchKey = (name: string): string => JSON.stringify({ kind: "mcp", level: "global", id: name });
+
 async function readSource(source: Source): Promise<{ found: Found[]; problem: AgentMcpProblem | null }> {
   let content: string;
   try {
@@ -231,22 +272,24 @@ async function readSource(source: Source): Promise<{ found: Found[]; problem: Ag
     const server = serverFrom(fields);
     return server ? [{
       server: { name, ...server },
-      location: { agent: source.agent, scope: project ? "project" as const : source.scope, project, file: source.file },
+      location: { agent: source.agent, scope: project ? "project" as const : source.scope, project, file: source.file, disabled: server.disabled, canSwitch: SWITCHABLE.has(source.agent) },
+      fields,
     }] : [];
   });
   return { found, problem: null };
 }
 
-function signature(server: Omit<AgentMcpServer, "locations">): string {
+function signature(server: Pick<AgentMcpServer, "name" | "transport" | "command" | "args" | "url">): string {
   return [server.name, server.transport, server.command ?? "", server.args.join("\u0000"), server.url ?? ""].join("\n");
 }
 
-/**
- * Finds the MCP servers configured in the agents on this machine and in the given project
- * folders. The same server declared in several places is listed once with every location.
- * Only names of variables and headers are returned: their values are often credentials.
- */
-export async function findAgentMcpServers(input: { home: string; env: Env; projects: readonly string[] }): Promise<AgentMcpCatalog> {
+async function commandMissing({ command }: Pick<AgentMcpServer, "command">): Promise<boolean> {
+  // A bare name is looked up in the agent's own PATH, which is not known here.
+  if (!command || !path.isAbsolute(command)) return false;
+  return fs.access(command).then(() => false, (error: NodeJS.ErrnoException) => error.code === "ENOENT" || error.code === "ENOTDIR");
+}
+
+async function readSources(input: AgentMcpInput): Promise<{ found: Found[]; problems: AgentMcpProblem[] }> {
   const user = userSources(input.home, input.env);
   // A project at the home folder would read `~/.codex/config.toml` a second time as a project file.
   const userFiles = new Set(user.map((source) => path.resolve(source.file)));
@@ -259,12 +302,31 @@ export async function findAgentMcpServers(input: { home: string; env: Env; proje
       .map((project) => piDesktopSources(project, project)))).flat(),
   ];
   const results = await Promise.all(sources.map(readSource));
+  const found = results.flatMap((result) => result.found);
+  const shared = found.filter(({ location }) => location.agent === PI_DESKTOP && location.scope === "user");
+  if (shared.length > 0) {
+    const { values } = await piDesktopSwitches(input);
+    for (const { server, location } of shared) {
+      server.disabled = location.disabled = values[piDesktopSwitchKey(server.name)] === false;
+      location.canSwitch = true;
+    }
+  }
+  return { found, problems: results.flatMap((result) => result.problem ? [result.problem] : []) };
+}
+
+/**
+ * Finds the MCP servers configured in the agents on this machine and in the given project
+ * folders. The same server declared in several places is listed once with every location.
+ * Only names of variables and headers are returned: their values are often credentials.
+ */
+export async function findAgentMcpServers(input: AgentMcpInput): Promise<AgentMcpCatalog> {
+  const { found, problems } = await readSources(input);
   const servers = new Map<string, AgentMcpServer>();
-  for (const { server, location } of results.flatMap((result) => result.found)) {
+  for (const { server, location } of found) {
     const key = signature(server);
     const existing = servers.get(key);
     if (!existing) {
-      servers.set(key, { ...server, locations: [location] });
+      servers.set(key, { ...server, commandMissing: await commandMissing(server), locations: [location] });
       continue;
     }
     existing.disabled &&= server.disabled;
@@ -274,6 +336,45 @@ export async function findAgentMcpServers(input: { home: string; env: Env; proje
   }
   return {
     servers: [...servers.values()].sort((left, right) => left.name.localeCompare(right.name) || (left.url ?? left.command ?? "").localeCompare(right.url ?? right.command ?? "")),
-    problems: results.flatMap((result) => result.problem ? [result.problem] : []),
+    problems,
+  };
+}
+
+/** Agents let a value name an environment variable: `${NAME}`, `${NAME:-default}`, `${env:NAME}` or `{env:NAME}`. */
+function expandVariables(value: string, env: Env): string {
+  return value.replace(/\$\{(?:env:)?([A-Za-z_]\w*)(?::-([^}]*))?\}|\{env:([A-Za-z_]\w*)\}/gu, (whole, name: string | undefined, fallback: string | undefined, bare: string | undefined) =>
+    env[name ?? bare ?? ""] ?? fallback ?? whole);
+}
+
+function values(fields: unknown, env: Env): Record<string, string> {
+  return Object.fromEntries(Object.entries(record(fields) ?? {}).flatMap(([name, value]) => typeof value === "string" ? [[name, expandVariables(value, env)]] : []));
+}
+
+/** The connection behind one declaration, and a key that stays the same as long as its server does. */
+export async function readAgentMcpConnection(input: AgentMcpInput, ref: AgentMcpRef): Promise<{ key: string; location: AgentMcpLocation; connection: AgentMcpConnection } | null> {
+  const match = (await readSources(input)).found.find(({ server, location }) =>
+    server.name === ref.name && location.agent === ref.agent && location.file === ref.file && location.project === ref.project);
+  if (!match) return null;
+  const { fields, server, location } = match;
+  const { env } = input;
+  const commandLine = Array.isArray(fields.command) ? texts(fields.command) : [];
+  const headers = { ...values(fields.headers, env), ...values(fields.http_headers, env) };
+  for (const [name, variable] of Object.entries(record(fields.env_http_headers) ?? {})) {
+    const value = typeof variable === "string" ? env[variable] : undefined;
+    if (value) headers[name] = value;
+  }
+  const token = env[text(fields.bearer_token_env_var) ?? ""];
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return {
+    key: signature(server),
+    location,
+    connection: {
+      transport: server.transport,
+      command: expandVariables(server.command ?? "", env),
+      args: [...commandLine.slice(1), ...texts(fields.args)].map((arg) => expandVariables(arg, env)),
+      env: { ...values(fields.env, env), ...values(fields.environment, env) },
+      url: expandVariables(text(fields.httpUrl) ?? text(fields.url) ?? text(fields.serverUrl) ?? "", env),
+      headers,
+    },
   };
 }

@@ -75,7 +75,28 @@ MCP 页的次数和失败原因来自已索引的会话，不经过 Gateway 的�
 
 ## MCP 页
 
-一个 MCP 一条，不论它装在哪些 Agent、各自怎么写名字。条目由三部分合并：各 Agent 的配置、调用统计，以及 AgentRecall 运行的工具源。内置工具源合并为 `agent-recall`。「给其他 Agent 用」把该服务的配置加为工具源，默认关闭，不写入任何 Agent 的配置。实现见 [mcp-page.tsx](../../apps/main-2.0/src/renderer/src/features/mcp/mcp-page.tsx) 和 [mcp-entries.ts](../../apps/main-2.0/src/renderer/src/features/mcp/mcp-entries.ts)。
+一个 MCP 一条，不论它装在哪些 Agent、各自怎么写名字。条目由三部分合并：各 Agent 的配置、调用统计，以及 AgentRecall 运行的工具源。内置工具源合并为 `agent-recall`。「给其他 Agent 用」把该服务的配置加为工具源，默认关闭，不写入任何 Agent 的配置。名单按「已开启」「已关闭」「已移除」分区：任一 Agent 或工具源开着就算已开启，没有任何配置、只剩调用记录的算已移除。启动程序是绝对路径但文件不存在时标为「启动不了」。实现见 [mcp-page.tsx](../../apps/main-2.0/src/renderer/src/features/mcp/mcp-page.tsx) 和 [mcp-entries.ts](../../apps/main-2.0/src/renderer/src/features/mcp/mcp-entries.ts)。
+
+### 能做什么
+
+工具名和说明由 MCP 自己给出：[agent-mcp-tool-reader.ts](../../apps/main-2.0/src/main/services/agent-mcp-tool-reader.ts) 按 Agent 的配置启动它，只列出工具，不调用，随后关闭。
+
+- 用户级、已开启的 MCP 在第一次选中时读取；已关闭的，以及来自项目目录的（可能是别人的代码），要用户点「读取它的能力」才启动。
+- 结果按名称、传输方式、命令、参数和地址记在应用数据目录的 `mcp-tools.json`，不含变量、请求头和未遮盖的参数值，之后不再启动。读取失败时保留上次结果并显示原因，可以重试。
+- 变量、请求头和参数的真实值只在主进程内使用，不发给页面。启动时让 npx 优先使用本机已有的包，避免每次联网检查。
+
+### 开关
+
+[agent-mcp-switch.ts](../../apps/main-2.0/src/core/agent-mcp-switch.ts) 只改 Agent 自己提供的单个 MCP 开关，不改其他内容；写入后重新读取核对，不一致就恢复原文件并报错。Agent 重启后生效。
+
+| Agent | 开关位置 |
+| --- | --- |
+| Codex | `config.toml` 中该服务表的 `enabled`，保留其他行和注释；写成行内表时不修改并报错 |
+| ZCode、OpenCode、DeepSeek Harness | 该服务配置里的 `enabled` |
+| PI-Desktop（用户级） | `<数据目录>/agent-capabilities/mcp.json`。PI-Desktop 只在启动时读取，运行中在它自己的界面再改开关会覆盖这里的改动 |
+| 其他 | 没有可靠的单个开关（Claude Code 只能按项目关闭），页面不提供 |
+
+`agent-recall` 在 Codex 里的连接由「连接其他 Agent」管理，不提供开关。
 
 ## 验收场景
 
@@ -91,7 +112,7 @@ MCP 页的次数和失败原因来自已索引的会话，不经过 Gateway 的�
 
 ## Agent 与团队中的 MCP
 
-MCP 页只读列出各个 Agent 自己配置的 MCP 服务和团队 MCP，不经过 Gateway，也不写入任何 Agent 的配置（[ADR 0026](../adr/0026-v2-resource-catalogs.md)）。主进程读取以下文件（[agent-mcp-servers.ts](../../apps/main-2.0/src/core/agent-mcp-servers.ts)）：
+MCP 页列出各个 Agent 自己配置的 MCP 服务和团队 MCP，不经过 Gateway。除了上面的开关，不写入任何 Agent 的配置（[ADR 0026](../adr/0026-v2-resource-catalogs.md)）。主进程读取以下文件（[agent-mcp-servers.ts](../../apps/main-2.0/src/core/agent-mcp-servers.ts)）：
 
 | Agent | 用户级 | 项目（有会话记录的本机项目） |
 | --- | --- | --- |
@@ -103,7 +124,7 @@ MCP 页只读列出各个 Agent 自己配置的 MCP 服务和团队 MCP，不经
 | OpenCode | `$XDG_CONFIG_HOME/opencode/opencode.json` 的 `mcp` | `opencode.json` |
 | Cursor | `~/.cursor/mcp.json` | `.cursor/mcp.json` |
 | ZCode | `~/.zcode/cli/config.json` 的 `mcp.servers` | — |
-| PI-Desktop | `~/.agents/servers/*.json`，每个文件一个服务；是否启用由 PI-Desktop 另存，这里不显示 | `.agents/servers/*.json` |
+| PI-Desktop | `~/.agents/servers/*.json`，每个文件一个服务；是否启用由 PI-Desktop 另存，见[开关](#开关) | `.agents/servers/*.json` |
 | DeepSeek Harness | `$DSH_HOME/mcp-registry/registry.json` 的 `connectors` | — |
 | Antigravity | `~/.gemini/config/mcp_config.json`，空文件视为没有服务 | — |
 
