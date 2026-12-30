@@ -25,7 +25,7 @@ export function McpJsonImport({
 }: {
   language?: Language;
   onClose: () => void;
-  onImport: (servers: McpServerDefinition[]) => Promise<number>;
+  onImport: (servers: McpServerDefinition[]) => Promise<unknown>;
 }) {
   const zh = language === "zh";
   const [text, setText] = useState("");

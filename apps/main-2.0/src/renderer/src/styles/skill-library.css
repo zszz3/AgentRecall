@@ -29,10 +29,6 @@
 .skill-list-section.is-open { flex: 1; }
 .skill-list-section:not(.is-open) { border-top: 1px solid var(--border); }
 .skill-list-section.is-open + .skill-list-section { margin-top: 6px; }
-.skill-list-section.is-flat { border-top: 0; }
-.skill-list-section.is-flat + .is-flat { margin-top: 14px; }
-.skill-list-section.is-flat > .skill-section-head { height: 28px; margin: 0; color: var(--muted-foreground); font-weight: 500; cursor: default; }
-.skill-list-section.is-flat > .skill-section-head:hover { background: transparent; }
 .skill-list-scroll { min-height: 0; flex: 1; overflow-y: auto; }
 .skill-list ul { display: flex; flex-direction: column; gap: 1px; margin: 0; padding: 0; list-style: none; }
 
@@ -63,7 +59,6 @@
 .skill-project-head + ul { padding-left: 14px; }
 .skill-list button > span { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .skill-list button > small { overflow: hidden; max-width: 90px; flex: none; color: var(--muted-foreground); font-size: var(--type-xs); text-overflow: ellipsis; white-space: nowrap; }
-.skill-list button > strong { flex: none; color: var(--danger); font-size: var(--type-xs); font-weight: 500; }
 .skill-list button > em { flex: none; color: var(--muted-foreground); font-size: var(--type-xs); font-style: normal; font-variant-numeric: tabular-nums; }
 .skill-row:hover,
 .skill-section-head:hover,
@@ -120,7 +115,6 @@
 .skill-chart-bars { display: flex; height: 54px; gap: 3px; }
 .skill-chart-bars span { display: flex; height: 100%; flex: 1; align-items: flex-end; }
 .skill-chart-bars i { width: 100%; max-width: 12px; height: 2px; margin: 0 auto; border-radius: 1px; background: color-mix(in srgb, var(--accent-indigo) 16%, transparent); }
-.skill-chart-bars i > b { display: block; width: 100%; background: var(--danger); }
 .skill-chart-bars i.is-used { display: flex; flex-direction: column; justify-content: flex-end; overflow: hidden; border-radius: 3px 3px 1px 1px; background: var(--accent-indigo); }
 .skill-chart-bars span:hover i.is-used { filter: brightness(1.2); }
 .skill-chart-axis { display: flex; justify-content: space-between; margin-top: 6px; color: var(--muted-foreground); font-size: var(--type-xs); font-variant-numeric: tabular-nums; }

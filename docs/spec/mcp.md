@@ -75,13 +75,13 @@ MCP 页的次数和失败原因来自已索引的会话，不经过 Gateway 的�
 
 ## MCP 页
 
-一个 MCP 一条，不论它装在哪些 Agent、各自怎么写名字。条目由三部分合并：各 Agent 的配置、调用统计，以及 AgentRecall 运行的工具源。内置工具源合并为 `agent-recall`。「给其他 Agent 用」把该服务的配置加为工具源，默认关闭，不写入任何 Agent 的配置。名单按「已开启」「已关闭」「已移除」分区：任一 Agent 或工具源开着就算已开启，没有任何配置、只剩调用记录的算已移除。启动程序是绝对路径但文件不存在时标为「启动不了」。实现见 [mcp-page.tsx](../../apps/main-2.0/src/renderer/src/features/mcp/mcp-page.tsx) 和 [mcp-entries.ts](../../apps/main-2.0/src/renderer/src/features/mcp/mcp-entries.ts)。
+一个 MCP 一条，不论它装在哪些 Agent、各自怎么写名字。条目由三部分合并：各 Agent 的配置、调用统计，以及 AgentRecall 运行的工具源。内置工具源合并为 `agent-recall`。「给其他 Agent 用」把该服务的配置加为工具源，不写入任何 Agent 的配置：能正常启动且不需要环境变量或请求头时直接打开，连了 AgentRecall 的 Agent 随即可用；否则保持关闭，说明启动错误或缺少的变量名。变量的值不会复制，因为缺了它服务也可能照常启动，却用到另一份数据。名单每行显示名称、所在 Agent、工具数、近 90 天调用次数和一个开关；没有任何配置、只剩调用记录的列在「已移除」，没有开关。启动程序是绝对路径但文件不存在时标为「启动不了」。失败次数不在名单和工具列表里显示，只在「调用记录」中选「只看失败的」时按原因列出。实现见 [mcp-page.tsx](../../apps/main-2.0/src/renderer/src/features/mcp/mcp-page.tsx) 和 [mcp-entries.ts](../../apps/main-2.0/src/renderer/src/features/mcp/mcp-entries.ts)。
 
 ### 能做什么
 
 工具名和说明由 MCP 自己给出：[agent-mcp-tool-reader.ts](../../apps/main-2.0/src/main/services/agent-mcp-tool-reader.ts) 按 Agent 的配置启动它，只列出工具，不调用，随后关闭。
 
-- 用户级、已开启的 MCP 在第一次选中时读取；已关闭的，以及来自项目目录的（可能是别人的代码），要用户点「读取它的能力」才启动。
+- 用户级、已开启的 MCP 在第一次打开页面时逐个读取，先读选中的；已关闭的，以及来自项目目录的（可能是别人的代码），要用户点「读取它的能力」才启动。
 - 结果按名称、传输方式、命令、参数和地址记在应用数据目录的 `mcp-tools.json`，不含变量、请求头和未遮盖的参数值，之后不再启动。读取失败时保留上次结果并显示原因，可以重试。
 - 变量、请求头和参数的真实值只在主进程内使用，不发给页面。启动时让 npx 优先使用本机已有的包，避免每次联网检查。
 
@@ -96,7 +96,7 @@ MCP 页的次数和失败原因来自已索引的会话，不经过 Gateway 的�
 | PI-Desktop（用户级） | `<数据目录>/agent-capabilities/mcp.json`。PI-Desktop 只在启动时读取，运行中在它自己的界面再改开关会覆盖这里的改动 |
 | 其他 | 没有可靠的单个开关（Claude Code 只能按项目关闭），页面不提供 |
 
-`agent-recall` 在 Codex 里的连接由「连接其他 Agent」管理，不提供开关。
+名单里的开关作用于所有能在这里控制的 Agent，关闭时也关闭共享给其他 Agent 的那一份；提示中写明哪些 Agent 还开着、只能在自己的设置里关；装在多个 Agent 里的，可以在详情中分别开关。`agent-recall` 的名单开关直接停用或恢复它的两组内置工具，对所有 Agent 立即生效。`agent-recall` 在 Codex 里的连接由「连接其他 Agent」管理，不提供开关。
 
 ## 验收场景
 

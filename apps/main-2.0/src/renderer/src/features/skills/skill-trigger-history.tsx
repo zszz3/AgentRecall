@@ -24,7 +24,7 @@ function groupByDay(triggers: readonly SkillTrigger[]): Map<number, SkillTrigger
 
 export function SkillTriggerChart({ triggers, language }: { triggers: readonly SkillTrigger[]; language: LanguageMode }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
-  const days = useMemo(() => new Map([...groupByDay(triggers)].map(([day, { length }]) => [day, { calls: length, failures: 0 }])), [triggers]);
+  const days = useMemo(() => new Map([...groupByDay(triggers)].map(([day, { length }]) => [day, length])), [triggers]);
   return (
     <DayChart days={days} label={l("Uses per day", "每天触发次数")} language={language}>
       <strong>{triggers.length}</strong>

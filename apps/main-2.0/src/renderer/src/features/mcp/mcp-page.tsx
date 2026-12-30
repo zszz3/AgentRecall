@@ -10,22 +10,22 @@ import type { SessionSource } from "../../../../core/types";
 import type { AgentMcpCatalog, AgentMcpRef, AgentMcpServer, AgentMcpTool, McpServerUsage } from "../../../../shared/ipc/agent-mcp";
 import type { TeamWorkspaceApi } from "../../../../preload/team-workspace";
 import { LIBRARY_DAYS } from "../../components/day-chart";
-import { SectionList, SectionListRow } from "../../components/section-list";
 import { localize, type LanguageMode } from "../../language";
+import { CatalogSearch } from "../../ui/catalog";
 import { MenuButton, type MenuItem } from "../../ui/menu";
-import { Badge, Button, buttonClass, EmptyState, Notice, Segmented, Switch } from "../../ui/primitives";
+import { Button, buttonClass, EmptyState, Notice, Segmented, Switch } from "../../ui/primitives";
 import { AgentIcon } from "../sessions/agent-icon";
 import { ipcErrorText } from "../status/status-messages";
 import { useTeamMcpActions } from "../team-workspace/team-mcp-actions";
 import { useTeamCatalogs } from "../team-workspace/use-team-catalogs";
-import { AGENT_RECALL_KEY, askableRef, buildMcpEntries, commandLine, gatewaySourceFrom, isEntryGone, isEntryOn, locationRef, missingProgram, type McpEntry } from "./mcp-entries";
-import { McpProblemList, McpSessionList, McpUsageChart } from "./mcp-usage-view";
+import { AGENT_RECALL_KEY, askableRef, buildMcpEntries, commandLine, entryAgents, entrySwitch, gatewaySourceFrom, isEntryGone, isEntryOn, missingProgram, type EntryAgent, type McpEntry } from "./mcp-entries";
+import { McpProblemList, McpSessionList } from "./mcp-usage-view";
 
 type TeamMcpServer = Extract<ConfigurationChange, { kind: "mcp" }>["value"];
 interface TeamMcp { key: string; team: { id: string; name: string }; server: TeamMcpServer }
 /** `sourceId` keeps a gateway source selected while it is renamed. */
 type Selection = { kind: "server"; key: string; sourceId?: string } | { kind: "team"; key: string };
-type Tab = "tools" | "sessions" | "problems" | "config";
+type Tab = "tools" | "calls" | "config";
 /** What a server answered when asked for its tools. `unasked` waits for the user, because asking starts the server. */
 type Answer = { state: "asking" } | { state: "unasked" } | { state: "failed"; message: string } | { state: "known"; tools: AgentMcpTool[] };
 
@@ -33,8 +33,6 @@ const AGENT_SOURCE: Record<string, SessionSource> = {
   "Claude Code": "claude-cli", Codex: "codex-cli", "Oh My Pi": "omp-cli", "Gemini CLI": "gemini-cli", "Qwen Code": "qwen-code", OpenCode: "opencode-cli",
   Cursor: "cursor-agent", ZCode: "zcode-cli", Antigravity: "antigravity", "DeepSeek Harness": "deepseek-cli", "PI-Desktop": "pi-desktop",
 };
-/** Fewer failures than this are not worth a mark in the list. */
-const MARKED_FAILURES = 3;
 
 function folderName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
@@ -58,8 +56,11 @@ export function McpPage({ active, language, revealLabel, initialServers, onOpenS
   const [errors, setErrors] = useState<string[]>([]);
   const [selection, setSelection] = useState<Selection | null>(null);
   const [tab, setTab] = useState<Tab | null>(null);
+  const [onlyFailed, setOnlyFailed] = useState(false);
+  const [query, setQuery] = useState("");
   const [notice, setNotice] = useState<{ kind: "success" | "error"; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [sharing, setSharing] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [clientsOpen, setClientsOpen] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -101,10 +102,15 @@ export function McpPage({ active, language, revealLabel, initialServers, onOpenS
       set({ state: "failed", message: ipcErrorText(cause) });
     }
   }, [api]);
-  const entryKey = entry?.key;
   const entryRef = useMemo(() => entry ? askableRef(entry) : null, [entry]);
-  const needsAnswer = active && entryKey !== undefined && entryRef !== null && !answers[entryKey];
-  useEffect(() => { if (needsAnswer) void ask(entryKey!, entryRef!, false); }, [needsAnswer, ask, entryKey, entryRef]);
+  // The list says what every server can do. They are asked one after another, the chosen one first.
+  const nextToAsk = useMemo(() => {
+    if (!active || !isReady) return null;
+    const isOpen = (item: McpEntry) => !answers[item.key] && askableRef(item) !== null;
+    if (entry && isOpen(entry)) return entry;
+    return Object.values(answers).some(({ state }) => state === "asking") ? null : entries.find(isOpen) ?? null;
+  }, [active, isReady, answers, entry, entries]);
+  useEffect(() => { if (nextToAsk) void ask(nextToAsk.key, askableRef(nextToAsk)!, false); }, [nextToAsk, ask]);
 
   const { select: selectSource, setDirty } = model;
   const sourceId = entry?.source?.id;
@@ -121,6 +127,7 @@ export function McpPage({ active, language, revealLabel, initialServers, onOpenS
     if (!mayLeave()) return;
     setSelection(next);
     setTab(nextTab);
+    setOnlyFailed(false);
     setNotice(null);
   }
 
@@ -139,95 +146,145 @@ export function McpPage({ active, language, revealLabel, initialServers, onOpenS
   const openFile = (file: string) => void run(() => api.openAgentMcpFile(file));
   const revealFile = (file: string) => void run(() => api.revealAgentMcpFile(file));
 
-  /** Turns the server on or off everywhere one agent declares it. */
-  async function switchAgent(agent: string, refs: readonly AgentMcpRef[], enabled: boolean): Promise<string> {
-    for (const ref of refs) setCatalog(await api.setAgentMcpEnabled(ref, enabled));
+  /** The agents that reach the servers in the gateway, because they are connected to AgentRecall. */
+  const gatewayAgents = entries.filter(({ builtin }) => builtin.length > 0).flatMap(entryAgents).filter(({ isOn }) => isOn).map(({ agent }) => agent);
+
+  /** Turns the server on or off everywhere the given agents declare it. */
+  async function switchAgents(agents: readonly EntryAgent[], enabled: boolean): Promise<string> {
+    for (const ref of agents.flatMap(({ switchable }) => switchable)) setCatalog(await api.setAgentMcpEnabled(ref, enabled));
+    const names = agents.map(({ agent }) => agent).join(l(", ", "、"));
     return enabled
-      ? l(`Turned on in ${agent}. Restart ${agent} for it to take effect.`, `已在 ${agent} 里打开，重启 ${agent} 后生效。`)
-      : l(`Turned off in ${agent}. Restart ${agent} for it to take effect.`, `已在 ${agent} 里关闭，重启 ${agent} 后生效。`);
+      ? l(`Turned on. Restart ${names} for it to take effect.`, `已打开，重启 ${names} 后生效。`)
+      : l(`Turned off. Restart ${names} for it to take effect.`, `已关闭，重启 ${names} 后生效。`);
   }
 
-  function shareThroughGateway(item: McpEntry): Promise<string | void> {
-    const source = gatewaySourceFrom(item.configs[0]!, Date.now());
+  /** The switch in the list stands for every agent that can be switched from here. */
+  async function switchEntry(item: McpEntry, enabled: boolean): Promise<string | void> {
+    const agents = entryAgents(item);
+    if (item.builtin.length || !agents.some(({ switchable }) => switchable.length)) {
+      for (const source of item.builtin.length ? item.builtin : [item.source!]) if (source.enabled !== enabled) await model.toggleServer(source.id);
+      return;
+    }
+    // Turning it on leaves the shared copy alone: it may be off because something is still missing.
+    if (!enabled && item.source?.enabled) await model.toggleServer(item.source.id);
+    const changed = agents.filter(({ switchable, isOn }) => switchable.length && isOn !== enabled);
+    const text = changed.length ? await switchAgents(changed, enabled) : l("Turned off.", "已关闭。");
+    const others = enabled ? [] : agents.filter(({ switchable, isOn }) => !switchable.length && isOn).map(({ agent }) => agent);
+    if (!others.length) return text;
+    const names = others.join(l(", ", "、"));
+    return `${text}${l(` ${names} still has it and can only turn it off in its own settings.`, `${names} 里还开着，只能在它自己的设置里关。`)}`;
+  }
+
+  /** Adds the server to the gateway and turns it on when it works as it is; otherwise it stays off and the message says what is missing. */
+  async function shareThroughGateway(item: McpEntry): Promise<string> {
+    const config = item.configs[0]!;
+    const source = gatewaySourceFrom(config, Date.now());
     if (!source) throw new Error(l("This server has no command or address to copy.", "这个 MCP 没有启动命令或地址，加不进去。"));
-    return model.importServers([source]).then(() => {
-      setSelection({ kind: "server", key: item.key, sourceId: source.id });
+    const [saved] = await model.importServers([source]);
+    setSelection({ kind: "server", key: item.key, sourceId: source.id });
+    // The values stay with the agent. Without them a server may start all the same and work on other data.
+    const variables = [...config.envNames, ...config.headerNames];
+    if (saved!.status !== "connected" || variables.length) {
       setTab("config");
-      return l(
-        "Added to the AgentRecall gateway, turned off. Check the connection below, then turn it on; every agent connected to AgentRecall can use it.",
-        "已加进 AgentRecall 网关，现在是关闭的。在下面核对并测试连接后打开，连了 AgentRecall 的 Agent 就都能用。",
-      );
-    });
+      throw new Error(saved!.status === "connected"
+        ? l(`Added, but not turned on: fill in ${variables.join(", ")} below first.`, `已加入，还没打开：先在右边「配置」里填好 ${variables.join("、")}。`)
+        : l(`Added, but not turned on: it did not start. ${saved!.lastError ?? ""}`, `已加入，还没打开：它没有正常启动。${saved!.lastError ?? ""}`));
+    }
+    await model.importServers([{ ...saved!, enabled: true, updatedAt: Date.now() }]);
+    const names = gatewayAgents.filter((agent) => !entryAgents(item).some((own) => own.agent === agent));
+    return names.length
+      ? l(`${names.join(", ")} can use it now.`, `${names.join("、")} 现在都能用它了。`)
+      : l("Added. Agents can use it once they are connected to AgentRecall.", "已加入。其他 Agent 连接 AgentRecall 后就能用它。");
   }
 
+  const toolNames = (item: McpEntry): string[] => {
+    const answer = answers[item.key];
+    const tools = answer?.state === "known" ? answer.tools : (item.source?.tools.length ? [item.source] : item.builtin).flatMap((source) => source.tools);
+    return tools.map(({ name }) => name);
+  };
+  /** How much there is to a server and how much it is used; the tools themselves are listed at the right. */
+  const summary = (item: McpEntry): string => {
+    if (missingProgram(item)) return l("Cannot start: its program is gone", "启动不了：程序已经不在了");
+    const tools = toolNames(item).length;
+    const calls = item.usage?.calls ?? 0;
+    return [
+      ...(tools ? [l(`${tools} ${tools === 1 ? "tool" : "tools"}`, `${tools} 个工具`)] : []),
+      calls ? l(`${calls.toLocaleString()} ${calls === 1 ? "call" : "calls"} in ${LIBRARY_DAYS} days`, `近 ${LIBRARY_DAYS} 天 ${calls.toLocaleString()} 次`) : l("Not used", "没用过"),
+    ].join(" · ");
+  };
   const row = (item: McpEntry) => {
-    const failures = item.usage?.failures ?? 0;
+    const isGone = isEntryGone(item);
+    const state = isGone ? null : entrySwitch(item);
+    const isOn = isEntryOn(item);
     return (
-      <SectionListRow
-        key={item.key} name={item.name} count={item.usage?.calls ? l(`${item.usage.calls.toLocaleString()}×`, `${item.usage.calls.toLocaleString()} 次`) : undefined} selected={entry?.key === item.key}
-        alert={missingProgram(item) ? l("Cannot start", "启动不了") : failures >= MARKED_FAILURES ? l(`${failures} failed`, `${failures} 失败`) : undefined}
-        onSelect={() => select({ kind: "server", key: item.key })}
-      />
+      <li key={item.key} className={`mcp-row${entry?.key === item.key ? " is-selected" : ""}${isOn ? "" : " is-off"}`}>
+        <button type="button" className="mcp-row-main" aria-current={entry?.key === item.key ? "true" : undefined} onClick={() => select({ kind: "server", key: item.key })}>
+          <span className="mcp-row-name"><strong>{item.name}</strong>{entryAgents(item).map(({ agent }) => <AgentIcon key={agent} source={AGENT_SOURCE[agent]!} size={15} />)}</span>
+          <span className={`mcp-row-summary${missingProgram(item) ? " is-bad" : ""}`}>{summary(item)}</span>
+        </button>
+        {isGone ? null : state === null ? <span className="mcp-row-state" title={l("Turn it on or off in the agent's own settings", "只能在这个 Agent 自己的设置里开关")}>{isOn ? l("On", "已开启") : l("Off", "已关闭")}</span>
+          : <Switch checked={state} disabled={busy || Boolean(model.busy)} label={item.name} onChange={(enabled) => void run(() => switchEntry(item, enabled))} />}
+      </li>
     );
   };
   const teamRow = (item: TeamMcp) => (
-    <SectionListRow key={item.key} name={item.server.name} hint={item.team.name} selected={teamItem?.key === item.key} onSelect={() => select({ kind: "team", key: item.key })} />
+    <li key={item.key} className={`mcp-row${teamItem?.key === item.key ? " is-selected" : ""}`}>
+      <button type="button" className="mcp-row-main" aria-current={teamItem?.key === item.key ? "true" : undefined} onClick={() => select({ kind: "team", key: item.key })}>
+        <span className="mcp-row-name"><strong>{item.server.name}</strong></span>
+        <span className="mcp-row-summary">{l(`Shared by team ${item.team.name}`, `团队 ${item.team.name} 共享`)}</span>
+      </button>
+    </li>
   );
-  const gone = entries.filter(isEntryGone);
-  const on = entries.filter((item) => !gone.includes(item) && isEntryOn(item));
-  const off = entries.filter((item) => !gone.includes(item) && !isEntryOn(item));
+  const needle = query.trim().toLowerCase();
+  const matches = (texts: readonly string[]) => !needle || texts.some((text) => text.toLowerCase().includes(needle));
+  const shown = entries.filter((item) => matches([item.name, ...toolNames(item), ...item.configs.flatMap((config) => [commandLine(config), ...config.locations.map(({ agent }) => agent)])]));
+  const sections = isReady ? [
+    { title: l("Installed", "已安装"), rows: shown.filter((item) => !isEntryGone(item)).map(row) },
+    { title: l("Removed", "已移除"), rows: shown.filter(isEntryGone).map(row) },
+    { title: l("Team", "团队"), rows: teamItems.filter((item) => matches([item.server.name, item.team.name])).map(teamRow) },
+  ].filter(({ rows }) => rows.length > 0) : [];
 
-  const header = (title: ReactNode, description: ReactNode, actions: ReactNode) => (
+  const header = (title: string, description: ReactNode, actions: ReactNode) => (
     <header className="skill-head">
       <div><h2>{title}</h2><p>{description}</p></div>
       <div className="skill-head-actions">{actions}</div>
     </header>
   );
-  const noticeLine = notice ? <Notice kind={notice.kind}>{notice.text}</Notice> : null;
 
+  /** Each agent with its own switch, and the way to give the server to more agents. */
   const renderPlaces = (item: McpEntry) => {
-    const places = item.configs.flatMap((config) => config.locations.map((location) => ({ ...location, name: config.name })));
-    const agents = [...new Set(places.map(({ agent }) => agent))];
+    const agents = entryAgents(item);
     const { source } = item;
+    if (isEntryGone(item)) return null;
+    const others = gatewayAgents.filter((agent) => !agents.some((own) => own.agent === agent));
     return (
-      <div className="skill-places" role="group" aria-label={l("Agents that have it", "装在哪")}>
-        {agents.map((agent) => {
-          const own = places.filter((place) => place.agent === agent);
-          // Codex is connected to AgentRecall in its own dialog, which would undo a switch set here.
-          const switchable = item.builtin.length && agent === "Codex" ? [] : own.filter(({ canSwitch }) => canSwitch);
-          const isOn = own.some(({ disabled }) => !disabled);
-          return (
-            <span key={agent} className={`mcp-place${isOn ? "" : " is-off"}`}>
-              <MenuButton
-                label={agent} text={agent} className="skill-place" icon={<AgentIcon source={AGENT_SOURCE[agent]!} size={14} decorative />}
-                items={own.map((place) => ({
-                  key: `${place.file}:${place.project ?? ""}`, label: l("Open its settings", "打开配置"),
-                  hint: place.project ? `${folderName(place.project)} · ${place.file}` : place.file, icon: <ExternalLink size={14} />, onSelect: () => openFile(place.file),
-                }))}
+      <ul className="mcp-places" aria-label={l("Agents that have it", "装在哪")}>
+        {agents.map((place) => (
+          <li key={place.agent} className="mcp-place">
+            <AgentIcon source={AGENT_SOURCE[place.agent]!} size={15} decorative />
+            <span>{place.agent}</span>
+            {place.switchable.length ? (
+              <Switch
+                checked={place.isOn} disabled={busy} label={l(`${item.name} in ${place.agent}`, `${place.agent} 里的 ${item.name}`)}
+                onChange={(enabled) => void run(() => switchAgents([place], enabled))}
               />
-              {switchable.length ? (
-                <Switch
-                  checked={isOn} disabled={busy} label={l(`${item.name} in ${agent}`, `${agent} 里的 ${item.name}`)}
-                  onChange={(enabled) => void run(() => switchAgent(agent, switchable.map((place) => locationRef(place.name, place)), enabled))}
-                />
-              ) : null}
-            </span>
-          );
-        })}
+            ) : <em>{place.isOn ? l("On", "已开启") : l("Off", "已关闭")}</em>}
+          </li>
+        ))}
         {source ? (
-          <span className={`mcp-place${source.enabled ? "" : " is-off"}`} title={l("For every agent connected to AgentRecall", "对所有连了 AgentRecall 的 Agent 生效")}>
-            <span className="skill-place"><Radio size={13} aria-hidden="true" />{l("AgentRecall gateway", "AgentRecall 网关")}</span>
-            <Switch checked={source.enabled} disabled={Boolean(model.busy)} label={l(`${item.name} in the AgentRecall gateway`, `AgentRecall 网关里的 ${item.name}`)} onChange={() => void model.toggleServer(source.id)} />
-          </span>
-        ) : null}
-        {item.builtin.length ? (
-          <button type="button" className="skill-place is-add" onClick={() => setClientsOpen(true)}><Plus size={13} />{l("Connect agents", "连接其他 Agent")}</button>
-        ) : !source && item.configs.length ? (
-          <button type="button" className="skill-place is-add" disabled={busy} onClick={() => void run(async () => shareThroughGateway(item))}>
-            <Plus size={13} />{l("Let other agents use it", "给其他 Agent 用")}
-          </button>
-        ) : null}
-      </div>
+          <li className="mcp-place" title={l("Agents connected to AgentRecall reach it through AgentRecall", "连了 AgentRecall 的 Agent 通过 AgentRecall 使用它")}>
+            <Radio size={15} aria-hidden="true" />
+            <span>{l("Other agents", "其他 Agent")}</span>
+            {others.map((agent) => <AgentIcon key={agent} source={AGENT_SOURCE[agent]!} size={14} />)}
+            <Switch checked={source.enabled} disabled={busy || Boolean(model.busy)} label={l(`${item.name} for other agents`, `其他 Agent 使用 ${item.name}`)} onChange={() => void model.toggleServer(source.id)} />
+          </li>
+        ) : (
+          <li className="mcp-place is-add">
+            {item.builtin.length ? <Button size="sm" icon={<Plus size={14} />} onClick={() => setClientsOpen(true)}>{l("Connect other agents", "连接其他 Agent")}</Button>
+              : <Button size="sm" icon={<Plus size={14} />} disabled={busy || missingProgram(item) !== null} onClick={() => { setSharing(true); void run(() => shareThroughGateway(item)).finally(() => setSharing(false)); }}>{sharing ? l("Starting it…", "正在启动它…") : l("Let other agents use it", "给其他 Agent 用")}</Button>}
+          </li>
+        )}
+      </ul>
     );
   };
 
@@ -245,7 +302,6 @@ export function McpPage({ active, language, revealLabel, initialServers, onOpenS
         <li key={tool.name}>
           {control}
           <div><code>{tool.name}</code>{tool.description ? <p title={tool.description}>{tool.description}</p> : null}</div>
-          {count?.failures ? <span className="mcp-failed">{l(`${count.failures} failed`, `${count.failures} 失败`)}</span> : null}
           {count ? <span className="mcp-count">{l(`${count.calls}×`, `${count.calls} 次`)}</span> : null}
         </li>
       );
@@ -313,12 +369,10 @@ export function McpPage({ active, language, revealLabel, initialServers, onOpenS
   const renderEntry = (item: McpEntry) => {
     const first = item.configs[0];
     const problems = item.usage?.problems ?? [];
-    const isOn = isEntryOn(item);
     const missing = missingProgram(item);
     const tabs: Array<{ value: Tab; label: string }> = [
-      { value: "tools" as const, label: l("What it can do", "能做什么") },
-      ...(item.usage ? [{ value: "sessions" as const, label: l("Sessions", "用在哪些会话") }] : []),
-      ...(problems.length ? [{ value: "problems" as const, label: l("Why it failed", "失败原因") }] : []),
+      { value: "tools" as const, label: l("Tools", "工具") },
+      ...(item.usage ? [{ value: "calls" as const, label: l("Calls", "调用记录") }] : []),
       ...(item.configs.length || item.source ? [{ value: "config" as const, label: l("Settings", "配置") }] : []),
     ];
     const shownTab = tabs.some(({ value }) => value === tab) ? tab! : "tools";
@@ -328,26 +382,25 @@ export function McpPage({ active, language, revealLabel, initialServers, onOpenS
       : first ? <code>{commandLine(first)}</code>
         : item.source ? <code>{commandLine({ command: item.source.command ?? null, args: item.source.args, url: item.source.url ?? null })}</code>
           : l("No agent on this machine has it any more", "已经不在任何 Agent 里了");
-    const more: MenuItem[] = files.flatMap((file) => [
-      { key: `reveal:${file}`, label: revealLabel, hint: file, icon: <FolderOpen size={14} />, onSelect: () => revealFile(file) },
-    ]);
+    const more: MenuItem[] = files.map((file) => ({ key: `reveal:${file}`, label: revealLabel, hint: file, icon: <FolderOpen size={14} />, onSelect: () => revealFile(file) }));
     return (
       <>
-        {header(<>{item.name}{isEntryGone(item) ? null : (
-          <Badge tone={missing ? "danger" : isOn ? "success" : "neutral"}>{missing ? l("Cannot start", "启动不了") : isOn ? l("On", "已开启") : l("Off", "已关闭")}</Badge>
-        )}</>, description, <>
+        {header(item.name, description, <>
           {files.length === 1 ? <Button size="sm" icon={<ExternalLink size={14} />} onClick={() => openFile(files[0]!)}>{l("Open settings", "打开配置")}</Button> : null}
           {more.length ? <MenuButton label={l("More actions", "更多操作")} icon={<MoreHorizontal size={15} />} className={buttonClass("secondary", "sm", true)} items={more} /> : null}
         </>)}
-        {noticeLine}
         {missing ? <Notice kind="error">{l(`Its program does not exist: ${missing}. Install it again, or correct the path in its settings.`, `找不到它的启动程序：${missing}。重新安装它，或在配置里改成正确的路径。`)}</Notice> : null}
-        {isEntryGone(item) ? null : renderPlaces(item)}
-        {item.usage ? <McpUsageChart usage={item.usage} language={language} /> : null}
-          <section className="skill-card skill-body">
-            <Segmented<Tab> label={l("Server details", "MCP 详情")} value={shownTab} options={tabs} onChange={(next) => { if (mayLeave()) setTab(next); }} />
-            {shownTab === "problems" ? <McpProblemList key={item.key} problems={problems} command={first ? commandLine(first) : null} language={language} onOpen={onOpenStep} />
-              : shownTab === "sessions" ? <McpSessionList key={item.key} sessions={item.usage!.sessions} language={language} showFailures onOpen={onOpenStep} />
-                : shownTab === "tools" ? renderTools(item)
+        {renderPlaces(item)}
+        <section className="skill-body">
+          <Segmented<Tab> label={l("Server details", "MCP 详情")} value={shownTab} options={tabs} onChange={(next) => { if (mayLeave()) setTab(next); }} />
+          {shownTab === "tools" ? renderTools(item)
+            : shownTab === "calls" ? (
+              <div>
+                {problems.length ? <Button size="sm" variant="ghost" onClick={() => setOnlyFailed(!onlyFailed)}>{onlyFailed ? l("All calls", "看全部") : l("Only failed ones", "只看失败的")}</Button> : null}
+                {onlyFailed ? <McpProblemList key={item.key} problems={problems} command={first ? commandLine(first) : null} language={language} onOpen={onOpenStep} />
+                  : <McpSessionList key={item.key} sessions={item.usage!.sessions} language={language} onOpen={onOpenStep} />}
+              </div>
+            )
                   : (
                     <div className="mcp-configs">
                       {item.source && model.draft?.id === item.source.id ? <div className="automation-page is-inline"><McpSourceEditor language={language} model={model} /></div> : null}
@@ -355,7 +408,7 @@ export function McpPage({ active, language, revealLabel, initialServers, onOpenS
                       {item.configs.length ? <p className="mcp-config-note">{l("Values of variables, headers and arguments that look like keys are not shown.", "环境变量、请求头和像密钥的参数值不会显示。")}</p> : null}
                     </div>
                   )}
-          </section>
+        </section>
       </>
     );
   };
@@ -368,8 +421,7 @@ export function McpPage({ active, language, revealLabel, initialServers, onOpenS
           <Button size="sm" variant="primary" icon={<Copy size={14} />} disabled={busy} onClick={() => void run(() => copy.run({ kind: "mcp", operation: "update", value: server }, owner))}>{copy.label}</Button>
           {onOpenTeamSpace ? <Button size="sm" onClick={onOpenTeamSpace}>{l("Edit in Team Space", "去团队空间编辑")}</Button> : null}
         </>)}
-        {noticeLine}
-        <section className="skill-card skill-body"><div className="mcp-configs"><section className="mcp-config">
+        <section className="skill-body"><div className="mcp-configs"><section className="mcp-config">
           <pre className="catalog-code">{server.transport === "stdio" ? [server.command, ...server.args].join(" ") : server.url}</pre>
           {variables.length ? <p>{l("Variables: ", "变量：")}<code>{variables.join("  ")}</code></p> : null}
         </section></div></section>
@@ -384,31 +436,29 @@ export function McpPage({ active, language, revealLabel, initialServers, onOpenS
   ];
 
   return (
-    <section className="skill-page mcp-page" aria-label="MCP">
-      <SectionList
-        label={l("MCP servers", "MCP 列表")} searchLabel={l("Search MCP servers", "搜索 MCP")} language={language}
-        action={<MenuButton label={l("Add an MCP server", "添加 MCP")} icon={<Plus size={15} />} className={buttonClass("secondary", "sm", true)} items={addItems} />}
-        emptyText={isReady ? l("No MCP servers yet.", "还没有 MCP。") : l("Looking for MCP servers…", "正在查找 MCP…")}
-        isFlat
-        sections={isReady ? [
-          { id: "on", title: l("On", "已开启"), count: on.length, content: <ul>{on.map(row)}</ul> },
-          { id: "off", title: l("Off", "已关闭"), count: off.length, content: <ul>{off.map(row)}</ul> },
-          { id: "gone", title: l("Removed", "已移除"), count: gone.length, content: <ul>{gone.map(row)}</ul> },
-          { id: "team", title: l("Team", "团队"), count: teamItems.length, content: <ul>{teamItems.map(teamRow)}</ul> },
-        ] : []}
-        search={(needle) => [
-          ...entries.filter((item) => [item.name, ...item.configs.flatMap((config) => [commandLine(config), ...config.locations.map(({ agent }) => agent)])].some((text) => text.toLowerCase().includes(needle))).map(row),
-          ...teamItems.filter((item) => `${item.server.name} ${item.team.name}`.toLowerCase().includes(needle)).map(teamRow),
-        ]}
-      />
-      <div className="skill-detail">
+    <section className="mcp-page" aria-label="MCP">
+      <div className="mcp-list">
+        <div className="mcp-list-head">
+          <CatalogSearch value={query} onChange={setQuery} placeholder={l("Search", "搜索")} label={l("Search MCP servers", "搜索 MCP")} />
+          <MenuButton label={l("Add an MCP server", "添加 MCP")} text={l("Add", "添加")} icon={<Plus size={14} />} className={buttonClass("secondary", "sm")} items={addItems} />
+        </div>
+        {notice ? <Notice kind={notice.kind}>{notice.text}</Notice> : null}
+        {sections.map(({ title, rows }) => (
+          <section key={title} aria-label={title}>
+            <h3>{title}</h3>
+            <ul>{rows}</ul>
+          </section>
+        ))}
+        {sections.length === 0 ? <p className="skill-empty-note">{!isReady ? l("Looking for MCP servers…", "正在查找 MCP…") : needle ? l("Nothing matches.", "没有匹配的结果。") : l("No MCP servers yet.", "还没有 MCP。")}</p> : null}
+      </div>
+      <div className="mcp-detail">
         {errors.map((message) => <Notice key={message} kind="error">{message}</Notice>)}
         {(catalog?.problems ?? []).map((problem) => <Notice key={problem.file} kind="error">{problem.message}</Notice>)}
         {team.problems.map((problem) => <Notice key={problem.team} kind="error">{problem.team ? `${problem.team}: ` : ""}{problem.message}</Notice>)}
         {model.error && !entry?.source ? <Notice kind="error">{model.error}</Notice> : null}
         {teamItem ? renderTeamItem(teamItem) : entry ? renderEntry(entry) : isReady ? (
           <EmptyState title={l("No MCP servers yet", "还没有 MCP")} description={l("Servers set up in your agents show up here.", "在 Agent 里配置的 MCP 会显示在这里。")} />
-        ) : <p className="skill-empty-note">{l("Looking for MCP servers…", "正在查找 MCP…")}</p>}
+        ) : null}
       </div>
       <div className="automation-page is-inline">
         {importOpen ? <McpJsonImport language={language} onClose={() => setImportOpen(false)} onImport={model.importServers} /> : null}
