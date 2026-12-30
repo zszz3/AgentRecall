@@ -38,8 +38,21 @@ describe("toolFailureText", () => {
     })).toBe("bash timed out after 240000ms and was stopped");
     expect(toolFailureText({ input: '{"path":"x"}', output: "", error: '{\n  "path": "x"\n}\n\nError: file is locked' })).toBe("file is locked");
     expect(toolFailureText({ input: '{"input":{"url":"x"}}', output: "", error: '{"input":{"url":"x"}}' })).toBe("");
+    // Oh My Pi records the content blocks of the result.
+    const blocks = JSON.stringify([{ type: "text", text: "File not found: a.ts" }, { type: "image", data: "x" }, { type: "text", text: "Try b.ts" }], null, 2);
+    expect(toolFailureText({ input: "{}", output: blocks, error: "" })).toBe("File not found: a.ts\nTry b.ts");
+    expect(toolFailureText({ input: "{}", output: "", error: blocks })).toBe("File not found: a.ts\nTry b.ts");
+    expect(toolFailureText({ input: "{}", output: "[Compression FAILED: busy]", error: "" })).toBe("[Compression FAILED: busy]");
+    // Codex writes arguments and result into one text and may keep only the start of the result.
+    const codex = (result: unknown) => `input:\n{\n  "title": "output:"\n}\n\noutput:\n${JSON.stringify(result, null, 2)}`;
+    expect(toolFailureText({ input: "{}", output: "", error: codex({ content: [{ type: "text", text: "GitHub API error 403" }] }) })).toBe("GitHub API error 403");
+    expect(toolFailureText({ input: "{}", output: codex({ preview: '{"content":[{"type":"text","text":"host is \\"down\\""},{"ty' }), error: "" })).toBe('host is "down"');
+    expect(toolFailureText({ input: "{}", output: "", error: codex({}) })).toBe("");
+    expect(toolFailureText({ input: "{}", output: "", error: 'input:\n{"title":"x"}' })).toBe("");
     // A result cut off while it was stored has no readable message left.
     expect(toolFailureText({ input: JSON.stringify({ input: {}, output: '{\n  "content": "cut o' }), output: "", error: "" })).toBe("");
+    const cutBlocks = '[\n  {\n    "type": "text",\n    "text": "37 lines\\nHEAD\n\n[Indexed preview truncated: 9943 characters omitted]';
+    expect(toolFailureText({ input: "{}", output: cutBlocks, error: cutBlocks })).toBe("");
   });
 });
 
@@ -49,6 +62,8 @@ describe("classifyToolFailure", () => {
     ["Bash", "Error: This action needs approval, and the \"Don't ask\" permission mode does not prompt.", "permission"],
     ["Edit", "anchors reference lines never displayed (1182). The current content is inlined", "editUnread"],
     ["Edit", "<tool_use_error>String to replace not found in file.</tool_use_error>", "editNoMatch"],
+    ["edit", "This edit anchors to lines 5-9 of src/a.ts that [src/a.ts#1] never displayed", "editUnread"],
+    ["read", "Path 'src/a.ts' not found", "fileMissing"],
     ["read_file", "file does not exist", "fileMissing"],
     ["read", 'Error: cannot read "/tmp/a.png": not found', "fileMissing"],
     ["TaskWait", "task not found", "taskMissing"],
@@ -77,6 +92,8 @@ describe("classifyToolFailure", () => {
     ['MCP bridge request failed with 400: {"ok":false,"error":"Session backend HTTP 404: Session not found."}', "Session not found."],
     ['MCP bridge request failed with 400: {"ok":false,"error":"[\\n  {\\n \\"code\\": \\"unrecognized_keys\\", \\"path\\": [], \\"message\\": \\"Unrecognized key: limit\\"\\n  }\\n]"}', "Unrecognized key: limit"],
     ['MCP tool returned an error:\n[\n  {\n    "path": [\n      "command",\n      "keys"\n    ],\n    "message": "expected array"\n  },\n  { "path": [], "message": "too long" }\n]', "command.keys: expected array; too long"],
+    ["tool call error: tool call failed for `a/b`\n\nCaused by:\n    Mcp error: -32000: Session backend exited before becoming ready.", "Session backend exited before becoming ready."],
+    ["[\n  broken value\n] and more", "broken value"],
     ['HTTP 429: {"error":{"message":"slow down"}}', "HTTP 429: slow down"],
     ["cannot read {a} of [1, 2]", "cannot read {a} of [1, 2]"],
     ['no match in [{"id":1}]', 'no match in [{"id":1}]'],
