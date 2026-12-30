@@ -54,6 +54,15 @@ describe("model pricing", () => {
     expect(lookupModelPrice("local/custom-llama-8b")).toBeNull();
   });
 
+  it("prices a model behind a relay channel, but not one that is free or runs locally", () => {
+    expect(lookupModelPrice("gpt/gpt-6.2-sol")).toEqual(lookupModelPrice("gpt-6.2-sol"));
+    expect(lookupModelPrice("claude-3/claude-opus-5.5")).toEqual(lookupModelPrice("claude-opus-5-5"));
+    expect(lookupModelPrice("openrouter/my-relay/deepseek-r1")).toEqual(lookupModelPrice("deepseek-r1"));
+    expect(lookupModelPrice("my-relay/deepseek-r1:free")).toBeNull();
+    expect(lookupModelPrice("ollama/deepseek-r1")).toBeNull();
+    expect(lookupModelPrice("my-relay/unknown-model")).toBeNull();
+  });
+
   it("computes disjoint-bucket costs accurately and honors explicit reported costs", () => {
     // Claude Sonnet 4.6: 1M input ($3) + 500k output + 500k reasoning ($15) + 1M cacheWrite ($3.75) + 2M cacheRead ($0.60) = $22.35
     expect(estimateTokenUsageCostUsd({
