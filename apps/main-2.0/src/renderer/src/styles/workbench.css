@@ -1317,6 +1317,35 @@
   color: var(--danger);
 }
 
+/*
+ * Side by side, the two bands share spare window height, two parts to the scrolling
+ * lists and one to the chart and agent rows. The caps keep cards from stretching
+ * into empty space; the content floor keeps short windows scrolling the page.
+ */
+@container (min-width: 961px) {
+  .workbench-usage-grid {
+    flex: 2 0 auto;
+    min-height: max-content;
+    max-height: 560px;
+  }
+
+  .workbench-health-grid {
+    flex: 1 0 auto;
+    min-height: max-content;
+    max-height: 420px;
+  }
+
+  .workbench-obs-agents {
+    flex: 1 0 auto;
+  }
+
+  .workbench-obs-agents > li {
+    display: flex;
+    flex: 1 0 auto;
+    max-height: 104px;
+  }
+}
+
 /* Responsive Container Reflow */
 @container (max-width: 960px) {
   .workbench-kpi-strip {
