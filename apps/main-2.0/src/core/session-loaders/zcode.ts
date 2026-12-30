@@ -43,8 +43,13 @@ function zcodeDatabaseStat(dbPath: string): VirtualSessionFileStat {
   };
 }
 
-function zcodeToolStatus(value: string): "completed" | "failed" | "unknown" {
-  if (value === "completed") return "completed";
+/** ZCode records the call of an MCP tool as completed even when the tool answered with an error. */
+const MCP_ERROR_PREFIX = "MCP tool returned an error:";
+
+function zcodeToolStatus(value: string, toolName: string, output: unknown): "completed" | "failed" | "unknown" {
+  if (value === "completed") {
+    return toolName.startsWith("mcp__") && typeof output === "string" && output.startsWith(MCP_ERROR_PREFIX) ? "failed" : "completed";
+  }
   if (value === "error") return "failed";
   return "unknown";
 }
@@ -104,7 +109,8 @@ function zcodeMessagesFromParts(
 
     const state = objectField(partData, "state");
     const input = state ? unknownField(state, "input") : undefined;
-    const output = state ? unknownField(state, "output") : undefined;
+    // A failed call has its message in `error` and no output.
+    const output = state ? unknownField(state, "output") ?? unknownField(state, "error") : undefined;
     const time = state ? objectField(state, "time") : null;
     const toolName = stringField(partData, "tool") || "tool";
     const summary = firstStringField(input, ["command", "path", "file_path", "query", "url", "description"]);
@@ -116,7 +122,7 @@ function zcodeMessagesFromParts(
       timestamp: timestampString(unknownField(time, "start") || unknownField(row, "part_time_created")),
       callId: stringField(partData, "callID") || null,
       eventType: "tool",
-      status: zcodeToolStatus(stringField(state, "status")),
+      status: zcodeToolStatus(stringField(state, "status"), toolName, output),
     });
   }
 

@@ -74,6 +74,10 @@ it("says which server fails, why and what to change, and opens the call that fai
   expect([...container.querySelectorAll(".mcp-problem-head")].map((node) => node.textContent)).toEqual([
     expect.stringContaining("Used a folder that is not allowed"), expect.stringContaining("Called a tool that does not exist"),
   ]);
+  // Knowing the reason is not knowing what to change.
+  await click("Called a tool", ".mcp-problem-head");
+  expect(container.querySelector(".mcp-problem-body p")).toBeNull();
+  await click("Used a folder", ".mcp-problem-head");
   await click("12", ".mcp-problem-body button");
   expect(onOpenStep).toHaveBeenCalledWith("pi:1", "span-9");
 
@@ -85,7 +89,18 @@ it("does not tell how to change the settings of a server that no agent has any m
   api.listAgentMcpServers.mockResolvedValue({ servers: [], problems: [] });
   await render();
   expect(container.querySelector(".skill-head p")?.textContent).toBe("No agent on this machine has it any more");
-  expect(container.querySelector(".mcp-problem-body p")?.textContent).toBe("It could only use /playground.");
+  expect(container.querySelector(".mcp-problem-body")).not.toBeNull();
+  expect(container.querySelector(".mcp-problem-body p")).toBeNull();
+});
+
+it.each([
+  ["pathDenied" as const, "File access denied: /tmp/a.png is outside allowed roots. Allowed roots: /work/app"],
+  ["other" as const, 'Access to "file:" protocol is blocked. Attempted URL: "file:///tmp/a.svg"'],
+])("names the option that lets Playwright use other files: %s", async (kind, message) => {
+  api.listAgentMcpServers.mockResolvedValue({ servers: [configured("playwright", "PI-Desktop", ["-y", "@playwright/mcp@0.0.83"])], problems: [] });
+  api.getMcpUsage.mockResolvedValue([{ ...denied, server: "playwright", problems: [{ key: kind, kind, message, count: 3, lastAt: now, sessions: [session] }] }]);
+  await render();
+  expect(container.querySelector(".mcp-problem-body p")?.textContent).toContain("--allow-unrestricted-file-access");
 });
 
 it("shows AgentRecall's own tools under the name agents use for it, however each writes it", async () => {

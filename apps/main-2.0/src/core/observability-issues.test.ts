@@ -72,6 +72,18 @@ describe("classifyToolFailure", () => {
     expect(classifyToolFailure(tool, text)).toBeNull();
   });
 
+  it.each([
+    // AgentRecall's own bridge and backend put their words around the message.
+    ['MCP bridge request failed with 400: {"ok":false,"error":"Session backend HTTP 404: Session not found."}', "Session not found."],
+    ['MCP bridge request failed with 400: {"ok":false,"error":"[\\n  {\\n \\"code\\": \\"unrecognized_keys\\", \\"path\\": [], \\"message\\": \\"Unrecognized key: limit\\"\\n  }\\n]"}', "Unrecognized key: limit"],
+    ['MCP tool returned an error:\n[\n  {\n    "path": [\n      "command",\n      "keys"\n    ],\n    "message": "expected array"\n  },\n  { "path": [], "message": "too long" }\n]', "command.keys: expected array; too long"],
+    ['HTTP 429: {"error":{"message":"slow down"}}', "HTTP 429: slow down"],
+    ["cannot read {a} of [1, 2]", "cannot read {a} of [1, 2]"],
+    ['no match in [{"id":1}]', 'no match in [{"id":1}]'],
+  ])("takes the message out of what is wrapped around it: %s", (text, message) => {
+    expect(classifyToolFailure("mcp__a__b", text)?.message).toBe(message);
+  });
+
   it("keeps an unknown error readable and gives reworded copies of it one signature", () => {
     const first = classifyToolFailure("fetch", 'Error: HTTP 402 for "https://a.example/x" at /work/a/b.ts:12');
     const second = classifyToolFailure("fetch", 'HTTP 503 for "https://b.example/y" at /tmp/c/d.ts:7');

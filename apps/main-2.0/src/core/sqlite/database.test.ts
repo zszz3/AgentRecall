@@ -160,7 +160,7 @@ describe("SqliteDatabase & schema", () => {
     const legacy = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS.filter(({ version }) => version < 23) });
     openDbs.push(legacy);
     await legacy.initialize();
-    for (const [key, source, storage] of [["pi", "pi-desktop", "local"], ["pi-remote", "pi-desktop", "ssh-devbox"], ["codex", "codex-cli", "local"]]) {
+    for (const [key, source, storage] of [["pi", "pi-desktop", "local"], ["pi-remote", "pi-desktop", "ssh-devbox"], ["codex", "codex-cli", "local"], ["zcode", "zcode-cli", "local"]]) {
       legacy.run(`INSERT INTO sessions (
         session_key, raw_id, source, environment_id, storage_environment_id, project_path, file_path,
         original_title, first_question, started_at, file_mtime_ms, file_size, indexed_at, content_indexed_mtime_ms
@@ -176,6 +176,7 @@ describe("SqliteDatabase & schema", () => {
       { session_key: "codex", content_indexed_mtime_ms: 100 },
       { session_key: "pi", content_indexed_mtime_ms: 0 },
       { session_key: "pi-remote", content_indexed_mtime_ms: 100 },
+      { session_key: "zcode", content_indexed_mtime_ms: 0 },
     ]);
     expect(db.all("SELECT conversation_id, context_change FROM token_events")).toEqual([{ conversation_id: null, context_change: null }]);
   });

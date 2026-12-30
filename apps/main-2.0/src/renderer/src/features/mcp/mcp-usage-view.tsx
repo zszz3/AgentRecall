@@ -4,7 +4,7 @@ import type { McpProblem, McpServerUsage, McpSessionUsage } from "../../../../sh
 import { DayChart } from "../../components/day-chart";
 import { localize, type LanguageMode } from "../../language";
 import { Button } from "../../ui/primitives";
-import { issueExplanation, issueKindLabel } from "../observability/issue-copy";
+import { issueKindLabel } from "../observability/issue-copy";
 import { AgentIcon } from "../sessions/agent-icon";
 import { allowedFolders } from "./mcp-entries";
 
@@ -61,25 +61,30 @@ export function McpSessionList({ sessions, language, showFailures = false, onOpe
   );
 }
 
-function problemText(problem: McpProblem, serverCommand: string | null, language: LanguageMode): { title: string; detail: string | null; advice: string | null } {
-  const l = (en: string, zh: string) => localize(language, en, zh);
-  if (problem.kind === "other") return { title: problem.message, detail: null, advice: null };
-  if (problem.kind === "toolMissing") {
-    return {
-      title: l("Called a tool that does not exist", "调用了不存在的工具"), detail: problem.message,
-      advice: l("The server has no tool with that name. It may have been renamed by an update.", "这个 MCP 里没有这个名字的工具，可能是更新后改名了。"),
-    };
-  }
-  const folders = allowedFolders(problem);
-  const advice = !folders ? issueExplanation(problem.kind, language)
-    : serverCommand === null ? l(`It could only use ${folders}.`, `它当时只能访问 ${folders}。`)
-    : serverCommand.includes("server-filesystem")
-    ? l(`It may only use ${folders}. To let it read files elsewhere, add that folder to the end of its command and restart the agent.`, `它只能访问 ${folders}。要让它读别处的文件，把那个目录加到启动命令的最后，再重启 Agent。`)
-    : l(`It could only use ${folders}. To let it use files elsewhere, allow that folder in its settings.`, `它当时只能访问 ${folders}。要让它用别处的文件，在它的配置里允许那个目录。`);
-  return { title: issueKindLabel(problem.kind, language), detail: problem.message, advice };
+function problemText({ kind, message }: McpProblem, language: LanguageMode): { title: string; detail: string | null } {
+  if (kind === "other") return { title: message, detail: null };
+  if (kind === "toolMissing") return { title: localize(language, "Called a tool that does not exist", "调用了不存在的工具"), detail: message };
+  if (kind === "timeout") return { title: localize(language, "Timed out", "超时"), detail: message };
+  return { title: issueKindLabel(kind, language), detail: message };
 }
 
-/** Why calls failed, each reason with what to do about it and the Sessions it happened in. */
+/** What to change so that it stops happening; null when that is not known. */
+function problemFix(problem: McpProblem, command: string, language: LanguageMode): string | null {
+  const l = (en: string, zh: string) => localize(language, en, zh);
+  const folders = allowedFolders(problem);
+  if (command.includes("@playwright/mcp") && (folders || problem.message.startsWith('Access to "file:" protocol is blocked'))) {
+    return l(
+      "By default it may only use files of the project it was started in. To let it use others, add --allow-unrestricted-file-access to the end of its command and restart the agent. It can then read every file on this machine.",
+      "它默认只能用启动时所在项目里的文件。要让它用别处的，在启动命令最后加上 --allow-unrestricted-file-access，再重启 Agent。加上后它能读这台电脑上的所有文件。",
+    );
+  }
+  if (!folders) return null;
+  return command.includes("server-filesystem")
+    ? l(`It may only use ${folders}. To let it read files elsewhere, add that folder to the end of its command and restart the agent.`, `它只能访问 ${folders}。要让它读别处的文件，把那个目录加到启动命令的最后，再重启 Agent。`)
+    : l(`It could only use ${folders}. To let it use files elsewhere, allow that folder in its settings.`, `它当时只能访问 ${folders}。要让它用别处的文件，在它的配置里允许那个目录。`);
+}
+
+/** Why calls failed, each reason with what to change, if known, and the Sessions it happened in. */
 export function McpProblemList({ problems, command, language, onOpen }: {
   problems: readonly McpProblem[];
   /** How the server is started; null when no agent has it any more. */
@@ -92,7 +97,8 @@ export function McpProblemList({ problems, command, language, onOpen }: {
   return (
     <ul className="mcp-problems">
       {problems.map((problem) => {
-        const { title, detail, advice } = problemText(problem, command, language);
+        const { title, detail } = problemText(problem, language);
+        const fix = command === null ? null : problemFix(problem, command, language);
         const isOpen = problem.key === open;
         return (
           <li key={problem.key}>
@@ -105,7 +111,7 @@ export function McpProblemList({ problems, command, language, onOpen }: {
             </button>
             {isOpen ? (
               <div className="mcp-problem-body">
-                {advice ? <p>{advice}</p> : null}
+                {fix ? <p>{fix}</p> : null}
                 <McpSessionList sessions={problem.sessions} language={language} onOpen={onOpen} />
               </div>
             ) : null}

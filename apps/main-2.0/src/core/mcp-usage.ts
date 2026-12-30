@@ -52,7 +52,12 @@ export interface McpServerUsage {
 
 /** The agent answered these itself; they never reached the server. */
 const NEVER_SENT = /^(?:error:\s*)*(?:skipped because|call toolsearch to activate)/iu;
-const TOOL_MISSING = /^unknown (?:mcp )?tool\b|^tool \S+ (?:not found|does not exist)/iu;
+/** How MCP servers word these reasons. The rules for all tools leave them out because commands print the same words. */
+const MCP_REASONS: ReadonlyArray<readonly [RegExp, McpProblem["kind"]]> = [
+  [/^unknown (?:mcp )?tool\b|^tool \S+ (?:not found|does not exist)/iu, "toolMissing"],
+  [/timeout \d+\s*ms exceeded|timeout waiting for|connect timeout|超时/iu, "timeout"],
+  [/unrecognized keys?:|invalid (?:input|option): expected|too (?:small|big): expected|failed inputschema validation|参数无效/iu, "arguments"],
+];
 
 /** Agents spell one server differently: `agent-recall`, `agent_recall`. */
 export function mcpServerKey(name: string): string {
@@ -131,7 +136,7 @@ export function summarizeMcpCalls(records: readonly McpCallRecord[]): McpServerU
         if (failure) counter.failures += 1;
       }
       if (failure) {
-        const kind = failure.kind === "other" && TOOL_MISSING.test(failure.message) ? "toolMissing" : failure.kind;
+        const kind = failure.kind === "other" ? MCP_REASONS.find(([pattern]) => pattern.test(failure.message))?.[1] ?? "other" : failure.kind;
         const key = kind === "other" ? `other:${failure.signature}` : kind;
         const problem = problems.get(key);
         if (problem) problem.calls.push({ ...record, isFailure: true });

@@ -57,3 +57,18 @@ it("sums up the calls of a server by day, reason, Session and tool", () => {
   expect(usage!.tools).toEqual([{ name: "read", calls: 6, failures: 3 }, { name: "stat", calls: 1, failures: 1 }]);
   expect(other).toMatchObject({ server: "File_System", calls: 1 });
 });
+
+it("puts the ways servers word one reason together", () => {
+  const [usage] = summarizeMcpCalls([
+    "TimeoutError: locator.click: Timeout 30000ms exceeded.", "MCP tool returned an error:\nTimeout waiting for locator combobox >> nth=2.", "browser 命令 screenshot 超时（10000ms）",
+    "tools/call timed out after 60000ms",
+    'MCP bridge request failed with 400: {"ok":false,"error":"[{\\"path\\":[\\"query\\"],\\"message\\":\\"Too small: expected string to have >=1 characters\\"}]"}',
+    "Tool input failed inputSchema validation", "Session backend HTTP 400: 读取参数无效，请检查 sessionKey 和消息分页。",
+    "fetch failed",
+  ].map((failure, index) => call({ failure, occurredAt: noon - index })));
+  expect(usage!.problems.map(({ kind, count, message }) => [kind, count, message])).toEqual([
+    ["timeout", 4, "TimeoutError: locator.click: Timeout 30000ms exceeded."],
+    ["arguments", 3, "query: Too small: expected string to have >=1 characters"],
+    ["other", 1, "fetch failed"],
+  ]);
+});

@@ -132,6 +132,30 @@ describe("ZCode session loader", () => {
     expect(loadZcodeSessions(incompatibleRoot)).toEqual([]);
   });
 
+  it("keeps why a call failed, also when ZCode records an MCP error as completed", () => {
+    const root = tempZcodeRoot("failures");
+    const db = new DatabaseSync(databasePath(root));
+    createCoreSchema(db);
+    insertSession(db, "session-main", root);
+    const at = Date.parse("2026-07-21T08:01:00Z");
+    insertMessage(db, "user", "session-main", at, JSON.stringify({ role: "user" }));
+    insertPart(db, "user-text", "user", "session-main", at, JSON.stringify({ type: "text", text: "Open the page" }));
+    insertMessage(db, "assistant", "session-main", at + 1, JSON.stringify({ role: "assistant" }));
+    const quoted = "MCP tool returned an error:\nTab is unavailable";
+    [
+      { tool: "Edit", state: { status: "error", input: { file_path: "a.ts" }, error: "File has not been read yet." } },
+      { tool: "mcp__node_repl__js", state: { status: "completed", input: { code: "x" }, output: quoted } },
+      // A command may print the same words.
+      { tool: "Bash", state: { status: "completed", input: { command: "cat log" }, output: quoted } },
+    ].forEach((part, index) => insertPart(db, `tool-${index}`, "assistant", "session-main", at + 2 + index, JSON.stringify({ type: "tool", callID: `call-${index}`, ...part })));
+    db.close();
+
+    const events = loadZcodeSessions(root)[0]!.traceEvents!;
+    expect(events.map(({ status, detail }) => [status, JSON.parse(detail!).output])).toEqual([
+      ["failed", "File has not been read yet."], ["failed", quoted], ["completed", quoted],
+    ]);
+  });
+
   it("loads ordered messages, bounded tool traces, parent metadata, and authoritative model usage", async () => {
     const root = tempZcodeRoot("complete");
     const projectPath = path.join(root, "project");

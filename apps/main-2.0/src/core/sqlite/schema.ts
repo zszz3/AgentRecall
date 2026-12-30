@@ -1655,4 +1655,12 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
         WHERE kind = 'tool' AND substr(name, 1, 4) = 'mcp_'`,
     ],
   },
+  {
+    version: 28,
+    name: "Reread ZCode sessions for why their tool calls failed",
+    statements: [
+      `UPDATE sessions SET content_indexed_mtime_ms = 0
+        WHERE source = 'zcode-cli' AND storage_environment_id = 'local' AND team_snapshot_key IS NULL`,
+    ],
+  },
 ];

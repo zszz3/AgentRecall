@@ -213,13 +213,33 @@ export function toolFailureText({ input, output, error }: { input: string; outpu
   return marker >= 0 ? error.slice(marker + "\nError: ".length) : "";
 }
 
+/** What bridges and agents put in front of the message; `Session backend` and `MCP bridge` are AgentRecall's own. */
+const MESSAGE_WRAPPERS = /^(?:Error:\s*|rpc error -?\d+:\s*|MCP tool returned an error:\s*|MCP bridge request failed with \d+:\s*|Session backend HTTP \d+:\s*)+/u;
+
+/** The list a schema check returns: one entry for each argument that is wrong. */
+function schemaIssues(issues: readonly unknown[]): string {
+  return issues.map((issue) => {
+    const { path, message } = (issue ?? {}) as Record<string, unknown>;
+    if (typeof message !== "string") return "";
+    return Array.isArray(path) && path.length > 0 ? `${path.join(".")}: ${message}` : message;
+  }).filter(Boolean).join("; ");
+}
+
+/** The message itself when it was sent as JSON, possibly inside another such message. */
+function unwrapMessage(text: string): string {
+  const message = text.trim().replace(MESSAGE_WRAPPERS, "");
+  const start = message.search(/[[{]/u);
+  if (start < 0) return message;
+  const parsed = parseJson(message.slice(start));
+  const inner = Array.isArray(parsed) ? schemaIssues(parsed) : readable(parsed);
+  return inner ? message.slice(0, start) + unwrapMessage(inner) : message;
+}
+
 export function classifyToolFailure(tool: string, text: string): Pick<IssueEvent, "kind" | "message" | "signature"> | null {
-  const message = text
-    // Terminal colors.
-    .replace(/\u001b\[[0-9;]*m/gu, "")
-    .replace(/<\/?tool_use_error>/gu, "")
+  // Terminal colors.
+  const message = unwrapMessage(text.replace(/\u001b\[[0-9;]*m/gu, "").replace(/<\/?tool_use_error>/gu, ""))
     .split("\n")
-    .map((line) => line.trim().replace(/^(?:Error:\s*)+/u, "").replace(/^rpc error -?\d+:\s*/u, ""))
+    .map((line) => line.trim().replace(MESSAGE_WRAPPERS, ""))
     .find((line) => line && !/^#+ Error$/u.test(line));
   if (!message || NOT_A_PROBLEM.test(message)) return null;
   const kind = ERROR_KINDS.find(([pattern]) => pattern.test(message))?.[1] ?? "other";
