@@ -825,11 +825,13 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* The cells are sized from this box, so they must not size it in turn or the card could never shrink back. */
 .workbench-heatmap-body {
   display: flex;
   width: 100%;
   min-width: 0;
-  min-height: 0;
+  min-height: 200px;
+  contain: size;
   align-items: center;
   justify-content: center;
   padding-top: 2px;
@@ -868,7 +870,7 @@
   width: 18px;
   flex: 0 0 18px;
   grid-template-rows: repeat(7, var(--heatmap-cell));
-  gap: 3px;
+  gap: 4px;
   color: var(--ink-faint);
   font-size: var(--type-xs);
   line-height: var(--heatmap-cell);
@@ -884,7 +886,7 @@
   display: grid;
   grid-template-rows: repeat(7, var(--heatmap-cell));
   grid-auto-flow: column;
-  gap: 3px;
+  gap: 4px;
 }
 
 .workbench-heatmap-pad {
@@ -1315,6 +1317,35 @@
 .workbench-obs-agent-pending[data-pending="true"] {
   background: var(--danger-soft);
   color: var(--danger);
+}
+
+/*
+ * Side by side, the two bands share spare window height, two parts to the scrolling
+ * lists and one to the chart and agent rows. The caps keep cards from stretching
+ * into empty space; the content floor keeps short windows scrolling the page.
+ */
+@container (min-width: 961px) {
+  .workbench-usage-grid {
+    flex: 2 0 auto;
+    min-height: max-content;
+    max-height: 560px;
+  }
+
+  .workbench-health-grid {
+    flex: 1 0 auto;
+    min-height: max-content;
+    max-height: 420px;
+  }
+
+  .workbench-obs-agents {
+    flex: 1 0 auto;
+  }
+
+  .workbench-obs-agents > li {
+    display: flex;
+    flex: 1 0 auto;
+    max-height: 104px;
+  }
 }
 
 /* Responsive Container Reflow */

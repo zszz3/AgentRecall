@@ -1,4 +1,4 @@
-import { memo, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from "react";
+import { memo, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from "react";
 import type { SessionDailyTokenUsage } from "../../../../core/types";
 import { formatTokenCount } from "../../format-count";
 import type { LanguageMode } from "../../language";
@@ -13,6 +13,8 @@ const CELL_GAP = 4;
 const GUTTER_WIDTH = 18;
 const GUTTER_GAP = 6;
 const GUTTER_TOTAL = GUTTER_WIDTH + GUTTER_GAP;
+/** Body padding, month labels and the gap below them. */
+const MONTHS_TOTAL = 2 + 16 + 5;
 
 interface TokenTrendChartProps {
   points: SessionDailyTokenUsage[];
@@ -108,15 +110,17 @@ export const TokenTrendChart = memo(function TokenTrendChart({ points: history =
   const locale = language === "zh" ? "zh-CN" : "en-US";
   const l = (en: string, zh: string) => localize(language, en, zh);
 
-  // Show as many recent weeks as fit at a readable size, then grow the cells to fill the width.
-  useEffect(() => {
+  // Size the cells to the available height, then show as many recent weeks as fit the width.
+  useLayoutEffect(() => {
     const element = bodyRef.current;
     if (!element) return;
     const measure = () => {
       const width = element.clientWidth - GUTTER_TOTAL + CELL_GAP;
-      if (width <= 0) return;
-      const visibleWeeks = Math.max(MIN_WEEKS, Math.min(MAX_WEEKS, Math.floor(width / (MIN_CELL_SIZE + CELL_GAP))));
-      const cellSize = Math.max(MIN_CELL_SIZE, Math.min(MAX_CELL_SIZE, Math.floor(width / visibleWeeks) - CELL_GAP));
+      const height = element.clientHeight - MONTHS_TOTAL + CELL_GAP;
+      if (width <= 0 || height <= 0) return;
+      const tallest = Math.max(MIN_CELL_SIZE, Math.min(MAX_CELL_SIZE, Math.floor(height / 7) - CELL_GAP));
+      const visibleWeeks = Math.max(MIN_WEEKS, Math.min(MAX_WEEKS, Math.floor(width / (tallest + CELL_GAP))));
+      const cellSize = Math.max(MIN_CELL_SIZE, Math.min(tallest, Math.floor(width / visibleWeeks) - CELL_GAP));
       setLayout((previous) => (
         previous.cellSize === cellSize && previous.visibleWeeks === visibleWeeks ? previous : { cellSize, visibleWeeks }
       ));
