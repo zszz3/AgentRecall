@@ -35,6 +35,7 @@ export function tracePresentation(
     || eventType === "codex.turn.aborted"
     || eventType === "task_complete"
     || eventType === "turn_aborted"
+    || eventType === "pi.turn.aborted"
     || eventType === "antigravity.error"
   ) {
     return { category: "lifecycle", visibility: "turn_summary" };

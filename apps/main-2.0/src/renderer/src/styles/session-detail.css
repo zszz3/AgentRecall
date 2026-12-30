@@ -1352,6 +1352,28 @@
   display: grid;
 }
 
+.turn-interrupted-note {
+  padding: 6px 0 6px 28px;
+  color: var(--text-muted);
+  font-size: var(--type-xs);
+}
+
+.turn-question-result {
+  margin-top: 6px;
+  padding-left: 10px;
+  border-left: 2px solid var(--border-strong);
+}
+
+.turn-question pre {
+  font-family: inherit;
+}
+
+.turn-question-result pre {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .turn-timeline-item {
   position: relative;
 }

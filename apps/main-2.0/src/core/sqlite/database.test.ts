@@ -134,7 +134,8 @@ describe("SqliteDatabase & schema", () => {
     }
     await legacy.close();
 
-    const upgraded = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS });
+    // Version 29 rereads every local Pi and OMP session, which would hide what the earlier versions select.
+    const upgraded = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS.filter(({ version }) => version < 29) });
     openDbs.push(upgraded);
     await upgraded.initialize();
     expect(upgraded.get(`SELECT summary_content_digest, ai_summary_content_digest
@@ -155,12 +156,12 @@ describe("SqliteDatabase & schema", () => {
       ]);
   });
 
-  it("rereads only local PI-Desktop transcripts to learn what changed before each model call", async () => {
+  it("rereads only the local transcripts whose loaders learned to read more", async () => {
     const dbPath = makeTempDbPath();
     const legacy = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS.filter(({ version }) => version < 23) });
     openDbs.push(legacy);
     await legacy.initialize();
-    for (const [key, source, storage] of [["pi", "pi-desktop", "local"], ["pi-remote", "pi-desktop", "ssh-devbox"], ["codex", "codex-cli", "local"], ["zcode", "zcode-cli", "local"]]) {
+    for (const [key, source, storage] of [["pi", "pi-desktop", "local"], ["pi-remote", "pi-desktop", "ssh-devbox"], ["codex", "codex-cli", "local"], ["omp", "omp-cli", "local"], ["omp-remote", "omp-cli", "ssh-devbox"], ["zcode", "zcode-cli", "local"]]) {
       legacy.run(`INSERT INTO sessions (
         session_key, raw_id, source, environment_id, storage_environment_id, project_path, file_path,
         original_title, first_question, started_at, file_mtime_ms, file_size, indexed_at, content_indexed_mtime_ms
@@ -174,6 +175,8 @@ describe("SqliteDatabase & schema", () => {
     await db.initialize();
     expect(db.all("SELECT session_key, content_indexed_mtime_ms FROM sessions ORDER BY session_key")).toEqual([
       { session_key: "codex", content_indexed_mtime_ms: 100 },
+      { session_key: "omp", content_indexed_mtime_ms: 0 },
+      { session_key: "omp-remote", content_indexed_mtime_ms: 100 },
       { session_key: "pi", content_indexed_mtime_ms: 0 },
       { session_key: "pi-remote", content_indexed_mtime_ms: 100 },
       { session_key: "zcode", content_indexed_mtime_ms: 0 },

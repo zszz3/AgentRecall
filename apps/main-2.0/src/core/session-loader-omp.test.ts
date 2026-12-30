@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { loadDefaultSessions } from "./session-loader";
+import { deriveSessionTimeline } from "./turns/derive-turns";
 
 const temporaryHomes: string[] = [];
 
@@ -96,6 +97,54 @@ describe("omp session loading", () => {
       isSubagent: true,
       parentSessionId: "omp-parent",
     });
+  });
+
+  it("marks turns that end in an aborted reply as interrupted and keeps form questions readable", () => {
+    const homeDir = temporaryHome();
+    const at = (second: number) => `2026-11-27T10:00:${String(second).padStart(2, "0")}.000Z`;
+    const html = `<form><p>${"Long context. ".repeat(2_000)}</p></form>`;
+    let parentId: string | null = null;
+    const row = (second: number, message: Record<string, unknown>) => {
+      const id = `r${second}`;
+      const entry = { type: "message", id, parentId, timestamp: at(second), message: { ...message, timestamp: Date.parse(at(second)) } };
+      parentId = id;
+      return entry;
+    };
+    const user = (second: number, text: string) => row(second, { role: "user", content: [{ type: "text", text }] });
+    const ask = (second: number, id: string) => row(second, {
+      role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", id, name: "ask", arguments: { html } }],
+    });
+    const aborted = (second: number) => row(second, {
+      role: "assistant", stopReason: "aborted", errorMessage: "Interrupted by user", content: [],
+    });
+    writeOmpSession(path.join(homeDir, ".omp", "agent", "sessions", "-tmp", "interrupted.jsonl"), null, [
+      { type: "session", version: 3, id: "interrupted", timestamp: at(0), cwd: "/tmp" },
+      user(1, "Cancelled form"),
+      ask(2, "ask-1"),
+      row(3, { role: "toolResult", toolCallId: "ask-1", toolName: "ask", isError: true, details: {}, content: [{ type: "text", text: "Ask input was cancelled" }] }),
+      aborted(4),
+      user(5, "Aborted, then resumed"),
+      aborted(6),
+      ask(7, "ask-2"),
+      row(8, { role: "toolResult", toolCallId: "ask-2", toolName: "ask", isError: false, details: { answers: [{ name: "db", question: "Which store?", answer: "SQLite" }] }, content: [{ type: "text", text: "User answers:\n{}" }] }),
+      row(9, { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Done." }] }),
+      user(10, "Stopped at once"),
+      aborted(11),
+    ]);
+
+    const loaded = loadDefaultSessions({ homeDir, includeOmp: true }).find((item) => item.session.rawId === "interrupted")!;
+    const { turns } = deriveSessionTimeline({ sessionKey: "omp:interrupted", ...loaded });
+
+    expect(turns.map((turn) => [turn.userText, turn.status, turn.errorCount, turn.abortReason])).toEqual([
+      ["Cancelled form", "aborted", 0, "Interrupted by user"],
+      ["Aborted, then resumed", "completed", 0, null],
+      ["Stopped at once", "aborted", 0, "Interrupted by user"],
+    ]);
+    expect(turns[0].spans).toEqual([expect.objectContaining({ name: "ask", status: "aborted", input: { html } })]);
+    expect(turns[1].spans).toEqual([expect.objectContaining({
+      status: "completed", output: { answers: [{ question: "Which store?", answer: "SQLite" }] },
+    })]);
+    expect(turns[2].spans).toEqual([]);
   });
 
   it("falls back to title_change and the header title for legacy header-first files", () => {
