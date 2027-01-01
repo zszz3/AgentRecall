@@ -368,6 +368,15 @@ export function findClaudeApiProviderPresetByBaseUrl(baseUrl: string): ClaudeApi
   return CLAUDE_API_PROVIDER_PRESETS.find((preset) => preset.baseUrl.replace(/\/+$/, "") === normalized) ?? null;
 }
 
+/** Address at which a vendor with presets serves the protocol; null for any other host, whose addresses only the user knows. */
+export function vendorBaseUrl(baseUrl: string, protocol: ApiFormat | "anthropic"): string | null {
+  const hostOf = (value: string) => (URL.canParse(value.trim()) ? new URL(value.trim()).host : "");
+  const host = hostOf(baseUrl);
+  if (!host) return null;
+  const presets = protocol === "anthropic" ? CLAUDE_API_PROVIDER_PRESETS : API_PROVIDER_PRESETS;
+  return presets.find((preset) => hostOf(preset.baseUrl) === host)?.baseUrl ?? null;
+}
+
 function fieldWasSaved(value: string | undefined): boolean {
   return typeof value === "string" && value.trim().length > 0;
 }

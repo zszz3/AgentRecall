@@ -126,4 +126,39 @@ describe("ModelGatewayService", () => {
     await service.setAgentRecallModel({ providerId: localId, model: "llama" });
     expect(await service.resolveAgentRecallRoute()).toMatchObject({ providerName: "Local", apiKey: "" });
   });
+
+  async function serviceAnswering(status: number, body: string) {
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), "gw-test-"));
+    tempDirs.push(root);
+    const settings = new Map<string, unknown>();
+    const keys = new Map<string, string>();
+    const service = new ModelGatewayService({
+      homeDir: root, userDataPath: root, env: {},
+      settings: { get: (key) => settings.get(key), set: (key, value) => { settings.set(key, value); } },
+      keys: { get: async (id) => keys.get(id) ?? "", set: async (id, value) => { keys.set(id, value); } },
+      fetchImpl: async () => new Response(body, { status }),
+    });
+    services.push(service);
+    return service;
+  }
+
+  it.each([
+    ["names the right address of a vendor it knows", "https://api.deepseek.com/v1", 404, '{"error":{"message":"Not Found (request_id: 1)"}}',
+      "这个地址没有 Anthropic Messages 接口（HTTP 404）。请点「编辑」，把接口地址改成 https://api.deepseek.com/anthropic"],
+    ["points at protocol and address for other hosts", "https://relay.test/api", 404, "<html>404</html>",
+      "这个地址没有 Anthropic Messages 接口（HTTP 404）。请点「编辑」，检查接口协议和接口地址是否配套"],
+    ["does not blame the address when the model is unknown", "https://api.deepseek.com/v1", 404, '{"error":{"message":"model: deepseek-flash not found"}}',
+      "HTTP 404：model: deepseek-flash not found"],
+    ["shows the reason instead of raw JSON", "https://api.deepseek.com/anthropic", 401, '{"error":{"message":"Authentication Fails"}}', "HTTP 401：Authentication Fails"],
+  ])("explains a failed test: %s", async (_case, baseUrl, status, body, message) => {
+    const service = await serviceAnswering(status, body);
+    const saved = await service.saveProvider({ name: "DeepSeek", protocol: "anthropic", baseUrl, defaultModel: "deepseek-flash", apiKey: "sk-test" });
+    expect(await service.testProvider(saved.config.providers[0]!.id)).toMatchObject({ ok: false, statusCode: status, message });
+  });
+
+  it("gives built-in AI an Anthropic address without /v1, which its client adds", async () => {
+    const service = await serviceAnswering(200, "{}");
+    await service.saveProvider({ name: "Relay", protocol: "anthropic", baseUrl: "https://relay.test/v1", defaultModel: "m", apiKey: "sk-test" });
+    expect(await service.resolveAgentRecallRoute()).toMatchObject({ baseUrl: "https://relay.test" });
+  });
 });

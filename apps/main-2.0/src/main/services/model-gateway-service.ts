@@ -19,12 +19,19 @@ import {
   type GatewayWiringContext,
 } from "../../core/gateway-agent-wiring";
 import { AgentModelNotReadyError } from "../../core/agent-model-config";
+import { vendorBaseUrl } from "../../core/api-config";
 import { LocalModelGateway, type GatewayLiveEvent, type ResolvedGatewayRoute } from "../../core/model-gateway";
 import type { ScannedAgentModelImports } from "../../core/agent-model-imports";
 import type { IslandSignalEvent } from "../../core/island-monitor";
 import type { SessionSource } from "../../core/types";
 
 const MAX_REQUEST_LOG = 100;
+
+const PROTOCOL_NAMES: Record<GatewayProviderEntry["protocol"], string> = {
+  anthropic: "Anthropic Messages",
+  openai_chat: "OpenAI Chat Completions",
+  openai_responses: "OpenAI Responses",
+};
 
 export interface GatewaySettingsStore {
   get(key: string): unknown;
@@ -48,6 +55,25 @@ export interface ModelGatewayServiceDependencies {
   onSuccessfulRoute?: (route: ResolvedGatewayRoute) => void;
   fetchImpl?: typeof fetch;
   logError?: (message: string) => void;
+}
+
+function testFailureMessage(provider: GatewayProviderEntry, status: number, body: string): string {
+  let reason = body.trim();
+  try {
+    const parsed = JSON.parse(body) as { error?: { message?: unknown } | string; message?: unknown } | null;
+    const error = parsed?.error;
+    const message = typeof error === "string" ? error : error?.message ?? parsed?.message;
+    if (typeof message === "string" && message.trim()) reason = message.trim();
+  } catch {
+    // Not JSON, such as a proxy's HTML page; the text itself is the reason.
+  }
+  // Vendors also answer 404 for a model they do not have; then the address is right.
+  if (status === 404 && !/model/i.test(reason) && !reason.includes(provider.defaultModel)) {
+    const expected = vendorBaseUrl(provider.baseUrl, provider.protocol);
+    return `这个地址没有 ${PROTOCOL_NAMES[provider.protocol]} 接口（HTTP 404）。请点「编辑」，${
+      expected && expected !== provider.baseUrl ? `把接口地址改成 ${expected}` : "检查接口协议和接口地址是否配套"}`;
+  }
+  return `HTTP ${status}：${(reason || "上游拒绝请求").slice(0, 180)}`;
 }
 
 function defaultGatewayConfig(): GatewayConfig {
@@ -301,7 +327,8 @@ export class ModelGatewayService {
         providerId: provider.id,
         providerName: provider.name,
         protocol: provider.protocol,
-        baseUrl: provider.baseUrl,
+        // The built-in Anthropic client appends `/v1/messages` itself.
+        baseUrl: provider.protocol === "anthropic" ? provider.baseUrl.replace(/\/v1$/i, "") : provider.baseUrl,
         apiKey,
         model: target.model || provider.defaultModel,
       };
@@ -364,7 +391,7 @@ export class ModelGatewayService {
         ok: false,
         statusCode: response.status,
         latencyMs,
-        message: `HTTP ${response.status}: ${(sanitized || "上游拒绝请求").slice(0, 180)}`,
+        message: testFailureMessage(provider, response.status, sanitized),
       };
     } catch (error) {
       const latencyMs = Date.now() - started;
