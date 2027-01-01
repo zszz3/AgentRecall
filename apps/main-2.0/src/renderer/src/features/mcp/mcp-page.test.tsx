@@ -181,7 +181,7 @@ it("says which server fails, why and what to change, and opens the call that fai
   await click("Called a tool", ".mcp-problem-head");
   expect(container.querySelector(".mcp-problem-body p")).toBeNull();
   await click("Used a folder", ".mcp-problem-head");
-  await click("12", ".mcp-problem-body button");
+  await click("Draw the map", ".mcp-problem-body button *");
   expect(onOpenStep).toHaveBeenCalledWith("pi:1", "span-9");
 
   await click("Open settings");

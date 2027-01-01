@@ -16,10 +16,24 @@
   padding: 22px clamp(16px, 3vw, 40px) 40px;
 }
 
+/* One type scale for the page: 14/600 section titles, 13/600 names, 13/400
+   fields and their labels, 12/400 supporting text, 12/500 buttons and badges.
+   controls.css sits in a later layer, so field size is set through its variables. */
 .gateway-flow {
+  --control-font-size: var(--type-sm);
+  --field-height: var(--control-md);
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+/* The browser default is "bolder", which turns 600 into 900. */
+.gateway-flow strong {
+  font-weight: 600;
+}
+
+.gateway-flow :is(input, select) {
+  font-weight: 400;
 }
 
 .gateway-status-banner,
@@ -37,7 +51,7 @@
 }
 
 .gateway-status-title-row code {
-  font-family: var(--font-mono);
+  font-family: inherit;
   font-size: var(--type-xs);
   color: var(--ink-muted);
   overflow-wrap: anywhere;
@@ -53,7 +67,7 @@
 .gateway-status-banner h3,
 .gateway-section-banner h3 {
   margin: 0;
-  font-size: var(--type-md);
+  font-size: var(--type-base);
   font-weight: 600;
   color: var(--ink);
 }
@@ -112,7 +126,6 @@
 .gateway-card-head h4 span {
   margin-left: 4px;
   color: var(--ink-muted);
-  font-family: var(--font-mono);
   font-size: var(--type-sm);
   font-weight: 400;
 }
@@ -143,8 +156,7 @@
   align-items: center;
   gap: 6px;
   font-size: var(--type-xs);
-  font-weight: 500;
-  color: var(--ink-2);
+  color: var(--ink-muted);
 }
 
 .gateway-discovery-chips {
@@ -170,7 +182,7 @@
 }
 
 .gateway-import-chip strong {
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .gateway-import-chip span {
@@ -194,8 +206,7 @@
   flex: 1 1 200px;
   align-items: center;
   gap: 8px;
-  font-size: var(--type-xs);
-  font-weight: 500;
+  font-size: var(--type-sm);
   color: var(--ink-2);
 }
 
@@ -205,17 +216,7 @@
 }
 
 .gateway-route-field select {
-  min-width: 0;
   flex: 1 1 auto;
-  min-width: 0;
-  height: 30px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: var(--corner-sm);
-  background: var(--surface);
-  box-shadow: var(--control-shadow);
-  color: var(--ink);
-  font-size: var(--type-xs);
 }
 
 .gateway-editor-sheet {
@@ -228,7 +229,6 @@
 }
 
 .gateway-test-result {
-  font-family: var(--font-mono);
   font-size: var(--type-xs);
 }
 
@@ -273,14 +273,6 @@
 
 .gateway-inline-field input {
   width: 96px;
-  height: 30px;
-  padding: 0 8px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--corner-sm);
-  background: var(--control);
-  color: var(--ink);
-  font-family: var(--font-mono);
-  font-size: var(--type-sm);
 }
 
 .gateway-agent-list,
@@ -310,14 +302,11 @@
 .gateway-telemetry-kpi > span {
   color: var(--ink-muted);
   font-size: var(--type-xs);
-  font-weight: 500;
 }
 
 .gateway-telemetry-kpi > strong {
   color: var(--ink);
-  font-family: var(--font-mono);
-  font-size: var(--type-md);
-  font-weight: 600;
+  font-size: var(--type-base);
   font-variant-numeric: tabular-nums;
 }
 
@@ -415,15 +404,7 @@
 }
 
 .gateway-route-select {
-  height: 30px;
   max-width: 224px;
-  padding: 0 28px 0 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--corner-sm);
-  background-color: var(--surface);
-  box-shadow: var(--control-shadow);
-  color: var(--ink);
-  font-size: var(--type-xs);
 }
 
 .gateway-form-grid {
@@ -436,20 +417,8 @@
   display: flex;
   flex-direction: column;
   gap: 5px;
-  font-size: var(--type-xs);
-  font-weight: 500;
-  color: var(--ink-2);
-}
-
-.gateway-stack-field input,
-.gateway-stack-field select {
-  height: 32px;
-  padding: 0 10px;
-  border: 1px solid var(--line);
-  border-radius: var(--corner-sm);
-  background: var(--surface);
-  color: var(--ink);
   font-size: var(--type-sm);
+  color: var(--ink-2);
 }
 
 .gateway-preset-row {
@@ -532,15 +501,14 @@
 }
 
 .gateway-request-route {
-  font-family: var(--font-mono);
   font-size: var(--type-xs);
   color: var(--ink-2);
 }
 
 .gateway-request-time {
   margin-left: auto;
-  font-family: var(--font-mono);
   font-size: var(--type-xs);
+  font-variant-numeric: tabular-nums;
   color: var(--ink-muted);
 }
 
@@ -548,14 +516,13 @@
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
-  font-family: var(--font-mono);
   font-size: var(--type-xs);
+  font-variant-numeric: tabular-nums;
   color: var(--ink-muted);
 }
 
 .gateway-request-speed {
   color: var(--success-text);
-  font-weight: 500;
 }
 
 .gateway-request-wire {
@@ -568,7 +535,6 @@
   border-radius: var(--corner-sm);
   background: var(--danger-soft);
   color: var(--danger);
-  font-family: var(--font-mono);
   font-size: var(--type-xs);
   overflow-wrap: anywhere;
 }
