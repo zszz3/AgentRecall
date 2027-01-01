@@ -274,6 +274,7 @@ export interface TeamSessionRepository {
   drafts(scope: string): Promise<TeamSharedSession[]>;
   draft(scope: string, id: number): Promise<{ packet: Buffer; item: TeamSharedSession; published: TeamSharedSession | null } | null>;
   receipt(scope: string, id: number, digest: string, published: TeamSharedSession): Promise<void>;
+  deleteDraft(scope: string, id: number): Promise<boolean>;
   list(scope: string, page: number, query?: string, mode?: "sessions" | "turns", includeTools?: boolean): Promise<TeamSessionPage>;
   sources(keys: string[]): Promise<Map<string, string | null>>;
   get(key: string): Promise<TeamSessionSnapshot | null>;

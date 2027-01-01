@@ -7,6 +7,7 @@ import type { TeamCatalog } from "../../../../shared/ipc/team-workspace";
 import type { TeamWorkspaceApi } from "../../../../preload/team-workspace";
 import type { LanguageMode } from "../../language";
 import { Markdown } from "../../markdown";
+import { useAnimatedPresence } from "../../ui/use-animated-presence";
 import type { TeamSelection } from "./team-workspace-page";
 
 type TeamMcpServer = Extract<ConfigurationChange, { kind: "mcp" }>["value"];
@@ -62,6 +63,10 @@ export function TeamConfigurationPanel({
   const [catalog, setCatalog] = useState<TeamCatalog | null>(null);
   const [error, setError] = useState("");
   const [reader, setReader] = useState<Resource | null>(null);
+  const readerPresence = useAnimatedPresence(reader !== null, 130);
+  const lastReaderRef = useRef<Resource | null>(null);
+  if (reader !== null) lastReaderRef.current = reader;
+  const shownReader = reader ?? (readerPresence.mounted ? lastReaderRef.current : null);
   const [rawMode, setRawMode] = useState(false);
   const [query, setQuery] = useState("");
   const [retry, setRetry] = useState(0);
@@ -155,7 +160,7 @@ export function TeamConfigurationPanel({
 
   return (
     <div
-      className={`team-documents-layout${reader ? " has-reader" : ""}`}
+      className={`team-documents-layout${shownReader ? " has-reader" : ""}`}
       onKeyDown={(event) => {
         if (event.key === "Escape" && reader) {
           event.stopPropagation();
@@ -268,23 +273,23 @@ export function TeamConfigurationPanel({
         )}
       </section>
 
-      {reader ? (
-        <aside ref={panel} tabIndex={-1} className="team-document-reader team-workspace" aria-label={detailsLabel}>
+      {readerPresence.mounted && shownReader ? (
+        <aside ref={panel} tabIndex={-1} className="team-document-reader team-workspace" data-state={readerPresence.state} aria-label={detailsLabel}>
           <header className="team-document-reader-head">
             <div>
-              <small>{reader.targets.map((target) => (target === "codex" ? "Codex / .agents" : "Claude Code")).join(" · ")}</small>
-              <h3>{reader.name}</h3>
+              <small>{shownReader.targets.map((target) => (target === "codex" ? "Codex / .agents" : "Claude Code")).join(" · ")}</small>
+              <h3>{shownReader.name}</h3>
             </div>
             <div className="team-space-actions">
               <button type="button" onClick={() => setRawMode((value) => !value)}>
                 {rawMode ? l("Formatted", "视图") : kind === "mcp" ? "JSON" : l("Raw", "源码")}
               </button>
               {copy ? (
-                <button type="button" className="is-primary" disabled={copying} onClick={() => void copyItem(reader, copy)}>
+                <button type="button" className="is-primary" disabled={copying} onClick={() => void copyItem(shownReader, copy)}>
                   <Copy size={14} />{copy.label}
                 </button>
               ) : null}
-              <button type="button" disabled={selection.busy} onClick={() => setEditor(reader.change)}>
+              <button type="button" disabled={selection.busy} onClick={() => setEditor(shownReader.change)}>
                 <Pencil size={14} />{l("Edit", "编辑")}
               </button>
               <button type="button" className="team-icon-button" aria-label={l("Close details", "关闭详情")} onClick={() => setReader(null)}>
@@ -295,12 +300,12 @@ export function TeamConfigurationPanel({
 
           <div className="team-document-reader-body">
             {rawMode ? (
-              <pre className="team-code-block">{reader.content}</pre>
-            ) : reader.mcp ? (
-              <McpDetailCard server={reader.mcp} language={language} />
+              <pre className="team-code-block">{shownReader.content}</pre>
+            ) : shownReader.mcp ? (
+              <McpDetailCard server={shownReader.mcp} language={language} />
             ) : (
               <div className="team-reader-markdown">
-                <Markdown text={reader.content} language={language} />
+                <Markdown text={shownReader.content} language={language} />
               </div>
             )}
           </div>

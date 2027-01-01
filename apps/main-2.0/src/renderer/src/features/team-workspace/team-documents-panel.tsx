@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { FileText, Search, X } from "lucide-react";
 import type { TeamWorkspaceApi } from "../../../../preload/team-workspace";
 import type { TeamCatalog, TeamPayload } from "../../../../shared/ipc/team-workspace";
 import type { LanguageMode } from "../../language";
 import { Markdown } from "../../markdown";
+import { useAnimatedPresence } from "../../ui/use-animated-presence";
 import type { TeamSelection } from "./team-workspace-page";
 
 type Preview = Extract<TeamPayload, { kind: "document-preview" }>["value"];
@@ -18,17 +19,23 @@ export function TeamDocumentsPanel({
   language,
   refreshKey = 0,
   api = window.sessionSearch.teamWorkspace,
+  headerActions,
 }: {
   selection: TeamSelection;
   language: LanguageMode;
   refreshKey?: number;
   api?: TeamWorkspaceApi;
+  headerActions?: ReactNode;
 }) {
   const l = (en: string, zh: string) => (language === "zh" ? zh : en);
   const { team, enabled } = selection;
   const scope = { teamId: team.id, repository: team.repository };
   const [catalog, setCatalog] = useState<TeamCatalog | null>(null);
   const [reader, setReader] = useState<Reader | null>(null);
+  const readerPresence = useAnimatedPresence(reader !== null, 130);
+  const lastReaderRef = useRef<Reader | null>(null);
+  if (reader !== null) lastReaderRef.current = reader;
+  const shownReader = reader ?? (readerPresence.mounted ? lastReaderRef.current : null);
   const [rawMode, setRawMode] = useState(false);
   const [query, setQuery] = useState("");
   const [error, setError] = useState("");
@@ -93,11 +100,11 @@ export function TeamDocumentsPanel({
     }
   }
 
-  const showMarkdown = Boolean(reader?.preview && isMarkdownDoc(reader.path) && !rawMode);
+  const showMarkdown = Boolean(shownReader?.preview && isMarkdownDoc(shownReader.path) && !rawMode);
 
   return (
     <div
-      className={`team-documents-layout${reader ? " has-reader" : ""}`}
+      className={`team-documents-layout${shownReader ? " has-reader" : ""}`}
       onKeyDown={(event) => {
         if (event.key === "Escape" && reader) {
           event.stopPropagation();
@@ -111,6 +118,7 @@ export function TeamDocumentsPanel({
             <h2>{l("Documents", "文档")} <span className="team-count">{allDocs.length}</span></h2>
             <p>{l("Shared team playbooks and reference guides, updated together on Pull.", "团队共用的规范文档与参考指南，随团队拉取统一更新。")}</p>
           </div>
+          {headerActions ? <div className="team-space-actions team-panel-head-actions">{headerActions}</div> : null}
         </header>
 
         {allDocs.length > 0 ? (
@@ -168,16 +176,16 @@ export function TeamDocumentsPanel({
         )}
       </section>
 
-      {reader ? (
-        <aside key={reader.id} ref={readerPanel} tabIndex={-1} className="team-document-reader team-workspace" aria-label={l("Document details", "文档详情")}>
+      {readerPresence.mounted && shownReader ? (
+        <aside key={shownReader.id} ref={readerPanel} tabIndex={-1} className="team-document-reader team-workspace" data-state={readerPresence.state} aria-label={l("Document details", "文档详情")}>
           <header className="team-document-reader-head">
             <div>
               <small>{l("Team document", "团队文档")}</small>
-              <h3>{reader.name}</h3>
-              <small>{reader.path}{reader.preview ? ` · ${reader.preview.commit.slice(0, 8)}` : ""}</small>
+              <h3>{shownReader.name}</h3>
+              <small>{shownReader.path}{shownReader.preview ? ` · ${shownReader.preview.commit.slice(0, 8)}` : ""}</small>
             </div>
             <div className="team-space-actions">
-              {reader.preview && isMarkdownDoc(reader.path) ? (
+              {shownReader.preview && isMarkdownDoc(shownReader.path) ? (
                 <button type="button" onClick={() => setRawMode((value) => !value)}>
                   {rawMode ? l("Preview", "预览") : l("Raw", "源码")}
                 </button>
@@ -188,20 +196,20 @@ export function TeamDocumentsPanel({
             </div>
           </header>
           <div className="team-document-reader-body">
-            {reader.loading ? <p role="status">{l("Opening…", "正在打开文档…")}</p> : null}
-            {reader.error ? (
+            {shownReader.loading ? <p role="status">{l("Opening…", "正在打开文档…")}</p> : null}
+            {shownReader.error ? (
               <div className="team-workspace-error" role="alert">
-                <p>{reader.error}</p>
-                <button type="button" onClick={() => void openDocument(reader)}>{l("Retry", "重试")}</button>
+                <p>{shownReader.error}</p>
+                <button type="button" onClick={() => void openDocument(shownReader)}>{l("Retry", "重试")}</button>
               </div>
             ) : null}
-            {reader.preview ? (
+            {shownReader.preview ? (
               showMarkdown ? (
                 <div className="team-reader-markdown">
-                  <Markdown text={reader.preview.content} language={language} />
+                  <Markdown text={shownReader.preview.content} language={language} />
                 </div>
               ) : (
-                <pre className="team-code-block">{reader.preview.content}</pre>
+                <pre className="team-code-block">{shownReader.preview.content}</pre>
               )
             ) : null}
           </div>

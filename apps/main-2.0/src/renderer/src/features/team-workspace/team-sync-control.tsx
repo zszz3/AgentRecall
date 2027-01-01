@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { AlertCircle, ArrowDown, ArrowUp, CheckCircle2, LoaderCircle, ShieldAlert } from "lucide-react";
+import { useEffect, useRef, useState, type MutableRefObject } from "react";
+import { AlertCircle, ArrowDown, ArrowUp, CheckCircle2, LoaderCircle, ShieldAlert, X } from "lucide-react";
 import type { TeamPullReport, TeamSpace, TrustDecision, TrustItem } from "@agentrecall/workspace-core";
 import { TeamTrustDialog } from "./team-trust-dialog";
 import type { TeamWorkspaceApi } from "../../../../preload/team-workspace";
@@ -15,8 +15,10 @@ export function TeamSyncControl({
   onSynced,
   onPush,
   pendingCount = 0,
+  pullTriggerRef,
 }: {
   pendingCount?: number;
+  pullTriggerRef?: MutableRefObject<(() => void) | null>;
   team: TeamSpace;
   enabled: boolean;
   externalBusy: boolean;
@@ -33,6 +35,7 @@ export function TeamSyncControl({
   const [trust, setTrust] = useState<TrustItem[] | null>(null);
   const [notice, setNotice] = useState("");
   const [popoverOpen, setPopoverOpen] = useState(false);
+  const [confirmResetTrust, setConfirmResetTrust] = useState(false);
   const alive = useRef(false);
   const running = useRef(false);
   const version = useRef(0);
@@ -59,12 +62,21 @@ export function TeamSyncControl({
   }, [api, team.id, team.repository]);
 
   useEffect(() => {
-    if (!popoverOpen) return;
+    if (!popoverOpen && !notice) return;
     const onPointerDown = (event: MouseEvent) => {
-      if (!containerRef.current?.contains(event.target as Node)) setPopoverOpen(false);
+      if (!containerRef.current?.contains(event.target as Node)) {
+        setPopoverOpen(false);
+        setNotice("");
+        setConfirmResetTrust(false);
+        // Errors stay visible until explicitly dismissed or retried.
+      }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setPopoverOpen(false);
+      if (event.key === "Escape") {
+        setPopoverOpen(false);
+        setNotice("");
+        setConfirmResetTrust(false);
+      }
     };
     document.addEventListener("mousedown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
@@ -72,7 +84,7 @@ export function TeamSyncControl({
       document.removeEventListener("mousedown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [popoverOpen]);
+  }, [notice, popoverOpen]);
 
   async function sync(decision?: TrustDecision) {
     if (running.current) return;
@@ -116,6 +128,19 @@ export function TeamSyncControl({
     }
   }
 
+  const syncRef = useRef<() => void>(() => undefined);
+  syncRef.current = () => {
+    void sync();
+  };
+
+  useEffect(() => {
+    if (!pullTriggerRef) return;
+    pullTriggerRef.current = () => syncRef.current();
+    return () => {
+      pullTriggerRef.current = null;
+    };
+  }, [pullTriggerRef]);
+
   async function resetTrust() {
     const reply = await api.request({ action: "trust-reset", scope }).catch(() => null);
     if (!alive.current) return;
@@ -132,7 +157,9 @@ export function TeamSyncControl({
   const statusLabel = !report
     ? ""
     : report.status === "complete"
-      ? l(`Synced · ${changed} changes`, `已同步 · ${changed} 项`)
+      ? changed > 0
+        ? l(`Synced · ${changed} changes`, `已同步 · ${changed} 项`)
+        : l("Synced · Up to date", "已同步 · 已是最新")
       : report.status === "no-directories"
         ? l("Fetched · no directories", "已拉取 · 未接入目录")
         : report.status === "cancelled"
@@ -158,7 +185,7 @@ export function TeamSyncControl({
             <div className="team-sync-result-popover">
               <div className="team-sync-popover-head">
                 <strong>{l("Last sync", "上次同步")}</strong>
-                <time>{new Date(report.finishedAt).toLocaleString()}</time>
+                <time>{new Date(report.finishedAt).toLocaleString(language === "zh" ? "zh-CN" : "en-US", language === "zh" ? { hour12: false } : undefined)}</time>
               </div>
               {skipped.length > 0 ? (
                 <p className="team-sync-skipped">
@@ -188,9 +215,30 @@ export function TeamSyncControl({
                     ))}
                 </div>
               ))}
-              <button type="button" className="team-text-button" onClick={() => void resetTrust()}>
-                {l("Review Skill and MCP trust again", "重新确认 Skill 与 MCP 信任")}
-              </button>
+              {confirmResetTrust ? (
+                <div className="team-sync-confirm-reset" role="group" aria-label={l("Confirm resetting trust decisions", "确认清除信任记录")}>
+                  <span>{l("Clear saved trust decisions? Next Pull will ask again.", "清除已保存的信任记录？下次 Pull 将重新确认。")}</span>
+                  <div className="team-space-actions">
+                    <button
+                      type="button"
+                      className="team-button"
+                      onClick={() => {
+                        setConfirmResetTrust(false);
+                        void resetTrust();
+                      }}
+                    >
+                      {l("Confirm clear", "确认清除")}
+                    </button>
+                    <button type="button" className="team-text-button" onClick={() => setConfirmResetTrust(false)}>
+                      {l("Cancel", "取消")}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button type="button" className="team-text-button" onClick={() => setConfirmResetTrust(true)}>
+                  {l("Review Skill and MCP trust again", "重新确认 Skill 与 MCP 信任")}
+                </button>
+              )}
             </div>
           ) : null}
         </div>
@@ -233,8 +281,28 @@ export function TeamSyncControl({
         </div>
       </div>
 
-      {error ? <p className="team-workspace-error team-sync-popover-alert" role="alert">{error}</p> : null}
-      {notice ? <p className="team-workspace-notice team-sync-popover-alert" role="status">{notice}</p> : null}
+      {error ? (
+        <div className="team-workspace-error team-sync-popover-alert" role="alert">
+          <span>{error}</span>
+          <div className="team-sync-alert-actions">
+            <button
+              type="button"
+              className="team-text-button"
+              disabled={!enabled || busy || externalBusy}
+              onClick={() => void sync()}
+            >
+              {l("Retry", "重试")}
+            </button>
+            <button type="button" className="team-banner-dismiss" aria-label={l("Dismiss error", "关闭错误")} onClick={() => setError("")}><X size={13} /></button>
+          </div>
+        </div>
+      ) : null}
+      {notice ? (
+        <div className="team-workspace-notice team-sync-popover-alert" role="status">
+          <span>{notice}</span>
+          <button type="button" className="team-banner-dismiss" aria-label={l("Dismiss notice", "关闭提示")} onClick={() => setNotice("")}><X size={13} /></button>
+        </div>
+      ) : null}
       {trust ? (
         <TeamTrustDialog
           items={trust}

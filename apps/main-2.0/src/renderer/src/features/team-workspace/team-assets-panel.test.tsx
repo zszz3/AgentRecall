@@ -97,6 +97,7 @@ it("asks to trust script Skills and MCP before Pull and retries with the member'
   expect(request).toHaveBeenCalledWith({ action: "sync", scope: { teamId: team.id, repository }, trust: { trusted: ["skill:review:x"], skipped: ["mcp:docs:y"] } });
   expect(container.textContent).toContain("未信任而跳过：MCP docs");
   await act(async () => button("重新确认 Skill 与 MCP 信任").click());
+  await act(async () => button("确认清除").click());
   expect(request).toHaveBeenCalledWith({ action: "trust-reset", scope: { teamId: team.id, repository } });
   expect(container.textContent).toContain("下次 Pull 会重新询问");
 });
@@ -122,6 +123,8 @@ it("focuses Team Space on five core tabs and renders Skills, instructions, docs 
   expect(container.querySelector(".team-mcp-card")?.textContent).toContain("https://example.invalid/mcp");
   expect(container.querySelector(".team-mcp-card")?.textContent).toContain("DOCS_AUTH");
   await act(async () => container.querySelector('[aria-label="MCP详情"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  expect(container.querySelector('[aria-label="MCP详情"]')?.getAttribute("data-state")).toBe("exiting");
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 180)); });
   expect(container.querySelector('[aria-label="MCP详情"]')).toBeNull();
   expect(request.mock.calls.every(([input]) => ["workspace-changes", "snapshot", "session-status", "session-list", "sync-status", "catalog", "skill-preview", "cancel-sync"].includes(input.action))).toBe(true);
 });
@@ -171,6 +174,7 @@ it("document reader preserves scroll/focus and ignores stale or closed reads wit
   await act(async () => container.querySelector('[aria-label="文档详情"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
   expect(document.activeElement).toBe(second); expect(list.scrollTop).toBe(150);
   await act(async () => first.click()); await act(async () => button("关闭文档").click()); await act(async () => pending.get("rules")!(preview("rules", "closed content")));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 180)); });
   expect(container.querySelector('[aria-label="文档详情"]')).toBeNull();
 });
 
@@ -291,7 +295,8 @@ it.each(["共享指令", "MCP"])("adds %s by saving locally before opening Push"
   expect(container.querySelector('dialog[aria-label="按项推送"]')).toBeNull();
   expect(container.textContent).toContain("已保存到本地共享空间");
   await act(async () => button("Push 推送").click());
-  await act(async () => container.querySelector<HTMLInputElement>('input[aria-label="选择 Resource"]')!.click());
+  // Default-selected when opening Push from toolbar.
+  expect(container.querySelector<HTMLInputElement>('input[aria-label="选择 Resource"]')!.checked).toBe(true);
   expect(request.mock.calls.some(([input]) => input.action === "push-publish")).toBe(false);
   await act(async () => button("查看所选 Diff").click());
   const prepared = request.mock.calls.find(([input]) => input.action === "workspace-stage")?.[0];
@@ -300,7 +305,9 @@ it.each(["共享指令", "MCP"])("adds %s by saving locally before opening Push"
   expect(change.operation).toBe("create");
   if (change.kind === "mcp" && change.value.transport === "http") expect(change.value.headers).toEqual({ Authorization: { fromEnv: "TEAM_TOKEN" } });
   expect(container.querySelector('[aria-label="文件差异"]')?.textContent).toContain("+");
-  await act(async () => button("Push 所选 1 项").click());
+  await act(async () => button("检查并预览 (1)").click());
+  expect(request.mock.calls.some(([input]) => input.action === "push-publish")).toBe(false);
+  await act(async () => button("确认推送到远端 (1)").click());
   expect(request).toHaveBeenCalledWith({ action: "push-publish", scope: { teamId: team.id, repository }, token });
   expect(container.textContent).toContain("已推送 1 项");
   expect(request.mock.calls.some(([input]) => input.action === "sync")).toBe(false);
@@ -355,14 +362,20 @@ it("selects individual local assets, shows their current Diff, and keeps only fa
   await act(async () => root.render(<TeamWorkspacePage language="zh" settingsOpen={false} onOpenSettings={vi.fn()} api={{ request }} />));
   expect(button("Pull 拉取")).toBeTruthy(); await act(async () => button("Push 推送").click());
   const check = (name: string) => container.querySelector<HTMLInputElement>(`input[aria-label="选择 ${name}"]`)!;
-  await act(async () => { check("first").click(); check("second").click(); });
+  // Opened from toolbar Push -> all pending items start selected; uncheck "unchecked" first.
+  expect(check("first").checked).toBe(true);
+  expect(check("second").checked).toBe(true);
+  expect(check("unchecked").checked).toBe(true);
+  await act(async () => check("unchecked").click());
   await act(async () => button("查看所选 Diff").click());
   expect(request.mock.calls.filter(([input]) => input.action === "push-inspect")).toHaveLength(2);
   expect(request.mock.calls.some(([input]) => input.action === "push-preview")).toBe(false);
   expect(container.querySelector('[aria-label="文件差异"]')?.textContent).toContain("-Old rule");
   expect(container.querySelector('[aria-label="文件差异"]')?.textContent).toContain("+New rule");
   await act(async () => check("unchecked").click());
-  await act(async () => button("Push 所选 3 项").click());
+  await act(async () => button("检查并预览 (3)").click());
+  expect(request.mock.calls.some(([input]) => input.action === "push-publish")).toBe(false);
+  await act(async () => button("确认推送到远端 (3)").click());
   expect(check("first")).toBeNull(); expect(check("second").checked).toBe(true); expect(check("unchecked")).toBeNull();
   expect(container.textContent).toContain("fixture failure"); expect(container.textContent).toContain("已推送 1 项，1 项已提交审核");
   expect(container.textContent).toContain("已提交审核，等待 @acme/platform 批准合并。");
@@ -420,11 +433,13 @@ it("uploads from the dialog in one action and keeps a preparation failure retrya
   });
   await act(async () => root.render(<TeamUploadDialog language="zh" onClose={vi.fn()} onPushed={onPushed} onOpenSettings={vi.fn()} drafts={[{item:{kind:"session",key:"session:one",sessionKey:"one"},title:"Queued session",subtitle:"Full session"}]} api={{request}} />));
   expect(request.mock.calls.some(([input]) => input.action === "push-preview")).toBe(false);
-  await act(async () => button("上传所选 1 项").click());
+  await act(async () => button("检查并预览 (1)").click());
   expect(container.textContent).toContain("Reduce selection");
   expect(request.mock.calls.some(([input]) => input.action === "push-publish")).toBe(false);
   fail = false;
-  await act(async () => button("上传所选 1 项").click());
+  await act(async () => button("检查并预览 (1)").click());
+  expect(request.mock.calls.some(([input]) => input.action === "push-publish")).toBe(false);
+  await act(async () => button("确认上传到远端 (1)").click());
   expect(request).toHaveBeenCalledWith({action:"push-publish",scope:{teamId:team.id,repository},token:"prepared"});
   expect(onPushed).toHaveBeenCalledWith(["session:one"]);
   expect(container.textContent).toContain("已推送 1 项");
@@ -459,7 +474,9 @@ it("opens the durable snapshot and requests turn summaries separately", async ()
   expect(request.mock.calls.filter(([input]) => input.action === "session-open")).toHaveLength(1);
   expect(request.mock.calls.some(([input]) => input.action === "session-turns")).toBe(true);
   expect(request.mock.calls.some(([input]) => input.action === "session-turn")).toBe(false);
-  await act(async () => button("刷新会话").click());
+  // Switching tabs and returning reuses the local read cache without a redundant header refresh button.
+  await act(async () => button("Skills").click());
+  await act(async () => button("共享会话").click());
   await act(async () => button("Shared fixture").click());
   expect(request.mock.calls.filter(([input]) => input.action === "session-open")).toHaveLength(1);
 });
@@ -510,10 +527,11 @@ it("loads local metadata and first turns concurrently and displays the previous 
 });
 
 it("searches persisted turns and opens the matched record and page without fetching", async () => {
+  const existing = { id: 16, title: "Existing fixture", source: "codex-cli", author: "member", createdAt: "2026-09-29", bytes: 1, digest: "c".repeat(64), canWithdraw: false };
   const item = { id: 17, title: "Turn search fixture", source: "codex-cli", author: "member", createdAt: "2026-09-30", bytes: 1, digest: "a".repeat(64), canWithdraw: false,
     match: { record: 1, turnId: "matched-turn", turnIndex: 104, offset: 100, snippet: "修复搜索" } };
   const request = vi.fn(async (input: TeamRequest): Promise<TeamReply> => {
-    if (input.action === "session-list") return ok({ kind: "session-list", value: { items: input.query ? [item] : [], page: 1, hasMore: false } });
+    if (input.action === "session-list") return ok({ kind: "session-list", value: { items: input.query ? [item] : [existing], page: 1, hasMore: false } });
     if (input.action === "session-status") return ok({ kind: "session-status", value: [{ id: item.id, digest: item.digest, phase: "ready" }] });
     if (input.action === "session-open") return ok({ kind: "session-open", value: { bytes: 1, files: [], missingAttachments: [], partial: true, records: [0, 1].map(n => ({ sessionKey: String(n), title: String(n), turnCount: 105 })) } });
     if (input.action === "session-turns") return ok({ kind: "session-turns", value: { offset: input.offset, hasMore: false, turns: [] } });
@@ -608,5 +626,102 @@ it("manages working directories from the top-bar dialog without switching tabs",
   await act(async () => toggle.click());
   expect(request).toHaveBeenCalledWith({ action: "update-directory", teamId: team.id, id: "directory-one", directory: rootPath, enabled: false, targets: ["codex"] });
   await act(async () => button("断开工作目录").click());
+  expect(request.mock.calls.some(([input]) => input.action === "disconnect-directory")).toBe(false);
+  await act(async () => button("确认断开").click());
   expect(request).toHaveBeenCalledWith({ action: "disconnect-directory", teamId: team.id, id: "directory-one", directory: rootPath });
+});
+
+it("deduplicates identical team name & repo slug and renders a single actionable empty card when no shared sessions exist", async () => {
+  const sameNameTeam = { id: "team-dup", name: "zszz3/agentrecall", repository: "https://github.com/zszz3/agentrecall", transport: "https" as const };
+  const request = vi.fn(async (input: TeamRequest): Promise<TeamReply> => {
+    if (input.action === "snapshot") {
+      return ok({ kind: "snapshot", value: { config: { schemaVersion: 2, teamEnabled: true, defaultTeamId: sameNameTeam.id, teams: [sameNameTeam], projects: [] }, directories: [], busy: false } });
+    }
+    if (input.action === "session-list") return ok({ kind: "session-list", value: { items: [], page: 1, hasMore: false } });
+    if (input.action === "sync") return ok({ kind: "sync-result", value: { schemaVersion: 2, repository: sameNameTeam.repository, commit: "0".repeat(40), startedAt: Date.now(), finishedAt: Date.now(), status: "no-directories", directories: [] } });
+    return base(input);
+  });
+
+  await act(async () => root.render(<TeamWorkspacePage language="zh" settingsOpen={false} onOpenSettings={vi.fn()} api={{ request }} />));
+  expect(container.querySelector(".team-space-heading h1")?.textContent).toBe("团队空间");
+  expect(container.querySelector(".team-context-pill")?.textContent).toContain("zszz3/agentrecall");
+  expect(container.querySelector(".team-space-heading p")).toBeNull();
+  expect(container.querySelector(".team-directories-trigger")?.textContent).toContain("未绑定");
+
+  // Single actionable empty state card replaces redundant toolbar + dual empty panes.
+  expect(container.querySelector(".team-session-toolbar")).toBeNull();
+  expect(container.querySelector(".team-session-split")).toBeNull();
+  expect(container.querySelector(".team-session-empty-card")).not.toBeNull();
+
+  await act(async () => button("立即 Pull 同步").click());
+  expect(request).toHaveBeenCalledWith(expect.objectContaining({ action: "sync", scope: { teamId: sameNameTeam.id, repository: sameNameTeam.repository } }));
+});
+
+it("shows a unified disabled banner with re-enable action when teamEnabled is false", async () => {
+  let enabled = false;
+  const request = vi.fn(async (input: TeamRequest): Promise<TeamReply> => {
+    if (input.action === "enable") {
+      enabled = input.enabled;
+      return ok({ kind: "snapshot", value: { config: { ...config, teamEnabled: enabled }, directories: [], busy: false } });
+    }
+    if (input.action === "snapshot") {
+      return ok({ kind: "snapshot", value: { config: { ...config, teamEnabled: enabled }, directories: [], busy: false } });
+    }
+    return base(input);
+  });
+
+  await act(async () => root.render(<TeamWorkspacePage language="zh" settingsOpen={false} onOpenSettings={vi.fn()} api={{ request }} />));
+  expect(container.querySelector(".team-disabled-banner")).not.toBeNull();
+  expect(container.textContent).toContain("团队同步已停用");
+  await act(async () => button("重新启用").click());
+  expect(request).toHaveBeenCalledWith({ action: "enable", enabled: true });
+  expect(container.querySelector(".team-disabled-banner")).toBeNull();
+});
+
+it("discards a single local draft via workspace-unstage and supports disconnecting a team repo in TeamSettings", async () => {
+  let changes = localResources(["draft-a", "draft-b"]);
+  const request = vi.fn(async (input: TeamRequest): Promise<TeamReply> => {
+    if (input.action === "workspace-changes") return changes;
+    if (input.action === "workspace-unstage") {
+      changes = localResources(["draft-b"]);
+      return changes;
+    }
+    if (input.action === "remove-team") {
+      return ok({ kind: "snapshot", value: { config: { ...config, teams: [], defaultTeamId: null }, directories: [], busy: false } });
+    }
+    return base(input);
+  });
+
+  await act(async () => root.render(<TeamWorkspacePage language="zh" settingsOpen={false} onOpenSettings={vi.fn()} api={{ request }} />));
+  await act(async () => button("Push 推送").click());
+  await act(async () => button("丢弃 draft-a").click());
+  expect(request.mock.calls.some(([input]) => input.action === "workspace-unstage")).toBe(false);
+  await act(async () => button("确认丢弃").click());
+  expect(request).toHaveBeenCalledWith({ action: "workspace-unstage", scope: { teamId: team.id, repository }, keys: ["skills:draft-a"] });
+  expect(container.textContent).not.toContain("draft-a");
+  expect(container.textContent).toContain("draft-b");
+
+  await act(async () => root.render(<TeamSettings language="zh" api={{ request }} />));
+  expect(container.textContent).not.toContain("保存后在 Skills 中手动同步");
+  await act(async () => button("断开团队：Example").click());
+  await act(async () => button("确认断开").click());
+  expect(request).toHaveBeenCalledWith({ action: "remove-team", teamId: team.id, repository });
+});
+
+it("shows up-to-date sync copy and preserves sync errors on outside clicks", async () => {
+  const report: TeamPullReport = { schemaVersion: 2, repository, commit: revision, startedAt: 1, finishedAt: 2, status: "complete", directories: [] };
+  const request = vi.fn(async (input: TeamRequest): Promise<TeamReply> => {
+    if (input.action === "sync-status") return ok({ kind: "sync-status", value: report });
+    if (input.action === "sync") return { ok: false, error: { code: "NETWORK", message: "Git remote unreachable" } };
+    return base(input);
+  });
+
+  await act(async () => root.render(<TeamWorkspacePage language="zh" settingsOpen={false} onOpenSettings={vi.fn()} api={{ request }} />));
+  expect(container.textContent).toContain("已同步 · 已是最新");
+  await act(async () => button("Pull 拉取").click());
+  expect(container.textContent).toContain("Git remote unreachable");
+  await act(async () => document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
+  expect(container.textContent).toContain("Git remote unreachable");
+  await act(async () => button("关闭错误").click());
+  expect(container.textContent).not.toContain("Git remote unreachable");
 });

@@ -127,6 +127,45 @@ export class SqliteTeamSessionRepository {
     );
   }
 
+  /** Deletes an unpublished local session/turn draft and prunes its orphaned snapshot rows. */
+  async deleteDraft(scope: string, id: number): Promise<boolean> {
+    if (!Number.isInteger(id) || id >= 0) return false;
+    return this.database.transaction(async (tx) => {
+      const draft = tx.get<{ item: string }>(
+        "select item from team_session_drafts where scope_key = ? and asset_id = ? and published is null",
+        scope,
+        id,
+      );
+      if (!draft) return false;
+      const catalogRow = tx.get<{ cache_key: string }>(
+        "select cache_key from team_session_catalog where scope_key = ? and asset_id = ?",
+        scope,
+        id,
+      );
+      tx.run(
+        "delete from team_session_drafts where scope_key = ? and asset_id = ? and published is null",
+        scope,
+        id,
+      );
+      tx.run(
+        "delete from team_session_catalog where scope_key = ? and asset_id = ?",
+        scope,
+        id,
+      );
+      if (catalogRow) {
+        const remaining = tx.get<{ count: number }>(
+          "select count(*) as count from team_session_catalog where cache_key = ?",
+          catalogRow.cache_key,
+        );
+        if (!remaining || remaining.count === 0) {
+          tx.run("delete from team_session_snapshots where cache_key = ?", catalogRow.cache_key);
+          tx.run("delete from sessions where team_snapshot_key = ?", catalogRow.cache_key);
+        }
+      }
+      return true;
+    });
+  }
+
   async list(
     scope: string,
     page: number,

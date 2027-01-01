@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Copy, Download, PackageSearch, Search, X } from "lucide-react";
 import type { TeamWorkspaceApi } from "../../../../preload/team-workspace";
 import type { TeamCatalog, TeamPayload } from "../../../../shared/ipc/team-workspace";
 import type { TeamSelection } from "./team-workspace-page";
 import type { LanguageMode } from "../../language";
 import { Markdown } from "../../markdown";
+import { useAnimatedPresence } from "../../ui/use-animated-presence";
 import { markdownPreview, skillMarkdownBody } from "../../markdown-preview";
 import { SkillFileTabs } from "../skills/skill-file-tabs";
 
@@ -21,17 +22,25 @@ export function TeamAssetsPanel({
   selection,
   refreshKey = 0,
   api = window.sessionSearch.teamWorkspace,
+  headerActions,
+  compactHeaderActions,
 }: {
   onCopied?(): void;
   language: LanguageMode;
   selection: TeamSelection;
   refreshKey?: number;
   api?: TeamWorkspaceApi;
+  headerActions?: ReactNode;
+  compactHeaderActions?: ReactNode;
 }) {
   const l = (en: string, zh: string) => (language === "zh" ? zh : en);
   const [catalog, setCatalog] = useState<TeamCatalog | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
+  const readerPresence = useAnimatedPresence(selected !== null, 130);
+  const lastSelectedRef = useRef<string | null>(null);
+  if (selected !== null) lastSelectedRef.current = selected;
+  const shownSelected = selected ?? (readerPresence.mounted ? lastSelectedRef.current : null);
   const [query, setQuery] = useState("");
   const [error, setError] = useState("");
   const [exporting, setExporting] = useState(false);
@@ -149,7 +158,7 @@ export function TeamAssetsPanel({
 
   return (
     <div
-      className={`team-documents-layout${selected ? " has-reader" : ""}`}
+      className={`team-documents-layout${shownSelected ? " has-reader" : ""}`}
       onKeyDown={(event) => {
         if (event.key === "Escape" && selected) {
           event.stopPropagation();
@@ -163,11 +172,14 @@ export function TeamAssetsPanel({
             <h2>Skills <span className="team-count">{allSkills.length}</span></h2>
             <p>{l("Skills shared by your team. Syncing updates them in enabled working directories.", "团队共用的技能，拉取时统一更新到已启用的工作目录。")}</p>
           </div>
-          {allSkills.length ? (
-            <button type="button" disabled={exporting || selection.busy} onClick={() => void exportSkills(allSkills.map((skill) => skill.id))}>
-              <Download size={14} />{exporting ? l("Exporting…", "正在导出…") : l("Export all as ZIP", "全部导出 ZIP")}
-            </button>
-          ) : null}
+          <div className="team-space-actions team-panel-head-actions">
+            {selected ? compactHeaderActions : headerActions}
+            {allSkills.length ? (
+              <button type="button" disabled={exporting || selection.busy} onClick={() => void exportSkills(allSkills.map((skill) => skill.id))}>
+                <Download size={14} />{exporting ? l("Exporting…", "正在导出…") : selected ? "ZIP" : l("Export all as ZIP", "全部导出 ZIP")}
+              </button>
+            ) : null}
+          </div>
         </header>
 
         {allSkills.length > 0 ? (
@@ -227,19 +239,19 @@ export function TeamAssetsPanel({
         )}
       </section>
 
-      {selected ? (
-        <aside ref={panel} tabIndex={-1} className="team-document-reader team-workspace" aria-label={l("Skill details", "Skill 详情")}>
+      {readerPresence.mounted && shownSelected ? (
+        <aside ref={panel} tabIndex={-1} className="team-document-reader team-workspace" data-state={readerPresence.state} aria-label={l("Skill details", "Skill 详情")}>
           <header className="team-document-reader-head">
             <div>
               <small>{l("Team Skill", "团队 Skill")}</small>
-              <h3>{selected}</h3>
+              <h3>{shownSelected}</h3>
               {preview ? <small>{preview.files.length} {l("files", "个文件")} · {preview.commit.slice(0, 8)}</small> : null}
             </div>
             <div className="team-space-actions">
-              <button type="button" className="is-primary" disabled={copying || selection.busy} onClick={() => void copyToLibrary(selected)}>
+              <button type="button" className="is-primary" disabled={copying || selection.busy} onClick={() => void copyToLibrary(shownSelected)}>
                 <Copy size={14} />{l("Add to Skill library", "加入 Skill 库")}
               </button>
-              <button type="button" disabled={exporting || selection.busy} onClick={() => void exportSkills([selected])}>
+              <button type="button" disabled={exporting || selection.busy} onClick={() => void exportSkills([shownSelected])}>
                 <Download size={14} />{l("Export ZIP", "导出 ZIP")}
               </button>
               <button type="button" className="team-icon-button" aria-label={l("Close Skill", "关闭 Skill")} onClick={close}>
@@ -261,7 +273,7 @@ export function TeamAssetsPanel({
                     activeFile={preview.file}
                     ariaLabel={l("Skill files", "Skill 文件")}
                     language={language}
-                    onSelect={(filePath) => void open(selected, undefined, filePath)}
+                    onSelect={(filePath) => void open(shownSelected, undefined, filePath)}
                   />
                 ) : null}
 

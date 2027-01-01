@@ -525,3 +525,35 @@ it("saves a configuration through IPC and reads the same local value and Diff wi
   expect(await api.request({ action: "push-inspect", scope, revision, item: { kind: "local-resource", key: "documents:guide" } })).toMatchObject({ ok: true, data: { kind: "push-inspection", value: { item: { files: [{ before: null, after: "Saved local content" }] } } } });
   expect(remote).not.toHaveBeenCalled();
 });
+
+it("unstages a single local resource and disconnects a team repository after confirmation without deleting local files", async () => {
+  const { api, workspace, confirm } = harness();
+  await workspace.store.initialize();
+  await workspace.addTeam({ id: "team-rm", name: "Acme", repository: "https://github.com/example/assets", makeDefault: true });
+  await workspace.setTeamEnabled(true);
+  const scope = { teamId: "team-rm", repository: "https://github.com/example/assets" };
+  const revision = "1".repeat(40);
+  const assetsDir = path.join(path.dirname(workspace.store.filePath), "assets");
+  await fs.mkdir(assetsDir, { recursive: true });
+  await fs.writeFile(path.join(assetsDir, "team-rm.json"), JSON.stringify({ schemaVersion: 2, repository: scope.repository, commit: revision, skills: [], workConfigs: [] }));
+
+  const envChange = { kind: "environment" as const, operation: "create" as const, value: { name: "TEAM_DROP", value: "local", targets: ["codex" as const] } };
+  await api.request({ action: "workspace-stage", scope, items: [{ kind: "configuration", key: "env-drop", change: envChange }] });
+  const afterUnstage = await api.request({ action: "workspace-unstage", scope, keys: ["environment:TEAM_DROP"] });
+  expect(afterUnstage).toMatchObject({ ok: true, data: { kind: "workspace-changes", value: [] } });
+
+  const folder = path.join(root, "keep-local");
+  await fs.mkdir(folder, { recursive: true });
+  const sentinel = path.join(folder, "keep.txt");
+  await fs.writeFile(sentinel, "safe");
+  await workspace.connectDirectory("team-rm", folder, ["codex"]);
+
+  confirm.mockResolvedValueOnce(false);
+  expect(await api.request({ action: "remove-team", teamId: "team-rm", repository: scope.repository })).toEqual({ ok: true, data: { kind: "cancelled" } });
+  expect((await workspace.store.read())?.teams).toHaveLength(1);
+
+  confirm.mockResolvedValueOnce(true);
+  const removed = await api.request({ action: "remove-team", teamId: "team-rm", repository: scope.repository });
+  expect(removed).toMatchObject({ ok: true, data: { kind: "snapshot", value: { config: { teams: [], defaultTeamId: null }, directories: [] } } });
+  expect(await fs.readFile(sentinel, "utf8")).toBe("safe");
+});

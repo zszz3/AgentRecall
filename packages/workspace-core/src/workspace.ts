@@ -52,6 +52,42 @@ export class WorkspaceService {
     });
   }
 
+  /**
+   * Disconnects a team repository from local config and cleans per-team cache sidecars.
+   * Never touches bound local working directory files or the remote repository.
+   */
+  async removeTeam(teamId: string, expectedRepository?: string): Promise<void> {
+    await this.store.update((config) => {
+      const target = config.teams.find((team) => team.id === teamId);
+      if (!target) throw new WorkspaceError("NO_TEAM", "团队不存在，请刷新。");
+      if (expectedRepository !== undefined && target.repository !== expectedRepository) {
+        throw new WorkspaceError("TEAM_CHANGED", "团队仓库已改变，请刷新后重试。");
+      }
+      const teams = config.teams.filter((team) => team.id !== teamId);
+      const directories = this.directoryConnections(config).filter((entry) => entry.teamId !== teamId);
+      const projects = config.projects.flatMap((project) => {
+        if (project.teamId !== teamId) return [project];
+        // Logical team-only projects have no local root; drop them cleanly.
+        if (project.root === null) return [];
+        return [{ ...project, teamId: null }];
+      });
+      return {
+        ...config,
+        teams,
+        defaultTeamId: config.defaultTeamId === teamId ? null : config.defaultTeamId,
+        ...(config.schemaVersion >= 3 ? { directories } : {}),
+        projects,
+      };
+    });
+    const baseDir = path.dirname(this.store.filePath);
+    await Promise.allSettled([
+      fs.rm(path.join(baseDir, "assets", `${teamId}.json`), { force: true }),
+      fs.rm(path.join(baseDir, "assets", `${teamId}.working.json`), { force: true }),
+      fs.rm(path.join(baseDir, "pulls", teamId), { recursive: true, force: true }),
+      fs.rm(path.join(baseDir, "trust", `${teamId}.json`), { force: true }),
+    ]);
+  }
+
   async setDefaultTeam(teamId: string | null): Promise<WorkspaceConfig> {
     return this.store.update((config) => ({ ...config, defaultTeamId: teamId }));
   }

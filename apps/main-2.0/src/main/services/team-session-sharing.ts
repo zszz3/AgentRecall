@@ -289,6 +289,10 @@ export class TeamSessionSharing {
 
   localDrafts(context: TeamSessionContext) { return this.cache().drafts(this.catalogScope(context)); }
 
+  async discardLocal(context: TeamSessionContext, id: number): Promise<boolean> {
+    return this.cache().deleteDraft(this.catalogScope(context), id);
+  }
+
   async inspectLocal(context: TeamSessionContext, id: number, signal: AbortSignal): Promise<TeamSessionContent> {
     const item = (await this.localDrafts(context)).find(item => item.id === id);
     if (!item) throw new WorkspaceError("TEAM_LOCAL_CHANGED", "本地会话已变化，请刷新列表。");

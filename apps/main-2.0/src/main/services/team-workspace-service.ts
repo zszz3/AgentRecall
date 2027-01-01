@@ -17,7 +17,7 @@ interface TeamDialogs {
   saveFile(owner: number, bytes: Uint8Array, suggestedName: string): Promise<boolean>;
 }
 
-const writes = new Set<TeamRequest["action"]>(["session-restore", "session-export", "workspace-stage", "push-preview", "push-publish", "trust-reset", "configuration-preview", "configuration-publish", "team-transport", "connect-directory", "update-directory", "disconnect-directory", "create-project", "document-install", "session-preview", "session-publish", "session-withdraw", "session-download", "enable", "add-team", "default-team", "add-project", "bind-project", "remove-project", "sync", "skill-install", "work-install", "work-update", "work-uninstall"]);
+const writes = new Set<TeamRequest["action"]>(["session-restore", "session-export", "workspace-stage", "workspace-unstage", "push-preview", "push-publish", "trust-reset", "configuration-preview", "configuration-publish", "team-transport", "connect-directory", "update-directory", "disconnect-directory", "create-project", "document-install", "session-preview", "session-publish", "session-withdraw", "session-download", "enable", "add-team", "remove-team", "default-team", "add-project", "bind-project", "remove-project", "sync", "skill-copy", "skill-install", "work-install", "work-update", "work-uninstall"]);
 
 /** The member's AgentRecall Skill library as seen by team operations. */
 export interface TeamSkillLibrary {
@@ -117,6 +117,7 @@ export class TeamWorkspaceService {
     switch (request.action) {
       case "snapshot": return snapshot();
       case "workspace-stage": return { kind: "workspace-changes", value: await this.push.stage(owner, request.scope, request.items, signal) };
+      case "workspace-unstage": return { kind: "workspace-changes", value: await this.push.unstage(owner, request.scope, request.keys, signal) };
       case "workspace-changes": return { kind: "workspace-changes", value: await this.push.changes(request.scope) };
       case "push-discard": this.push.discard(owner, request.token); return { kind: "cancelled" };
       case "push-inspect": return { kind: "push-inspection", value: await this.push.inspect(request.scope, request.revision, request.item, signal) };
@@ -134,6 +135,20 @@ export class TeamWorkspaceService {
         await workspace.store.initialize();
         await workspace.addTeam({ id: request.id, name: request.name, repository: request.repository, transport: request.transport, makeDefault: request.makeDefault });
         return snapshot();
+      case "remove-team": {
+        const config = await workspace.store.read();
+        const target = config?.teams.find((entry) => entry.id === request.teamId);
+        if (!target) throw new WorkspaceError("NO_TEAM", "团队不存在，请刷新。");
+        if (target.repository !== request.repository) throw new WorkspaceError("TEAM_CHANGED", "团队仓库已改变，请刷新后重试。");
+        if (!await this.dialogs.confirm(owner, `断开团队仓库「${target.name}」？仅移除本地连接配置与缓存，工作目录里的文件和远端仓库都将保留。`)) return { kind: "cancelled" };
+        if (signal.aborted) throw new WorkspaceError("CANCELLED", "操作已取消。");
+        for (const [token, draft] of this.configurationPreviews) {
+          if (draft.preview.repository === request.repository) this.configurationPreviews.delete(token);
+        }
+        this.push.cancel(owner);
+        await workspace.removeTeam(request.teamId, request.repository);
+        return snapshot();
+      }
       case "team-transport":
         await workspace.setTeamTransport(request.id, request.transport);
         return snapshot();
@@ -346,9 +361,10 @@ export class TeamWorkspaceService {
           files: skill!.files.map(file => ({ relativePath: file.path, contents: Buffer.from(file.content, "base64"), mode: file.executable ? 0o755 : 0o644 })),
         };
         let result: ManagedSkillImportResult;
-        try { result = this.library.add(input); }
-        catch (error) {
-          throw new WorkspaceError("SKILL_LIBRARY_FAILED", `没能把「${request.id}」加入 Skill 库：${error instanceof Error ? error.message : String(error)}。如果库里已有同名 Skill，请先在「本 App Skill」里删除它再试。`);
+        try {
+          result = this.library.add(input);
+        } catch (addError) {
+          throw new WorkspaceError("SKILL_LIBRARY_FAILED", `没能把「${request.id}」加入 Skill 库：${addError instanceof Error ? addError.message : String(addError)}。如果库里已有同名 Skill，请先在「本 App Skill」里删除它再试。`);
         }
         return complete(result.status === "existing" ? `Skill 库里已经有相同的「${request.id}」。` : `已把「${request.id}」加入 Skill 库，可以在「本 App Skill」里安装到各个 Agent。`);
       }

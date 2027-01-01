@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, ChevronLeft, ChevronRight, Download, LoaderCircle, MessagesSquare, RefreshCw, X } from "lucide-react";
+import { ArrowDown, Check, ChevronLeft, ChevronRight, Download, FolderOpen, LoaderCircle, MessagesSquare, X } from "lucide-react";
 import type { TeamSessionFetchState, TeamSessionSnapshot, TeamSessionTurnsPage, TeamSessionPage, TeamSharedSession } from "../../../../shared/team-sessions";
 import type { TeamWorkspaceApi } from "../../../../preload/team-workspace";
 import type { TeamRequest } from "../../../../shared/ipc/team-workspace";
@@ -16,13 +16,31 @@ import { TeamSessionReader } from "./team-session-reader";
 const itemKey = (item: { id: number; digest: string }) => `${item.id}:${item.digest}`;
 const active = (phase?: TeamSessionFetchState["phase"]) => phase === "queued" || phase === "downloading" || phase === "indexing";
 
-export function TeamSessionsPanel({ selection, language, refreshKey = 0, api = window.sessionSearch.teamWorkspace }: { selection: TeamSelection; language: LanguageMode; refreshKey?: number; api?: TeamWorkspaceApi }) {
+export function TeamSessionsPanel({
+  selection,
+  language,
+  refreshKey = 0,
+  api = window.sessionSearch.teamWorkspace,
+  onPull,
+  pullBusy = false,
+  hasBoundDirectories = false,
+  onOpenDirectories,
+}: {
+  selection: TeamSelection;
+  language: LanguageMode;
+  refreshKey?: number;
+  api?: TeamWorkspaceApi;
+  onPull?: () => void;
+  pullBusy?: boolean;
+  hasBoundDirectories?: boolean;
+  onOpenDirectories?: () => void;
+}) {
   const l = (en: string, zh: string) => language === "zh" ? zh : en;
   const { team, enabled } = selection;
   const cache = teamSessionReadCache(api);
   const scope = { teamId: team.id, repository: team.repository };
   const [list, setList] = useState<TeamSessionPage | null>(null);
-  const [page, setPage] = useState(1), [refresh, setRefresh] = useState(0), [pollVersion, setPollVersion] = useState(0);
+  const [page, setPage] = useState(1), [pollVersion, setPollVersion] = useState(0);
   const [selected, setSelected] = useState<TeamSharedSession | null>(null);
   const [snapshot, setSnapshot] = useState<TeamSessionSnapshot | null>(null);
   const [firstPage, setFirstPage] = useState<TeamSessionTurnsPage | null>(null);
@@ -68,7 +86,7 @@ export function TeamSessionsPanel({ selection, language, refreshKey = 0, api = w
       }).catch(() => { if (live) setError(l("Could not load shared sessions.", "共享会话读取失败，请刷新重试。")); }).finally(() => { if (live) setLoading(false); });
     }
     return () => { live = false; generation.current++; };
-  }, [api, team.id, team.repository, enabled, page, refresh, refreshKey, selection.busy, searchQuery, searchIncludesTools]);
+  }, [api, team.id, team.repository, enabled, page, refreshKey, searchQuery, searchIncludesTools]);
   useEffect(() => {
     if (!list || !enabled) return;
     let live = true;
@@ -120,40 +138,87 @@ export function TeamSessionsPanel({ selection, language, refreshKey = 0, api = w
         setStates(values => [...values.filter(value => itemKey(value) !== itemKey(item)), state]);
       } else if (reply.data.kind === "complete") {
         setFeedback(reply.data.message);
-        if (request.action === "session-withdraw") setRefresh(value => value + 1);
+        if (request.action === "session-withdraw") {
+          setList((current) => current ? { ...current, items: current.items.filter((entry) => itemKey(entry) !== itemKey(item)) } : current);
+          setSelected((current) => current && itemKey(current) === itemKey(item) ? null : current);
+        }
       }
       setPollVersion(value => value + 1);
     } catch { if (current === generation.current) setError(l("Request failed. Try again.", "请求未完成，请重试。")); }
     finally { inFlight.current.delete(key); if (current === generation.current) setPending([...inFlight.current].filter(value => value.startsWith(`${current}:`)).map(value => value.slice(value.indexOf(":") + 1))); }
   }
+  const [confirmWithdraw, setConfirmWithdraw] = useState(false);
   const visible = list?.items ?? [];
+  const locale = language === "zh" ? "zh-CN" : "en-US";
+  const isEmptyInitial = !loading && !searchQuery && visible.length === 0 && page === 1;
+  const isEmptySearch = !loading && Boolean(searchQuery) && visible.length === 0 && page === 1;
+  useEffect(() => { setConfirmWithdraw(false); }, [selected?.id, selected?.digest]);
   return <section className="team-session-browser">
-    <header className="team-session-toolbar">
-      <SearchBox
-        platform={window.sessionSearch?.platform ?? "linux"}
-        placeholder={l("Search shared sessions…", "搜索共享会话…")}
-        recentLabel={l("Recent searches", "最近搜索")}
-        clearRecentLabel={l("Clear", "清空")}
-        deleteRecentLabel={l("Delete recent search", "删除最近搜索")}
-        submittedValue={searchQuery}
-        showResumeShortcut={false}
-        onSearch={value => { setSearchQuery(value.trim()); setPage(1); }}
-      />
-      <label className="team-session-search-option" title={l("Search tool responses as well as conversation text. Does not change the reader.", "将工具返回内容纳入搜索，不影响会话阅读。")}>
-        <input type="checkbox" checked={includeTools} disabled={!enabled} onChange={event => { setIncludeTools(event.currentTarget.checked); if (searchQuery) setPage(1); }} />
-        <span>{l("Include tool output in search", "搜索包含工具输出")}</span>
-      </label>
-      <span className="team-session-count" aria-live="polite">{list ? `${list.items.length} ${l("sessions", "条")}` : ""}</span>
-      <button className="team-session-refresh" aria-label={l("Refresh sessions", "刷新会话")} disabled={loading} onClick={() => setRefresh(value => value + 1)}><RefreshCw size={15}/></button>
-    </header>
+    {!isEmptyInitial ? (
+      <header className="team-session-toolbar">
+        <SearchBox
+          platform={window.sessionSearch?.platform ?? "linux"}
+          placeholder={l("Search shared sessions…", "搜索共享会话…")}
+          recentLabel={l("Recent searches", "最近搜索")}
+          clearRecentLabel={l("Clear", "清空")}
+          deleteRecentLabel={l("Delete recent search", "删除最近搜索")}
+          submittedValue={searchQuery}
+          showResumeShortcut={false}
+          onSearch={value => { setSearchQuery(value.trim()); setPage(1); }}
+        />
+        <label className="team-session-search-option" title={l("Search tool responses as well as conversation text. Does not change the reader.", "将工具返回内容纳入搜索，不影响会话阅读。")}>
+          <input type="checkbox" checked={includeTools} disabled={!enabled} onChange={event => { setIncludeTools(event.currentTarget.checked); if (searchQuery) setPage(1); }} />
+          <span>{l("Include tool output in search", "搜索包含工具输出")}</span>
+        </label>
+        <span className="team-session-count" aria-live="polite">{list ? `${list.items.length} ${l("sessions", "条")}` : ""}</span>
+      </header>
+    ) : null}
     {error && <p role="alert" className="team-workspace-error">{error}</p>}{feedback && <p role="status" className="team-workspace-notice">{feedback}</p>}
+    {isEmptyInitial ? (
+      <div className="team-session-empty-card">
+        <span className="team-avatar"><MessagesSquare size={22} aria-hidden="true" /></span>
+        <h3>{enabled ? l("No shared sessions yet", "还没有同步到团队共享会话") : l("Team sync is paused", "团队同步已停用")}</h3>
+        <p>{enabled
+          ? l("Pull updates from the team repository to read shared conversations, or click \"Share to team\" inside any local session to publish one manually.", "点击下方拉取按钮即可同步成员分享的对话；也可以在任意本地会话详情页点击「分享到团队」手动发布。")
+          : l("Re-enable team features in the banner above or in Settings → Team to sync and browse shared sessions.", "请在上方提示条或「设置 → 团队」中重新启用团队功能后，再拉取与浏览共享会话。")}</p>
+        {enabled && (onPull || onOpenDirectories) ? (
+          <div className="team-session-empty-actions">
+            {onPull ? (
+              <button type="button" className="team-button is-primary" disabled={!enabled || pullBusy} onClick={onPull}>
+                {pullBusy ? <LoaderCircle size={14} className="team-session-spinner" aria-hidden="true" /> : <ArrowDown size={14} aria-hidden="true" />}
+                <span>{pullBusy ? l("Pulling…", "拉取中…") : l("Pull team updates", "立即 Pull 同步")}</span>
+              </button>
+            ) : null}
+            {onOpenDirectories ? (
+              <button type="button" className="team-button" onClick={onOpenDirectories}>
+                <FolderOpen size={14} aria-hidden="true" />
+                <span>{hasBoundDirectories ? l("Manage working directories", "管理工作目录") : l("Bind working directory", "绑定本地工作目录")}</span>
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+        {enabled && !hasBoundDirectories ? (
+          <small className="team-session-empty-hint">{l("Tip: bind a local project folder if you also want team Skills, rules, and MCP synced into it.", "提示：如需同时将团队 Skills、规范文档与 MCP 同步到本机项目，请先绑定本地工作目录。")}</small>
+        ) : null}
+      </div>
+    ) : isEmptySearch ? (
+      <div className="team-session-empty-card">
+        <span className="team-avatar"><MessagesSquare size={22} aria-hidden="true" /></span>
+        <h3>{l(`No shared sessions match "${searchQuery}"`, `没有匹配「${searchQuery}」的共享会话`)}</h3>
+        <div className="team-session-empty-actions">
+          <button type="button" className="team-button" onClick={() => { setSearchQuery(""); setPage(1); }}>
+            {l("Clear search", "清空搜索")}
+          </button>
+        </div>
+      </div>
+    ) : (
     <ResizableSplit className="team-session-split" label={l("Session list width", "会话列表宽度")} storageKey="agentrecall.team-session-list-width" initialWidth={340} minWidth={250} maxWidth={480} minContentWidth={400}>
       <div className="team-session-list-pane">
         <div className="team-session-list" aria-label={l("Shared session list", "共享会话列表")}>
           {loading ? <p className="team-session-placeholder" role="status">{l("Loading…", "正在读取…")}</p> : visible.map(item => {
             const phase = stateFor(item)?.phase, key = itemKey(item);
             return <div className={`session-row team-session-row ${selected && itemKey(selected) === key && selected.match?.turnId === item.match?.turnId ? "selected" : ""}`} key={`${key}:${item.match?.turnId ?? "session"}`}>
-              <button className="team-session-select session-main" onClick={() => {
+              <button type="button" className="team-session-select session-main" onClick={() => {
                 const cached = cache.peek({ action: "session-open", scope, id: item.id, digest: item.digest });
                 const turns = cache.peek({ action: "session-turns", scope, id: item.id, digest: item.digest, record: item.match?.record ?? 0, offset: item.match?.offset ?? 0 });
                 setSelected(item); setError("");
@@ -161,7 +226,7 @@ export function TeamSessionsPanel({ selection, language, refreshKey = 0, api = w
                 setFirstPage(turns?.ok && turns.data.kind === "session-turns" ? turns.data.value : null);
               }} aria-pressed={selected?.id === item.id && selected?.match?.turnId === item.match?.turnId}>
                 <span className="session-title"><span className="session-name">{item.title}</span></span>
-                <span className="session-meta"><span className="team-session-agent">{agentLabel(item.source ?? stateFor(item)?.source)}</span><span>{item.local ? l("Local · pending Push", "本地 · 待上传") : item.author}</span><span>{new Date(item.createdAt).toLocaleDateString()}</span></span>
+                <span className="session-meta"><span className="team-session-agent">{agentLabel(item.source ?? stateFor(item)?.source)}</span><span>{item.local ? l("Local · pending Push", "本地 · 待上传") : item.author}</span><span>{new Date(item.createdAt).toLocaleDateString(locale)}</span></span>
                 {item.match && <span className="team-session-match">Turn {item.match.turnIndex + 1} · <HighlightedSearchText text={item.match.snippet} terms={[searchQuery]}/></span>}
                 <span className={`team-session-status ${phase ?? "remote"}`}>{active(phase) ? <LoaderCircle size={12} className="team-session-spinner"/> : phase === "ready" ? <Check size={12}/> : null}{phaseLabel(phase)}</span>
               </button>
@@ -169,15 +234,17 @@ export function TeamSessionsPanel({ selection, language, refreshKey = 0, api = w
           })}
           {!loading && !visible.length && <div className="team-session-placeholder"><MessagesSquare size={24}/><p>{searchQuery ? l("No matching sessions", "没有匹配的会话") : l("No shared sessions yet", "本地没有共享会话，请先 Pull")}</p></div>}
         </div>
-        <footer className="team-session-pagination"><button className="icon-button" aria-label={l("Previous page", "上一页会话")} disabled={loading || page === 1} onClick={() => setPage(value => value - 1)}><ChevronLeft size={15}/></button><span>{page}</span><button className="icon-button" aria-label={l("Next page", "下一页会话")} disabled={loading || !list?.hasMore || page >= 100} onClick={() => setPage(value => value + 1)}><ChevronRight size={15}/></button></footer>
+        {visible.length > 0 || page > 1 ? (
+          <footer className="team-session-pagination"><button type="button" className="icon-button" aria-label={l("Previous page", "上一页会话")} disabled={loading || page === 1} onClick={() => setPage(value => value - 1)}><ChevronLeft size={15}/></button><span>{page}</span><button type="button" className="icon-button" aria-label={l("Next page", "下一页会话")} disabled={loading || !list?.hasMore || page >= 100} onClick={() => setPage(value => value + 1)}><ChevronRight size={15}/></button></footer>
+        ) : null}
       </div>
       <div className="team-session-detail-pane">
         {selected ? <>
-          <header className="detail-header"><div><div className="detail-badges"><span className="source-badge">{agentLabel(selected.source ?? selectedState?.source)}</span><span className="team-session-status">{phaseLabel(selectedState?.phase)}</span></div><h3 className="detail-title-row">{selected.title}</h3><div className="session-meta"><span>{selected.author}</span><span>{new Date(selected.createdAt).toLocaleDateString()}</span></div></div>
+          <header className="detail-header"><div><div className="detail-badges"><span className="source-badge">{agentLabel(selected.source ?? selectedState?.source)}</span><span className="team-session-status">{phaseLabel(selectedState?.phase)}</span></div><h3 className="detail-title-row">{selected.title}</h3><div className="session-meta"><span>{selected.author}</span><span>{new Date(selected.createdAt).toLocaleDateString(locale)}</span></div></div>
             <div className="team-session-detail-actions">
-              <button className="team-button is-primary" disabled={!enabled || !snapshot || opening || pending.includes(itemKey(selected))} onClick={() => void run({ action: "session-restore", scope, id: selected.id, digest: selected.digest }, selected)}><Download size={14}/>{l("Export as Session", "导出为 Session")}</button>
-              {(["markdown", "json"] as const).map(format => <button key={format} className="team-button" disabled={!enabled || !snapshot || opening || pending.includes(itemKey(selected))} onClick={() => void run({ action: "session-export", scope, id: selected.id, digest: selected.digest, format }, selected)}><Download size={14}/>{format === "markdown" ? l("Export MD", "导出 MD") : l("Export JSON", "导出 JSON")}</button>)}
-              <button className="icon-button" aria-label={l("Close reader", "关闭阅读")} onClick={() => setSelected(null)}><X size={16}/></button></div>
+              <button type="button" className="team-button is-primary" disabled={!enabled || !snapshot || opening || pending.includes(itemKey(selected))} onClick={() => void run({ action: "session-restore", scope, id: selected.id, digest: selected.digest }, selected)}><Download size={14}/>{l("Export as Session", "导出为 Session")}</button>
+              {(["markdown", "json"] as const).map(format => <button type="button" key={format} className="team-button" disabled={!enabled || !snapshot || opening || pending.includes(itemKey(selected))} onClick={() => void run({ action: "session-export", scope, id: selected.id, digest: selected.digest, format }, selected)}><Download size={14}/>{format === "markdown" ? l("Export MD", "导出 MD") : l("Export JSON", "导出 JSON")}</button>)}
+              <button type="button" className="icon-button" aria-label={l("Close reader", "关闭阅读")} onClick={() => setSelected(null)}><X size={16}/></button></div>
           </header>
           <div className="team-session-detail-body">
             {snapshot ? <TeamSessionReader key={`${team.id}:${itemKey(selected)}:${selected.match?.turnId ?? "session"}`} query={searchQuery} snapshot={snapshot} initialPage={firstPage} item={selected} scope={scope} api={api} language={language}/> : <div className="team-session-placeholder">
@@ -187,9 +254,40 @@ export function TeamSessionsPanel({ selection, language, refreshKey = 0, api = w
 
             </div>}
           </div>
-          {selected.canWithdraw && <footer className="team-session-reader-footer"><button className="team-button" disabled={!enabled || pending.includes(itemKey(selected))} onClick={() => void run({action:"session-withdraw",scope,id:selected.id},selected)}>{l("Withdraw share", "撤回分享")}</button></footer>}
-        </> : <div className="team-session-placeholder"><MessagesSquare size={32}/><h3>{l("Select a session", "选择一条会话")}</h3><p>{l("Read shared conversations and tool calls here.", "在这里阅读团队共享的对话与工具调用。")}</p></div>}
+          {selected.canWithdraw && (
+            <footer className="team-session-reader-footer">
+              {confirmWithdraw ? (
+                <div className="team-withdraw-confirm" role="group" aria-label={l("Confirm withdrawing share", "确认撤回分享")}>
+                  <span>{l("Withdraw this shared session from the team repository? Your local session stays intact.", "从团队仓库撤回这条分享？本地原会话会保留。")}</span>
+                  <button
+                    type="button"
+                    className="team-withdraw-danger"
+                    disabled={!enabled || pending.includes(itemKey(selected))}
+                    onClick={() => {
+                      setConfirmWithdraw(false);
+                      void run({ action: "session-withdraw", scope, id: selected.id }, selected);
+                    }}
+                  >
+                    {pending.includes(itemKey(selected)) ? l("Withdrawing…", "撤回中…") : l("Confirm withdraw", "确认撤回")}
+                  </button>
+                  <button type="button" onClick={() => setConfirmWithdraw(false)}>
+                    {l("Cancel", "取消")}
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={!enabled || pending.includes(itemKey(selected))}
+                  onClick={() => setConfirmWithdraw(true)}
+                >
+                  {pending.includes(itemKey(selected)) ? l("Withdrawing…", "撤回中…") : l("Withdraw share", "撤回分享")}
+                </button>
+              )}
+            </footer>
+          )}
+        </> : <div className="team-session-placeholder"><MessagesSquare size={32}/><h3>{visible.length > 0 ? l("Select a session", "选择一条会话") : l("No shared sessions ready", "暂无可阅读的共享会话")}</h3><p>{visible.length > 0 ? l("Read shared conversations and tool calls here.", "在这里阅读团队共享的对话与工具调用。") : l("Click Pull above to sync shared sessions, then read conversations and tool calls here.", "点击上方「Pull」同步团队共享会话后，即可在此阅读对话与工具调用。")}</p></div>}
       </div>
     </ResizableSplit>
+    )}
   </section>;
 }
