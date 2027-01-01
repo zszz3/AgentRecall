@@ -383,10 +383,12 @@ describe("live session deletion guards", () => {
       writeConv("antigravity", "stale-done", "DONE", staleTime);
       writeConv("antigravity", "stale-running", "RUNNING", staleTime);
       writeConv("antigravity", "wal-active", "DONE", staleTime, recentTime);
+      writeConv("antigravity-ide", "ide-recent", "DONE", recentTime);
       writeConv("antigravity-cli", "cli-recent", "DONE", recentTime);
 
       const psLines = [
         "501 /Applications/Antigravity.app/Contents/Resources/bin/language_server --standalone --app_data_dir antigravity",
+        "503 /Applications/Antigravity IDE.app/Contents/Resources/bin/language_server --standalone --app_data_dir antigravity-ide",
         "502 /Users/me/.local/bin/agy --resume cli-recent",
       ].join("\n");
       const runner = async (command: string, args: string[]) => (command === "/bin/ps" && args[0] === "-axo" ? psLines : "");
@@ -396,6 +398,7 @@ describe("live session deletion guards", () => {
         { family: "antigravity", rawId: "recent-done", pid: 501 },
         { family: "antigravity", rawId: "stale-running", pid: 501 },
         { family: "antigravity", rawId: "wal-active", pid: 501 },
+        { family: "antigravity", rawId: "antigravity-ide:ide-recent", pid: 503 },
         { family: "antigravity", rawId: "cli-recent", pid: 502 },
       ]));
       expect(snapshot.sessions.find((session) => session.rawId === "stale-done")).toBeUndefined();

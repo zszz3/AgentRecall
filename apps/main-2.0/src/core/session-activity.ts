@@ -493,7 +493,18 @@ function antigravityProcessDataDir(tokens: string[]): string | null {
   if (tokens.length === 0) return null;
   const executable = path.basename(tokens[0]).toLowerCase().replace(/\.(exe|cmd|bat)$/, "");
   const explicitDir = extractFlagValue(tokens, "--app_data_dir");
-  if (executable === "language_server") {
+  let isLanguageServer = executable === "language_server";
+  if (!isLanguageServer) {
+    // macOS `ps -axo pid=,command=` leaves spaces in `.app` bundle paths unquoted (e.g. `Antigravity IDE.app`).
+    for (const token of tokens) {
+      if (token.startsWith("-")) break;
+      if (path.basename(token).toLowerCase().replace(/\.(exe|cmd|bat)$/, "") === "language_server") {
+        isLanguageServer = true;
+        break;
+      }
+    }
+  }
+  if (isLanguageServer) {
     return explicitDir && (explicitDir === "antigravity" || explicitDir === "antigravity-ide") ? explicitDir : null;
   }
   if (executable === "agy") {
@@ -592,10 +603,11 @@ function appendLiveAntigravitySessions(
       const recent = nowMs - latestMtimeMs <= ANTIGRAVITY_LIVE_ACTIVITY_WINDOW_MS;
       const running = recent || readLastNonEmptyJsonStatus(transcriptPath) === "RUNNING";
       if (!running) continue;
-      const key = `antigravity:${candidate.rawId}`;
+      const rawId = dirName === "antigravity-ide" ? `antigravity-ide:${candidate.rawId}` : candidate.rawId;
+      const key = `antigravity:${rawId}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      sessions.push({ family: "antigravity", rawId: candidate.rawId, pid });
+      sessions.push({ family: "antigravity", rawId, pid });
     }
   }
 }
