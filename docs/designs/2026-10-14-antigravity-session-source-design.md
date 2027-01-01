@@ -24,7 +24,7 @@ Antigravity 是常见的同类编码代理之一，但 AgentRecall 此前无法�
 
 ## 非目标
 
-- 不提供实时跟踪、Supabase 云端会话同步或“在原应用中打开”；桌面版会话不提供 Resume（CLI 会话通过 `agy --resume <id>` 恢复）。迁移不会修改原会话。
+- 提供会话列表的打开/运行状态（基于 `language_server --app_data_dir` 与 `agy` 存活进程结合近期转录/WAL 活跃时间或末行 `RUNNING`）；灵动岛尚未接入 Antigravity。不提供 Supabase 云端会话同步或“在原应用中打开”；桌面版会话不提供 Resume（CLI 会话通过 `agy --resume <id>` 恢复）。迁移不会修改原会话。
 - 不写入 Antigravity 原生 `conversations/<id>.db`，也不合成 `transcript_full.jsonl`。
 - 不展示模型名：会话 DB 中只有配置 id 和混杂在提示文本里的模型串，无法可靠归属到单次会话，AgentRecall 也没有模型展示位。
 - 不索引 `conversations/*.db` 中未出现在 `brain/` 的会话（例如仅剩归档注解的已删除会话）。

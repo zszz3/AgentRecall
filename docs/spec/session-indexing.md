@@ -111,6 +111,7 @@ Session 页提交非空查询后可展开「相似会话 · 仅本机」。此�
 
 - 原始编码 Agent 会话文件默认是只读来源。Resume 由原 Agent 执行；迁移和恢复创建新副本。编辑或删除源数据必须有明确产品契约和确认界面。
 - Antigravity 桌面版、IDE 和 CLI 均支持只读迁出；IDE（`~/.gemini/antigravity-ide`）并入 `antigravity` 来源并使用独立 `antigravity-ide:` 会话键和用量键前缀，备份目录 `~/.gemini/antigravity-backup` 不参与索引。迁入 CLI 时写入 Markdown 交接文件，不创建索引记录；`indexed: false` 在此表示预期跳过，不是迁移失败。由 CLI 创建的原生会话沿用常规发现流程，见[本地迁移契约](../designs/2026-10-14-antigravity-session-source-design.md#本地迁移)。
+- 本机会话列表的实时状态（[session-activity.ts](../../apps/main-2.0/src/core/session-activity.ts)）在检测到 `language_server --app_data_dir <antigravity|antigravity-ide>` 或 `agy` 进程存活时，把近期修改（2 分钟内，含 `-wal` 侧车）或转录末行 `status` 为 `RUNNING` 的会话标记为打开（每个根目录最多扫描最近修改的 50 个会话目录）。
 - 保留源数据的可还原性：模型可见消息、工具事件、附件、用量、压缩标记及父子关系必须能从源或持久化索引重建。
 - 解析与展示分离。Loader 规范化源格式；renderer 决定标签、分组和视觉密度，不改写存储语义。
 - 修改数据库或磁盘格式时，明确兼容、迁移或拒绝行为，使用合成的新旧记录验证，不能静默重新解释已有数据。

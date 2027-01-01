@@ -14,6 +14,10 @@ const CODEX_LIFECYCLE_READ_CHUNK_SIZE = 1024 * 1024;
 const CODEX_LIFECYCLE_MAX_LINE_SIZE = 512 * 1024;
 const CODEX_LIFECYCLE_MAX_READ_SIZE = 8 * 1024 * 1024;
 const CODEX_RECENT_ACTIVITY_FALLBACK_MS = 2 * 60 * 1000;
+const ANTIGRAVITY_LIVE_ACTIVITY_WINDOW_MS = 2 * 60 * 1000;
+const ANTIGRAVITY_LIVE_MAX_CANDIDATES = 50;
+const ANTIGRAVITY_TAIL_READ_BYTES = 64 * 1024;
+const ANTIGRAVITY_LIVE_DIRS = new Set(["antigravity", "antigravity-ide", "antigravity-cli"]);
 
 type ProcessListRunner = (command: string, args: string[]) => Promise<string>;
 type LiveSessionSnapshotLoader = (options?: LoadLiveSessionOptions) => Promise<LiveSessionSnapshot>;
@@ -81,6 +85,7 @@ export interface LoadLiveSessionOptions {
   includeCodeBuddy?: boolean;
   includeCodeWiz?: boolean;
   includeOmp?: boolean;
+  includeAntigravity?: boolean;
   homeDir?: string;
 }
 
@@ -179,6 +184,7 @@ function liveSessionSnapshotCacheKey(options: LoadLiveSessionOptions): string {
     includeCodeBuddy: options.includeCodeBuddy !== false,
     includeCodeWiz: options.includeCodeWiz !== false,
     includeOmp: options.includeOmp !== false,
+    includeAntigravity: options.includeAntigravity !== false,
     homeDir: options.homeDir ?? os.homedir(),
   });
 }
@@ -245,6 +251,9 @@ export async function loadLiveSessionSnapshot(options: LoadLiveSessionOptions = 
       undefined,
       ompSessionIdsByPid,
     );
+    if (options.includeAntigravity !== false) {
+      appendLiveAntigravitySessions(sessions, lines, homeDir, now.getTime(), platform);
+    }
     return {
       generatedAt,
       sessions,
@@ -462,10 +471,133 @@ async function loadWindowsLiveSessionSnapshot(
     "win32",
     ompSessionIdsByPid,
   );
+  if (options.includeAntigravity !== false) {
+    appendLiveAntigravitySessions(sessions, lines, homeDir, nowMs, "win32");
+  }
   return {
     generatedAt,
     sessions,
   };
+}
+
+function extractFlagValue(tokens: string[], flag: string): string | null {
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (token === flag && index + 1 < tokens.length) return tokens[index + 1] || null;
+    if (token.startsWith(`${flag}=`)) return token.slice(flag.length + 1) || null;
+  }
+  return null;
+}
+
+function antigravityProcessDataDir(tokens: string[]): string | null {
+  if (tokens.length === 0) return null;
+  const executable = path.basename(tokens[0]).toLowerCase().replace(/\.(exe|cmd|bat)$/, "");
+  const explicitDir = extractFlagValue(tokens, "--app_data_dir");
+  if (executable === "language_server") {
+    return explicitDir && (explicitDir === "antigravity" || explicitDir === "antigravity-ide") ? explicitDir : null;
+  }
+  if (executable === "agy") {
+    if (explicitDir && ANTIGRAVITY_LIVE_DIRS.has(explicitDir)) return explicitDir;
+    return "antigravity-cli";
+  }
+  return null;
+}
+
+function readLastNonEmptyJsonStatus(filePath: string): string | null {
+  let fd: number | null = null;
+  try {
+    const stat = fs.statSync(filePath);
+    if (stat.size <= 0) return null;
+    const readSize = Math.min(stat.size, ANTIGRAVITY_TAIL_READ_BYTES);
+    const offset = Math.max(0, stat.size - readSize);
+    const buffer = Buffer.alloc(readSize);
+    fd = fs.openSync(filePath, "r");
+    const bytesRead = fs.readSync(fd, buffer, 0, readSize, offset);
+    const chunk = buffer.subarray(0, bytesRead).toString("utf8");
+    const lines = chunk.split(/\r?\n/);
+    for (let index = lines.length - 1; index >= 0; index -= 1) {
+      const line = lines[index].trim();
+      if (!line) continue;
+      const parsed = JSON.parse(line) as { status?: unknown };
+      return typeof parsed.status === "string" ? parsed.status : null;
+    }
+  } catch {
+    // Missing, rotating, or truncated transcript lines simply report no status.
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch { /* Ignore close errors on read-only fd. */ }
+    }
+  }
+  return null;
+}
+
+function appendLiveAntigravitySessions(
+  sessions: LiveSession[],
+  lines: string[],
+  homeDir: string,
+  nowMs: number,
+  platform: NodeJS.Platform,
+): void {
+  const pidByDir = new Map<string, number>();
+  for (const line of lines) {
+    const entry = parseProcessLine(line);
+    if (!entry) continue;
+    const tokens = splitCommandLine(entry.command, platform);
+    const dataDir = antigravityProcessDataDir(tokens);
+    if (dataDir && !pidByDir.has(dataDir)) {
+      pidByDir.set(dataDir, entry.pid);
+    }
+  }
+  if (pidByDir.size === 0) return;
+
+  const seen = new Set(sessions.map((session) => `${session.family}:${session.rawId}`));
+  for (const [dirName, pid] of pidByDir) {
+    const root = path.join(homeDir, ".gemini", dirName);
+    const brainRoot = path.join(root, "brain");
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(brainRoot, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    const candidates: Array<{ rawId: string; dirMtimeMs: number }> = [];
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+      try {
+        const dirMtimeMs = fs.statSync(path.join(brainRoot, entry.name)).mtimeMs;
+        candidates.push({ rawId: entry.name, dirMtimeMs });
+      } catch {
+        // Conversation removed between readdir and stat.
+      }
+    }
+    candidates.sort((left, right) => right.dirMtimeMs - left.dirMtimeMs);
+    for (const candidate of candidates.slice(0, ANTIGRAVITY_LIVE_MAX_CANDIDATES)) {
+      const logsDir = path.join(brainRoot, candidate.rawId, ".system_generated", "logs");
+      const fullTranscript = path.join(logsDir, "transcript_full.jsonl");
+      const shortTranscript = path.join(logsDir, "transcript.jsonl");
+      const transcriptPath = fs.existsSync(fullTranscript) ? fullTranscript : (fs.existsSync(shortTranscript) ? shortTranscript : null);
+      if (!transcriptPath) continue;
+      let latestMtimeMs = 0;
+      try {
+        latestMtimeMs = fs.statSync(transcriptPath).mtimeMs;
+      } catch {
+        continue;
+      }
+      const walPath = path.join(root, "conversations", `${candidate.rawId}.db-wal`);
+      try {
+        latestMtimeMs = Math.max(latestMtimeMs, fs.statSync(walPath).mtimeMs);
+      } catch {
+        // WAL sidecar is optional and absent when closed cleanly.
+      }
+      const recent = nowMs - latestMtimeMs <= ANTIGRAVITY_LIVE_ACTIVITY_WINDOW_MS;
+      const running = recent || readLastNonEmptyJsonStatus(transcriptPath) === "RUNNING";
+      if (!running) continue;
+      const key = `antigravity:${candidate.rawId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      sessions.push({ family: "antigravity", rawId: candidate.rawId, pid });
+    }
+  }
 }
 
 async function loadPlainCodexSessionFiles(

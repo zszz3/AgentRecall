@@ -357,4 +357,61 @@ describe("live session deletion guards", () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it("detects active Antigravity desktop and CLI sessions from running processes, recent mtime/WAL, or RUNNING status", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "agent-recall-antigravity-live-"));
+    try {
+      const home = path.join(root, "home");
+      const now = new Date("2026-12-30T12:00:00.000Z");
+      const recentTime = new Date(now.getTime() - 30_000);
+      const staleTime = new Date(now.getTime() - 10 * 60_000);
+
+      const writeConv = (dir: string, id: string, status: string, mtime: Date, walMtime?: Date) => {
+        const transcript = path.join(home, ".gemini", dir, "brain", id, ".system_generated", "logs", "transcript.jsonl");
+        fs.mkdirSync(path.dirname(transcript), { recursive: true });
+        fs.writeFileSync(transcript, `${JSON.stringify({ step_index: 0, status })}\n`, "utf8");
+        fs.utimesSync(transcript, mtime, mtime);
+        if (walMtime) {
+          const wal = path.join(home, ".gemini", dir, "conversations", `${id}.db-wal`);
+          fs.mkdirSync(path.dirname(wal), { recursive: true });
+          fs.writeFileSync(wal, "", "utf8");
+          fs.utimesSync(wal, walMtime, walMtime);
+        }
+      };
+
+      writeConv("antigravity", "recent-done", "DONE", recentTime);
+      writeConv("antigravity", "stale-done", "DONE", staleTime);
+      writeConv("antigravity", "stale-running", "RUNNING", staleTime);
+      writeConv("antigravity", "wal-active", "DONE", staleTime, recentTime);
+      writeConv("antigravity-cli", "cli-recent", "DONE", recentTime);
+
+      const psLines = [
+        "501 /Applications/Antigravity.app/Contents/Resources/bin/language_server --standalone --app_data_dir antigravity",
+        "502 /Users/me/.local/bin/agy --resume cli-recent",
+      ].join("\n");
+      const runner = async (command: string, args: string[]) => (command === "/bin/ps" && args[0] === "-axo" ? psLines : "");
+
+      const snapshot = await loadLiveSessionSnapshot({ platform: "darwin", homeDir: home, now, runner });
+      expect(snapshot.sessions).toEqual(expect.arrayContaining([
+        { family: "antigravity", rawId: "recent-done", pid: 501 },
+        { family: "antigravity", rawId: "stale-running", pid: 501 },
+        { family: "antigravity", rawId: "wal-active", pid: 501 },
+        { family: "antigravity", rawId: "cli-recent", pid: 502 },
+      ]));
+      expect(snapshot.sessions.find((session) => session.rawId === "stale-done")).toBeUndefined();
+
+      const disabled = await loadLiveSessionSnapshot({ platform: "darwin", homeDir: home, now, runner, includeAntigravity: false });
+      expect(disabled.sessions).toEqual([]);
+
+      const noProcesses = await loadLiveSessionSnapshot({
+        platform: "darwin",
+        homeDir: home,
+        now,
+        runner: async () => "999 /usr/bin/true",
+      });
+      expect(noProcesses.sessions).toEqual([]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
