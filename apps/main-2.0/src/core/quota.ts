@@ -15,7 +15,7 @@ const CODEX_USAGE_FALLBACK_URL = "https://chatgpt.com/api/codex/usage";
 const CLAUDE_OAUTH_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 const CLAUDE_OAUTH_BETA_HEADER = "oauth-2025-04-20";
 const HTTP_BODY_LIMIT = 64 * 1024;
-const ANTIGRAVITY_DIR_NAMES = ["antigravity", "antigravity-cli"] as const;
+const ANTIGRAVITY_DIR_NAMES = ["antigravity", "antigravity-ide", "antigravity-cli"] as const;
 const ANTIGRAVITY_REQUEST_TIMEOUT_MS = 5_000;
 // GetUserStatus also carries the full model catalog, which is far larger than the usage endpoints.
 const ANTIGRAVITY_BODY_LIMIT = 2 * 1024 * 1024;

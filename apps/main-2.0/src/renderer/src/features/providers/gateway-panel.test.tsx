@@ -105,6 +105,10 @@ describe("GatewayPanel", () => {
     expect(host.textContent).toContain("本机 Agent");
     expect(host.textContent).toContain("AgentRecall 内置功能");
     expect(host.textContent).toContain("DeepSeek Harness");
+    const antigravityRow = host.querySelector('[data-agent="antigravity"]');
+    expect(antigravityRow).toBeTruthy();
+    expect(antigravityRow?.textContent).toContain("官方直连");
+    expect(antigravityRow?.querySelector("button")).toBeNull();
 
     const builtInSelect = host.querySelector('[data-agent="agentrecall"] select') as HTMLSelectElement | null;
     expect(builtInSelect).toBeTruthy();

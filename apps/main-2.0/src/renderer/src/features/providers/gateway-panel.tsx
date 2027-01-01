@@ -903,6 +903,26 @@ export function GatewayPanel({
               </div>
             </div>
           ))}
+          <div className="gateway-agent-row" data-agent="antigravity">
+            <div className="gateway-agent-info">
+              <AgentIcon source="antigravity" size={18} />
+              <div className="gateway-agent-copy">
+                <div className="gateway-agent-title-row">
+                  <strong>Antigravity</strong>
+                  <span className="gateway-agent-subtle">{l("Built-in Google account", "内置 Google 账号")}</span>
+                </div>
+                <span className="gateway-agent-summary">
+                  {l(
+                    "Uses official language server directly; custom model gateway proxy is not supported (connect MCP in Library → MCP).",
+                    "使用官方内置语言服务，不支持自定义模型网关代理（MCP 可在「资产库 → MCP」一键接入）。",
+                  )}
+                </span>
+              </div>
+            </div>
+            <div className="gateway-agent-controls">
+              <span className="gateway-agent-subtle">{l("Direct only", "官方直连")}</span>
+            </div>
+          </div>
         </div>
       </section>
 

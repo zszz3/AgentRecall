@@ -205,6 +205,21 @@ describe("DetailPanel", () => {
     expect(actionButtons().some((button) => button.textContent?.includes("AI Summary"))).toBe(false);
   });
 
+  it("renders Open in Antigravity primary action when resume is unavailable and openApp is supported", async () => {
+    const onOpenApp = vi.fn();
+    await renderPanel({
+      session: { ...session, source: "antigravity" },
+      canResume: false,
+      canOpenApp: true,
+      onOpenApp,
+      turns: [turn],
+    });
+    const openBtn = container.querySelector<HTMLButtonElement>(".detail-action-group > button.primary");
+    expect(openBtn?.textContent).toContain("Open in Antigravity");
+    await act(async () => openBtn?.click());
+    expect(onOpenApp).toHaveBeenCalledOnce();
+  });
+
   it("lists AgentRecall invocation history, switches views with Ctrl+F, and keeps virtualized turns outside chrome", async () => {
     const loadTrajectory = vi.fn(async () => [{ ...turn, messages: [], spans: [] }]);
     const loadContext = vi.fn(async () => [{

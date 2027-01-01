@@ -101,13 +101,13 @@ const DESKTOP_APP_PROFILES: Partial<Record<SessionSource, DesktopAppProfile>> = 
   antigravity: {
     displayName: "Antigravity",
     matchTokens: ["antigravity"],
-    macAppNames: ["Antigravity"],
+    macAppNames: ["Antigravity", "Antigravity IDE"],
     winProcessNames: ["Antigravity"],
   },
   "antigravity-cli": {
     displayName: "Antigravity",
     matchTokens: ["antigravity"],
-    macAppNames: ["Antigravity"],
+    macAppNames: ["Antigravity", "Antigravity IDE"],
     winProcessNames: ["Antigravity"],
   },
 };
