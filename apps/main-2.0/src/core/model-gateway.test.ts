@@ -124,7 +124,7 @@ describe("LocalModelGateway", () => {
 
     const response = await fetch(`${status.baseUrl}/v1/chat/completions`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", authorization: "Bearer ar-gw-local-test" },
       body: JSON.stringify({ model: "m1", messages: [{ role: "user", content: "hi" }] }),
     });
     expect(response.status).toBe(401);
@@ -151,7 +151,7 @@ describe("LocalModelGateway", () => {
     const { baseUrl } = await gateway.start();
     for (const route of ["responses", "chat/completions", "messages"]) {
       const response = await fetch(`${baseUrl}/agent/codex/v1/${route}`, {
-        method: "POST", headers: { "content-type": "application/json" },
+        method: "POST", headers: { "content-type": "application/json", authorization: "Bearer ar-gw-test" },
         body: JSON.stringify({ model: "gpt-5", stream: true, messages: [{ role: "user", content: "Hello" }] }),
       });
       expect(await response.text()).toContain("partial");
@@ -191,7 +191,7 @@ describe("LocalModelGateway", () => {
 
     const response = await fetch(`${status.baseUrl}/agent/codex/v1/responses`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", authorization: "Bearer ar-gw-local-test" },
       body: JSON.stringify({
         model: "gpt-5",
         stream: true,
@@ -248,7 +248,7 @@ describe("LocalModelGateway", () => {
 
     const res = await fetch(`${status.baseUrl}/agent/claude-code/v1/messages`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", "x-api-key": "ar-gw-local-test" },
       body: JSON.stringify({
         model: "claude-opus-5-5",
         metadata: { user_id: "user_abc_account_def_session_8f3e92a1-1234-4567-89ab-cdef01234567" },
@@ -280,5 +280,29 @@ describe("LocalModelGateway", () => {
     });
     expect(rec.wirePrompt!.toolSchemaChars).toBeGreaterThan(120);
     expect(rec.wirePrompt!.toolResultChars).toBeGreaterThanOrEqual(4_000);
+  });
+
+  it("rejects unauthenticated requests to /v1/models and inference routes with 401", async () => {
+    const gateway = new LocalModelGateway({
+      port: 0,
+      localToken: "ar-gw-secret-token",
+      resolveRoutes: async () => [],
+      listModels: async () => [{ id: "m1", ownedBy: "test" }],
+    });
+    runningGateways.push(gateway);
+    const status = await gateway.start();
+
+    const modelsRes = await fetch(`${status.baseUrl}/v1/models`);
+    expect(modelsRes.status).toBe(401);
+    const chatRes = await fetch(`${status.baseUrl}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "text/plain" },
+      body: JSON.stringify({ model: "m1", messages: [{ role: "user", content: "hi" }] }),
+    });
+    expect(chatRes.status).toBe(401);
+    const authedModels = await fetch(`${status.baseUrl}/v1/models`, {
+      headers: { authorization: "Bearer ar-gw-secret-token" },
+    });
+    expect(authedModels.status).toBe(200);
   });
 });

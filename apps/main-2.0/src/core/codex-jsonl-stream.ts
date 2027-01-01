@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import zlib from "node:zlib";
 
 export interface JsonlScanResult {
   startOffset: number;
@@ -203,6 +204,7 @@ export function scanCompleteJsonl(
   return { startOffset, committedOffset, fileSize, malformedLines };
 }
 
+
 export async function scanCompleteJsonlAsync(
   filePath: string,
   options: {
@@ -347,4 +349,149 @@ export async function scanCompleteJsonlAsync(
   }
 
   return { startOffset, committedOffset, fileSize, malformedLines };
+}
+
+interface JsonlLineScanOptions {
+  shouldSkipLinePrefix?(prefix: Buffer): boolean;
+  shouldParseLine?(line: Buffer): boolean;
+  onRecord(record: unknown): void;
+}
+
+/**
+ * Scans a Zstandard-compressed JSONL file (e.g. compacted Codex `.jsonl.zst` rollouts)
+ * using the same line-skipping and JSON parsing contract as `scanCompleteJsonl`.
+ */
+export function scanCompleteZstdJsonl(
+  filePath: string,
+  options: JsonlLineScanOptions,
+): JsonlScanResult {
+  const fileSize = fs.statSync(filePath).size;
+  const compressed = fs.readFileSync(filePath);
+  const decoded = zlib.zstdDecompressSync(compressed, { maxOutputLength: 512 * 1024 * 1024 });
+  let malformedLines = 0;
+  let lineStart = 0;
+  while (lineStart < decoded.length) {
+    const newline = decoded.indexOf(0x0a, lineStart);
+    const lineEnd = newline < 0 ? decoded.length : newline;
+    let line = decoded.subarray(lineStart, lineEnd);
+    lineStart = newline < 0 ? decoded.length : newline + 1;
+    if (line.at(-1) === 0x0d) line = line.subarray(0, -1);
+    if (line.length === 0) continue;
+    if (options.shouldSkipLinePrefix?.(line)) continue;
+    if (options.shouldParseLine?.(line) === false) continue;
+    const text = line.toString("utf8");
+    if (!text.trim()) continue;
+    let record: unknown;
+    try {
+      record = JSON.parse(text) as unknown;
+    } catch {
+      malformedLines += 1;
+      continue;
+    }
+    options.onRecord(record);
+  }
+  return { startOffset: 0, committedOffset: fileSize, fileSize, malformedLines };
+}
+
+/**
+ * Streams a Zstandard-compressed JSONL file incrementally so large rollouts do
+ * not need to sit uncompressed in memory at once.
+ */
+export async function scanCompleteZstdJsonlAsync(
+  filePath: string,
+  options: JsonlLineScanOptions,
+): Promise<JsonlScanResult> {
+  const fileSize = (await fs.promises.stat(filePath)).size;
+  const fileStream = fs.createReadStream(filePath);
+  const decompress = zlib.createZstdDecompress();
+  fileStream.on("error", (error) => decompress.destroy(error));
+  fileStream.pipe(decompress);
+
+  let malformedLines = 0;
+  let pendingParts: Buffer[] = [];
+  let pendingBytes = 0;
+  let headSample: Buffer | null = null;
+  let prevOverlap: Buffer | null = null;
+  let skippingLine = false;
+  let sliceStartedAt = Date.now();
+
+  const resetPending = (): void => {
+    pendingParts = [];
+    pendingBytes = 0;
+    headSample = null;
+    prevOverlap = null;
+  };
+
+  const parseLine = (line: Buffer): void => {
+    const normalized = line.at(-1) === 0x0d ? line.subarray(0, -1) : line;
+    if (options.shouldParseLine?.(normalized) === false) return;
+    const text = normalized.toString("utf8");
+    if (!text.trim()) return;
+    let record: unknown;
+    try {
+      record = JSON.parse(text) as unknown;
+    } catch {
+      malformedLines += 1;
+      return;
+    }
+    options.onRecord(record);
+  };
+
+  try {
+    for await (const rawChunk of decompress) {
+      const content = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk as Uint8Array);
+      let lineStart = 0;
+      while (lineStart < content.length) {
+        const newline = content.indexOf(0x0a, lineStart);
+        if (newline < 0) {
+          const tail = content.subarray(lineStart);
+          if (!skippingLine && tail.length > 0) {
+            if (options.shouldSkipLinePrefix) {
+              const probe = buildPrefixProbe(pendingParts, pendingBytes, headSample, prevOverlap, tail);
+              if (options.shouldSkipLinePrefix(probe)) {
+                resetPending();
+                skippingLine = true;
+                break;
+              }
+            }
+            const tailCopy = Buffer.from(tail);
+            if (options.shouldSkipLinePrefix) {
+              const samples = updatePrefixSamples(headSample, tailCopy);
+              headSample = samples.headSample;
+              prevOverlap = samples.prevOverlap;
+            }
+            pendingParts.push(tailCopy);
+            pendingBytes += tailCopy.length;
+          }
+          break;
+        }
+        if (skippingLine) {
+          skippingLine = false;
+          lineStart = newline + 1;
+          continue;
+        }
+        const lineTail = content.subarray(lineStart, newline);
+        const line = pendingBytes > 0
+          ? Buffer.concat([...pendingParts, lineTail], pendingBytes + lineTail.length)
+          : lineTail;
+        resetPending();
+        parseLine(line);
+        if (Date.now() - sliceStartedAt >= 8) {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          sliceStartedAt = Date.now();
+        }
+        lineStart = newline + 1;
+      }
+    }
+    if (pendingBytes > 0) {
+      const pending = pendingParts.length === 1 ? pendingParts[0]! : Buffer.concat(pendingParts, pendingBytes);
+      resetPending();
+      parseLine(pending);
+    }
+  } finally {
+    fileStream.destroy();
+    decompress.destroy();
+  }
+
+  return { startOffset: 0, committedOffset: fileSize, fileSize, malformedLines };
 }

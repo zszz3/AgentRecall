@@ -151,6 +151,12 @@ export class LocalModelGateway {
     }
 
     const parsedRoute = parseIncomingRoute(urlPath, req.headers);
+    if (parsedRoute.kind === "models" || parsedRoute.kind === "inference") {
+      if (this.options.localToken.trim() && !this.isAuthorizedHook(req)) {
+        writeJson(res, 401, { error: { message: "Unauthorized gateway token." } });
+        return;
+      }
+    }
     if (req.method === "GET" && parsedRoute.kind === "models") {
       const models = await this.options.listModels();
       writeJson(res, 200, {

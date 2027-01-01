@@ -2,9 +2,15 @@ import { parseProjectSubagentPath } from "./session-loaders/project-subagent-pat
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import * as zlib from "node:zlib";
 import { setImmediate as yieldToLoop } from "node:timers/promises";
 import { cleanTitle, getAdapter, isMeaningfulUserMessage, stripCodexInjectedNoise } from "./format-adapters";
-import { scanCompleteJsonl, scanCompleteJsonlAsync } from "./codex-jsonl-stream";
+import {
+  scanCompleteJsonl,
+  scanCompleteJsonlAsync,
+  scanCompleteZstdJsonl,
+  scanCompleteZstdJsonlAsync,
+} from "./codex-jsonl-stream";
 import {
   isCodexGuardianReviewSource,
   readCodexSqliteHistory,
@@ -281,12 +287,49 @@ export function parseCodexSessionMetaLine(parsed: unknown): CodexSessionMeta | n
   return null;
 }
 
-function readCodexSessionMetaHint(filePath: string): CodexSessionMeta | null {
+function readFirstLineBuffer(filePath: string): Buffer {
+  if (filePath.endsWith(".jsonl.zst")) {
+    const stat = fs.statSync(filePath);
+    const fd = fs.openSync(filePath, "r");
+    try {
+      const input = Buffer.allocUnsafe(Math.min(stat.size, 512 * 1024));
+      let length = 0;
+      let upper = input.length;
+      let end = Math.min(32 * 1024, upper);
+      let lower = 0;
+      while (end > lower) {
+        while (length < end) {
+          const read = fs.readSync(fd, input, length, end - length, length);
+          if (!read) break;
+          length += read;
+        }
+        let decoded: Buffer;
+        try {
+          decoded = zlib.zstdDecompressSync(input.subarray(0, length), {
+            finishFlush: zlib.constants.ZSTD_e_flush,
+            maxOutputLength: 1024 * 1024,
+          });
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ERR_BUFFER_TOO_LARGE") throw error;
+          upper = end - 1;
+          end = Math.ceil((lower + upper) / 2);
+          continue;
+        }
+        const newline = decoded.indexOf(0x0a);
+        if (newline >= 0 || length === stat.size) {
+          return decoded.subarray(0, newline < 0 ? decoded.length : newline);
+        }
+        lower = end;
+        end = Math.min(upper, end * 2);
+      }
+      return Buffer.alloc(0);
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
   let fd: number | undefined;
   try {
     fd = fs.openSync(filePath, "r");
-    // Most metadata fits in one page. Stop at the newline instead of reading
-    // conversation content for every unchanged file in the historical catalog.
     const chunks: Buffer[] = [];
     let length = 0;
     while (length < 256 * 1024) {
@@ -298,15 +341,21 @@ function readCodexSessionMetaHint(filePath: string): CodexSessionMeta | null {
       length += bytesRead;
       if (newline >= 0) break;
     }
+    return Buffer.concat(chunks);
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+function readCodexSessionMetaHint(filePath: string): CodexSessionMeta | null {
+  try {
     // Decode after joining chunks so multibyte characters crossing a page
     // boundary remain intact. Oversized/partial metadata uses the full scanner.
-    const firstLine = Buffer.concat(chunks).toString("utf8").trim();
+    const firstLine = readFirstLineBuffer(filePath).toString("utf8").trim();
     return firstLine ? parseCodexSessionMetaLine(JSON.parse(firstLine)) : null;
   } catch {
     // Missing or incomplete metadata is resolved by the full scanner.
     return null;
-  } finally {
-    if (fd !== undefined) fs.closeSync(fd);
   }
 }
 
@@ -1585,7 +1634,24 @@ function createCodexScanAccumulator(base?: { offset: number; loaded: LoadedSessi
   };
 }
 
+function isCodexRolloutPath(filePath: string): boolean {
+  return filePath.endsWith(".jsonl") || filePath.endsWith(".jsonl.zst");
+}
+
 function scanCodexSessionFile(filePath: string, base?: { offset: number; loaded: LoadedSession }): ScannedCodexSession | null {
+  if (filePath.endsWith(".jsonl.zst")) {
+    const accumulator = createCodexScanAccumulator();
+    try {
+      const result = scanCompleteZstdJsonl(filePath, {
+        shouldSkipLinePrefix: isCodexInlineImageOutput,
+        shouldParseLine: shouldParseCodexJsonlLine,
+        onRecord: accumulator.onRecord,
+      });
+      return accumulator.finish(result.committedOffset);
+    } catch {
+      return null;
+    }
+  }
   if (base && safeStat(filePath).size < base.offset) return scanCodexSessionFile(filePath);
   const accumulator = createCodexScanAccumulator(base);
   try {
@@ -1603,6 +1669,19 @@ function scanCodexSessionFile(filePath: string, base?: { offset: number; loaded:
 }
 
 async function scanCodexSessionFileAsync(filePath: string, base?: { offset: number; loaded: LoadedSession }): Promise<ScannedCodexSession | null> {
+  if (filePath.endsWith(".jsonl.zst")) {
+    const accumulator = createCodexScanAccumulator();
+    try {
+      const result = await scanCompleteZstdJsonlAsync(filePath, {
+        shouldSkipLinePrefix: isCodexInlineImageOutput,
+        shouldParseLine: shouldParseCodexJsonlLine,
+        onRecord: accumulator.onRecord,
+      });
+      return accumulator.finish(result.committedOffset);
+    } catch {
+      return null;
+    }
+  }
   if (base && safeStat(filePath).size < base.offset) return scanCodexSessionFileAsync(filePath);
   const accumulator = createCodexScanAccumulator(base);
   try {
@@ -1673,15 +1752,22 @@ export function* loadCodexSessionsIterator(
   options: SessionLoadOptions = {},
 ): Generator<LoadedSession> {
   const databaseIds = new Set<string>();
-  for (const history of readCodexSqliteHistory(codexDir, undefined, (history) => shouldSkipCodexSqliteHistory(history, options, sourceOverride))) {
+  const includeArchived = Boolean(options.codexIncludeArchived);
+  for (const history of readCodexSqliteHistory(
+    codexDir,
+    undefined,
+    (history) => shouldSkipCodexSqliteHistory(history, options, sourceOverride),
+    { includeArchived },
+  )) {
     if (history.archived || history.skipped) {
       databaseIds.add(history.rawId);
       continue;
     }
-    const scanned = history.rolloutPath.endsWith(".jsonl") && fs.existsSync(history.rolloutPath)
+    const isPlainJsonl = history.rolloutPath.endsWith(".jsonl");
+    const scanned = isCodexRolloutPath(history.rolloutPath) && fs.existsSync(history.rolloutPath)
       ? scanCodexSessionFile(history.rolloutPath) : null;
     let loaded = mergeCodexSqliteHistory(history, scanned, sourceOverride);
-    if (loaded && scanned && history.projectionOffset !== null && history.projectionOffset < scanned.committedOffset) {
+    if (loaded && scanned && isPlainJsonl && history.projectionOffset !== null && history.projectionOffset < scanned.committedOffset) {
       const current = scanCodexSessionFile(history.rolloutPath, { offset: history.projectionOffset, loaded });
       if (current) loaded = adoptCodexSqliteTail(loaded, current);
     }
@@ -1690,7 +1776,8 @@ export function* loadCodexSessionsIterator(
     yield loaded;
   }
   const sessionsDir = path.join(codexDir, "sessions");
-  if (!fs.existsSync(sessionsDir)) return;
+  const archivedDir = path.join(codexDir, "archived_sessions");
+  if (!fs.existsSync(sessionsDir) && !(includeArchived && fs.existsSync(archivedDir))) return;
 
   const titleMap = new Map<string, { title: string; updatedAt: string }>();
   const indexPath = path.join(codexDir, "session_index.jsonl");
@@ -1702,7 +1789,12 @@ export function* loadCodexSessionsIterator(
   }
 
   const candidates = new CodexRolloutCandidates();
-  for (const filePath of walkJsonlFiles(sessionsDir)) candidates.add(filePath, databaseIds);
+  if (fs.existsSync(sessionsDir)) {
+    for (const filePath of walkJsonlFiles(sessionsDir)) candidates.add(filePath, databaseIds);
+  }
+  if (includeArchived && fs.existsSync(archivedDir)) {
+    for (const filePath of walkCodexArchiveFiles(archivedDir)) candidates.add(filePath, databaseIds);
+  }
   for (const { filePath, stat, metaHint } of candidates) {
     if (metaHint && databaseIds.has(metaHint.id)) continue;
     if (shouldSkipFile(
@@ -1735,6 +1827,36 @@ export function* loadCodexSessionsIterator(
   }
 }
 
+function* walkCodexArchiveFiles(dir: string): Generator<string> {
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  for (const entry of entries) {
+    const filePath = path.join(dir, entry.name);
+    if (entry.isDirectory()) yield* walkCodexArchiveFiles(filePath);
+    else if (isCodexRolloutPath(entry.name)) yield filePath;
+  }
+}
+
+async function* walkCodexArchiveFilesAsync(dir: string): AsyncGenerator<string> {
+  let entries: fs.Dirent[];
+  try {
+    entries = await fs.promises.readdir(dir, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  for (const entry of entries) {
+    const filePath = path.join(dir, entry.name);
+    if (entry.isDirectory()) yield* walkCodexArchiveFilesAsync(filePath);
+    else if (isCodexRolloutPath(entry.name)) yield filePath;
+  }
+}
+
 async function* walkCodexSessionFiles(dir: string): AsyncGenerator<string> {
   let entries: fs.Dirent[];
   try {
@@ -1757,8 +1879,14 @@ export async function* loadCodexSessionsAsyncIterator(
   options: SessionLoadOptions = {},
 ): AsyncGenerator<LoadedSession> {
   const databaseIds = new Set<string>();
+  const includeArchived = Boolean(options.codexIncludeArchived);
   let historySliceStartedAt = performance.now();
-  for (const history of readCodexSqliteHistory(codexDir, undefined, (history) => shouldSkipCodexSqliteHistory(history, options, sourceOverride))) {
+  for (const history of readCodexSqliteHistory(
+    codexDir,
+    undefined,
+    (history) => shouldSkipCodexSqliteHistory(history, options, sourceOverride),
+    { includeArchived },
+  )) {
     if (performance.now() - historySliceStartedAt >= 8) {
       await new Promise<void>((resolve) => setImmediate(resolve));
       historySliceStartedAt = performance.now();
@@ -1767,10 +1895,11 @@ export async function* loadCodexSessionsAsyncIterator(
       databaseIds.add(history.rawId);
       continue;
     }
-    const scanned = history.rolloutPath.endsWith(".jsonl") && fs.existsSync(history.rolloutPath)
+    const isPlainJsonl = history.rolloutPath.endsWith(".jsonl");
+    const scanned = isCodexRolloutPath(history.rolloutPath) && fs.existsSync(history.rolloutPath)
       ? await scanCodexSessionFileAsync(history.rolloutPath) : null;
     let loaded = mergeCodexSqliteHistory(history, scanned, sourceOverride);
-    if (loaded && scanned && history.projectionOffset !== null && history.projectionOffset < scanned.committedOffset) {
+    if (loaded && scanned && isPlainJsonl && history.projectionOffset !== null && history.projectionOffset < scanned.committedOffset) {
       const current = await scanCodexSessionFileAsync(history.rolloutPath, { offset: history.projectionOffset, loaded });
       if (current) loaded = adoptCodexSqliteTail(loaded, current);
     }
@@ -1780,7 +1909,8 @@ export async function* loadCodexSessionsAsyncIterator(
     await new Promise<void>((resolve) => setImmediate(resolve));
   }
   const sessionsDir = path.join(codexDir, "sessions");
-  if (!fs.existsSync(sessionsDir)) return;
+  const archivedDir = path.join(codexDir, "archived_sessions");
+  if (!fs.existsSync(sessionsDir) && !(includeArchived && fs.existsSync(archivedDir))) return;
 
   const titleMap = new Map<string, { title: string; updatedAt: string }>();
   const indexPath = path.join(codexDir, "session_index.jsonl");
@@ -1793,13 +1923,24 @@ export async function* loadCodexSessionsAsyncIterator(
 
   const candidates = new CodexRolloutCandidates();
   let sliceStartedAt = performance.now();
-  for await (const filePath of walkCodexSessionFiles(sessionsDir)) {
-    // Header discovery can run across a large catalog without reaching a batch yield.
-    if (performance.now() - sliceStartedAt >= 8) {
-      await yieldToLoop();
-      sliceStartedAt = performance.now();
+  if (fs.existsSync(sessionsDir)) {
+    for await (const filePath of walkCodexSessionFiles(sessionsDir)) {
+      // Header discovery can run across a large catalog without reaching a batch yield.
+      if (performance.now() - sliceStartedAt >= 8) {
+        await yieldToLoop();
+        sliceStartedAt = performance.now();
+      }
+      candidates.add(filePath, databaseIds);
     }
-    candidates.add(filePath, databaseIds);
+  }
+  if (includeArchived && fs.existsSync(archivedDir)) {
+    for await (const filePath of walkCodexArchiveFilesAsync(archivedDir)) {
+      if (performance.now() - sliceStartedAt >= 8) {
+        await yieldToLoop();
+        sliceStartedAt = performance.now();
+      }
+      candidates.add(filePath, databaseIds);
+    }
   }
   for (const { filePath, stat, metaHint } of candidates) {
     if (performance.now() - sliceStartedAt >= 8) {
@@ -1958,6 +2099,19 @@ function mergeCodexSqliteHistory(
   const metadata = parseCodexSessionMetaLine(history.rows[0]);
   if (!metadata) throw new Error("Invalid Codex SQLite thread metadata.");
   const rawStat = scanned ? safeStat(history.rolloutPath) : { mtimeMs: 0, size: 0 };
+  const tokenEvents = merged.tokenEvents.length === 0 && (history.tokensUsed ?? 0) > 0
+    ? [{
+        dedupeKey: `codex-sqlite-fallback:${history.rawId}`,
+        timestamp: Date.parse(history.updatedAt) || metadata.ts || 0,
+        inputTokens: history.tokensUsed!,
+        outputTokens: 0,
+        cachedInputTokens: 0,
+        cacheCreationInputTokens: 0,
+        reasoningOutputTokens: 0,
+        totalTokens: history.tokensUsed!,
+        ...(history.model ? { model: history.model } : {}),
+      }]
+    : merged.tokenEvents;
   return createLoadedCodexSession(
     history.filePath, {
       ...merged.meta,
@@ -1965,7 +2119,7 @@ function mergeCodexSqliteHistory(
       title: metadata.title || merged.meta.title,
       gitBranch: metadata.gitBranch || merged.meta.gitBranch,
       originator: metadata.originator || merged.meta.originator,
-    }, merged.messages, merged.tokenEvents, merged.traceEvents,
+    }, merged.messages, tokenEvents, merged.traceEvents,
     {
       sourceOverride,
       stat: { mtimeMs: Math.max(history.stat.mtimeMs, rawStat.mtimeMs), size: history.stat.size + rawStat.size },

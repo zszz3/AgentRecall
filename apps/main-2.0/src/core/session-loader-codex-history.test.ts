@@ -541,4 +541,48 @@ describe("Codex SQLite paginated history", () => {
     expect(await store.getSession("codex:parent")).not.toBeNull();
     expect(await store.getSession("codex:spawned")).not.toBeNull();
   });
+
+  it("recovers token_count events from .jsonl.zst rollouts, falls back to threads.tokens_used, and respects codexIncludeArchived", async () => {
+    const f = fixture();
+    const zstRollout = f.thread("zst-tokens");
+    const missingRollout = f.thread("fallback-tokens");
+    const archivedRollout = f.thread("archived-thread");
+    f.state.exec("ALTER TABLE threads ADD COLUMN tokens_used INTEGER DEFAULT 0; ALTER TABLE threads ADD COLUMN model TEXT;");
+    f.state.prepare("UPDATE threads SET archived = 1 WHERE id = 'archived-thread'").run();
+    f.state.prepare("UPDATE threads SET tokens_used = 9999, model = 'gpt-6.3-astra' WHERE id = 'fallback-tokens'").run();
+    for (const id of ["zst-tokens", "fallback-tokens", "archived-thread"]) {
+      f.item(id, 2, { type: "userMessage", id, content: [{ type: "text", text: id }] });
+    }
+    fs.mkdirSync(path.dirname(zstRollout), { recursive: true });
+    const lines = [
+      { type: "session_meta", timestamp: "2026-07-10T10:00:00.000Z", payload: { id: "zst-tokens", cwd: f.home, originator: "codex_cli_rs" } },
+      { type: "turn_context", timestamp: "2026-07-10T10:00:01.000Z", payload: { model: "gpt-5.4" } },
+      {
+        type: "event_msg",
+        timestamp: "2026-07-10T10:00:05.000Z",
+        payload: {
+          type: "token_count",
+          info: {
+            last_token_usage: { input_tokens: 1000, cached_input_tokens: 400, output_tokens: 200, reasoning_output_tokens: 50, total_tokens: 1200 },
+            total_token_usage: { input_tokens: 1000, cached_input_tokens: 400, output_tokens: 200, reasoning_output_tokens: 50, total_tokens: 1200 },
+          },
+        },
+      },
+    ];
+    fs.writeFileSync(zstRollout + ".zst", zstdCompressSync(lines.map((row) => JSON.stringify(row)).join("\n") + "\n"));
+    expect(fs.existsSync(missingRollout)).toBe(false);
+    expect(fs.existsSync(archivedRollout)).toBe(false);
+
+    const store = createInMemoryStore();
+    cleanup.push(() => store.close());
+    await syncDefaultSessionsInBatches(store, { loadOptions: { homeDir: f.home, codexIncludeArchived: false } });
+    const zstSession = await store.getSession("codex:zst-tokens");
+    const fallbackSession = await store.getSession("codex:fallback-tokens");
+    expect(zstSession?.tokenUsage.totalTokens).toBe(1200);
+    expect(fallbackSession?.tokenUsage.totalTokens).toBe(9999);
+    expect(await store.getSession("codex:archived-thread")).toBeNull();
+
+    await syncDefaultSessionsInBatches(store, { loadOptions: { homeDir: f.home, codexIncludeArchived: true } });
+    expect(await store.getSession("codex:archived-thread")).not.toBeNull();
+  });
 });

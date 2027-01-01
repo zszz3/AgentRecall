@@ -174,7 +174,7 @@ describe("SqliteDatabase & schema", () => {
     openDbs.push(db);
     await db.initialize();
     expect(db.all("SELECT session_key, content_indexed_mtime_ms FROM sessions ORDER BY session_key")).toEqual([
-      { session_key: "codex", content_indexed_mtime_ms: 100 },
+      { session_key: "codex", content_indexed_mtime_ms: 0 },
       { session_key: "omp", content_indexed_mtime_ms: 0 },
       { session_key: "omp-remote", content_indexed_mtime_ms: 100 },
       { session_key: "pi", content_indexed_mtime_ms: 0 },
@@ -182,6 +182,35 @@ describe("SqliteDatabase & schema", () => {
       { session_key: "zcode", content_indexed_mtime_ms: 0 },
     ]);
     expect(db.all("SELECT conversation_id, context_change FROM token_events")).toEqual([{ conversation_id: null, context_change: null }]);
+  });
+
+  it("v30 resets only zero-token local Codex sessions", async () => {
+    const dbPath = makeTempDbPath();
+    const legacy = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS.filter(({ version }) => version < 30) });
+    openDbs.push(legacy);
+    await legacy.initialize();
+    const rows: Array<[string, string, string, number]> = [
+      ["codex-zero", "codex-cli", "/proj", 0],
+      ["codex-paid", "codex-app", "/proj", 500],
+      ["codex-remote", "codex-cli", "/proj", 0],
+    ];
+    for (const [key, source, projectPath, totalTokens] of rows) {
+      const storage = key === "codex-remote" ? "ssh-devbox" : "local";
+      legacy.run(`INSERT INTO sessions (
+        session_key, raw_id, source, environment_id, storage_environment_id, project_path, file_path,
+        original_title, first_question, started_at, file_mtime_ms, file_size, total_tokens, indexed_at, content_indexed_mtime_ms
+      ) VALUES (?, ?, ?, 'local', ?, ?, '/example.jsonl', 'Title', '', 100, 100, 42, ?, 100, 100)`, key, key, source, storage, projectPath, totalTokens);
+    }
+    await legacy.close();
+
+    const db = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS });
+    openDbs.push(db);
+    await db.initialize();
+    expect(db.all("SELECT session_key, content_indexed_mtime_ms FROM sessions ORDER BY session_key")).toEqual([
+      { session_key: "codex-paid", content_indexed_mtime_ms: 100 },
+      { session_key: "codex-remote", content_indexed_mtime_ms: 100 },
+      { session_key: "codex-zero", content_indexed_mtime_ms: 0 },
+    ]);
   });
 
   it.each(["main v4", "preview v5"])("retries experience card extractions blocked by model setup after $startingVersion", async (startingVersion) => {

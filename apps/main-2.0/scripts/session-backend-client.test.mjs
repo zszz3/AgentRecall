@@ -223,7 +223,7 @@ test("an unwritable data directory reaches the caller as its own diagnostic", as
 test("the backend prefers the bundled runtime and falls back when it cannot run", async (context) => {
   const f = await fixture(context);
   // The startup diagnostic carries the runtime that executed the entry.
-  await writeFile(path.join(f.packagePath, "out", "main", "session-backend-entry.js"), `process.send({ code: "UNSUPPORTED_SQLITE_SEARCH", message: process.execPath }); process.exitCode = 1;`);
+  await writeFile(path.join(f.packagePath, "out", "main", "session-backend-entry.js"), `process.send({ code: "UNSUPPORTED_SQLITE_SEARCH", message: process.env.AR_TEST_RUNTIME || process.execPath }); process.exitCode = 1;`);
   const usedRuntime = async () => {
     const error = await requestSessionBackend("search", {}, f.options).then(() => null, (reason) => reason);
     assert.equal(error?.code, "UNSUPPORTED_SQLITE_SEARCH");
@@ -239,7 +239,17 @@ test("the backend prefers the bundled runtime and falls back when it cannot run"
   assert.equal(await usedRuntime(), external);
   await writeFile(path.join(electronPath, "dist", executable), "incomplete download", { mode: 0o755 });
   assert.equal(await usedRuntime(), external);
-  await copyFile(process.execPath, path.join(electronPath, "dist", executable));
+  if (process.platform === "win32") {
+    await copyFile(process.execPath, path.join(electronPath, "dist", executable));
+  } else {
+    // Homebrew Node links @rpath/libnode.*.dylib relative to its Cellar path and macOS resolves
+    // symlinks via _NSGetExecutablePath, so use a tiny shim that tags which runtime path launched.
+    await writeFile(
+      path.join(electronPath, "dist", executable),
+      `#!/bin/sh\nAR_TEST_RUNTIME=${JSON.stringify(executable)} exec ${JSON.stringify(process.execPath)} "$@"\n`,
+      { mode: 0o755 },
+    );
+  }
   assert.equal(await usedRuntime(), executable);
 });
 

@@ -71,7 +71,7 @@ describe("ModelGatewayService", () => {
     // Send a Claude Code Anthropic-format request through the gateway.
     const res = await fetch(`${started.status.baseUrl}/agent/claude-code/v1/messages`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", "x-api-key": started.status.localToken },
       body: JSON.stringify({ model: "claude-sonnet-4-6", max_tokens: 128, messages: [{ role: "user", content: "hi" }] }),
     });
     expect(res.status).toBe(200);

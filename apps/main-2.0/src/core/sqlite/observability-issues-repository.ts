@@ -246,7 +246,7 @@ export class SqliteObservabilityIssuesRepository {
        join local_sessions sessions on sessions.session_key = turns.session_key
        join trace_spans spans indexed by ${index} on spans.turn_id = turns.id
        where spans.kind = 'tool' and ${MAIN_SESSIONS.join(" and ")} and ${condition}
-         ${since === null ? "" : "and coalesce(turns.started_at, turns.ended_at, sessions.started_at) >= ?"}
+         ${since === null ? "" : "and coalesce(spans.started_at, turns.started_at, turns.ended_at, sessions.started_at) >= ?"}
        order by turns.session_key, turns.turn_index, spans.span_index`,
       ...params,
     );

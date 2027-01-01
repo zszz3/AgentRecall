@@ -41,6 +41,7 @@ export interface SessionLoadOptions {
   includeAntigravityCli?: boolean;
   includeOmp?: boolean;
   includeDeepSeekCli?: boolean;
+  codexIncludeArchived?: boolean;
   cursorStateDbPath?: string;
   cursorWorkspacePathMap?: ReadonlyMap<string, string>;
   shouldSkipFile?: (
