@@ -353,10 +353,16 @@ export function summarizeIssue(issue: ObservabilityIssue, since: number | null, 
   const occurrences = issue.occurrences.filter((item) => since === null || item.at >= since);
   if (occurrences.length === 0) return null;
   const daily = Array.from({ length: ISSUE_TREND_DAYS }, () => 0);
+  const todayStart = new Date(now);
+  todayStart.setHours(0, 0, 0, 0);
+  const todayMidnight = todayStart.getTime();
   let lastWeekCount = 0;
   let previousWeekCount = 0;
   for (const { at } of issue.occurrences) {
-    const daysAgo = Math.max(0, Math.floor((now - at) / DAY_MS));
+    const occurrenceDay = new Date(at);
+    occurrenceDay.setHours(0, 0, 0, 0);
+    // Use Math.round so DST 23h/25h days map to the exact local calendar day bucket.
+    const daysAgo = Math.max(0, Math.round((todayMidnight - occurrenceDay.getTime()) / DAY_MS));
     if (daysAgo < ISSUE_TREND_DAYS) daily[ISSUE_TREND_DAYS - 1 - daysAgo]! += 1;
     if (daysAgo < TREND_WINDOW_DAYS) lastWeekCount += 1;
     else if (daysAgo < TREND_WINDOW_DAYS * 2) previousWeekCount += 1;

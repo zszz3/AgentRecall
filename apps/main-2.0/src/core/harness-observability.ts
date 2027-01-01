@@ -95,6 +95,9 @@ export interface RawHarnessCallRecord {
   cachedInputTokens: number;
   cacheCreationInputTokens: number;
   outputTokens: number;
+  reasoningOutputTokens?: number;
+  totalTokens?: number;
+  estimatedCostUsd?: number | null;
   isSubagent: boolean;
   /** Set for calls of a subagent whose record is part of this session. */
   conversationId?: string | null;
@@ -158,6 +161,7 @@ export interface SessionPromptStreamSummary {
   steadyCacheHitPercent: number | null;
   promptTokens: number;
   cachedPromptTokens: number;
+  totalTokens: number;
   cacheBreaks: ObservabilityCacheBreak[];
   estimatedCostUsd: number;
   lastCallAtMs: number;
@@ -326,24 +330,33 @@ export function summarizeSessionPromptCalls(calls: readonly RawHarnessCallRecord
   let estimatedCostUsd = 0;
   let promptTokens = 0;
   let cachedPromptTokens = 0;
+  let totalTokens = 0;
   let reportsCacheReads = false;
   const stream: PricedStreamCall[] = [];
   for (const call of sorted) {
     const canonical = canonicalModelName(call.model);
     const cached = Math.max(0, call.cachedInputTokens);
     if (cached > 0) reportsCacheReads = true;
-    const costUsd = estimateTokenCostBreakdown(
-      {
-        inputTokens: Math.max(0, call.inputTokens),
-        outputTokens: Math.max(0, call.outputTokens),
-        cachedInputTokens: cached,
-        cacheCreationInputTokens: Math.max(0, call.cacheCreationInputTokens),
-        reasoningOutputTokens: 0,
-      },
-      canonical ?? call.model,
-    )?.totalUsd ?? 0;
+    const reasoningOutput = Math.max(0, call.reasoningOutputTokens ?? 0);
+    const storedCost = call.estimatedCostUsd;
+    const costUsd = typeof storedCost === "number" && Number.isFinite(storedCost) && storedCost >= 0
+      ? storedCost
+      : estimateTokenCostBreakdown(
+          {
+            inputTokens: Math.max(0, call.inputTokens),
+            outputTokens: Math.max(0, call.outputTokens),
+            cachedInputTokens: cached,
+            cacheCreationInputTokens: Math.max(0, call.cacheCreationInputTokens),
+            reasoningOutputTokens: reasoningOutput,
+          },
+          canonical ?? call.model,
+        )?.totalUsd ?? 0;
     estimatedCostUsd += costUsd;
     const prompt = promptTokensOf(call);
+    const callTotal = typeof call.totalTokens === "number" && Number.isFinite(call.totalTokens) && call.totalTokens > 0
+      ? call.totalTokens
+      : prompt + Math.max(0, call.outputTokens) + reasoningOutput;
+    totalTokens += callTotal;
     if (prompt <= 0) continue;
     promptTokens += prompt;
     cachedPromptTokens += Math.min(prompt, cached);
@@ -373,6 +386,7 @@ export function summarizeSessionPromptCalls(calls: readonly RawHarnessCallRecord
     steadyCacheHitPercent: reportsCacheReads && steadyPrompt > 0 ? Math.round((steadyCached / steadyPrompt) * 100) : null,
     promptTokens,
     cachedPromptTokens,
+    totalTokens,
     cacheBreaks: reportsCacheReads
       ? [...conversations.values()]
           .flatMap((conversation) => findCacheBreaks(filterMainConversationCalls(conversation), sorted[0]!.source, lifetimes))

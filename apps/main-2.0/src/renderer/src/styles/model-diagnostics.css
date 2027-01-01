@@ -1,6 +1,6 @@
 .diagnostic-page {
-  gap: 14px;
-  padding-top: 16px;
+  gap: 18px;
+  padding-top: 20px;
   font-size: var(--type-sm);
   font-variant-numeric: tabular-nums;
 }
@@ -8,11 +8,12 @@
 .diagnostic-page > section {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 10px;
-  padding: 16px;
+  gap: 14px;
+  padding: 20px 24px;
   border: 1px solid var(--line-subtle);
-  border-radius: var(--corner-md);
+  border-radius: var(--corner-lg);
   background: var(--surface);
+  box-shadow: var(--card-shadow);
 }
 
 .diagnostic-heading,
@@ -56,7 +57,7 @@
 }
 
 .diagnostic-page :is(th, td) {
-  padding: 10px 12px;
+  padding: 11px 14px;
   text-align: left;
 }
 
@@ -192,7 +193,7 @@
   overflow-wrap: anywhere;
 }
 
-@media (max-width: 680px) {
+@container (max-width: 680px) {
   .diagnostic-page { padding: 12px; }
   .diagnostic-page > section { padding: 12px; }
 }
