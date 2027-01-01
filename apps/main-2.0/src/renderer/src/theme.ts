@@ -23,7 +23,7 @@ export function resolveTheme(mode: ThemeMode, systemPrefersDark: boolean): Resol
 
 export function readInitialTheme(): ThemeMode {
   if (typeof window === "undefined") return "dark";
-  return readStoredTheme(window.localStorage.getItem(THEME_STORAGE_KEY));
+  return readStoredTheme(window.localStorage?.getItem?.(THEME_STORAGE_KEY) ?? null);
 }
 
 function subscribeToSystemTheme(onChange: () => void): () => void {

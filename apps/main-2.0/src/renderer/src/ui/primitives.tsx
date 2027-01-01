@@ -48,29 +48,45 @@ export function IconButton({ label, icon, variant = "ghost", size = "md", ...pro
 }
 
 /** A row of exclusive choices drawn like shadcn's tabs list. */
-export function Segmented<T extends string>({ options, value, onChange, label, disabled }: {
-  options: ReadonlyArray<{ value: T; label: string; count?: number }>;
+export function Segmented<T extends string>({ options, value, onChange, label, disabled, mode = "tabs", className }: {
+  options: ReadonlyArray<{ value: T; label: string; count?: number; icon?: ReactNode }>;
   value: T;
   onChange(value: T): void;
   label: string;
   disabled?: boolean;
+  /** `"tabs"` emits `role="tablist"` + `aria-selected`; `"group"` emits `role="group"` + `aria-pressed`. */
+  mode?: "tabs" | "group";
+  className?: string;
 }): ReactElement {
+  const isGroup = mode === "group";
   return (
-    <div className="inline-flex h-8 w-fit items-center rounded-lg bg-muted p-[3px] text-muted-foreground" role="tablist" aria-label={label}>
-      {options.map((option) => (
-        <button
-          key={option.value}
-          type="button"
-          role="tab"
-          aria-selected={option.value === value}
-          disabled={disabled}
-          onClick={() => onChange(option.value)}
-          className="inline-flex h-full cursor-pointer items-center justify-center gap-1.5 rounded-md border border-transparent px-2.5 text-sm font-medium whitespace-nowrap transition-[color,box-shadow] hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50 aria-selected:bg-background aria-selected:text-foreground aria-selected:shadow-sm dark:aria-selected:border-input dark:aria-selected:bg-input/30"
-        >
-          {option.label}
-          {option.count === undefined ? null : <small data-slot="segmented-count" className="text-xs font-normal text-muted-foreground tabular-nums">{option.count}</small>}
-        </button>
-      ))}
+    <div
+      className={cn(
+        "inline-flex h-8 w-fit items-center rounded-lg border border-border/60 bg-muted p-[3px] text-muted-foreground",
+        className,
+      )}
+      role={isGroup ? "group" : "tablist"}
+      aria-label={label}
+    >
+      {options.map((option) => {
+        const active = option.value === value;
+        return (
+          <button
+            key={option.value}
+            type="button"
+            role={isGroup ? undefined : "tab"}
+            aria-selected={isGroup ? undefined : active}
+            aria-pressed={isGroup ? active : undefined}
+            disabled={disabled}
+            onClick={() => onChange(option.value)}
+            className="inline-flex h-full cursor-pointer items-center justify-center gap-1.5 rounded-md border border-transparent px-2.5 text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow] hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50 aria-selected:border-border/80 aria-selected:bg-card aria-selected:text-foreground aria-selected:shadow-xs aria-pressed:border-border/80 aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-xs dark:aria-selected:border-input dark:aria-selected:bg-secondary dark:aria-pressed:border-input dark:aria-pressed:bg-secondary"
+          >
+            {option.icon}
+            {option.label}
+            {option.count === undefined ? null : <small data-slot="segmented-count" className="text-xs font-normal text-muted-foreground tabular-nums">{option.count}</small>}
+          </button>
+        );
+      })}
     </div>
   );
 }

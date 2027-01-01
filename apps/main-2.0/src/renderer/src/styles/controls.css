@@ -69,7 +69,8 @@ button:disabled { cursor: not-allowed; }
   box-shadow: var(--focus-ring);
 }
 :where(.searchbox, .remote-search, .runtime-provider-search,
-  .palette-input-row, .trajectory-search, .obs-search, .cmd-palette-input-row) input {
+  .palette-input-row, .trajectory-search, .obs-search, .cmd-palette-input-row, .team-panel-search,
+  .workbench-modal-search, .skill-files-filter, .team-import-filter) input {
   background: transparent;
   border: 0;
   outline: 0;
@@ -77,10 +78,14 @@ button:disabled { cursor: not-allowed; }
   min-height: 0;
   height: 100%;
 }
-.cmd-palette-input-row input { padding: 0; border-radius: 0; }
+:where(.cmd-palette-input-row, .workbench-modal-search, .skill-files-filter, .team-import-filter) input {
+  padding: 0;
+  border-radius: 0;
+}
 /* The container shows focus, so the field inside must not add its own ring. */
 :where(.searchbox, .remote-search, .runtime-provider-search,
-  .palette-input-row, .trajectory-search, .obs-search, .cmd-palette-input-row) input:focus-visible {
+  .palette-input-row, .trajectory-search, .obs-search, .cmd-palette-input-row, .team-panel-search,
+  .workbench-modal-search, .skill-files-filter, .team-import-filter) input:focus-visible {
   border: 0;
   box-shadow: none;
 }
@@ -93,6 +98,10 @@ button:disabled { cursor: not-allowed; }
   box-shadow: none;
 }
 :where(.skill-library-search, .skill-discovery-search-field) input { padding-left: 34px; }
+:where(.gateway-page-body select.gateway-route-select) {
+  height: 32px;
+  min-height: 32px;
+}
 :where(.composer-select-wrap, .skill-find-agent-select, .mcp-agent-select) select { background-image: none; }
 :where(.agent-provider-key-input) { position: relative; }
 :where(.agent-provider-key-input) > input { padding-right: 38px; }
@@ -114,7 +123,7 @@ button:disabled { cursor: not-allowed; }
 /* Action families share geometry; navigation, list rows and canvas nodes do not. */
 :where(.control-btn, .automation-control-button, .send-btn, .settings-action-button,
 .update-primary-button, .update-secondary-button, .dialog-actions button,
-.team-button, .team-transfer-actions > button, .team-session-reader-footer button,
+.team-button, .team-transfer-actions > button,
 .team-workspace button:not(.team-icon-button):not(.team-text-button):not(:where(.team-session-turns *)),
 .query-builder-button, .bulk-result-actions > button, .turn-selection-toolbar button,
 .detail-actions > button, .detail-action-group > button,
@@ -144,7 +153,7 @@ button:disabled { cursor: not-allowed; }
 }
 :where(.control-btn, .automation-control-button, .send-btn, .settings-action-button,
 .update-primary-button, .update-secondary-button, .dialog-actions button,
-.team-button, .team-transfer-actions > button, .team-session-reader-footer button,
+.team-button, .team-transfer-actions > button,
 .team-workspace button:not(.team-icon-button):not(.team-text-button):not(:where(.team-session-turns *)),
 .query-builder-button, .bulk-result-actions > button, .turn-selection-toolbar button,
 .detail-actions > button, .detail-action-group > button,
@@ -172,20 +181,16 @@ button:disabled { cursor: not-allowed; }
 :where(.bulk-result-actions > button.session-cleanup-button):hover:not(:disabled) {
   border-color: var(--line-strong);
 }
-:where(button.primary) {
+:where(button.primary, button.is-primary, .team-button.is-primary, .team-transfer-actions > button.is-highlighted) {
   border-color: var(--brand);
   background: var(--brand);
   color: var(--brand-contrast);
   box-shadow: var(--control-shadow-primary);
 }
-:where(button.primary):hover:not(:disabled) {
+:where(button.primary, button.is-primary, .team-button.is-primary, .team-transfer-actions > button.is-highlighted):hover:not(:disabled) {
   border-color: var(--brand-hover);
   background: var(--brand-hover);
   color: var(--brand-contrast);
-}
-:where(.detail-action-group > button.detail-more) {
-  width: var(--control-md);
-  padding: 0;
 }
 :where(.danger-action, button.danger, button.is-danger) {
   background: var(--danger-soft);
