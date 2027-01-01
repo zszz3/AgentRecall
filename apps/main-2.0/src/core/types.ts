@@ -330,6 +330,7 @@ export interface SessionContextSample {
   cachedInputTokens: number;
   cacheCreationInputTokens: number;
   outputTokens: number;
+  reasoningOutputTokens?: number;
   model?: string | null;
   estimatedCostUsd?: number | null;
   /** Context window the agent reported for this call's Turn; absent when the agent does not report one. */
@@ -515,6 +516,7 @@ export interface SearchOptions {
   limit?: number;
   offset?: number;
   excludeSubagents?: boolean;
+  excludeAutomatic?: boolean;
   excludeEmptyCodexSessions?: boolean;
   prioritizeFavorites?: boolean;
   origin?: SessionOriginFilter;
@@ -525,6 +527,7 @@ export interface ProjectQueryOptions {
   excludeSubagents?: boolean;
   environmentId?: string;
   origin?: SessionOriginFilter;
+  excludeEmptyCodexSessions?: boolean;
 }
 
 export interface TagListOptions {
@@ -552,6 +555,7 @@ export interface ProjectSummary extends ProjectLocation {
   labelKind: ProjectLabelKind;
   labelSuffix: string | null;
   sessionCount: number;
+  automaticSessionCount?: number;
   environmentLabel: string;
   createdAt: number;
   lastActivityAt: number;
@@ -593,6 +597,7 @@ export interface SessionSearchResult extends IndexedSession {
   bestTurn?: SessionTurnMatch | null;
   turnMatchCount?: number;
   createdByAgentRecall?: boolean;
+  isAutomatic?: boolean;
   runtimeInvocations?: RuntimeInvocationSummary[];
 }
 
@@ -802,6 +807,8 @@ export interface ObservabilitySessionRow {
   repeatedToolCallCount: number;
   subagentCount: number;
   subagentCostUsd: number;
+  /** Full tokens across main session (prompt + output + reasoning) and subagents. */
+  totalTokens?: number;
 }
 
 export interface ObservabilityToolStat {

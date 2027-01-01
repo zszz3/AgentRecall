@@ -1,5 +1,5 @@
 import type { AgentModelImport, AgentModelImportSource } from "../../../../core/agent-model-config";
-import { canonicalModelName } from "../../../../core/model-pricing";
+import { canonicalModelName, lookupModelPrice } from "../../../../core/model-pricing";
 import type {
   SessionPeriodModelStats,
   SessionPeriodProjectStats,
@@ -99,7 +99,11 @@ export function computeWorkbenchEconomics(stats: SessionStats): WorkbenchEconomi
   let previousCostUsd: number | null = null;
   if (stats.previousTotal) {
     const prev: SessionStatsSummary = stats.previousTotal;
-    previousCostUsd = estimateSummaryEconomics(prev).costUsd;
+    previousCostUsd = typeof prev.estimatedCostUsd === "number" && Number.isFinite(prev.estimatedCostUsd)
+      ? Math.max(0, prev.estimatedCostUsd)
+      : prev.totalTokens === 0
+        ? 0
+        : null;
   }
   return { costUsd, cacheSavedUsd, previousCostUsd };
 }
@@ -113,7 +117,7 @@ export function computeDailyCostMultiplier(stats: SessionStats, periodCostUsd: n
   if (stats.total.totalTokens <= 0 || periodCostUsd <= 0) return 1;
   const baseline = estimateSummaryEconomics(stats.total).costUsd;
   if (baseline <= 0.01) return 1;
-  return Math.min(3.5, Math.max(0.35, periodCostUsd / baseline));
+  return Math.min(20, Math.max(0.02, periodCostUsd / baseline));
 }
 
 export function estimateCalibratedUsageCostUsd(
@@ -150,6 +154,8 @@ export function sumDailyTokenUsage(
   };
 }
 
+export type WorkbenchPrimaryMetric = "cost" | "tokens";
+
 export type ModelSpendTone = "opus" | "sonnet" | "gpt" | "deepseek" | "gemini" | "other";
 
 export function classifyModelSpendTone(model: string): ModelSpendTone {
@@ -165,26 +171,46 @@ export function classifyModelSpendTone(model: string): ModelSpendTone {
 export interface WorkbenchModelSpendRow extends SessionPeriodModelStats {
   tone: ModelSpendTone;
   costSharePercent: number;
+  rawCostSharePercent: number;
+  tokenSharePercent: number;
+  rawTokenSharePercent: number;
   cacheHitPercent: number | null;
+  isUnpriced: boolean;
   gatewayP50TtftMs: number | null;
 }
 
 type SpendUsage = Pick<SessionPeriodModelStats, "estimatedCostUsd" | "totalTokens" | "inputTokens" | "cachedInputTokens" | "cacheCreationInputTokens">;
 
-/** Share of the spend, or of the tokens when nothing has a known price, and how much of the prompts came from cache. */
-function withSpendShare<T extends SpendUsage>(items: readonly T[]): Array<T & { costSharePercent: number; cacheHitPercent: number | null }> {
+export function formatSharePercent(rawPercent: number): string {
+  if (!Number.isFinite(rawPercent) || rawPercent <= 0) return "0.0%";
+  if (rawPercent < 0.1) return "<0.1%";
+  return `${(Math.round(rawPercent * 10) / 10).toFixed(1)}%`;
+}
+
+/** Share of spend (0 when nothing is priced — never substitutes token share), token share, and prompt cache hit rate. */
+function withSpendShare<T extends SpendUsage>(items: readonly T[]): Array<T & {
+  costSharePercent: number;
+  rawCostSharePercent: number;
+  tokenSharePercent: number;
+  rawTokenSharePercent: number;
+  cacheHitPercent: number | null;
+}> {
   const totalCost = items.reduce((sum, item) => sum + Math.max(0, item.estimatedCostUsd), 0);
   const totalTokens = items.reduce((sum, item) => sum + Math.max(0, item.totalTokens), 0);
   return items.map((item) => {
-    const share = totalCost > 0
-      ? Math.max(0, item.estimatedCostUsd) / totalCost
-      : totalTokens > 0
-        ? Math.max(0, item.totalTokens) / totalTokens
-        : 0;
+    const rawTokenSharePercent = totalTokens > 0
+      ? (Math.max(0, item.totalTokens) / totalTokens) * 100
+      : 0;
+    const rawCostSharePercent = totalCost > 0
+      ? (Math.max(0, item.estimatedCostUsd) / totalCost) * 100
+      : 0;
     const promptTokens = Math.max(0, item.inputTokens + item.cachedInputTokens + (item.cacheCreationInputTokens ?? 0));
     return {
       ...item,
-      costSharePercent: Math.round(share * 1000) / 10,
+      costSharePercent: Math.round(rawCostSharePercent * 10) / 10,
+      rawCostSharePercent,
+      tokenSharePercent: Math.round(rawTokenSharePercent * 10) / 10,
+      rawTokenSharePercent,
       cacheHitPercent: promptTokens > 0 ? Math.round((Math.max(0, item.cachedInputTokens) / promptTokens) * 100) : null,
     };
   });
@@ -193,6 +219,7 @@ function withSpendShare<T extends SpendUsage>(items: readonly T[]): Array<T & { 
 export function buildWorkbenchModelSpendRows(
   byModel: readonly SessionPeriodModelStats[] = [],
   gatewaySnapshot?: GatewaySnapshot | null,
+  sortBy: WorkbenchPrimaryMetric = "cost",
 ): WorkbenchModelSpendRow[] {
   const gatewayByModel = new Map<string, number[]>();
   for (const req of gatewaySnapshot?.requests ?? []) {
@@ -207,9 +234,13 @@ export function buildWorkbenchModelSpendRows(
 
   return withSpendShare(byModel)
     .sort((left, right) =>
-      right.estimatedCostUsd - left.estimatedCostUsd
-      || right.totalTokens - left.totalTokens
-      || left.model.localeCompare(right.model),
+      sortBy === "tokens"
+        ? right.totalTokens - left.totalTokens
+          || right.estimatedCostUsd - left.estimatedCostUsd
+          || left.model.localeCompare(right.model)
+        : right.estimatedCostUsd - left.estimatedCostUsd
+          || right.totalTokens - left.totalTokens
+          || left.model.localeCompare(right.model),
     )
     .map((item) => {
       const ttfts = gatewayByModel.get(item.model);
@@ -218,16 +249,32 @@ export function buildWorkbenchModelSpendRows(
         const sorted = [...ttfts].sort((a, b) => a - b);
         gatewayP50TtftMs = Math.round(sorted[Math.max(0, Math.ceil(sorted.length * 0.5) - 1)]!);
       }
-      return { ...item, tone: classifyModelSpendTone(item.model), gatewayP50TtftMs };
+      const isUnpriced = item.estimatedCostUsd <= 0 && item.totalTokens > 0 && lookupModelPrice(item.model) === null;
+      return { ...item, isUnpriced, tone: classifyModelSpendTone(item.model), gatewayP50TtftMs };
     });
 }
 
-/** Projects by spend, named by their folder and, where that is not unique, by the one above it too. */
-export function buildWorkbenchProjectSpendRows(byProject: readonly SessionPeriodProjectStats[] = []) {
+/** Projects by spend (or tokens), named by their folder and, where that is not unique, by the one above it too. */
+export function buildWorkbenchProjectSpendRows(
+  byProject: readonly SessionPeriodProjectStats[] = [],
+  sortBy: WorkbenchPrimaryMetric = "cost",
+) {
   const name = (path: string, depth: number) => path.split(/[\\/]/u).filter(Boolean).slice(-depth).join("/") || path;
   const uses = new Map<string, number>();
   for (const { projectPath } of byProject) uses.set(name(projectPath, 1), (uses.get(name(projectPath, 1)) ?? 0) + 1);
-  return withSpendShare(byProject).map((item) => ({ ...item, label: name(item.projectPath, uses.get(name(item.projectPath, 1))! > 1 ? 2 : 1) }));
+  const rows = withSpendShare(byProject).map((item) => ({
+    ...item,
+    isUnpriced: item.estimatedCostUsd <= 0 && item.totalTokens > 0,
+    label: name(item.projectPath, uses.get(name(item.projectPath, 1))! > 1 ? 2 : 1),
+  }));
+  if (sortBy === "tokens") {
+    return rows.sort((left, right) =>
+      right.totalTokens - left.totalTokens
+      || right.estimatedCostUsd - left.estimatedCostUsd
+      || left.label.localeCompare(right.label),
+    );
+  }
+  return rows;
 }
 
 export function formatUsd(amount: number): string {
@@ -236,6 +283,18 @@ export function formatUsd(amount: number): string {
   if (amount < 100) return `$${amount.toFixed(2)}`;
   if (amount < 1_000) return `$${Math.round(amount).toLocaleString()}`;
   return `$${(amount / 1_000).toFixed(1)}k`;
+}
+
+/** Formats USD with two fixed decimal places so tabular spend columns stay vertically aligned. */
+export function formatUsdExact(amount: number): string {
+  if (!Number.isFinite(amount) || amount <= 0) return "$0.00";
+  if (amount < 0.01) return "<$0.01";
+  return `$${amount.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+/** Collapse to top 5 + summary row only when at least 8 rows exist (<=7 stay fully inline). */
+export function shouldCollapseWorkbenchRows(totalCount: number, inlineLimit = 7): boolean {
+  return totalCount > inlineLimit;
 }
 
 export function stripModelProviderPrefix(raw: string): string {
@@ -295,6 +354,7 @@ function estimateLocalSpendLabel(options: {
 }
 
 export type QuotaPoolRowTone = "active" | "low" | "cooling" | "standby" | "disabled";
+export type QuotaPoolIssueKind = "auth_error" | "needs_refresh" | "depleted" | "low";
 export type QuotaPoolValueStyle = "meter" | "balance" | "unlimited" | "muted";
 
 export interface QuotaPoolRow {
@@ -302,9 +362,11 @@ export interface QuotaPoolRow {
   name: string;
   sublabel?: string;
   paceHint?: string;
-  dotSource: "claude" | "codex" | "deepseek" | "other";
+  dotSource: "antigravity" | "claude" | "codex" | "deepseek" | "zcode" | "other";
   statusLabel: string;
   tone: QuotaPoolRowTone;
+  issueKind?: QuotaPoolIssueKind;
+  isPendingOrClosed?: boolean;
   quotaStyle: QuotaPoolValueStyle;
   fiveHourPercent: number | null;
   fiveHourTone?: QuotaPoolRowTone;
@@ -330,9 +392,14 @@ function classifyDotSource(text: string): QuotaPoolRow["dotSource"] {
   if (lower.includes("deepseek") || lower.includes("dsh")) {
     return "deepseek";
   }
+  if (lower.includes("antigravity") || lower.includes("gemini")) {
+    return "antigravity";
+  }
+  if (lower.includes("zcode")) {
+    return "zcode";
+  }
   if (
     lower.includes("openrouter") ||
-    lower.includes("gemini") ||
     lower.includes("qwen") ||
     lower.includes("kimi") ||
     lower.includes("moonshot") ||
@@ -390,7 +457,7 @@ interface SubscriptionRowSpec {
 }
 
 function windowTone(percent: number): QuotaPoolRowTone {
-  return percent <= 8 ? "cooling" : percent <= 25 ? "low" : "active";
+  return percent <= 0 ? "cooling" : percent <= 25 ? "low" : "active";
 }
 
 const SEVEN_DAY_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
@@ -477,7 +544,7 @@ function subscriptionRowSpecs(card: UsageQuotaCard): SubscriptionRowSpec[] {
   return [{
     id: "quota:antigravity",
     name: gemini.length > 0 ? "Antigravity · Gemini" : `Antigravity${planSuffix}`,
-    dotSource: classifyDotSource("gemini"),
+    dotSource: "antigravity",
     quotas: gemini,
   }];
 }
@@ -499,13 +566,17 @@ function rowFromSubscriptionCard(
 
   if (card.status !== "supported" || (!fiveHour && !sevenDay)) {
     const notRunning = card.provider === "antigravity" && card.errorKind === "transient";
+    const errorDetail = !notRunning && card.status === "error" ? card.detail?.trim() : undefined;
     return {
       id: spec.id,
       name: baseName,
       sublabel: notRunning ? l("Open Antigravity to refresh", "打开 Antigravity 后刷新") : l("5h / Wk", "5h · 周"),
+      ...(errorDetail ? { paceHint: errorDetail } : {}),
       dotSource,
       statusLabel: notRunning ? l("Closed", "未运行") : l("Check", "待刷新"),
       tone: notRunning ? "standby" : card.status === "error" ? "low" : "standby",
+      isPendingOrClosed: true,
+      ...(card.status === "error" && !notRunning ? { issueKind: "needs_refresh" as const } : {}),
       quotaStyle: "muted",
       fiveHourPercent: null,
       fiveHourLabel: notRunning ? "5h —" : card.status === "error" ? l("5h auth", "5h 需刷新") : "5h —",
@@ -524,7 +595,7 @@ function rowFromSubscriptionCard(
   const statusLabel = tone === "cooling"
     ? l("Cooling", "冷却")
     : tone === "low"
-      ? l("Low", "低额")
+      ? l("Low", "低余量")
       : l("Active", "活跃");
 
   const bindingReset = resolveBindingResetIso(fiveHour?.resetsAt, sevenDay?.resetsAt, pct, pct7);
@@ -554,6 +625,7 @@ function rowFromSubscriptionCard(
     dotSource,
     statusLabel,
     tone,
+    ...(tone === "cooling" ? { issueKind: "depleted" as const } : tone === "low" ? { issueKind: "low" as const } : {}),
     quotaStyle: pct !== null ? "meter" : "muted",
     fiveHourPercent: pct,
     fiveHourTone: pct !== null ? windowTone(pct) : "standby",
@@ -644,13 +716,13 @@ function applyProbedQuota(
         (probed.secondaryPercent !== undefined && probed.windowLabel !== "daily") ||
         (isExplicitCc && probed.windowLabel !== "daily"));
     const isDepleted =
-      pct <= 8 || (!isFiveHourWindow && !isSevenDayOnlyWindow && probed.remaining !== undefined && probed.remaining <= 0);
+      pct <= 0 || (!isFiveHourWindow && !isSevenDayOnlyWindow && probed.remaining !== undefined && probed.remaining <= 0);
     const isLow = !isDepleted && pct <= 25;
     const tone: QuotaPoolRowTone = isDepleted ? "cooling" : isLow ? "low" : base.tone === "standby" ? "active" : base.tone;
     const statusLabel = isDepleted
       ? l("Empty", "耗尽")
       : isLow
-        ? l("Low", "低额")
+        ? l("Low", "低余量")
         : base.statusLabel;
 
     if (isSevenDayOnlyWindow) {
@@ -659,6 +731,7 @@ function applyProbedQuota(
         ...base,
         ...(mergedSublabel ? { sublabel: mergedSublabel } : {}),
         tone,
+        issueKind: isDepleted ? "depleted" : isLow ? "low" : undefined,
         statusLabel,
         quotaStyle: "balance",
         fiveHourPercent: null,
@@ -677,7 +750,7 @@ function applyProbedQuota(
           ? null
           : Math.max(0, Math.min(100, Math.round(probed.secondaryPercent)));
       const effectivePct = Math.min(pct, pct7 ?? 100);
-      const effectiveDepleted = effectivePct <= 8;
+      const effectiveDepleted = effectivePct <= 0;
       const effectiveLow = !effectiveDepleted && effectivePct <= 25;
       const effectiveTone: QuotaPoolRowTone = effectiveDepleted
         ? "cooling"
@@ -689,12 +762,13 @@ function applyProbedQuota(
       const effectiveStatus = effectiveDepleted
         ? l("Empty", "耗尽")
         : effectiveLow
-          ? l("Low", "低额")
+          ? l("Low", "低余量")
           : base.statusLabel;
       return {
         ...base,
         ...(mergedSublabel ? { sublabel: mergedSublabel } : {}),
         tone: effectiveTone,
+        issueKind: effectiveDepleted ? "depleted" : effectiveLow ? "low" : undefined,
         statusLabel: effectiveStatus,
         quotaStyle: "meter",
         fiveHourPercent: pct,
@@ -712,6 +786,7 @@ function applyProbedQuota(
       ...base,
       ...(mergedSublabel ? { sublabel: mergedSublabel } : {}),
       tone,
+      issueKind: isDepleted ? "depleted" : isLow ? "low" : undefined,
       statusLabel,
       quotaStyle: "meter",
       fiveHourPercent: pct,
@@ -737,6 +812,7 @@ function applyProbedQuota(
       ...base,
       ...(mergedSublabel ? { sublabel: mergedSublabel } : {}),
       tone,
+      issueKind: isDepleted ? "depleted" : isLow ? "low" : undefined,
       statusLabel,
       quotaStyle: "balance",
       fiveHourPercent: null,
@@ -781,6 +857,7 @@ function applyProbedQuota(
     return {
       ...base,
       tone: "cooling",
+      issueKind: "auth_error",
       statusLabel: l("Invalid", "失效"),
       quotaStyle: "muted",
       fiveHourPercent: null,
@@ -849,6 +926,7 @@ function mergeDuplicateAccountRow(existing: QuotaPoolRow, incoming: QuotaPoolRow
     ...(sublabel ? { sublabel } : {}),
     sevenDayLabel: useBaseSecondary ? base.sevenDayLabel : other.sevenDayLabel,
     ...(sevenDayTone ? { sevenDayTone } : {}),
+    ...(base.issueKind ? { issueKind: base.issueKind } : { issueKind: undefined }),
     lastUsedAt: Math.max(existing.lastUsedAt, incoming.lastUsedAt),
     sortRank: Math.min(existing.sortRank, incoming.sortRank),
   };
@@ -939,7 +1017,8 @@ export function buildQuotaPoolRows(options: {
     }
   }
 
-  const rowIndexByName = new Map<string, number>();
+  const rowIndexByName = new Map<string, number[]>();
+  const rowAccountKeys: Array<string | undefined> = [];
 
   function pushOrMergeRow(row: QuotaPoolRow, accountKeyId?: string): void {
     const normalizedName = row.name.trim().toLowerCase();
@@ -950,15 +1029,26 @@ export function buildQuotaPoolRows(options: {
         return;
       }
     }
-    const existingNameIdx = normalizedName ? rowIndexByName.get(normalizedName) : undefined;
-    if (existingNameIdx !== undefined) {
-      rows[existingNameIdx] = mergeDuplicateAccountRow(rows[existingNameIdx]!, row);
-      if (accountKeyId) rowIndexByAccountKey.set(accountKeyId, existingNameIdx);
+    // Only merge by display name when neither row carries a conflicting account key fingerprint.
+    const candidates = normalizedName ? (rowIndexByName.get(normalizedName) ?? []) : [];
+    const compatibleIdx = candidates.find((candidateIdx) => {
+      const candidateKey = rowAccountKeys[candidateIdx];
+      return !(accountKeyId && candidateKey && accountKeyId !== candidateKey);
+    });
+    if (compatibleIdx !== undefined) {
+      rows[compatibleIdx] = mergeDuplicateAccountRow(rows[compatibleIdx]!, row);
+      if (accountKeyId) {
+        rowAccountKeys[compatibleIdx] = accountKeyId;
+        rowIndexByAccountKey.set(accountKeyId, compatibleIdx);
+      }
       return;
     }
     const idx = rows.length;
+    rowAccountKeys.push(accountKeyId);
     if (accountKeyId) rowIndexByAccountKey.set(accountKeyId, idx);
-    if (normalizedName) rowIndexByName.set(normalizedName, idx);
+    if (normalizedName) {
+      rowIndexByName.set(normalizedName, [...candidates, idx]);
+    }
     rows.push(row);
   }
 
@@ -999,8 +1089,12 @@ export function buildQuotaPoolRows(options: {
   }
 
   for (const provider of gatewayConfig?.providers ?? []) {
-    const dedupeKey = `gw:${provider.name.toLowerCase()}::${provider.baseUrl.toLowerCase()}`;
-    if (seenKeys.has(dedupeKey)) continue;
+    const rowId = `gateway:${provider.id}`;
+    const baseDedupeKey = `gw:${provider.name.toLowerCase()}::${provider.baseUrl.toLowerCase()}`;
+    const probed = probedEntries[rowId] ?? probedEntries[baseDedupeKey];
+    const accountKeyId = probed?.accountKeyId;
+    const dedupeKey = accountKeyId ? `key:${accountKeyId}` : baseDedupeKey;
+    if (!accountKeyId && seenKeys.has(baseDedupeKey)) continue;
     seenKeys.add(dedupeKey);
     const protocolHint = provider.protocol === "anthropic"
       ? "anthropic"
@@ -1024,8 +1118,6 @@ export function buildQuotaPoolRows(options: {
           ? l("Fallback", "备援")
           : l("Standby", "待命");
 
-    const rowId = `gateway:${provider.id}`;
-    const probed = probedEntries[rowId] ?? probedEntries[dedupeKey];
     const gwSources = isPrimary ? gatewayWiredSessionSources : [];
     const gwLastUsed = !provider.enabled
       ? -1
@@ -1064,19 +1156,20 @@ export function buildQuotaPoolRows(options: {
               })
             : null,
       ),
-      probed?.accountKeyId,
+      accountKeyId,
     );
   }
 
   for (const saved of savedProviders ?? []) {
     const baseUrl = saved.config.customBaseUrl ?? "";
-    const dedupeKey = `gw:${saved.name.toLowerCase()}::${baseUrl.toLowerCase()}`;
-    if (seenKeys.has(dedupeKey)) continue;
-    seenKeys.add(dedupeKey);
+    const rowId = `saved:${saved.id}`;
+    const baseDedupeKey = `gw:${saved.name.toLowerCase()}::${baseUrl.toLowerCase()}`;
+    const probed = probedEntries[rowId] ?? probedEntries[baseDedupeKey];
+    const accountKeyId = probed?.accountKeyId;
+    if (!accountKeyId && seenKeys.has(baseDedupeKey)) continue;
+    seenKeys.add(accountKeyId ? `key:${accountKeyId}` : baseDedupeKey);
     const dotSource: QuotaPoolRow["dotSource"] = saved.target === "claude" ? "claude" : "codex";
     const model = saved.config.customModel || "";
-    const rowId = `saved:${saved.id}`;
-    const probed = probedEntries[rowId] ?? probedEntries[dedupeKey];
     pushOrMergeRow(
       applyProbedQuota(
         {
@@ -1096,7 +1189,7 @@ export function buildQuotaPoolRows(options: {
         language,
         () => null,
       ),
-      probed?.accountKeyId,
+      accountKeyId,
     );
   }
 

@@ -50,6 +50,9 @@ export function useWorkbenchOverview(language: LanguageMode, active: boolean) {
   const enabledRef = useRef(enabled);
   enabledRef.current = enabled;
   const statsPending = useRef<{ key: string; request: Promise<SessionStats> } | null>(null);
+  const statsByPeriodRef = useRef<Partial<Record<SessionStatsPeriod, SessionStats>>>({});
+  const statsPeriodRef = useRef<SessionStatsPeriod>(statsPeriod);
+  statsPeriodRef.current = statsPeriod;
   const quotaPending = useRef<Promise<UsageQuotaSnapshot> | null>(null);
   const hasQuotasRef = useRef(false);
   const feedbackTimers = useRef(new Set<number>());
@@ -157,6 +160,10 @@ export function useWorkbenchOverview(language: LanguageMode, active: boolean) {
     // Recent agents ignore the period, so a period switch reuses them; indexing and refresh reload them.
     if (fresh || !recentAgentsRequested.current) void loadRecentAgents(fresh);
     const key = statsPeriod;
+    const cached = !fresh ? statsByPeriodRef.current[key] : undefined;
+    if (cached) {
+      setStats((current) => (current === cached ? current : cached));
+    }
     // A completed index/mutation must not reuse a query started before it.
     if (fresh || statsPending.current?.key !== key) {
       const request = Promise.resolve().then(() => window.sessionSearch.getStats({
@@ -167,7 +174,10 @@ export function useWorkbenchOverview(language: LanguageMode, active: boolean) {
       statsPending.current = { key, request };
     }
     const nextStats = await statsPending.current.request;
-    if (alive.current && enabledRef.current && requestId === statsLoadSequence.current) setStats(nextStats);
+    if (alive.current && enabledRef.current && requestId === statsLoadSequence.current) {
+      statsByPeriodRef.current[key] = nextStats;
+      if (key === statsPeriodRef.current) setStats(nextStats);
+    }
   }, [loadRecentAgents, statsPeriod]);
 
   const refreshStats = useCallback(async (): Promise<void> => {
