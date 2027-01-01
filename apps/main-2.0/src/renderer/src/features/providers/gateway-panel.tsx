@@ -16,6 +16,7 @@ import {
   Zap,
 } from "lucide-react";
 import { AGENT_MODEL_IMPORT_SOURCE_LABELS, type AgentModelImport, type AgentModelImports } from "../../../../core/agent-model-config";
+import { vendorBaseUrl } from "../../../../core/api-config";
 import type { SessionSource } from "../../../../core/types";
 import {
   DEFAULT_GATEWAY_PORT,
@@ -659,7 +660,12 @@ export function GatewayPanel({
                 <select
                   value={draftProtocol}
                   disabled={busy}
-                  onChange={(event) => setDraftProtocol(event.target.value as GatewayProviderProtocol)}
+                  onChange={(event) => {
+                    const protocol = event.target.value as GatewayProviderProtocol;
+                    setDraftProtocol(protocol);
+                    // Vendors such as DeepSeek serve each protocol at its own address.
+                    setDraftBaseUrl((current) => vendorBaseUrl(current, protocol) ?? current);
+                  }}
                 >
                   <option value="openai_chat">OpenAI Chat Completions</option>
                   <option value="openai_responses">OpenAI Responses</option>

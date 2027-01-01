@@ -335,7 +335,7 @@ Memory 页从会话中提炼「以后遇到同类问题值得知道的做法」�
 
 侧栏 **网关** 页面统一管理本机模型服务，同时驱动外部编码 Agent 与 AgentRecall 自己的内置 AI 功能：
 
-- **步骤 1 · 模型服务（上游 API）**：支持一键从本机已配置的 Agent / CC Switch 导入模型与密钥，或手动添加 DeepSeek、Anthropic、OpenAI、Moonshot、OpenRouter、Ollama 等 OpenAI Chat / OpenAI Responses / Anthropic Messages 服务，并配置默认主模型、429/5xx 故障自动切换与一键连通性测试。
+- **步骤 1 · 模型服务（上游 API）**：支持一键从本机已配置的 Agent / CC Switch 导入模型与密钥，或手动添加 DeepSeek、Anthropic、OpenAI、Moonshot、OpenRouter、Ollama 等 OpenAI Chat / OpenAI Responses / Anthropic Messages 服务，并配置默认主模型、429/5xx 故障自动切换与一键连通性测试。同一家服务商的两种协议地址可能不同（如 DeepSeek 的 Anthropic 地址是 `https://api.deepseek.com/anthropic`），编辑时切换协议会自动换成对应地址；其他地址需自己核对，测试失败时会说明原因。
 - **步骤 2 · 分配模型与接入**：
   - **AgentRecall 内置功能**：Memory 经验卡、AI 找会话、长会话压缩与 AI Skill 探索自动复用步骤 1 的模型服务（可单独指定模型，且无需开启本地网关端口）。
   - **外部编码 Agent 一键接入与还原**：开启本地网关后监听 `127.0.0.1:4325`（端口可配）并支持 3×3 协议互转；支持检测并为 Claude Code、Codex、DeepSeek Harness、Pi、OpenCode 一键写入网关配置，写入前自动备份原配置，点击 **还原** 即可无损恢复。

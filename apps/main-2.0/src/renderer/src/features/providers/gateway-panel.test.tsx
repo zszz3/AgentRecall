@@ -175,4 +175,34 @@ describe("GatewayPanel", () => {
       importId: "imp-1",
     }));
   });
+
+  it("moves a known vendor to the address of the chosen protocol and leaves other addresses alone", async () => {
+    const onSaveProvider = vi.fn(async () => undefined);
+    const noop = vi.fn(async () => undefined);
+    await act(async () => root.render(
+      <GatewayPanel
+        view="gateway-overview" snapshot={makeSnapshot()} imports={null} language="zh" busy={false} feedback={null}
+        onSetEnabled={noop} onSaveProvider={onSaveProvider} onRemoveProvider={noop} onSetRouting={noop} onSetAgentModel={noop}
+        onWireAgent={noop} onRestoreAgent={noop} onClearRequests={noop}
+      />,
+    ));
+    const click = (label: string) => act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent?.trim() === label)!.click());
+    const protocol = () => host.querySelector(".gateway-stack-field select") as HTMLSelectElement;
+    const address = () => host.querySelectorAll<HTMLInputElement>(".gateway-stack-field input")[1]!;
+    const change = (element: HTMLInputElement | HTMLSelectElement, value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), "value")!.set!.call(element, value);
+      element.dispatchEvent(new Event(element.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
+    });
+
+    await click("编辑");
+    await change(protocol(), "anthropic");
+    expect(address().value).toBe("https://api.deepseek.com/anthropic");
+    await click("保存修改");
+    expect(onSaveProvider).toHaveBeenCalledWith(expect.objectContaining({ protocol: "anthropic", baseUrl: "https://api.deepseek.com/anthropic" }));
+
+    await click("编辑");
+    await change(address(), "https://relay.test/v1");
+    await change(protocol(), "anthropic");
+    expect(address().value).toBe("https://relay.test/v1");
+  });
 });
