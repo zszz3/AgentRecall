@@ -1680,4 +1680,13 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
           AND storage_environment_id = 'local' AND team_snapshot_key IS NULL`,
     ],
   },
+  {
+    version: 31,
+    name: "Reread Antigravity sessions whose project_path pointed at a transcript file",
+    statements: [
+      `UPDATE sessions SET content_indexed_mtime_ms = 0
+        WHERE source IN ('antigravity', 'antigravity-cli') AND project_path LIKE '%transcript%.jsonl'
+          AND storage_environment_id = 'local' AND team_snapshot_key IS NULL`,
+    ],
+  },
 ];

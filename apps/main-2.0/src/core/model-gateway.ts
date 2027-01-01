@@ -28,7 +28,7 @@ import {
 } from "./gateway-protocol";
 
 const MAX_BODY_BYTES = 32 * 1024 * 1024;
-const KNOWN_AGENT_IDS = new Set<string>(["claude-code", "codex", "deepseek-harness", "pi", "opencode"]);
+const KNOWN_AGENT_IDS = new Set<string>(["claude-code", "codex", "deepseek-harness", "pi", "opencode", "antigravity"]);
 
 export interface ResolvedGatewayRoute {
   providerId: string;

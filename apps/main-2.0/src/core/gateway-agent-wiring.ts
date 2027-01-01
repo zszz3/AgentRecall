@@ -34,6 +34,7 @@ const AGENT_LABELS: Record<GatewayAgentId, string> = {
   "deepseek-harness": "DeepSeek Harness",
   pi: "Pi",
   opencode: "OpenCode",
+  antigravity: "Antigravity",
 };
 
 const DSH_GATEWAY_KEY_ENV = "AGENTRECALL_GATEWAY_KEY";
@@ -131,6 +132,18 @@ function openCodePaths(ctx: GatewayWiringContext) {
   const xdg = ctx.env?.XDG_CONFIG_HOME?.trim() || path.join(ctx.homeDir, ".config");
   const root = path.join(xdg, "opencode");
   return { root, configPath: path.join(root, "opencode.json") };
+}
+
+async function antigravityPaths(ctx: GatewayWiringContext): Promise<{ detected: boolean; configPath: string }> {
+  const candidates = [
+    path.join(ctx.homeDir, ".gemini", "antigravity"),
+    path.join(ctx.homeDir, ".gemini", "antigravity-ide"),
+    path.join(ctx.homeDir, ".gemini", "antigravity-cli"),
+  ];
+  for (const candidate of candidates) {
+    if (await pathExists(candidate)) return { detected: true, configPath: candidate };
+  }
+  return { detected: false, configPath: candidates[0]! };
 }
 
 export async function inspectGatewayAgents(ctx: GatewayWiringContext): Promise<GatewayAgentWiringStatus[]> {
@@ -258,6 +271,22 @@ async function inspectOneAgent(
       currentSummary: wired ? "已添加 agentrecall 网关 Provider" : detected ? "使用 Pi 自身配置" : "未检测到 ~/.pi/agent",
       routeOverride: override,
       snippet: `Base URL: ${origin}/agent/pi/v1\nAPI Key: ${ctx.localToken}`,
+    };
+  }
+
+  if (agentId === "antigravity") {
+    const { detected, configPath } = await antigravityPaths(ctx);
+    return {
+      agentId,
+      label,
+      detected,
+      wired: false,
+      wireable: false,
+      hasBackup: false,
+      configPath,
+      currentSummary: detected ? "官方账号 / 默认配置" : "未检测到 ~/.gemini/antigravity",
+      routeOverride: null,
+      snippet: "",
     };
   }
 
@@ -390,6 +419,10 @@ export async function wireAgentToGateway(
     return `已将本地网关写入 Pi 配置（${modelsPath}）。`;
   }
 
+  if (agentId === "antigravity") {
+    throw new Error("Antigravity 使用内置 Google 语言服务，不支持改写为自定义模型网关。");
+  }
+
   // opencode
   const { configPath } = openCodePaths(ctx);
   await captureBackupIfNeeded(ctx.userDataPath, agentId, [configPath]);
@@ -420,6 +453,9 @@ export async function restoreAgentFromGateway(
   agentId: GatewayAgentId,
   ctx: GatewayWiringContext,
 ): Promise<string> {
+  if (agentId === "antigravity") {
+    throw new Error("Antigravity 使用内置 Google 语言服务，不支持改写为自定义模型网关。");
+  }
   const backups = await readBackups(ctx.userDataPath);
   const record = backups[agentId];
   if (!record) {

@@ -13,7 +13,9 @@ import type { LanguageMode } from "../../language";
 import type { LiveSessionState } from "../../live-filter";
 import {
   canMigrateSession,
+  isRemoteSession,
   remoteMigrationTitle,
+  supportsOpenAppSource,
   supportsResumeSource,
   unsupportedMigrationTitle,
 } from "../../session-ui";
@@ -44,6 +46,7 @@ export interface SessionDetailsActions {
   removeTag(session: SessionSearchResult, tagName: string): void;
   resume(session: SessionSearchResult): void;
   resumeInIterm(session: SessionSearchResult): void;
+  openApp?(session: SessionSearchResult): void;
   shareTurns?(session: SessionSearchResult, turnIds: string[]): void;
   migrate(session: SessionSearchResult, turn?: SessionTurnSummary): void;
   uploadRemote(session: SessionSearchResult): void;
@@ -195,10 +198,12 @@ export function SessionDetails({
         onAddTag={() => actions.addTag(effectiveDetail)}
         onRemoveTag={(tagName) => actions.removeTag(effectiveDetail, tagName)}
         canResume={supportsResumeSource(effectiveDetail.source)}
+        canOpenApp={showItermAction && !isRemoteSession(effectiveDetail) && supportsOpenAppSource(effectiveDetail.source)}
         canMigrate={canMigrate}
         migrationTitle={migrationTitle}
         onResume={() => actions.resume(effectiveDetail)}
         onResumeIterm={() => actions.resumeInIterm(effectiveDetail)}
+        onOpenApp={actions.openApp ? () => actions.openApp?.(effectiveDetail) : undefined}
         onMigrate={() => actions.migrate(effectiveDetail)}
         onUploadRemote={() => actions.uploadRemote(effectiveDetail)}
         remoteUploadDisabled={effectiveDetail.source === "zcode-cli"}

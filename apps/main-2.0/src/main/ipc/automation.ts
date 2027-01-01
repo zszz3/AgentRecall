@@ -11,7 +11,7 @@ import type { NativeAutomationService } from "../services/automation-service";
 
 const idSchema = z.string().trim().min(1).max(256);
 const mcpExternalClientUpdateSchema = z.object({
-  clientId: z.enum(["codex", "claude", "omp", "cursor", "gemini", "opencode", "qwen", "zcode"]),
+  clientId: z.enum(["codex", "claude", "omp", "cursor", "gemini", "opencode", "qwen", "zcode", "antigravity"]),
   enabled: z.boolean(),
   transport: z.enum(["http", "stdio"]).optional(),
   allowedServerIds: z.array(idSchema).max(200).nullable().optional(),

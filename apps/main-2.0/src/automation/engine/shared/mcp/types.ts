@@ -121,7 +121,8 @@ export type McpExternalClientId =
   | "gemini"
   | "opencode"
   | "qwen"
-  | "zcode";
+  | "zcode"
+  | "antigravity";
 
 export type McpClientTransportPreference = "http" | "stdio";
 

@@ -41,6 +41,8 @@ export const ANTIGRAVITY_DIR = "antigravity";
 
 // The `agy` CLI stores the same layout under its own sibling directory.
 export const ANTIGRAVITY_CLI_DIR = "antigravity-cli";
+// Antigravity IDE stores the same layout under its own sibling directory.
+export const ANTIGRAVITY_IDE_DIR = "antigravity-ide";
 /** Model checks ask their questions from temporary directories with this name; those are not the user's conversations. */
 export const MODEL_CHECK_DIRECTORY_PREFIX = "agent-recall-probe-";
 
@@ -200,16 +202,24 @@ export interface AntigravitySidecars {
   steps: AntigravityStepRow[];
 }
 
-function parseAntigravityMetadata(data: Uint8Array | undefined) {
+function parseAntigravityMetadata(data: Uint8Array | undefined, root?: string) {
   if (!data) return null;
   const outer = antigravityProtoFields(Buffer.from(data));
   const workspace = antigravityFieldBytes(outer, 1);
   const createdAt = antigravityFieldBytes(outer, 2);
-  const projectPath = workspace
+  let projectPath = workspace
     ? decodeFileUriToPath(antigravityFieldText(antigravityProtoFields(workspace), 1))
       || decodeFileUriToPath(antigravityFieldText(outer, 7))
     : "";
-  const gitBranch = workspace ? antigravityFieldText(antigravityProtoFields(workspace), 4) || null : null;
+  let gitBranch = workspace ? antigravityFieldText(antigravityProtoFields(workspace), 4) || null : null;
+  const projectId = antigravityFieldText(outer, 18);
+  if (!projectPath && projectId && projectId !== "outside-of-project" && root) {
+    const resolved = resolveAntigravityConfigProject(root, projectId);
+    if (resolved) {
+      projectPath = resolved.projectPath;
+      if (!gitBranch && resolved.gitBranch) gitBranch = resolved.gitBranch;
+    }
+  }
   const seconds = createdAt ? antigravityFieldVarint(antigravityProtoFields(createdAt), 1) : 0;
   // Field 5 names the conversation that spawned this one. It is absent for
   // user-started conversations; a subagent run carries the parent in both
@@ -225,6 +235,31 @@ function parseAntigravityMetadata(data: Uint8Array | undefined) {
     ownerConversationId,
     agentName,
   };
+}
+
+function resolveAntigravityConfigProject(root: string, projectId: string): { projectPath: string; gitBranch: string | null } | null {
+  if (!/^[A-Za-z0-9_-]+$/.test(projectId)) return null;
+  const configPath = path.join(path.dirname(root), "config", "projects", `${projectId}.json`);
+  try {
+    const parsed = JSON.parse(fs.readFileSync(configPath, "utf8")) as unknown;
+    if (!isRecord(parsed)) return null;
+    const resources = unknownField(unknownField(parsed, "projectResources"), "resources");
+    if (!Array.isArray(resources)) return null;
+    for (const resource of resources) {
+      if (!isRecord(resource)) continue;
+      const directUri = stringField(resource, "folderUri");
+      const gitFolder = unknownField(resource, "gitFolder");
+      const gitUri = isRecord(gitFolder) ? stringField(gitFolder, "folderUri") : "";
+      const projectPath = decodeFileUriToPath(directUri || gitUri);
+      if (projectPath) {
+        const gitBranch = isRecord(gitFolder) ? (stringField(gitFolder, "defaultBranch") || null) : null;
+        return { projectPath, gitBranch };
+      }
+    }
+  } catch {
+    // Missing or unreadable project registry entry leaves projectPath empty.
+  }
+  return null;
 }
 
 // The steps table carries what the display transcript drops: failed tool results,
@@ -444,6 +479,17 @@ function antigravityToolResultBody(content: string): string {
   return content.replace(/^(?:Created At:[^\n]*\n)?(?:Completed At:[^\n]*\n)?/u, "").trim();
 }
 
+function antigravityRootFromTranscript(filePath: string): string | undefined {
+  const logsDir = path.dirname(filePath);
+  const systemGenerated = path.dirname(logsDir);
+  const conversationDir = path.dirname(systemGenerated);
+  const brainDir = path.dirname(conversationDir);
+  if (path.basename(logsDir) !== "logs" || path.basename(systemGenerated) !== ".system_generated" || path.basename(brainDir) !== "brain") {
+    return undefined;
+  }
+  return path.dirname(brainDir);
+}
+
 export function loadAntigravitySessionRows(
   filePath: string,
   conversationId: string,
@@ -451,6 +497,7 @@ export function loadAntigravitySessionRows(
   source: "antigravity" | "antigravity-cli",
   transcript: unknown[],
   sidecars: AntigravitySidecars,
+  keyPrefix: "antigravity" | "antigravity-ide" | "antigravity-cli" = source === "antigravity-cli" ? "antigravity-cli" : "antigravity",
 ): LoadedSession | null {
   const traceSource = source;
   const rows = transcript.filter(isRecord);
@@ -462,13 +509,16 @@ export function loadAntigravitySessionRows(
       return stepDelta !== 0 ? stepDelta : left.arrival - right.arrival;
     });
 
-  const conversationDb = { ...parseAntigravityMetadata(sidecars.metadata), ...parseAntigravitySteps(sidecars.steps) };
+  const conversationDb = {
+    ...parseAntigravityMetadata(sidecars.metadata, antigravityRootFromTranscript(filePath)),
+    ...parseAntigravitySteps(sidecars.steps),
+  };
   const messages: SessionMessage[] = [];
   const traceDrafts: TraceEventDraft[] = [];
   const tokenEntries = new Map<string, TokenUsageEvent>();
   // Step numbers restart in every conversation, so usage keys carry the
-  // conversation; usage totals keep one row per key across all Sessions.
-  const usageKey = (stepIndex: number) => `antigravity:${conversationId}:${stepIndex}`;
+  // session prefix and conversation; usage totals keep one row per key across all Sessions.
+  const usageKey = (stepIndex: number) => `${keyPrefix === "antigravity-ide" ? "antigravity-ide" : "antigravity"}:${conversationId}:${stepIndex}`;
   const pendingCalls: Array<{ callId: string; title: string }> = [];
   const createdAtByStep = new Map<number, string>();
   const modelByStep = new Map<number, string>();
@@ -516,7 +566,7 @@ export function loadAntigravitySessionRows(
         timestamp,
         callId: null,
         eventType: "antigravity.thought",
-        status: "unknown",
+        status: "completed",
       });
     }
     const toolCalls = unknownField(row, "tool_calls");
@@ -624,7 +674,7 @@ export function loadAntigravitySessionRows(
         timestamp,
         callId: null,
         eventType: "antigravity.collaboration.message",
-        status: "unknown",
+        status: "completed",
       });
     }
     // Unknown entry types are ignored so a format change cannot fail the batch.
@@ -667,7 +717,7 @@ export function loadAntigravitySessionRows(
   }
 
   if (!messages.length) return null;
-  if (path.basename(path.dirname(conversationDb.projectPath ?? "")).startsWith(MODEL_CHECK_DIRECTORY_PREFIX)) return null;
+  if (conversationDb.projectPath && path.basename(path.dirname(conversationDb.projectPath)).startsWith(MODEL_CHECK_DIRECTORY_PREFIX)) return null;
   const question = firstUserQuestion;
   // A subagent run stores its spawning conversation as owner; a self-reference
   // (an older build wrote the conversation id here) is not a parent.
@@ -676,12 +726,12 @@ export function loadAntigravitySessionRows(
   const annotationTitle = antigravityAnnotationTitle(sidecars.annotation);
   return {
     session: createIndexedSession({
-      keyPrefix: source === "antigravity-cli" ? "antigravity-cli" : "antigravity",
+      keyPrefix,
       rawId: conversationId,
       source,
-      projectPath: conversationDb?.projectPath || filePath,
+      projectPath: conversationDb?.projectPath || "",
       filePath,
-      originalTitle: annotationTitle || conversationDb?.title || cleanTitle(question) || conversationId,
+      originalTitle: annotationTitle || conversationDb?.title || cleanTitle(question) || conversationDb?.agentName || cleanTitle(messages[0]?.content ?? "") || conversationId,
       firstQuestion: cleanTitle(question),
       gitBranch: conversationDb?.gitBranch ?? null,
       timestamp: conversationDb?.createdAtMs || firstMs || lastMs || stat.mtimeMs,
@@ -700,10 +750,13 @@ export function loadAntigravitySessionRows(
 // freshness check. Remember their file revisions to avoid parsing them every pass.
 const messagelessRevisions = new Map<string, string>();
 
-// Desktop Antigravity and the `agy` CLI share the same brain layout, transcript
-// format, and step database; only the root directory and source id differ.
+// Desktop Antigravity, Antigravity IDE, and the `agy` CLI share the same
+// brain layout, transcript format, and step database; only the root directory,
+// key prefix, and source id differ.
 export function* loadAntigravitySessionsIterator(root: string, options: SessionLoadOptions): Generator<LoadedSession> {
-  const source: SessionSource = path.basename(root) === ANTIGRAVITY_CLI_DIR ? "antigravity-cli" : "antigravity";
+  const rootDirName = path.basename(root);
+  const source: SessionSource = rootDirName === ANTIGRAVITY_CLI_DIR ? "antigravity-cli" : "antigravity";
+  const keyPrefix: "antigravity" | "antigravity-ide" | "antigravity-cli" = rootDirName === ANTIGRAVITY_IDE_DIR ? "antigravity-ide" : source;
   const brainRoot = path.join(root, "brain");
   let conversationDirs: fs.Dirent[];
   try {
@@ -734,7 +787,7 @@ export function* loadAntigravitySessionsIterator(root: string, options: SessionL
     if (shouldSkipFile(options, transcriptPath, stat, dependencyMtimeMs, source)) continue;
     const revision = [stat, ...dependencies].map((file) => `${file.mtimeMs}:${file.size}`).join("|");
     if (messagelessRevisions.get(transcriptPath) === revision) continue;
-    const loaded = loadAntigravitySessionRows(transcriptPath, entry.name, stat, source, readJsonl(transcriptPath), readAntigravitySidecars(root, entry.name));
+    const loaded = loadAntigravitySessionRows(transcriptPath, entry.name, stat, source, readJsonl(transcriptPath), readAntigravitySidecars(root, entry.name), keyPrefix);
     if (loaded) {
       messagelessRevisions.delete(transcriptPath);
       yield loaded;

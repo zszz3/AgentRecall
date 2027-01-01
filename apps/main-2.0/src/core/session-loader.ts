@@ -40,6 +40,7 @@ import {
   QODER_DIR,
   ANTIGRAVITY_CLI_DIR,
   ANTIGRAVITY_DIR,
+  ANTIGRAVITY_IDE_DIR,
   GEMINI_DIR,
   QWEN_DIR,
   TRAE_DIR_NAMES,
@@ -2567,6 +2568,7 @@ export function* loadDefaultSessionsIterator(options: SessionLoadOptions = {}): 
   }
   if (options.includeAntigravity) {
     yield* loadAntigravitySessionsIterator(path.join(homeDir, GEMINI_DIR, ANTIGRAVITY_DIR), options);
+    yield* loadAntigravitySessionsIterator(path.join(homeDir, GEMINI_DIR, ANTIGRAVITY_IDE_DIR), options);
   }
   if (options.includeAntigravityCli) {
     yield* loadAntigravitySessionsIterator(path.join(homeDir, GEMINI_DIR, ANTIGRAVITY_CLI_DIR), options);
@@ -2629,6 +2631,7 @@ export async function* loadDefaultSessionsAsyncIterator(options: SessionLoadOpti
   }
   if (options.includeAntigravity) {
     yield* loadAntigravitySessionsIterator(path.join(homeDir, GEMINI_DIR, ANTIGRAVITY_DIR), options);
+    yield* loadAntigravitySessionsIterator(path.join(homeDir, GEMINI_DIR, ANTIGRAVITY_IDE_DIR), options);
   }
   if (options.includeAntigravityCli) {
     yield* loadAntigravitySessionsIterator(path.join(homeDir, GEMINI_DIR, ANTIGRAVITY_CLI_DIR), options);

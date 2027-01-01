@@ -642,9 +642,11 @@ function walkForNestedSkillProjectDirs(rootDir: string, maxDepth: number): strin
 }
 
 function hasProjectSkillRoot(projectDir: string): boolean {
-  return AGENT_SKILL_REGISTRY
-    .flatMap((entry) => (entry.hasProjectSource && entry.skillDir ? [entry.skillDir.split("/")[0]] : []))
-    .some((agentDir) => fs.existsSync(path.join(projectDir, agentDir, "skills")));
+  const dirs = new Set([
+    ...AGENT_SKILL_REGISTRY.flatMap((entry) => (entry.hasProjectSource && entry.skillDir ? [entry.skillDir.split("/")[0]] : [])),
+    ".agents",
+  ]);
+  return [...dirs].some((agentDir) => fs.existsSync(path.join(projectDir, agentDir, "skills")));
 }
 
 function shouldSkipProjectSkillSearchDir(name: string): boolean {

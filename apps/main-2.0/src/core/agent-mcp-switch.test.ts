@@ -61,6 +61,16 @@ it("keeps PI-Desktop's switch where PI-Desktop keeps it, not in the shared serve
   expect(await isOff("time")).toEqual([false]);
 });
 
+it("toggles Antigravity servers using disabled: true without leaving enabled behind", async () => {
+  const file = await put(".gemini/config/mcp_config.json", `${JSON.stringify({ mcpServers: { herd: { command: "herd" } } }, null, 2)}\n`);
+  await setAgentMcpEnabled(input(), { agent: "Antigravity", file, name: "herd", project: null }, false);
+  expect(JSON.parse(await fs.readFile(file, "utf8")).mcpServers.herd).toEqual({ command: "herd", disabled: true });
+  expect(await isOff("herd")).toEqual([true]);
+  await setAgentMcpEnabled(input(), { agent: "Antigravity", file, name: "herd", project: null }, true);
+  expect(JSON.parse(await fs.readFile(file, "utf8")).mcpServers.herd).toEqual({ command: "herd" });
+  expect(await isOff("herd")).toEqual([false]);
+});
+
 it("refuses for an agent that has no such switch", async () => {
   const file = await put(".claude.json", JSON.stringify({ mcpServers: { docs: { command: "node" } } }));
   expect((await findAgentMcpServers(input())).servers[0]!.locations[0]!.canSwitch).toBe(false);

@@ -184,6 +184,34 @@ describe("SqliteDatabase & schema", () => {
     expect(db.all("SELECT conversation_id, context_change FROM token_events")).toEqual([{ conversation_id: null, context_change: null }]);
   });
 
+  it("v31 resets only local Antigravity sessions whose project_path pointed at a transcript file", async () => {
+    const dbPath = makeTempDbPath();
+    const legacy = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS.filter(({ version }) => version < 31) });
+    openDbs.push(legacy);
+    await legacy.initialize();
+    const rows: Array<[string, string, string]> = [
+      ["ag-bad", "antigravity", "/home/.gemini/antigravity/brain/abc/.system_generated/logs/transcript_full.jsonl"],
+      ["ag-ok", "antigravity", "/proj"],
+      ["ag-cli-bad", "antigravity-cli", "/home/.gemini/antigravity-cli/brain/xyz/.system_generated/logs/transcript.jsonl"],
+    ];
+    for (const [key, source, projectPath] of rows) {
+      legacy.run(`INSERT INTO sessions (
+        session_key, raw_id, source, environment_id, storage_environment_id, project_path, file_path,
+        original_title, first_question, started_at, file_mtime_ms, file_size, total_tokens, indexed_at, content_indexed_mtime_ms
+      ) VALUES (?, ?, ?, 'local', 'local', ?, '/example.jsonl', 'Title', '', 100, 100, 42, 10, 100, 100)`, key, key, source, projectPath);
+    }
+    await legacy.close();
+
+    const db = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS });
+    openDbs.push(db);
+    await db.initialize();
+    expect(db.all("SELECT session_key, content_indexed_mtime_ms FROM sessions ORDER BY session_key")).toEqual([
+      { session_key: "ag-bad", content_indexed_mtime_ms: 0 },
+      { session_key: "ag-cli-bad", content_indexed_mtime_ms: 0 },
+      { session_key: "ag-ok", content_indexed_mtime_ms: 100 },
+    ]);
+  });
+
   it("v30 resets only zero-token local Codex sessions", async () => {
     const dbPath = makeTempDbPath();
     const legacy = SqliteDatabase.open(dbPath, { migrations: SQLITE_MIGRATIONS.filter(({ version }) => version < 30) });

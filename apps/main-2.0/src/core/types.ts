@@ -899,7 +899,8 @@ export type LiveSessionFamily =
   | "cursor"
   | "trae"
   | "qoder"
-  | "omp";
+  | "omp"
+  | "antigravity";
 
 export interface LiveSession {
   family: LiveSessionFamily;

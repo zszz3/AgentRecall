@@ -278,9 +278,9 @@ const antigravityEvent = z.object({
   result: z.object({ status: z.string(), response: z.string(), error: z.string().optional() }).optional(),
 });
 
-function hasCommand(command: string, env: NodeJS.ProcessEnv): boolean {
+function hasCommandInDir(command: string, directory: string, env: NodeJS.ProcessEnv): boolean {
   const extensions = process.platform === "win32" ? (env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";") : [""];
-  return (env.PATH ?? env.Path ?? "").split(path.delimiter).filter(Boolean).some((directory) => extensions.some((extension) => {
+  return extensions.some((extension) => {
     try {
       accessSync(path.join(directory, `${command}${extension}`), constants.X_OK);
       return true;
@@ -288,7 +288,21 @@ function hasCommand(command: string, env: NodeJS.ProcessEnv): boolean {
       // Not in this directory.
       return false;
     }
-  }));
+  });
+}
+
+function resolveCommandEnv(command: string, home: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv | null {
+  const pathValue = env.PATH ?? env.Path ?? "";
+  if (pathValue.split(path.delimiter).filter(Boolean).some((directory) => hasCommandInDir(command, directory, env))) {
+    return env;
+  }
+  if (process.platform === "win32") return null;
+  for (const directory of [path.join(home, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"]) {
+    if (hasCommandInDir(command, directory, env)) {
+      return { ...env, PATH: [directory, pathValue].filter(Boolean).join(path.delimiter) };
+    }
+  }
+  return null;
 }
 
 /**
@@ -297,7 +311,8 @@ function hasCommand(command: string, env: NodeJS.ProcessEnv): boolean {
  * Null when the CLI is not installed.
  */
 export function antigravityRunner(home: string, env: NodeJS.ProcessEnv): SubscriptionRun | null {
-  if (!hasCommand(ANTIGRAVITY_COMMAND, env)) return null;
+  const runEnv = resolveCommandEnv(ANTIGRAVITY_COMMAND, home, env);
+  if (!runEnv) return null;
   return async (model, prompt, signal) => {
     signal.throwIfAborted();
     if (!modelName.test(model)) throw new UnsupportedModelError("Subscription CLI cannot take this model name");
@@ -312,7 +327,7 @@ export function antigravityRunner(home: string, env: NodeJS.ProcessEnv): Subscri
         // The user may have allowed every tool; in this mode one that needs permission is refused instead of run.
         "--settings", '{"toolPermission":"strict"}',
       ], {
-        cwd, isolatedEnv: env, signal, input: "",
+        cwd, isolatedEnv: runEnv, signal, input: "",
         onOutput: (output) => { created ??= parseEvents(output).find((event) => conversationId.safeParse(event.conversation_id).success)?.conversation_id; },
       });
       const result = parseEvents(stdout).find((event) => event.event === "result")?.result;
@@ -320,7 +335,7 @@ export function antigravityRunner(home: string, env: NodeJS.ProcessEnv): Subscri
       if (isFailed || result?.status !== "SUCCESS" || !result.response.trim()) throw new Error("Subscription CLI returned no completed response");
       return { text: result.response.trim() };
     } finally {
-      if (created) await removeAntigravityConversation(created, home, env, root);
+      if (created) await removeAntigravityConversation(created, home, runEnv, root);
       await rm(root, { recursive: true, force: true });
     }
   };

@@ -76,7 +76,7 @@ interface Found {
 }
 
 /** Agents whose own configuration has a switch per server; Claude Code only turns servers off per project. */
-const SWITCHABLE: ReadonlySet<string> = new Set(["Codex", "ZCode", "OpenCode", "DeepSeek Harness"]);
+const SWITCHABLE: ReadonlySet<string> = new Set(["Codex", "ZCode", "OpenCode", "DeepSeek Harness", "Antigravity"]);
 export const PI_DESKTOP = "PI-Desktop";
 
 interface Source {
@@ -216,6 +216,7 @@ function projectSources(project: string): Source[] {
     { ...source, agent: "Qwen Code", file: path.join(project, ".qwen", "settings.json"), format: "json", read: (document) => entries(document.mcpServers, project) },
     { ...source, agent: "OpenCode", file: path.join(project, "opencode.json"), format: "json", read: (document) => entries(document.mcp, project) },
     { ...source, agent: "Cursor", file: path.join(project, ".cursor", "mcp.json"), format: "json", read: (document) => entries(document.mcpServers, project) },
+    { ...source, agent: "Antigravity", file: path.join(project, ".agents", "mcp_config.json"), format: "json", read: (document) => entries(document.mcpServers, project) },
   ];
 }
 
