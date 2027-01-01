@@ -37,7 +37,10 @@ export function isReadOnlySessionSource(
 export function canDeleteSessionLocally(session: SessionEnvironmentIdentity): boolean {
   if (isReadOnlySessionSource(session)) return false;
   if (session.environmentKind === "ssh" && session.sourceAvailable !== false) return false;
-  if (session.sourceAvailable !== false && isSharedSessionSourceDatabase(session)) return false;
+  if (session.sourceAvailable !== false && isSharedSessionSourceDatabase(session)) {
+    // Only local Hermes supports targeted SQLite row deletion via deleteHermesSessions.
+    return session.source === "hermes" && session.environmentKind === "local";
+  }
   return true;
 }
 

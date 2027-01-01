@@ -7,7 +7,6 @@ import {
   type SessionBulkDeleteResult,
 } from "../../core/session-bulk-delete";
 import {
-  canDeleteSessionLocally,
   isCodexSqliteSession,
   isLocalSessionEnvironment,
   isSharedSessionSourceDatabase,
@@ -259,7 +258,7 @@ export class SessionCatalogService {
     if (session && (session.source === "workbuddy-cli" || session.source === "kimi-cli" || session.source === "pi-desktop" || session.source === "qwen-code" || session.source === "gemini-cli" || session.source === "antigravity" || session.source === "antigravity-cli")) {
       throw new Error(`${sessionSourceDescriptor(session.source).label} session source files are read-only.`);
     }
-    if (session && !canDeleteSessionLocally(session)) {
+    if (session && session.environmentKind === "ssh" && session.sourceAvailable !== false) {
       throw new Error("Cannot delete sessions stored on SSH remote environments.");
     }
     if (
@@ -282,7 +281,7 @@ export class SessionCatalogService {
       }
       const preparedTarget = prepared.allRows.find((target) => target.sessionKey === sessionKey);
       if (!preparedTarget) return false;
-      if (prepared.allRows.some((target) => !canDeleteSessionLocally(target))) {
+      if (prepared.allRows.some((target) => target.environmentKind === "ssh" && target.sourceAvailable !== false)) {
         throw new Error("Cannot delete sessions stored on SSH remote environments.");
       }
       if (
