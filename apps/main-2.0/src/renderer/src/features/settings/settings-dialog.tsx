@@ -23,6 +23,7 @@ import { localize, type LanguageMode } from "../../language";
 import type { MessageFontSizeScale } from "../../message-font-size";
 import type { ThemeMode } from "../../theme";
 import { AboutSettings } from "./about-settings";
+import type { AnimatedPresenceState } from "../../ui/use-animated-presence";
 import { MigrationSettings } from "./migration-settings";
 import { AppearanceSettings } from "./appearance-settings";
 import { ConnectionsSettings } from "./connections-settings";
@@ -84,6 +85,7 @@ export function SettingsDialog({
   gatewayModelLabel,
   onOpenRemoteSessions,
   onClose,
+  animationState,
 }: {
   platform: NodeJS.Platform;
   initialSection: SettingsSection;
@@ -99,7 +101,7 @@ export function SettingsDialog({
   language: LanguageMode;
   messageFontSize: MessageFontSizeScale;
   feedback: SettingsFeedback;
-  onSettingsChange: (settings: AppSettingsUpdate) => Promise<void>;
+  onSettingsChange: (settings: AppSettingsUpdate) => Promise<boolean | void>;
   onCheckAppUpdate: () => void;
   onInstallAppUpdate: () => void;
   onSkipAppUpdate: (untilNextVersion: boolean) => void;
@@ -121,6 +123,7 @@ export function SettingsDialog({
   gatewayModelLabel?: string | null;
   onOpenRemoteSessions: () => void;
   onClose: () => void;
+  animationState?: AnimatedPresenceState;
 }): ReactElement {
   const [pendingSettings, setPendingSettings] = useState<AppSettingsUpdate>({});
   const settings = persistedSettings ? { ...persistedSettings, ...pendingSettings } as AppSettings : null;
@@ -153,8 +156,12 @@ export function SettingsDialog({
   }, [activeSection, appUpdateStatus?.manifest?.version, appUpdateStatus?.updateAvailable]);
 
   return (
-    <div className="dialog-backdrop" onMouseDown={onClose}>
-      <section className="command-dialog settings-dialog" onMouseDown={(event) => event.stopPropagation()}>
+    <div
+      className="dialog-backdrop"
+      data-state={animationState}
+      onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
+    >
+      <section className="command-dialog settings-dialog" role="dialog" aria-modal="true" aria-label={l("Settings", "设置")}>
         <div className="dialog-title">
           <span>{l("Settings", "设置")}</span>
           <button type="button" className="icon-button" onClick={onClose} aria-label={l("Close", "关闭")}>
@@ -257,6 +264,7 @@ export function SettingsDialog({
             {activeSection === "remote" ? (
               <RemoteSyncSettings
                 language={language}
+                platform={platform}
                 settings={settings}
                 hasPendingSetting={hasPendingSetting}
                 sessionHookStatus={sessionHookStatus}

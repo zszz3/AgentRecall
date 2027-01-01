@@ -1,3 +1,4 @@
+@import "./styles/theme.css";
 @import "./styles/tokens.css";
 
 :root {
@@ -23,8 +24,11 @@ input {
 }
 
 .quick-search-shell {
+  display: flex;
+  flex-direction: column;
   height: 100vh;
   padding: var(--space-2);
+  overflow: hidden;
   border: 1px solid var(--line);
   border-radius: var(--corner-card);
   background: var(--surface);
@@ -60,10 +64,23 @@ input {
   color: var(--ink-faint);
 }
 
+.quick-search-error {
+  margin: var(--space-2) 0 0;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--corner-sm);
+  color: var(--danger);
+  background: var(--danger-soft);
+  font-size: var(--type-sm);
+}
+
 .quick-search-results {
   display: grid;
+  flex: 1;
+  min-height: 0;
+  align-content: start;
   gap: 1px;
   margin-top: var(--space-2);
+  overflow-y: auto;
 }
 
 .quick-search-results button {

@@ -22,12 +22,15 @@ export function ShortcutSettings({
   const globalShortcut = settings?.globalShortcut ?? defaultGlobalShortcut(platform);
   const appShortcutModifier = platform === "darwin" ? "⌘" : "Ctrl";
   const appShortcuts: Array<{ label: string; keyGroups: string[][]; accessibleLabel?: string }> = [
-    { label: l("Focus search", "聚焦搜索"), keyGroups: [[appShortcutModifier, "F"]] },
+    { label: l("Quick jump", "快捷跳转"), keyGroups: [[appShortcutModifier, "K"]] },
+    { label: l("Toggle list sidebar", "收起 / 展开列表侧栏"), keyGroups: [[appShortcutModifier, "B"]] },
+    { label: l("Back / forward", "返回 / 前进"), keyGroups: [[appShortcutModifier, "["], [appShortcutModifier, "]"]] },
+    { label: l("Focus session search", "聚焦会话搜索"), keyGroups: [[appShortcutModifier, "F"]] },
     { label: l("Search", "执行搜索"), keyGroups: [["Enter"]] },
     { label: l("Select session", "选择会话"), keyGroups: [["↑"], ["↓"]] },
     { label: l("Open details", "打开详情"), keyGroups: [["Space"]] },
     { label: l("Resume selected session", "恢复选中会话"), keyGroups: [[appShortcutModifier, "Enter"]] },
-    { label: l("Find in conversation", "会话内查找"), keyGroups: [[appShortcutModifier, "F"]] },
+    { label: l("Find in conversation detail", "会话详情内查找"), keyGroups: [[appShortcutModifier, "F"]] },
     {
       label: l("Previous / next match", "上一个 / 下一个匹配"),
       keyGroups: [["Shift", "Enter"], ["Enter"]],

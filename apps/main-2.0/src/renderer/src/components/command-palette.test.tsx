@@ -95,12 +95,12 @@ describe("CommandPalette", () => {
   it("moves the selection with wrapping arrows and runs it with Enter after closing", async () => {
     const props = await render();
     await type("trajectory");
-    expect(optionTitles()).toEqual(["Session"]);
+    expect(optionTitles()).toEqual(["Sessions"]);
     await type("library");
-    expect(optionTitles()).toEqual(["Library · Skills", "Library · MCP", "Library · Memory"]);
+    expect(optionTitles()).toEqual(["Library · Skills", "Library · MCP", "Library · Experience cards"]);
 
     await press("ArrowUp");
-    expect(container.querySelector('[aria-selected="true"]')?.textContent).toContain("Library · Memory");
+    expect(container.querySelector('[aria-selected="true"]')?.textContent).toContain("Library · Experience cards");
     await press("ArrowDown");
     await press("ArrowDown");
     await press("Enter");

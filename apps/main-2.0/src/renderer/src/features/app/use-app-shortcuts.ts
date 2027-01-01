@@ -21,6 +21,10 @@ export interface AppShortcutsOptions {
   modalOverlayOpen: boolean;
   commandPaletteOpen: boolean;
   onToggleCommandPalette: () => void;
+  onTogglePrimaryNav?: () => void;
+  onToggleSidebar?: () => void;
+  onGoBack?: () => void;
+  onGoForward?: () => void;
   onOpenSettingsShortcut: () => void;
   onEscapeOverlay: () => boolean;
   onResumeSession: (session: SessionSearchResult) => void;
@@ -50,6 +54,10 @@ export function useAppShortcuts(options: AppShortcutsOptions): void {
     modalOverlayOpen,
     commandPaletteOpen,
     onToggleCommandPalette,
+    onTogglePrimaryNav,
+    onToggleSidebar,
+    onGoBack,
+    onGoForward,
     onOpenSettingsShortcut,
     onEscapeOverlay,
     onResumeSession,
@@ -71,8 +79,10 @@ export function useAppShortcuts(options: AppShortcutsOptions): void {
       if (event.defaultPrevented) return;
 
       if ((event.metaKey || event.ctrlKey) && event.key === ",") {
-        event.preventDefault();
-        onOpenSettingsShortcut();
+        if (!anyOverlayOpen) {
+          event.preventDefault();
+          onOpenSettingsShortcut();
+        }
         return;
       }
 
@@ -90,6 +100,46 @@ export function useAppShortcuts(options: AppShortcutsOptions): void {
           event.preventDefault();
         }
         return;
+      }
+
+      if (!anyOverlayOpen) {
+        const isMac = platform === "darwin";
+        const isModAltS = isMac
+          ? event.metaKey && event.altKey && !event.ctrlKey && event.code === "KeyS"
+          : event.ctrlKey && event.altKey && !event.metaKey && event.code === "KeyS";
+        if (isModAltS && onTogglePrimaryNav) {
+          event.preventDefault();
+          onTogglePrimaryNav();
+          return;
+        }
+        const isModB = isMac
+          ? event.metaKey && !event.ctrlKey && !event.altKey && event.key.toLowerCase() === "b"
+          : event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === "b";
+        if (isModB && onToggleSidebar) {
+          event.preventDefault();
+          onToggleSidebar();
+          return;
+        }
+        const targetEl = event.target instanceof HTMLElement ? event.target : null;
+        const inEditable = Boolean(targetEl && (targetEl.tagName === "INPUT" || targetEl.tagName === "TEXTAREA" || targetEl.tagName === "SELECT" || targetEl.isContentEditable));
+        if (!inEditable) {
+          const isBack = isMac
+            ? event.metaKey && !event.ctrlKey && !event.altKey && event.key === "["
+            : event.altKey && !event.metaKey && !event.ctrlKey && event.key === "ArrowLeft";
+          const isForward = isMac
+            ? event.metaKey && !event.ctrlKey && !event.altKey && event.key === "]"
+            : event.altKey && !event.metaKey && !event.ctrlKey && event.key === "ArrowRight";
+          if (isBack && onGoBack) {
+            event.preventDefault();
+            onGoBack();
+            return;
+          }
+          if (isForward && onGoForward) {
+            event.preventDefault();
+            onGoForward();
+            return;
+          }
+        }
       }
 
       // Leave list navigation alone while an overlay or menu is in front.
@@ -150,6 +200,10 @@ export function useAppShortcuts(options: AppShortcutsOptions): void {
     anyOverlayOpen,
     commandPaletteOpen,
     onToggleCommandPalette,
+    onTogglePrimaryNav,
+    onToggleSidebar,
+    onGoBack,
+    onGoForward,
     onOpenSettingsShortcut,
     onEscapeOverlay,
     onResumeSession,

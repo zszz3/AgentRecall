@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
 import type { IndexStatus } from "../../../../core/indexer";
 import type { SessionEnvironment, SessionSearchResult } from "../../../../core/types";
+import type { TeamPushDraft } from "../../../../shared/team-push";
 import type { RefreshFeedback } from "../../app-types";
 import type { AppPage } from "../../components/app-navigation";
 import { coalesceIndexStatusForRender } from "../../index-status";
@@ -20,16 +21,19 @@ export interface AppIpcSubscriptionsOptions {
   reportSessionDetailError: (error: unknown) => void;
   setSelectedKey: (sessionKey: string) => void;
   setRefreshFeedback: Dispatch<SetStateAction<RefreshFeedback>>;
+  setTeamPushDrafts: Dispatch<SetStateAction<TeamPushDraft[]>>;
   setTeamUploadKeys: Dispatch<SetStateAction<string[] | null>>;
   setSettingsInitialSection: (section: SettingsSection) => void;
   setSettingsOpen: (open: boolean) => void;
   setEnvironments: Dispatch<SetStateAction<SessionEnvironment[]>>;
+  t: (en: string, zh: string) => string;
 }
 
 export function useAppIpcSubscriptions(options: AppIpcSubscriptionsOptions) {
   const [indexStatus, setIndexStatus] = useState<IndexStatus | null>(null);
   const [sessionFamilyRefreshVersion, setSessionFamilyRefreshVersion] = useState(0);
   const indexStatusEventVersionRef = useRef(0);
+  const openSessionSeqRef = useRef(0);
   const handlersRef = useRef(options);
   handlersRef.current = options;
 
@@ -52,11 +56,11 @@ export function useAppIpcSubscriptions(options: AppIpcSubscriptionsOptions) {
       if (!nextStatus.running && nextStatus.indexed > 0) {
         const current = handlersRef.current;
         setSessionFamilyRefreshVersion((value) => value + 1);
-        if (current.activePage === "sessions") void current.load();
-        void current.refreshDetail();
-        void current.loadSidebarMetadata();
-        void current.loadStats(true);
-        void current.loadWorkbenchSessions();
+        if (current.activePage === "sessions") void Promise.resolve(current.load()).catch(() => undefined);
+        void Promise.resolve(current.refreshDetail()).catch(() => undefined);
+        void Promise.resolve(current.loadSidebarMetadata()).catch(() => undefined);
+        void Promise.resolve(current.loadStats(true)).catch(() => undefined);
+        void Promise.resolve(current.loadWorkbenchSessions()).catch(() => undefined);
       }
     });
     void window.sessionSearch.getIndexStatus()
@@ -73,19 +77,39 @@ export function useAppIpcSubscriptions(options: AppIpcSubscriptionsOptions) {
 
     const offOpenSession = window.sessionSearch.onOpenSession((sessionKey) => {
       const current = handlersRef.current;
+      const seq = ++openSessionSeqRef.current;
       void (async () => {
-        current.navigateToPage("sessions");
-        current.setSelectedKey(sessionKey);
+        current.setSettingsOpen(false);
         const session = await window.sessionSearch.getSession(sessionKey);
-        if (session) await current.openDetail(session);
+        if (!active || seq !== openSessionSeqRef.current) return;
+        if (!session) {
+          throw new Error(current.t("This Session is no longer indexed. Refresh and try again.", "该会话已不在索引中，请刷新后重试。"));
+        }
+        current.navigateToPage("sessions");
+        current.setSelectedKey(session.sessionKey);
+        await current.openDetail(session);
       })().catch(current.reportSessionDetailError);
     });
 
     const offShareToTeam = window.sessionSearch.onShareSessionToTeam?.((sessionKey) => {
       const current = handlersRef.current;
-      current.navigateToPage("sessions");
-      current.setSelectedKey(sessionKey);
-      current.setTeamUploadKeys([sessionKey]);
+      const seq = ++openSessionSeqRef.current;
+      void (async () => {
+        const session = await window.sessionSearch.getSession(sessionKey);
+        if (!active || seq !== openSessionSeqRef.current) return;
+        if (!session) {
+          throw new Error(current.t("This Session is no longer indexed. Refresh and try again.", "该会话已不在索引中，请刷新后重试。"));
+        }
+        const draft: TeamPushDraft = {
+          item: { kind: "session", key: `session:${session.sessionKey}`, sessionKey: session.sessionKey },
+          title: session.displayTitle || session.originalTitle,
+          subtitle: current.t("Full session snapshot", "完整会话快照"),
+        };
+        current.setTeamPushDrafts((previous) => [...previous.filter((item) => item.item.key !== draft.item.key), draft]);
+        current.navigateToPage("sessions");
+        current.setSelectedKey(session.sessionKey);
+        current.setTeamUploadKeys([draft.item.key]);
+      })().catch(current.reportSessionDetailError);
     }) ?? (() => undefined);
 
     const offOpenSettings = window.sessionSearch.onOpenSettings(() => {
@@ -95,10 +119,11 @@ export function useAppIpcSubscriptions(options: AppIpcSubscriptionsOptions) {
 
     const offEnvironments = window.sessionSearch.onEnvironmentsUpdated((nextEnvironments) => {
       const current = handlersRef.current;
-      void current.refreshDetail();
+      void current.refreshDetail().catch(() => undefined);
       setSessionFamilyRefreshVersion((value) => value + 1);
       current.setEnvironments(nextEnvironments);
-      if (current.activePage === "sessions") void current.load();
+      if (current.activePage === "sessions") void current.load().catch(() => undefined);
+      void current.loadSidebarMetadata().catch(() => undefined);
     });
 
     return () => {

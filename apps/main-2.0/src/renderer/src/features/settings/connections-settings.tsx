@@ -1,5 +1,5 @@
-import { useState, type ReactElement } from "react";
-import { Activity, Container, Laptop, Plus, RefreshCw, Server, SlidersHorizontal, Trash2 } from "lucide-react";
+import { useEffect, useRef, useState, type ReactElement } from "react";
+import { Activity, Container, Laptop, Plus, RefreshCw, Server, SlidersHorizontal, Trash2, X } from "lucide-react";
 
 import { formatRelativeTime } from "../../../../core/format-session";
 import type { RemoteHealthReport } from "../../../../core/remote-health";
@@ -39,6 +39,25 @@ export function ConnectionsSettings({
 }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
   const [editingEnvironment, setEditingEnvironment] = useState<SessionEnvironment | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<SessionEnvironment | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const aliveRef = useRef(true);
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => { aliveRef.current = false; };
+  }, []);
+
+  const handleConfirmDelete = (): void => {
+    if (!confirmDelete || deletingId) return;
+    const target = confirmDelete;
+    setDeletingId(target.id);
+    void Promise.resolve(onDeleteEnvironment(target)).finally(() => {
+      if (!aliveRef.current) return;
+      setDeletingId(null);
+      setConfirmDelete(null);
+    });
+  };
 
   return (
     <section className="settings-pane connections-pane">
@@ -62,6 +81,7 @@ export function ConnectionsSettings({
         {environments.map((environment) => {
           const report = environmentHealthReports[environment.id];
           const diagnosing = diagnosingEnvironmentId === environment.id;
+          const deleting = deletingId === environment.id;
           return (
             <div key={environment.id} className={`connection-row ${environmentStatus(environment)} ${report ? "with-diagnostics" : ""}`}>
               <div className="connection-icon">{environment.kind === "local" ? <Laptop size={15} /> : environment.kind === "wsl" ? <Container size={15} /> : <Server size={15} />}</div>
@@ -73,13 +93,13 @@ export function ConnectionsSettings({
               <span className="connection-status">{environmentStatusLabel(environment, language)}</span>
               {environment.kind !== "local" ? (
                 <div className="connection-actions">
-                  <button type="button" className="icon-button" onClick={() => setEditingEnvironment(environment)}
+                  <button type="button" className="icon-button" disabled={deleting} onClick={() => setEditingEnvironment(environment)}
                     title={l("Sync settings", "同步设置")} aria-label={l(`Sync settings ${environment.label}`, `同步设置 ${environment.label}`)}>
                     <SlidersHorizontal size={14} />
                   </button>
                   <button
                     className="icon-button"
-                    disabled={diagnosing}
+                    disabled={diagnosing || deleting}
                     onClick={() => onDiagnoseEnvironment(environment)}
                     title={l("Diagnose", "诊断")}
                     aria-label={l(`Diagnose ${environment.label}`, `诊断 ${environment.label}`)}
@@ -88,6 +108,7 @@ export function ConnectionsSettings({
                   </button>
                   <button
                     className="icon-button"
+                    disabled={deleting}
                     onClick={() => onRefreshEnvironment(environment)}
                     title={l("Refresh", "刷新")}
                     aria-label={l(`Refresh ${environment.label}`, `刷新 ${environment.label}`)}
@@ -96,7 +117,8 @@ export function ConnectionsSettings({
                   </button>
                   <button
                     className="icon-button danger"
-                    onClick={() => onDeleteEnvironment(environment)}
+                    disabled={deleting || deletingId !== null}
+                    onClick={() => setConfirmDelete(environment)}
                     title={l("Delete", "删除")}
                     aria-label={l(`Delete ${environment.label}`, `删除 ${environment.label}`)}
                   >
@@ -131,6 +153,43 @@ export function ConnectionsSettings({
       </div>
       {editingEnvironment ? <EnvironmentSyncSettingsDialog key={editingEnvironment.id} environment={editingEnvironment}
         language={language} onSaveEnvironment={onSaveEnvironment} onClose={() => setEditingEnvironment(null)} /> : null}
+      {confirmDelete ? (
+        <div className="dialog-backdrop" onClick={(event) => { if (event.target === event.currentTarget && !deletingId) setConfirmDelete(null); }}>
+          <section
+            className="command-dialog delete-session-dialog"
+            role="alertdialog"
+            aria-modal="true"
+            aria-label={l("Remove environment", "移除环境")}
+          >
+            <div className="dialog-title">
+              <span>{l("Remove environment", "移除环境")}</span>
+              <button
+                type="button"
+                className="icon-button"
+                disabled={Boolean(deletingId)}
+                onClick={() => setConfirmDelete(null)}
+                aria-label={l("Close", "关闭")}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <p className="dialog-copy">
+              {l(
+                `Remove "${confirmDelete.label}" from AgentRecall? Remote session files on the host are not deleted.`,
+                `确定从 AgentRecall 中移除「${confirmDelete.label}」吗？远端主机上的原始会话文件不会被删除。`,
+              )}
+            </p>
+            <div className="dialog-actions">
+              <button type="button" disabled={Boolean(deletingId)} onClick={() => setConfirmDelete(null)}>
+                {l("Cancel", "取消")}
+              </button>
+              <button type="button" className="danger-action" disabled={Boolean(deletingId)} onClick={handleConfirmDelete}>
+                {deletingId ? l("Removing…", "移除中…") : l("Remove", "移除")}
+              </button>
+            </div>
+          </section>
+        </div>
+      ) : null}
     </section>
   );
 }

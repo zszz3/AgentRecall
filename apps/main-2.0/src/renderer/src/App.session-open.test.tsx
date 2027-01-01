@@ -226,6 +226,7 @@ describe("external session opening", () => {
         };
       },
       onFocusSearch: () => vi.fn(),
+      onScrollGesture: () => vi.fn(),
       onOpenSettings: () => vi.fn(),
       onAppUpdateStatus: () => vi.fn(),
       onAppUpdateProgress: () => vi.fn(),

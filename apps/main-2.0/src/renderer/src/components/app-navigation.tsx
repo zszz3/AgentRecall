@@ -7,7 +7,6 @@ import {
   MessagesSquare,
   Moon,
   Radio,
-  Search,
   Settings,
   Sun,
   UsersRound,
@@ -26,7 +25,6 @@ export type AppPage =
   | "providers"
   | "team-space";
 
-const BRAND_LOGO_URL = new URL("../../../../assets/logo.png", import.meta.url).href;
 const RAIL_ICON = { size: 18, strokeWidth: 1.8, "aria-hidden": true } as const;
 
 /**
@@ -38,7 +36,7 @@ export const AppNavigation = memo(function AppNavigation({
   settingsOpen,
   signalUpdate,
   language,
-  platform = "darwin",
+  expanded = false,
   resolvedTheme = "dark",
   liveSessionCount = 0,
   gatewayRunning = false,
@@ -47,13 +45,12 @@ export const AppNavigation = memo(function AppNavigation({
   onNavigate,
   onOpenSettings,
   onSelectTheme,
-  onOpenCommandPalette,
 }: {
   activePage: AppPage;
   settingsOpen: boolean;
   signalUpdate: boolean;
   language: LanguageMode;
-  platform?: NodeJS.Platform;
+  expanded?: boolean;
   resolvedTheme?: ResolvedTheme;
   liveSessionCount?: number;
   gatewayRunning?: boolean;
@@ -63,31 +60,15 @@ export const AppNavigation = memo(function AppNavigation({
   onNavigate(page: AppPage): void;
   onOpenSettings(): void;
   onSelectTheme?(theme: ResolvedTheme): void;
-  onOpenCommandPalette?(): void;
 }): ReactElement {
   const l = (en: string, zh: string): string => language === "zh" ? zh : en;
-  const shortcutHint = platform === "darwin" ? "⌘K" : "Ctrl+K";
   const lastLibraryPageRef = useRef<AppPage>("skills");
   const section = sectionOfPage(activePage);
   if (section === "library") lastLibraryPageRef.current = activePage;
   const isActive = (match: boolean): boolean => !settingsOpen && match;
 
   return (
-    <aside className="app-navigation nav-rail">
-      <button type="button" className="nav-rail-logo" onClick={() => onNavigate("workbench")} aria-label="AgentRecall" title="AgentRecall">
-        <svg viewBox="105 287 216 216" aria-hidden="true">
-          <image href={BRAND_LOGO_URL} width="1800" height="796" />
-        </svg>
-      </button>
-      {onOpenCommandPalette ? (
-        <RailButton
-          label={l("Search", "搜索")}
-          title={l(`Search sessions or jump to a page (${shortcutHint})`, `搜索会话或跳转页面 (${shortcutHint})`)}
-          icon={<Search {...RAIL_ICON} />}
-          onClick={onOpenCommandPalette}
-        />
-      ) : null}
-
+    <aside className="app-navigation nav-rail" data-expanded={expanded ? "true" : "false"}>
       <nav aria-label={l("Main navigation", "主导航")} className="nav-rail-list">
         <RailButton
           page="workbench"
@@ -103,6 +84,7 @@ export const AppNavigation = memo(function AppNavigation({
           label={l("Sessions", "会话")}
           title={l("Sessions", "会话")}
           icon={<MessagesSquare {...RAIL_ICON} />}
+          countBadge={liveSessionCount > 0 ? liveSessionCount : undefined}
           dot={liveSessionCount > 0 ? { tone: "success", label: l(`${liveSessionCount} live sessions`, `${liveSessionCount} 个活跃会话`) } : undefined}
           onClick={() => onNavigate("sessions")}
         />
@@ -153,7 +135,7 @@ export const AppNavigation = memo(function AppNavigation({
 
       <div className="nav-rail-footer">
         {indexingRunning ? (
-          <div className="nav-rail-indexing" role="status" title={l("Indexing local sessions…", "正在索引本地会话…")}>
+          <div className="nav-rail-indexing" role="status" data-tooltip-placement="right" title={l("Indexing local sessions…", "正在索引本地会话…")}>
             <i aria-hidden="true" />
             <span className="nav-rail-sr-only">{l("Sync", "索引中")}</span>
           </div>
@@ -191,6 +173,7 @@ function RailButton({
   title,
   icon,
   dot,
+  countBadge,
   className,
   onClick,
 }: {
@@ -200,6 +183,7 @@ function RailButton({
   title: string;
   icon: ReactElement;
   dot?: { tone: "success" | "warning" | "danger"; label: string };
+  countBadge?: number;
   className?: string;
   onClick(event: MouseEvent<HTMLButtonElement>): void;
 }): ReactElement {
@@ -208,7 +192,7 @@ function RailButton({
       type="button"
       title={title}
       aria-label={title}
-      data-tooltip={label}
+      data-tooltip-placement="right"
       data-page={page}
       aria-current={page && active ? "page" : undefined}
       data-active={active || undefined}
@@ -219,6 +203,10 @@ function RailButton({
         {icon}
         {dot ? <i className={`nav-rail-dot is-${dot.tone}`} role="img" aria-label={dot.label} title={dot.label} /> : null}
       </span>
+      <span className="nav-rail-label">{label}</span>
+      {countBadge !== undefined ? (
+        <span className="nav-rail-count" aria-hidden="true">{countBadge}</span>
+      ) : null}
     </button>
   );
 }

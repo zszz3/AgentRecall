@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import type { IslandSnapshot, IslandTask } from "../../shared/ipc/island";
 import { AgentIcon } from "./features/sessions/agent-icon";
-import { readInitialLanguage, localize, type LanguageMode } from "./language";
+import { LANGUAGE_STORAGE_KEY, readInitialLanguage, readStoredLanguage, localize, type LanguageMode } from "./language";
 
 const EMPTY_SNAPSHOT: IslandSnapshot = {
   enabled: false,
@@ -78,7 +78,7 @@ function StatusGlyph({ status }: { status: IslandTask["status"] }): ReactElement
 export function DynamicIsland(): ReactElement | null {
   const [snapshot, setSnapshot] = useState<IslandSnapshot>(EMPTY_SNAPSHOT);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [language] = useState<LanguageMode>(() => readInitialLanguage());
+  const [language, setLanguage] = useState<LanguageMode>(() => readInitialLanguage());
   const l = (en: string, zh: string) => localize(language, en, zh);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const stageWidthRef = useRef(0);
@@ -90,6 +90,16 @@ export function DynamicIsland(): ReactElement | null {
   const modeRef = useRef<"hidden" | "standby" | "compact" | "toast" | "drawer">("hidden");
   const hoverOpenTimerRef = useRef<number | null>(null);
   const leaveCloseTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === LANGUAGE_STORAGE_KEY || event.key === null) {
+        setLanguage(readStoredLanguage(window.localStorage?.getItem?.(LANGUAGE_STORAGE_KEY) ?? null));
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -133,10 +143,10 @@ export function DynamicIsland(): ReactElement | null {
     if (mode === "drawer") {
       return {
         width: 412,
-        height: snapshot.tasks.length > 0 ? Math.min(404, 58 + snapshot.tasks.length * 64) : 84,
+        height: snapshot.tasks.length > 0 ? Math.min(404, 58 + snapshot.tasks.length * 64) : 104,
       };
     }
-    if (mode === "toast") return { width: 396, height: 112 };
+    if (mode === "toast") return { width: 440, height: 112 };
     if (mode === "compact") return { width: 248, height: 34 };
     return { width: 156, height: 32 };
   }, [mode, snapshot.tasks.length]);
@@ -148,7 +158,7 @@ export function DynamicIsland(): ReactElement | null {
   const setInteractive = (interactive: boolean) => {
     if (interactiveRef.current === interactive) return;
     interactiveRef.current = interactive;
-    void window.sessionSearch.setIslandInteractive(interactive);
+    void Promise.resolve(window.sessionSearch.setIslandInteractive(interactive)).catch(() => undefined);
   };
 
   const clearHoverTimers = () => {
@@ -200,6 +210,14 @@ export function DynamicIsland(): ReactElement | null {
   useLayoutEffect(() => {
     if (mode === "hidden") {
       stageWidthRef.current = 0;
+      pointerInsideRef.current = false;
+      suppressHoverUntilLeaveRef.current = false;
+      clearHoverTimers();
+      setDrawerOpen(false);
+      if (interactiveRef.current) {
+        interactiveRef.current = false;
+        void Promise.resolve(window.sessionSearch.setIslandInteractive(false)).catch(() => undefined);
+      }
       return;
     }
     const updateStageWidth = () => {
@@ -251,7 +269,7 @@ export function DynamicIsland(): ReactElement | null {
         ? x >= rect.left - stayPad && x <= rect.right + stayPad && y >= rect.top - stayPad && y <= rect.bottom + stayPad
         : insideExact;
 
-      setInteractive(insideExact);
+      setInteractive(insideForHover);
 
       if (!insideForHover) {
         suppressHoverUntilLeaveRef.current = false;
@@ -286,7 +304,7 @@ export function DynamicIsland(): ReactElement | null {
       if (leaveCloseTimerRef.current !== null) window.clearTimeout(leaveCloseTimerRef.current);
       if (interactiveRef.current) {
         interactiveRef.current = false;
-        void window.sessionSearch.setIslandInteractive(false);
+        void Promise.resolve(window.sessionSearch.setIslandInteractive(false)).catch(() => undefined);
       }
     };
   }, []);
@@ -303,37 +321,46 @@ export function DynamicIsland(): ReactElement | null {
 
   const handleFocus = (taskId: string) => {
     collapseAndRelease(true);
-    void window.sessionSearch.focusIslandTask(taskId);
+    void Promise.resolve(window.sessionSearch.focusIslandTask(taskId)).catch(() => undefined);
   };
 
   const handleTrajectory = (taskId: string) => {
     collapseAndRelease(true);
-    void window.sessionSearch.openIslandTrajectory(taskId);
+    void Promise.resolve(window.sessionSearch.openIslandTrajectory(taskId)).catch(() => undefined);
   };
 
   const handleShare = (taskId: string) => {
     collapseAndRelease(true);
-    void window.sessionSearch.shareIslandTaskToTeam(taskId);
+    void Promise.resolve(window.sessionSearch.shareIslandTaskToTeam(taskId)).catch(() => undefined);
   };
 
   const handleDismiss = (taskId: string) => {
-    void window.sessionSearch.dismissIslandTask(taskId).then(setSnapshot);
+    void Promise.resolve(window.sessionSearch.dismissIslandTask(taskId))
+      .then((next) => { if (next) setSnapshot(next); })
+      .catch(() => undefined);
   };
 
   const handleToggleMute = () => {
-    void window.sessionSearch.setIslandMuted(!snapshot.muted).then(setSnapshot);
+    void Promise.resolve(window.sessionSearch.setIslandMuted(!snapshot.muted))
+      .then((next) => { if (next) setSnapshot(next); })
+      .catch(() => undefined);
   };
 
   const handleClearCompleted = () => {
-    void window.sessionSearch.clearCompletedIslandTasks().then((next) => {
-      setSnapshot(next);
-      if (next.tasks.length === 0) collapseAndRelease(true);
-    });
+    void Promise.resolve(window.sessionSearch.clearCompletedIslandTasks())
+      .then((next) => {
+        if (!next) return;
+        setSnapshot(next);
+        if (next.tasks.length === 0) collapseAndRelease(true);
+      })
+      .catch(() => undefined);
   };
 
   const handleCloseIsland = () => {
     collapseAndRelease(true);
-    void window.sessionSearch.closeIsland().then(setSnapshot);
+    void Promise.resolve(window.sessionSearch.closeIsland())
+      .then((next) => { if (next) setSnapshot(next); })
+      .catch(() => undefined);
   };
 
   return (
@@ -460,10 +487,11 @@ export function DynamicIsland(): ReactElement | null {
                 <button
                   type="button"
                   className="island-action-btn"
+                  title={l("Share to Team", "分享到团队")}
                   onClick={() => handleShare(highlightedTask.id)}
                 >
                   <GitBranch size={12} />
-                  <span>{l("Share to Team", "分享团队")}</span>
+                  <span>{l("Share", "分享团队")}</span>
                 </button>
                 <button
                   type="button"
@@ -522,8 +550,8 @@ export function DynamicIsland(): ReactElement | null {
                   <div className="island-empty-drawer">
                     <span>
                       {l(
-                        "Watching DSH Desktop, Claude Code, Codex and Pi in real time.",
-                        "实时监听中 · DSH Desktop、Claude、Codex、Pi 回复完成后会自动提醒。",
+                        "Watching DeepSeek Harness Desktop, Claude Code, Codex and Pi in real time.",
+                        "实时监听中 · DeepSeek Harness Desktop、Claude、Codex、Pi 回复完成后会自动提醒。",
                       )}
                     </span>
                   </div>
