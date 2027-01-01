@@ -83,3 +83,10 @@ it("ignores Enter during IME composition", () => {
   enter();
   expect(open).toHaveBeenCalledExactlyOnceWith("recent");
 });
+
+it("names the words a partial match lacks", async () => {
+  search.mockResolvedValueOnce([{ ...row("close"), missingTerms: ["probe"] }] as never);
+  change("stress probe");
+  await advance(100);
+  expect(container.querySelector("button")?.textContent).toContain("没有「probe」");
+});

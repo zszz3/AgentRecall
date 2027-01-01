@@ -93,6 +93,26 @@ describe("useSessionCatalog pagination", () => {
     expect(searchSessionPage.mock.lastCall?.[0].modelUsage).toBeUndefined();
   });
 
+  it("keeps partial matches out of the results, the count and bulk selection", async () => {
+    const searchSessionPage = vi.fn(async ({ query }: SearchOptions) => ({
+      sessions: [session("codex:full")], partialMatches: query ? [session("codex:partial")] : [], totalCount: 1, hasMore: false,
+    }));
+    Object.defineProperty(window, "sessionSearch", { configurable: true, value: { searchSessionPage } });
+    let catalog!: ReturnType<typeof useSessionCatalog>;
+    function Harness() {
+      catalog = useSessionCatalog({ active: true, liveSessions: emptyLiveSessions, projects: [], environments: [], tags: [] });
+      return null;
+    }
+    await act(async () => root.render(createElement(Harness)));
+    await act(async () => catalog.setQuery("two words"));
+    expect(catalog.partialMatches.map((item) => item.sessionKey)).toEqual(["codex:partial"]);
+    expect(catalog.displayedResults.map((item) => item.sessionKey)).toEqual(["codex:full"]);
+    expect(catalog.sessionTotalCount).toBe(1);
+    expect((await catalog.searchAllMatching(false)).map((item) => item.sessionKey)).toEqual(["codex:full"]);
+    await act(async () => catalog.setQuery(""));
+    expect(catalog.partialMatches).toEqual([]);
+  });
+
   it("returns to the last valid page when the result set shrinks", async () => {
     let shrinking = false;
     const searchSessionPage = vi.fn(async (options: SearchOptions) => {

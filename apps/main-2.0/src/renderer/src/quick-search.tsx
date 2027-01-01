@@ -87,6 +87,7 @@ export function QuickSearch(): ReactElement {
           >
             <strong>{session.displayTitle}</strong>
             <span>
+              {session.missingTerms?.length ? `没有${session.missingTerms.map((term) => `「${term}」`).join("")} · ` : ""}
               {session.projectPath || "无项目路径"} · {formatRelativeTime(session.lastActivityAt, "zh")}
             </span>
           </button>

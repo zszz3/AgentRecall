@@ -14,6 +14,7 @@ import type {
   SessionDailyTokenUsage,
   SessionEnvironment,
   SessionModelFilter,
+  SessionSearchPage,
   SessionSearchResult,
   SessionSortBy,
 } from "../../../../core/types";
@@ -77,6 +78,7 @@ export function useSessionCatalog({
   const [originCounts, setOriginCounts] = useState(EMPTY_ORIGIN_COUNTS);
   const [invocationSurfaceCounts, setInvocationSurfaceCounts] = useState(EMPTY_INVOCATION_SURFACE_COUNTS);
   const [results, setResults] = useState<SessionSearchResult[]>([]);
+  const [partialMatches, setPartialMatches] = useState<SessionSearchResult[]>([]);
   const [resultsScopeKey, setResultsScopeKey] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
@@ -173,7 +175,7 @@ export function useSessionCatalog({
       // Only one database search runs at a time. Superseded queued work and
       // requests whose page has closed must not start or publish a result.
       if (!activeRef.current || requestId !== loadSeqRef.current) return;
-      const page = searchScope.projectEnvironmentConflict
+      const page: SessionSearchPage = searchScope.projectEnvironmentConflict
         ? {
             sessions: [],
             totalCount: 0,
@@ -194,6 +196,7 @@ export function useSessionCatalog({
         loadedCountRef.current = page.sessions.length;
         setLoadingMore(false);
         setResults(page.sessions);
+        setPartialMatches(page.partialMatches ?? []);
         setResultsScopeKey(requestScopeKey);
         setSessionTotalCount(page.totalCount);
         setOriginCounts(page.originCounts ?? { ...EMPTY_ORIGIN_COUNTS, ordinary: page.totalCount, all: page.totalCount });
@@ -510,6 +513,7 @@ export function useSessionCatalog({
     setLiveStatus,
     sessionTotalCount: resultsMatchSearchScope ? sessionTotalCount : 0,
     displayedResults,
+    partialMatches: resultsMatchSearchScope ? partialMatches : [],
     selectedKey,
     setSelectedKey,
     selected,

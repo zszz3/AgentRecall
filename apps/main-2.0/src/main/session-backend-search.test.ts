@@ -80,6 +80,69 @@ describe("local session search response", () => {
     expect(await search(1)).toEqual(["codex-cli:past"]);
   });
 
+  describe("when too few sessions contain every word", () => {
+    const search = async (query: string, options: { limit?: number; callerSessionIds?: string[] } = {}) =>
+      (await searchLocalKnowledge(store, { query, limit: 20, ...options })).sessions
+        .map(({ sessionKey, missingTerms }) => [sessionKey.replace("codex-cli:", ""), missingTerms]);
+
+    it("adds the closest sessions after the full matches and names the words they lack", async () => {
+      store = createInMemoryStore();
+      await addSession("full", 300, ["网关压测", "capacity_probe 跑在两个节点上"]);
+      await addSession("close", 90, ["网关压测怎么做", "先看节点的连接数"]);
+      await addSession("noise", 0, ["节点图换个颜色", "好了"]);
+      for (let i = 0; i < 6; i++) await addSession(`other-${i}`, 0, ["改一下节点图标", "好了"]);
+
+      expect(await search("网关 压测 capacity_probe 节点")).toEqual([["full", undefined], ["close", ["capacity_probe"]]]);
+      expect(await search("网关 压测 missing_word 节点")).toEqual([["close", ["missing_word"]], ["full", ["missing_word"]]]);
+      expect(await search("网关 压测 missing_word 节点", { limit: 1 })).toEqual([["close", ["missing_word"]]]);
+      const [hit] = (await searchLocalKnowledge(store, { query: "网关 连接数量 capacity", limit: 1 })).sessions[0].hits;
+      expect(hit).toMatchObject({ turnIndex: 0, snippet: expect.stringContaining("连接数"), matchedTerms: ["连接数"] });
+    });
+
+    it("finds a word written together with another one", async () => {
+      store = createInMemoryStore();
+      await addSession("deploy", 0, ["把素材放进 workspace", "上传完成"]);
+      await addSession("other", 0, ["你好", "在"]);
+      expect(await search("上传到workspace 素材")).toEqual([["deploy", ["上传到workspace"]]]);
+    });
+
+    it("returns nothing for a single unknown word, for words in quotes or joined by AND", async () => {
+      store = createInMemoryStore();
+      await addSession("one", 0, ["网关压测", "两个节点"]);
+      expect(await search("dpsk1214")).toEqual([]);
+      expect(await search("网关压测报告")).toEqual([]);
+      expect(await search('"网关压测" missing_word')).toEqual([]);
+      expect(await search("网关压测 AND missing_word")).toEqual([]);
+      expect(await search("网关压测 missing_word")).toEqual([["one", ["missing_word"]]]);
+    });
+
+    it("leaves out the asking conversation, whose own text repeats the query", async () => {
+      store = createInMemoryStore();
+      await addSession("asking", 0, ["网关 压测 节点 都搜一下"]);
+      await addSession("past", 30, ["网关压测", "两个节点"]);
+      for (let i = 0; i < 6; i++) await addSession(`other-${i}`, 0, ["你好", "在"]);
+      expect(await search("网关 压测 节点 missing_word", { callerSessionIds: ["asking"] })).toEqual([["past", ["missing_word"]]]);
+    });
+
+    it("keeps them apart from the counted page in the desktop list", async () => {
+      store = createInMemoryStore();
+      await addSession("full", 1, ["gateway restart timeout"]);
+      await addSession("partial", 0, ["gateway restart"]);
+      await addSession("hidden", 0, ["gateway restart"]);
+      await store.setHidden("codex-cli:hidden", true);
+      for (let i = 0; i < 4; i++) await addSession(`other-${i}`, 0, ["hello"]);
+      const query = "gateway restart timeout";
+      const page = await store.searchSessionPage({ query });
+      expect(page).toMatchObject({ totalCount: 1, hasMore: false });
+      expect(page.sessions.map((session) => session.rawId)).toEqual(["full"]);
+      expect(page.partialMatches?.map((session) => [session.rawId, session.missingTerms])).toEqual([["partial", ["timeout"]]]);
+      expect((await store.searchSessionPage({ query, offset: 30 })).partialMatches).toEqual([]);
+
+      for (let i = 0; i < 4; i++) await addSession(`more-${i}`, 1, [query]);
+      expect((await store.searchSessionPage({ query })).partialMatches).toEqual([]);
+    });
+  });
+
   it("puts active experience cards with their dated sources before matching sessions", async () => {
     store = createInMemoryStore();
     await store.upsertIndexedSession({

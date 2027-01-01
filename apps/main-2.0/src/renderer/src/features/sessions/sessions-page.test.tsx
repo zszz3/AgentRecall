@@ -207,6 +207,27 @@ describe("SessionsPage Codex 2-pane workspace & popover", () => {
     expect(container.querySelector(".similar-sessions")).toBeNull();
   });
 
+  it("lists sessions with only some of the words apart from the results and says which words they lack", async () => {
+    const actions = createActions();
+    const hit = { messageIndex: 6, turnId: "t3", turnIndex: 3, role: "user" as const, timestamp: "", snippet: "stress test", matchedTerms: ["stress"] };
+    const partial = { ...session("partial", false), matchHits: [hit], missingTerms: ["probe", "节点"] };
+    const model = { ...createModel(), language: "zh" as const, query: "stress probe 节点", partialMatches: [partial] };
+    await act(async () => root.render(<SessionsPage model={model} actions={actions} />));
+    const group = container.querySelector(".partial-matches")!;
+    expect(group.textContent).toContain("以下会话只包含部分关键词");
+    expect(group.textContent).toContain("没有「probe」「节点」");
+    expect(group.querySelectorAll(".session-row")).toHaveLength(1);
+    await act(async () => group.querySelector<HTMLButtonElement>(".search-match-hit")!.click());
+    expect(actions.openMatch).toHaveBeenCalledWith(partial, hit);
+
+    await act(async () => root.render(<SessionsPage model={{ ...model, sessions: [] }} actions={actions} />));
+    expect(container.querySelector(".partial-matches")?.textContent).toContain("没有会话包含全部关键词，以下包含其中一部分");
+    expect(container.querySelector(".empty")).toBeNull();
+    // Bulk actions work on the results only.
+    await act(async () => root.render(<SessionsPage model={{ ...model, bulkSelectionActive: true }} actions={actions} />));
+    expect(container.querySelector(".partial-matches")).toBeNull();
+  });
+
   it("ignores a late suggestion reply after the scope changes", async () => {
     const model = { ...createModel(), query: "first" };
     const actions = createActions();

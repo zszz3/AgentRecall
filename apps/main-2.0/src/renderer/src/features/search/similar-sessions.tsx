@@ -14,7 +14,7 @@ export function SimilarSessions({ model, openMatch }: Props) {
     origin: model.origin, invocationSurface: model.invocationSurface, visibility: "default" as const,
     liveStatus: model.liveStatus === "all" ? undefined : model.liveStatus,
     liveSessionKeys: model.liveStatus === "all" || model.liveDetectionFailed ? undefined : [...model.liveSessionKeys],
-    exclude: model.sessions.map(session => session.sessionKey),
+    exclude: [...model.sessions, ...model.partialMatches ?? []].map(session => session.sessionKey),
   };
   return <Panel key={JSON.stringify([request, model.dateRange, model.customDateRange, model.environmentId])}
     model={model} openMatch={openMatch} request={request} />;

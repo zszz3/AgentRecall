@@ -219,8 +219,8 @@ export async function createSessionBackend(options: { userDataPath: string; home
         if (lastRefresh?.sources === enabledSources(settings)) {
           const usable = lastRefresh;
           const existing = await searchIndex(args, settings, usable);
-          // An empty result could be a session the index has yet to see, so only hits skip the wait.
-          if (existing.result.sessions.length) {
+          // The index may have yet to see a session with every word, so only full matches skip the wait.
+          if (existing.result.sessions.some((session) => !session.missingTerms)) {
             if (!stopped && refreshesInFlight === 0 && performance.now() - usable.startedAt > RECENT_REFRESH_MS) {
               // The status keeps the error, and the cleared lastRefresh makes the next search wait and report it.
               void refresh().catch(() => undefined);
