@@ -121,10 +121,26 @@ describe("gateway-agent-wiring", () => {
       wired: false,
       wireable: false,
       configPath: agyDir,
-      currentSummary: "官方账号 / 默认配置",
+      currentSummary: "Google 官方语言服务 · 桌面端内置模型通道",
     });
 
     await expect(wireAgentToGateway("antigravity", ctx)).rejects.toThrow("Antigravity");
     await expect(restoreAgentFromGateway("antigravity", ctx)).rejects.toThrow("Antigravity");
+  });
+
+  it("never snapshots an already-wired config as the original backup when backup is missing", async () => {
+    const ctx = await makeCtx();
+    const settingsPath = path.join(ctx.homeDir, ".claude", "settings.json");
+    const alreadyWired = JSON.stringify({
+      env: {
+        ANTHROPIC_BASE_URL: "http://127.0.0.1:4325/agent/claude-code",
+        ANTHROPIC_AUTH_TOKEN: "ar-gw-synthetic",
+      },
+    }, null, 2);
+    await fsp.writeFile(settingsPath, alreadyWired);
+
+    await wireAgentToGateway("claude-code", ctx);
+    const statuses = await inspectGatewayAgents(ctx);
+    expect(statuses.find((a) => a.agentId === "claude-code")?.hasBackup).toBe(false);
   });
 });

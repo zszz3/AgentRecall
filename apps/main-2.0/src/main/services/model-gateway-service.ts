@@ -19,9 +19,10 @@ import {
   type GatewayWiringContext,
 } from "../../core/gateway-agent-wiring";
 import { AgentModelNotReadyError } from "../../core/agent-model-config";
+import { resolveAgentModel } from "../../core/agent-model";
+import { RELAY_PROTOCOLS, type ScannedAgentModelImports } from "../../core/agent-model-imports";
 import { vendorBaseUrl } from "../../core/api-config";
-import { LocalModelGateway, type GatewayLiveEvent, type ResolvedGatewayRoute } from "../../core/model-gateway";
-import type { ScannedAgentModelImports } from "../../core/agent-model-imports";
+import { buildUpstreamHeaders, buildUpstreamUrl, LocalModelGateway, type GatewayLiveEvent, type ResolvedGatewayRoute } from "../../core/model-gateway";
 import type { IslandSignalEvent } from "../../core/island-monitor";
 import type { SessionSource } from "../../core/types";
 
@@ -162,6 +163,7 @@ export class ModelGatewayService {
       const config = this.readConfig();
       const nextPort = port ?? config.port;
       const portChanged = nextPort !== config.port;
+      const wasRunning = this.gateway !== null;
 
       if (!enabled) {
         await this.stopServer();
@@ -171,8 +173,21 @@ export class ModelGatewayService {
         try {
           await this.startServer(nextPort);
         } catch (error) {
-          // Do not leave enabled=true persisted when binding the port fails (e.g. EADDRINUSE).
-          this.writeConfig({ ...config, enabled: false, port: nextPort });
+          if (portChanged && wasRunning) {
+            // Roll back to the previous port and try restoring the running listener.
+            const startError = error instanceof Error ? error.message : String(error);
+            try {
+              await this.startServer(config.port);
+              this.lastError = startError;
+              this.writeConfig({ ...config, enabled: true, port: config.port });
+            } catch {
+              this.lastError = startError;
+              this.writeConfig({ ...config, enabled: false, port: config.port });
+            }
+          } else {
+            // Do not leave enabled=true persisted when binding the port fails (e.g. EADDRINUSE).
+            this.writeConfig({ ...config, enabled: false, port: portChanged ? config.port : nextPort });
+          }
           const failedSnap = await this.getSnapshot();
           this.deps.onSnapshotChanged?.(failedSnap);
           throw error;
@@ -180,6 +195,10 @@ export class ModelGatewayService {
         this.writeConfig({ ...config, enabled: true, port: nextPort });
       } else {
         this.writeConfig({ ...config, enabled: true, port: nextPort });
+      }
+
+      if (enabled && (portChanged || !wasRunning)) {
+        await this.resyncWiredAgents();
       }
 
       const snapshot = await this.getSnapshot();
@@ -196,11 +215,38 @@ export class ModelGatewayService {
       const existing = config.providers.find((item) => item.id === id);
 
       let resolvedKey = input.apiKey?.trim() ?? "";
-      if (!resolvedKey && input.importId && this.deps.scanImports) {
+      let resolvedProtocol = input.protocol;
+      let resolvedBaseUrl = input.baseUrl.trim();
+      if (input.importId && this.deps.scanImports) {
         const scanned = await this.deps.scanImports();
         const found = scanned.imports.find((item) => item.service.id === input.importId);
         if (!found) throw new Error("所选导入服务已失效，请刷新列表后重试。");
-        resolvedKey = found.apiKey;
+        if (!resolvedKey) resolvedKey = found.apiKey;
+        const firstChoice = found.service.choices[0]?.config;
+        if (firstChoice && firstChoice.provider !== "custom") {
+          const catalogModel = resolveAgentModel(firstChoice);
+          const catalogProtocol = RELAY_PROTOCOLS[catalogModel.api as keyof typeof RELAY_PROTOCOLS];
+          if (!catalogProtocol) {
+            throw new Error("本地网关暂不支持该服务协议（仅支持 Anthropic / OpenAI Chat / OpenAI Responses）。");
+          }
+          resolvedProtocol = catalogProtocol;
+          resolvedBaseUrl = catalogModel.baseUrl;
+        }
+      }
+
+      resolvedBaseUrl = resolvedBaseUrl
+        .replace(/\/+$/, "")
+        .replace(/\/(?:chat\/completions|responses|messages)$/i, "")
+        .replace(/\/+$/, "");
+      if (!URL.canParse(resolvedBaseUrl)) {
+        throw new Error("接口地址无效，请输入完整的 http:// 或 https:// 地址。");
+      }
+      const parsedUrl = new URL(resolvedBaseUrl);
+      if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+        throw new Error("接口地址协议仅支持 http:// 或 https://。");
+      }
+      if (input.importId && parsedUrl.hostname.toLowerCase() === "api.anthropic.com") {
+        resolvedProtocol = "anthropic";
       }
 
       if (resolvedKey) {
@@ -211,8 +257,8 @@ export class ModelGatewayService {
       const entry: GatewayProviderEntry = {
         id,
         name: input.name.trim(),
-        protocol: input.protocol,
-        baseUrl: input.baseUrl.trim().replace(/\/+$/, ""),
+        protocol: resolvedProtocol,
+        baseUrl: resolvedBaseUrl,
         defaultModel: input.defaultModel.trim(),
         models,
         enabled: input.enabled ?? existing?.enabled ?? true,
@@ -223,9 +269,30 @@ export class ModelGatewayService {
         ? config.providers.map((item) => (item.id === id ? entry : item))
         : [...config.providers, entry];
 
-      // Automatically promote the first added provider to primary route so the gateway works out of the box.
-      const primary = config.primary ?? { providerId: entry.id, model: entry.defaultModel };
-      this.writeConfig({ ...config, providers, primary });
+      const validModelSet = new Set(models);
+      const isStaleRef = (target: GatewayRouteTarget | null | undefined): boolean =>
+        Boolean(target && target.providerId === entry.id && (!entry.enabled || !validModelSet.has(target.model)));
+      const firstEnabled = providers.find((item) => item.enabled) ?? null;
+
+      // Only promote an enabled provider to primary; disabling prunes route refs and promotes the next enabled one.
+      let primary = config.primary;
+      if (!primary || isStaleRef(primary)) {
+        primary = entry.enabled
+          ? { providerId: entry.id, model: entry.defaultModel }
+          : firstEnabled
+            ? { providerId: firstEnabled.id, model: firstEnabled.defaultModel }
+            : null;
+      }
+      const fallbacks = config.fallbacks.filter((target) => !isStaleRef(target));
+      const agentRecallModel = isStaleRef(config.agentRecallModel) ? null : (config.agentRecallModel ?? null);
+      const agentModels: Partial<Record<GatewayAgentId, GatewayRouteTarget>> = {};
+      for (const [agent, target] of Object.entries(config.agentModels)) {
+        if (target && !isStaleRef(target)) {
+          agentModels[agent as GatewayAgentId] = target;
+        }
+      }
+      this.writeConfig({ ...config, providers, primary, fallbacks, agentRecallModel, agentModels });
+      await this.resyncWiredAgents();
       const snapshot = await this.getSnapshot();
       this.deps.onSnapshotChanged?.(snapshot);
       return snapshot;
@@ -237,8 +304,9 @@ export class ModelGatewayService {
       this.invalidateCachedAgents();
       const config = this.readConfig();
       const providers = config.providers.filter((item) => item.id !== providerId);
+      const nextPrimaryProvider = providers.find((item) => item.enabled) ?? null;
       const primary = config.primary?.providerId === providerId
-        ? (providers[0] ? { providerId: providers[0].id, model: providers[0].defaultModel } : null)
+        ? (nextPrimaryProvider ? { providerId: nextPrimaryProvider.id, model: nextPrimaryProvider.defaultModel } : null)
         : config.primary;
       const fallbacks = config.fallbacks.filter((item) => item.providerId !== providerId);
       const agentRecallModel = config.agentRecallModel?.providerId === providerId ? null : (config.agentRecallModel ?? null);
@@ -254,6 +322,7 @@ export class ModelGatewayService {
       } catch {
         // Metadata removal already succeeded; ignore key cleanup failure.
       }
+      await this.resyncWiredAgents();
       const snapshot = await this.getSnapshot();
       this.deps.onSnapshotChanged?.(snapshot);
       return snapshot;
@@ -264,7 +333,26 @@ export class ModelGatewayService {
     return this.runSerialized(async () => {
       this.invalidateCachedAgents();
       const config = this.readConfig();
-      this.writeConfig({ ...config, primary, fallbacks });
+      const isAvailable = (target: GatewayRouteTarget | null): target is GatewayRouteTarget => {
+        if (!target) return false;
+        const provider = config.providers.find((item) => item.id === target.providerId);
+        if (!provider || !provider.enabled) return false;
+        const models = provider.models.length > 0 ? provider.models : [provider.defaultModel];
+        return models.includes(target.model);
+      };
+      const cleanPrimary = isAvailable(primary) ? primary : null;
+      const seen = new Set<string>(cleanPrimary ? [`${cleanPrimary.providerId}::${cleanPrimary.model}`] : []);
+      const cleanFallbacks: GatewayRouteTarget[] = [];
+      for (const target of fallbacks) {
+        if (!isAvailable(target)) continue;
+        const key = `${target.providerId}::${target.model}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        cleanFallbacks.push(target);
+        if (cleanFallbacks.length >= 8) break;
+      }
+      this.writeConfig({ ...config, primary: cleanPrimary, fallbacks: cleanFallbacks });
+      await this.resyncWiredAgents();
       const snapshot = await this.getSnapshot();
       this.deps.onSnapshotChanged?.(snapshot);
       return snapshot;
@@ -279,6 +367,7 @@ export class ModelGatewayService {
       if (target) agentModels[agentId] = target;
       else delete agentModels[agentId];
       this.writeConfig({ ...config, agentModels });
+      await this.resyncWiredAgents(agentId);
       const snapshot = await this.getSnapshot();
       this.deps.onSnapshotChanged?.(snapshot);
       return snapshot;
@@ -340,25 +429,18 @@ export class ModelGatewayService {
     const config = this.readConfig();
     const provider = config.providers.find((item) => item.id === providerId);
     if (!provider) {
-      return { ok: false, statusCode: null, latencyMs: 0, message: "未找到对应的上游 Provider。" };
+      return { ok: false, statusCode: null, latencyMs: 0, message: "未找到对应的模型服务。" };
     }
     const apiKey = await this.deps.keys.get(provider.id);
-    const trimmedBase = provider.baseUrl.trim().replace(/\/+$/, "");
-    const url = provider.protocol === "anthropic"
-      ? (/\/v1$/i.test(trimmedBase) ? `${trimmedBase}/messages` : `${trimmedBase}/v1/messages`)
-      : provider.protocol === "openai_responses"
-        ? `${trimmedBase}/responses`
-        : `${trimmedBase}/chat/completions`;
-    const headers: Record<string, string> = provider.protocol === "anthropic"
-      ? {
-        "content-type": "application/json",
-        "anthropic-version": "2023-06-01",
-        ...(apiKey ? { "x-api-key": apiKey } : {}),
-      }
-      : {
-        "content-type": "application/json",
-        ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
-      };
+    const url = buildUpstreamUrl(
+      provider.baseUrl,
+      provider.protocol === "anthropic"
+        ? "/messages"
+        : provider.protocol === "openai_responses"
+          ? "/responses"
+          : "/chat/completions",
+    );
+    const headers = buildUpstreamHeaders({ protocol: provider.protocol, apiKey });
     const payload = provider.protocol === "anthropic"
       ? { model: provider.defaultModel, max_tokens: 16, messages: [{ role: "user", content: "Reply with OK." }] }
       : provider.protocol === "openai_responses"
@@ -411,16 +493,44 @@ export class ModelGatewayService {
   async wireAgent(agentId: GatewayAgentId): Promise<GatewayWiringActionResult> {
     return this.runSerialized(async () => {
       this.invalidateCachedAgents();
-      const config = this.readConfig();
+      let config = this.readConfig();
+      if (!config.providers.some((item) => item.enabled)) {
+        throw new Error("请先添加并启用至少一个上游模型服务，再接入本机 Agent。");
+      }
+      let autoStarted = false;
+      if (!this.gateway) {
+        await this.startServer(config.port);
+        config = { ...config, enabled: true };
+        this.writeConfig(config);
+        autoStarted = true;
+      }
       const status = this.currentStatus(config);
       let message = await wireAgentToGateway(agentId, this.wiringContext(config, status));
-      if (!status.running) {
-        message += " 提示：本地网关尚未启动，请开启上方开关后再新建会话。";
+      if (autoStarted) {
+        message = `已自动开启本地网关，${message}`;
       }
       const snapshot = await this.getSnapshot();
       this.deps.onSnapshotChanged?.(snapshot);
       return { snapshot, message };
     });
+  }
+
+  private async resyncWiredAgents(onlyAgentId?: GatewayAgentId): Promise<void> {
+    const config = this.readConfig();
+    const status = this.currentStatus(config);
+    const ctx = { ...this.wiringContext(config, status), skipBackupCapture: true };
+    const agents = await inspectGatewayAgents(ctx);
+    for (const agent of agents) {
+      if (!agent.wired || agent.wireable === false) continue;
+      if (onlyAgentId && agent.agentId !== onlyAgentId) continue;
+      try {
+        await wireAgentToGateway(agent.agentId, ctx);
+      } catch (error) {
+        this.deps.logError?.(
+          `Failed to resync wired agent ${agent.agentId}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
   }
 
   async restoreAgent(agentId: GatewayAgentId): Promise<GatewayWiringActionResult> {

@@ -776,7 +776,7 @@ async function readCcSwitch({ home, problem }: ScanContext): Promise<DeclaredSer
       const colNames = columnsOf(db, "providers");
       hasIsCurrent = colNames.has("is_current");
       const selectCols = ["app_type", "name", "settings_config"];
-      for (const extra of ["meta", "is_current", "updated_at", "created_at"]) {
+      for (const extra of ["meta", "is_current", "enabled", "updated_at", "created_at"]) {
         if (colNames.has(extra)) selectCols.push(extra);
       }
       const sql = `select ${selectCols.join(", ")} from providers order by app_type, coalesce(sort_index, 0), created_at`;
@@ -790,6 +790,7 @@ async function readCcSwitch({ home, problem }: ScanContext): Promise<DeclaredSer
   }
   const services: DeclaredService[] = [];
   for (const row of rows) {
+    if (row.enabled === 0 || row.enabled === false || str(row.enabled) === "0") continue;
     const service = readCcSwitchRow(row, problem);
     const appType = str(row.app_type);
     if (service) {
@@ -1069,6 +1070,7 @@ function mergeServices(declared: DeclaredService[]): ScannedAgentModelImport[] {
 
 /** The choices one declared service offers; a model a listed provider serves at the same endpoint moves to that provider. */
 function configsOf(service: DeclaredService): { origin: string; configs: AgentModelConfig[] } | null {
+  if (!literalKey(service.apiKey) || service.apiKey === "PROXY_MANAGED" || service.apiKey.startsWith("ar-gw-")) return null;
   const listed = (provider: string, model: string): AgentModelConfig => ({ ...defaultAgentModelConfig, provider, model });
   if (service.provider !== AGENT_MODEL_CUSTOM_PROVIDER) {
     const origin = catalogProviderOrigin(service.provider);
@@ -1079,7 +1081,7 @@ function configsOf(service: DeclaredService): { origin: string; configs: AgentMo
   }
   const baseUrl = service.baseUrl.trim().replace(/\/+$/, "");
   const origin = httpOrigin(baseUrl);
-  if (!origin || LOCAL_GATEWAY_ORIGINS.has(origin) || service.apiKey.startsWith("ar-gw-")) return null;
+  if (!origin || LOCAL_GATEWAY_ORIGINS.has(origin) || isLoopbackHostname(new URL(origin).hostname)) return null;
   return {
     origin,
     configs: service.models.map((model) => {
@@ -1087,6 +1089,11 @@ function configsOf(service: DeclaredService): { origin: string; configs: AgentMo
       return provider ? listed(provider, model) : { provider: AGENT_MODEL_CUSTOM_PROVIDER, model, baseUrl, api: service.api };
     }),
   };
+}
+
+function isLoopbackHostname(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return lower === "localhost" || lower === "127.0.0.1" || lower === "::1" || lower === "[::1]";
 }
 
 function choiceLabel(config: AgentModelConfig, all: AgentModelConfig[]): string {

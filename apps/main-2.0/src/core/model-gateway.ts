@@ -131,7 +131,8 @@ export class LocalModelGateway {
   private async handleRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const urlPath = (req.url ?? "/").split("?")[0] || "/";
     if (req.method === "GET" && urlPath === "/health") {
-      writeJson(res, 200, { ok: true, status: this.getStatus() });
+      const { localToken: _redacted, ...publicStatus } = this.getStatus();
+      writeJson(res, 200, { ok: true, status: publicStatus });
       return;
     }
 
@@ -446,6 +447,40 @@ export class LocalModelGateway {
         return;
       }
       const message = redactKey(error instanceof Error ? error.message : String(error), lastRoute.apiKey);
+      const durationMs = Date.now() - startedMs;
+      const statusCode = res.headersSent ? 502 : 500;
+      this.options.onRequestRecord?.({
+        id: requestId,
+        timestamp: startedMs,
+        agentId: parsedRoute.agentId,
+        sessionId,
+        incomingFormat: parsedRoute.protocol,
+        requestedModel: requestedModel || lastRoute.model,
+        upstreamProviderName: lastRoute.providerName,
+        upstreamModel: lastRoute.model,
+        fallbackUsed: false,
+        attemptCount: 1,
+        statusCode,
+        ttftMs,
+        durationMs,
+        inputTokens: telemetry.inputTokens,
+        cachedInputTokens: telemetry.cachedInputTokens,
+        cacheCreationInputTokens: telemetry.cacheCreationInputTokens,
+        outputTokens: telemetry.outputTokens,
+        outputTokensPerSec: null,
+        wirePrompt,
+        stopReason: telemetry.stopReason,
+        error: message,
+      });
+      this.options.onLiveEvent?.({
+        phase: "error",
+        requestId,
+        agentId: parsedRoute.agentId,
+        sessionId,
+        model: lastRoute.model,
+        summary: `HTTP ${statusCode}: ${message.slice(0, 120)}`,
+        timestamp: Date.now(),
+      });
       if (!res.destroyed && !res.writableEnded && !res.headersSent) {
         writeJson(res, 500, { error: { message } });
       } else if (!res.destroyed && !res.writableEnded) {
@@ -538,10 +573,17 @@ function extractSessionId(
 }
 
 export function buildUpstreamUrl(baseUrl: string, pathSuffix: string): string {
-  const trimmed = baseUrl.trim().replace(/\/+$/, "");
+  const trimmed = baseUrl
+    .trim()
+    .replace(/\/+$/, "")
+    .replace(/\/(?:chat\/completions|responses|messages)$/i, "")
+    .replace(/\/+$/, "");
   if (pathSuffix === "/messages") {
     // Anthropic endpoints expect `<base>/v1/messages` unless `/v1` is already present.
     return /\/v1$/i.test(trimmed) ? `${trimmed}/messages` : `${trimmed}/v1/messages`;
+  }
+  if (URL.canParse(trimmed) && new URL(trimmed).pathname.replace(/\/+$/, "") === "") {
+    return `${trimmed}/v1${pathSuffix}`;
   }
   return `${trimmed}${pathSuffix}`;
 }
