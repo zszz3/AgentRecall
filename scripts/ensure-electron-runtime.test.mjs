@@ -248,6 +248,8 @@ test("launches a branded macOS development bundle and keeps the downloaded one i
     const { stdout } = await execFileAsync("/usr/libexec/PlistBuddy", ["-c", `Print :${key}`, path.join(brandedBundle, "Contents", "Info.plist")]);
     assert.equal(stdout.trim(), "AgentRecall");
   }
+  const { stdout: bundleId } = await execFileAsync("/usr/libexec/PlistBuddy", ["-c", "Print :CFBundleIdentifier", path.join(brandedBundle, "Contents", "Info.plist")]);
+  assert.equal(bundleId.trim(), "dev.zszz3.agent-recall-v2");
   await access(path.join(electronDirectory, "dist", executable));
   const sourceName = await execFileAsync("/usr/libexec/PlistBuddy", [
     "-c",
