@@ -50,6 +50,7 @@ export class IslandService {
   private readonly store: IslandTaskStore;
   private readonly monitor: LocalSessionActivityMonitor;
   private collapseTimer: NodeJS.Timeout | null = null;
+  private pruneTimer: NodeJS.Timeout | null = null;
   private deferredDestroyTimer: NodeJS.Immediate | null = null;
   private hovering = false;
   private started = false;
@@ -78,16 +79,34 @@ export class IslandService {
       this.deps.window.ensureCreated();
       this.monitor.start();
     }
+    this.startPruneTimer();
     this.syncOverlay(this.store.snapshot());
   }
 
   stop(): void {
     this.stopped = true;
     this.hovering = false;
+    this.clearPruneTimer();
     this.clearDeferredDestroy();
     this.clearCollapseTimer();
     this.monitor.stop();
     this.deps.window.destroy();
+  }
+
+  private startPruneTimer(): void {
+    if (this.pruneTimer || this.stopped) return;
+    this.pruneTimer = setInterval(() => {
+      if (this.stopped) return;
+      if (this.store.prune()) this.publish(this.store.snapshot());
+    }, 60_000);
+    this.pruneTimer.unref?.();
+  }
+
+  private clearPruneTimer(): void {
+    if (this.pruneTimer) {
+      clearInterval(this.pruneTimer);
+      this.pruneTimer = null;
+    }
   }
 
   applyConfig(config: IslandStoreConfig, options: { deferDestroy?: boolean } = {}): IslandSnapshot {

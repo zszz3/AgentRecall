@@ -58,6 +58,7 @@ interface QuotaFailure {
 export class QuotaService {
   private active: Promise<UsageQuotaSnapshot> | null = null;
   private activePool: Promise<PoolAccountQuotaSnapshot> | null = null;
+  private poolGeneration = 0;
   private cachedPool: { savedAt: number; snapshot: PoolAccountQuotaSnapshot } | null = null;
   private latestUsage: UsageQuotaSnapshot | null = null;
   private stopWatching: (() => void) | null = null;
@@ -113,14 +114,16 @@ export class QuotaService {
     if (this.activePool && !force) return this.activePool;
     const loader = this.dependencies.loadPool!;
     const previousSnapshot = this.cachedPool?.snapshot ?? null;
+    const generation = ++this.poolGeneration;
     const request = loader({
       force,
       previousSnapshot,
       onProgress: (partial) => {
-        this.dependencies.publishPool?.(partial);
+        if (generation === this.poolGeneration) this.dependencies.publishPool?.(partial);
       },
     })
       .then(async (snapshot) => {
+        if (generation !== this.poolGeneration) return this.cachedPool?.snapshot ?? snapshot;
         const savedAt = this.dependencies.now();
         this.cachedPool = { savedAt, snapshot };
         await this.dependencies

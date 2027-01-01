@@ -2,6 +2,7 @@ import { createReadStream, type Dirent } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
+import { zstdDecompressSync } from "node:zlib";
 import { isCodexSqliteSession } from "./session-environment";
 import { resolveCodexSqliteRolloutPath } from "./session-loaders/codex-sqlite-history";
 
@@ -262,6 +263,15 @@ async function readJsonObject(filePath: string): Promise<Record<string, unknown>
 }
 
 async function* readJsonObjects(filePath: string): AsyncGenerator<Record<string, unknown>> {
+  if (/\.zst$/iu.test(filePath)) {
+    const compressed = await fs.readFile(filePath);
+    const text = zstdDecompressSync(compressed).toString("utf8");
+    for (const line of text.split(/\r?\n/u)) {
+      const parsed = parseObject(line);
+      if (parsed) yield parsed;
+    }
+    return;
+  }
   const input = createReadStream(filePath, { encoding: "utf8" });
   const lines = createInterface({ input, crlfDelay: Infinity });
   for await (const line of lines) {

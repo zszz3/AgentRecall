@@ -1,5 +1,5 @@
 import * as fs from "node:fs";
-import { isReadOnlySessionSource } from "./session-environment";
+import { isCodexSqliteSession, isSharedSessionSourceDatabase } from "./session-environment";
 import { createRequire } from "node:module";
 import * as path from "node:path";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
@@ -37,8 +37,8 @@ export function sessionSourceDeletionPaths(
   const requiredAbsentFiles = new Set<string>();
 
   for (const target of targets) {
-    if (isReadOnlySessionSource(target)) {
-      throw new Error(`${target.source} session source files are read-only.`);
+    if (isCodexSqliteSession(target) || isSharedSessionSourceDatabase(target)) {
+      throw new Error(`${target.source} session source database is read-only.`);
     }
     const filePath = target.filePath.trim();
     if (!filePath) throw new Error("Session source file path is missing.");
@@ -113,7 +113,7 @@ function deleteCodexAppStateRows(
 ): void {
   const idsByCodexHome = new Map<string, Set<string>>();
   for (const target of targets) {
-    if ((target.source !== "codex-app" && target.source !== "codex-cli") || !target.rawId) continue;
+    if ((target.source !== "codex-app" && target.source !== "codex-cli" && target.source !== "tcodex-cli") || !target.rawId) continue;
     const codexHome = codexHomeForRollout(target.filePath);
     if (!codexHome) continue;
     const ids = idsByCodexHome.get(codexHome) ?? new Set<string>();
@@ -151,9 +151,11 @@ function deleteCodexAppStateRows(
 function codexHomeForRollout(filePath: string): string | null {
   let current = path.dirname(filePath);
   for (;;) {
-    if (path.basename(current).toLowerCase() === "sessions") {
+    const base = path.basename(current).toLowerCase();
+    if (base === "sessions" || base === "archived_sessions") {
       const codexHome = path.dirname(current);
-      return path.basename(codexHome).toLowerCase() === ".codex" ? codexHome : null;
+      const homeBase = path.basename(codexHome).toLowerCase();
+      return homeBase === ".codex" || homeBase === ".tcodex" ? codexHome : null;
     }
     const parent = path.dirname(current);
     if (parent === current) return null;

@@ -1570,4 +1570,55 @@ describe("SQLite incremental indexing write avoidance", () => {
       await db.close();
     }
   });
+
+  it("keeps dedupeAcrossHistory driving token_events_dedupe_idx and excludes hidden sessions", async () => {
+    const db = SqliteDatabase.open(":memory:", { migrations: SQLITE_MIGRATIONS });
+    await db.initialize();
+    try {
+      const plan = db.all<{ detail: string }>(
+        `EXPLAIN QUERY PLAN
+         with target_keys as (
+           select distinct events.dedupe_key
+           from token_events events
+           join local_sessions sessions on sessions.session_key = events.session_key
+           where events.occurred_at >= 1 and events.occurred_at <= 2 and +sessions.hidden = 0
+         ),
+         ranked as (
+           select events.occurred_at, events.total_tokens,
+             row_number() over (partition by events.dedupe_key order by events.total_tokens desc, events.occurred_at asc, events.session_key asc) as row_rank
+           from target_keys keys
+           join token_events events on events.dedupe_key = keys.dedupe_key
+           join local_sessions sessions on sessions.session_key = events.session_key
+           where events.occurred_at <= 2 and +sessions.hidden = 0
+         )
+         select count(*) from ranked where row_rank = 1`,
+      ).map((row) => row.detail);
+      expect(plan.some((line) => line.includes("token_events_time_idx"))).toBe(true);
+      expect(plan.some((line) => line.includes("token_events_dedupe_idx"))).toBe(true);
+      expect(plan.some((line) => line.includes("sessions_catalog_activity_idx"))).toBe(false);
+
+      const repo = new SqliteSessionRepository(db);
+      const statsRepo = new SqliteSessionStatsRepository(db);
+      const now = Date.parse("2026-07-05T12:00:00.000Z");
+      const day = Date.parse("2026-07-04T12:00:00.000Z");
+      await repo.upsertIndexedSession(
+        makeSession({ sessionKey: "codex-cli:vis", rawId: "vis", timestamp: day, fileMtimeMs: day }),
+        [{ role: "user", content: "visible", timestamp: new Date(day).toISOString(), index: 0 }],
+        [{ timestamp: day, dedupeKey: "vis:1", model: "gpt-5.4", inputTokens: 100, outputTokens: 20, cachedInputTokens: 0, reasoningOutputTokens: 0, totalTokens: 120 }],
+      );
+      await repo.upsertIndexedSession(
+        makeSession({ sessionKey: "codex-cli:hid", rawId: "hid", timestamp: day, fileMtimeMs: day }),
+        [{ role: "user", content: "hidden", timestamp: new Date(day).toISOString(), index: 0 }],
+        [{ timestamp: day, dedupeKey: "hid:1", model: "gpt-5.4", inputTokens: 500, outputTokens: 100, cachedInputTokens: 0, reasoningOutputTokens: 0, totalTokens: 600 }],
+      );
+      db.run("update sessions set hidden = 1 where session_key = ?", "codex-cli:hid");
+      db.run("insert or replace into daily_token_usage_meta (key, value) values ('tz_signature', 'stale')");
+
+      const stats = await statsRepo.getStats({ period: "sevenDay", origin: "all", dailyHistoryDays: 7, excludeSubagents: true }, now);
+      expect(stats.total.totalTokens).toBe(120);
+      expect(stats.dailyTokenUsage.reduce((sum, entry) => sum + entry.totalTokens, 0)).toBe(120);
+    } finally {
+      await db.close();
+    }
+  });
 });
