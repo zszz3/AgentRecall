@@ -1671,4 +1671,13 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
         WHERE source IN ('pi-cli', 'omp-cli') AND storage_environment_id = 'local' AND team_snapshot_key IS NULL`,
     ],
   },
+  {
+    version: 30,
+    name: "Reread compacted Codex rollouts for tokens",
+    statements: [
+      `UPDATE sessions SET content_indexed_mtime_ms = 0
+        WHERE source IN ('codex-cli', 'codex-app') AND total_tokens = 0
+          AND storage_environment_id = 'local' AND team_snapshot_key IS NULL`,
+    ],
+  },
 ];

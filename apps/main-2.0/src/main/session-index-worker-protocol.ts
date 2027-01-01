@@ -13,7 +13,7 @@ export type SessionIndexWorkerOptions = Pick<SessionLoadOptions,
   | "includeCodeBuddyCli" | "includeWorkBuddy" | "includeCodeWizCli"
   | "includeOpenClaw" | "includeHermes" | "includeOpenCode" | "includeZcode"
   | "includePi" | "includePiDesktop" | "includeOmp" | "includeKimiCli" | "includeQwenCode" | "includeGeminiCli" | "includeAntigravity" | "includeAntigravityCli"
-  | "includeCursorAgent" | "includeTrae" | "includeQoder" | "includeDeepSeekCli"
+  | "includeCursorAgent" | "includeTrae" | "includeQoder" | "includeDeepSeekCli" | "codexIncludeArchived"
 >;
 
 export type SessionIndexWorkerRequest = SessionIndexRequest | StorageCompactionRequest;
