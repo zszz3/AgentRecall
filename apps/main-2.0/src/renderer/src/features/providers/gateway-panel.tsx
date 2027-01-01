@@ -1164,14 +1164,6 @@ export function GatewayPanel({
                     ) : null}
                   </div>
                   <div className="gateway-agent-controls">
-                    <div className="gateway-provider-toggle" title={provider.enabled ? l("Disable service", "停用服务") : l("Enable service", "启用服务")}>
-                      <Switch
-                        checked={provider.enabled}
-                        disabled={busy}
-                        label={l(`Enable ${provider.name}`, `启用 ${provider.name}`)}
-                        onChange={(checked) => void handleToggleProviderEnabled(provider, checked)}
-                      />
-                    </div>
                     {!isPrimary && provider.enabled ? (
                       <Button
                         size="sm"
@@ -1240,6 +1232,14 @@ export function GatewayPanel({
                         {l("Remove", "删除")}
                       </Button>
                     )}
+                    <div className="gateway-provider-toggle" title={provider.enabled ? l("Disable service", "停用服务") : l("Enable service", "启用服务")}>
+                      <Switch
+                        checked={provider.enabled}
+                        disabled={busy}
+                        label={l(`Enable ${provider.name}`, `启用 ${provider.name}`)}
+                        onChange={(checked) => void handleToggleProviderEnabled(provider, checked)}
+                      />
+                    </div>
                   </div>
                 </div>
               );

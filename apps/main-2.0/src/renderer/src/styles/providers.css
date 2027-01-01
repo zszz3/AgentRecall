@@ -526,7 +526,10 @@
 .gateway-provider-toggle {
   display: inline-flex;
   align-items: center;
-  margin-right: 4px;
+  flex-shrink: 0;
+  margin-left: 6px;
+  padding-left: 12px;
+  border-left: 1px solid var(--line-subtle);
 }
 
 .gateway-agent-list,
@@ -1023,6 +1026,10 @@
   .gateway-agent-controls.is-agent-grid {
     width: 100%;
     grid-template-columns: minmax(0, 1fr) auto auto;
+  }
+
+  .gateway-provider-toggle {
+    margin-left: auto;
   }
 
   .gateway-route-select {
