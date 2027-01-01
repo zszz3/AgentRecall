@@ -306,6 +306,7 @@ export function AppPageHost({
               selectedKey: highlightedKey,
               contextMenuKey: sessionActions.contextMenu?.session.sessionKey ?? null,
               sessions: catalog.displayedResults,
+              partialMatches: catalog.partialMatches,
               hasMore: catalog.hasMore,
               loadingMore: catalog.loadingMore,
               currentPage: catalog.currentPage,

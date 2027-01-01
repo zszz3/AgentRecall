@@ -105,6 +105,8 @@ export interface SessionsPageModel {
   /** Session whose context menu is open. */
   contextMenuKey: string | null;
   sessions: SessionSearchResult[];
+  /** Listed after `sessions` when few contain every word; not part of counts, pages or bulk selection. */
+  partialMatches?: SessionSearchResult[];
   hasMore?: boolean;
   loadingMore?: boolean;
   currentPage: number;
@@ -686,7 +688,29 @@ export function SessionsPage({
                   bulkSelectedKeys={model.bulkSelectedKeys}
                   onToggleBulk={toggleBulkRow}
                 />
-                {model.sessions.length === 0 ? (
+                {model.partialMatches?.length && !model.bulkSelectionActive ? (
+                  <section className="partial-matches">
+                    <div className="partial-matches-head">
+                      {model.sessions.length > 0
+                        ? l("These contain only some of the words", "以下会话只包含部分关键词")
+                        : l("No session contains every word. These contain some of them.", "没有会话包含全部关键词，以下包含其中一部分")}
+                    </div>
+                    <GroupedResults
+                      sessions={model.partialMatches}
+                      groupMode="flat"
+                      sortBy={model.sortBy}
+                      selectedKey={model.selectedKey}
+                      liveStateFor={liveStateFor}
+                      language={model.language}
+                      onOpenMatch={actions.openMatch}
+                      onSelect={actions.selectSession}
+                      onOpen={actions.openSession}
+                      onRename={actions.renameSession}
+                      onContextMenu={actions.openContextMenu}
+                      contextMenuKey={model.contextMenuKey}
+                    />
+                  </section>
+                ) : model.sessions.length === 0 ? (
                   <div className="empty">{l("No sessions found.", "没有找到会话。")}</div>
                 ) : null}
                 {canLoadMore ? (

@@ -1554,7 +1554,7 @@ describe("indexer", () => {
         tags: ["cursor-work"],
         messageCount: 1,
       });
-      await expect(store.searchSessions({ query: "Cached Cursor prompt", limit: 10 })).resolves.toHaveLength(0);
+      await expect(store.searchSessions({ query: "\"Cached Cursor prompt\"", limit: 10 })).resolves.toHaveLength(0);
       await expect(store.searchSessions({ query: "Current Cursor prompt", limit: 10 })).resolves.toHaveLength(1);
       await expect(store.getSessionSyncBindingForLocalKey("cursor:repo-old:same-composer")).resolves.toBeNull();
       await expect(store.getSessionSyncBindingForLocalKey("cursor:repo-new:same-composer")).resolves.toMatchObject({

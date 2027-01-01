@@ -86,6 +86,10 @@ export const SessionRow = memo(function SessionRow({
         : session.metadataMatch === "summary"
           ? l("Matched session summary", "命中会话摘要")
           : null;
+  const partialMatchLabel = !session.missingTerms ? null
+    : session.missingTerms.length === 0
+      ? l("The title and the conversation contain every word together", "标题和对话合起来包含全部关键词")
+      : l(`Without ${session.missingTerms.map((term) => `“${term}”`).join(", ")}`, `没有${session.missingTerms.map((term) => `「${term}」`).join("")}`);
   const tokenLabel = hasTokenUsage(session.tokenUsage)
     ? formatTokenCount(session.tokenUsage.totalTokens)
     : "";
@@ -220,7 +224,7 @@ export const SessionRow = memo(function SessionRow({
         {matchHits.length > 0 ? (
           <div className="search-match-list">
             <div className="search-match-count">
-              {l(`${session.messageMatchCount ?? matchHits.length} message matches`, `${session.messageMatchCount ?? matchHits.length} 条消息命中`)}
+              {partialMatchLabel ?? l(`${session.messageMatchCount ?? matchHits.length} message matches`, `${session.messageMatchCount ?? matchHits.length} 条消息命中`)}
             </div>
             {matchHits.map((hit) => {
               const timestamp = Date.parse(hit.timestamp);
@@ -247,9 +251,9 @@ export const SessionRow = memo(function SessionRow({
               );
             })}
           </div>
-        ) : metadataMatchLabel ? (
+        ) : partialMatchLabel || metadataMatchLabel ? (
           <div className="search-metadata-match">
-            <span>{metadataMatchLabel}</span>
+            <span>{partialMatchLabel ?? metadataMatchLabel}</span>
             {session.matchSnippet ? <span className="snippet">{session.matchSnippet}</span> : null}
           </div>
         ) : session.matchSnippet ? <div className="snippet">{session.matchSnippet}</div> : null}

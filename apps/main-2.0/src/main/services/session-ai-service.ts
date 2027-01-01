@@ -129,6 +129,7 @@ export function createSessionAiService(deps: {
                 project: session.projectPath,
                 timestamp: session.timestamp,
                 summary: session.aiSummary ?? session.firstQuestion ?? null,
+                ...(session.missingTerms ? { missingTerms: session.missingTerms } : {}),
               })),
               sessionKeys: sessions.map((session) => session.sessionKey),
             };

@@ -180,7 +180,7 @@ agent-recall resource search "部署" --scope team --team engineering --type doc
 agent-recall resource get <id> --type document --scope team --team engineering
 ```
 
-范围默认 local。team 必须显式指定团队 ID，可用 `team list` 查看。本机会话搜索的多个词可分布在同一会话的不同轮次。每个会话最多展示 3 个互补片段，附带消息序号和可用的 turnIndex，多个片段可能来自同一轮。团队查询复用共享会话页的正文、标题、作者和工具名称搜索，可用 `--include-tools` 加入工具输出。团队每页固定 50 项，使用 `--page` 翻页。本机用 `--limit` 限制结果，暂不支持 page 和 include-tools。
+范围默认 local。team 必须显式指定团队 ID，可用 `team list` 查看。本机会话搜索的多个词可分布在同一会话的不同轮次。包含全部词的会话不到 5 个时，会补上最接近的会话，并用 `missingTerms` 列出缺少的词；加英文双引号可要求精确匹配。每个会话最多展示 3 个互补片段，附带消息序号和可用的 turnIndex，多个片段可能来自同一轮。团队查询复用共享会话页的正文、标题、作者和工具名称搜索，可用 `--include-tools` 加入工具输出。团队每页固定 50 项，使用 `--page` 翻页。本机用 `--limit` 限制结果，暂不支持 page 和 include-tools。
 
 团队搜索返回的 sessionKey 绑定团队、仓库、分享及版本。读取默认返回第一个会话的轮次列表；使用命中的 record、turnId 读取具体轮次，offset 用于翻页。完整分享的其他子会话可按 record 序号访问；未完成 Pull 整理的内容会报错，不隐式下载。本机会话读取用 offset 和 limit 按消息分页；传搜索命中的 `--turn-index` 时从该轮开始，offset 从该轮第一条消息算起。
 

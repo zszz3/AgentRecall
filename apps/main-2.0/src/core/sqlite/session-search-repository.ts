@@ -15,12 +15,14 @@ import { escapeLike, parseSearchClauses } from "../session-search-query";
 import { isSessionSource } from "../session-sources";
 import { canonicalModelName } from "../model-pricing";
 import { rankedModelEvents } from "./model-events";
+import { partialSessionMatches } from "./partial-session-matches";
 import type { SqliteDatabase } from "./database";
 import {
   SQLITE_AGENTRECALL_CREATED_SESSION_SQL,
   SQLITE_RUNTIME_SESSION_BINDING_MATCH_SQL,
   SQLITE_SESSION_ACTIVITY_SQL,
   SQLITE_SESSION_SELECT_SQL,
+  SESSION_METADATA_TEXT_SQL,
   agentProjectMatcher,
   canUseFts5Trigram,
   fts5TrigramQuery,
@@ -33,6 +35,7 @@ import {
   searchTerms,
   sqliteAvailableSourcesSql,
   sqliteSessionOriginPredicate,
+  turnsContainingSql,
   type SqliteSessionRow,
 } from "./session-records";
 
@@ -75,40 +78,15 @@ function agentRecallCreatedSurfaceSql(): string {
 // requested page, while distinct clauses can cover a session across several turns.
 function buildTurnMatchesCte(clauses: readonly string[]): { sql: string; params: SQLInputValue[] } {
   if (clauses.length === 0) return { sql: "", params: [] };
-  const params: SQLInputValue[] = [];
-  const matches = clauses.map((clause, index) => {
-    const columns = `turns.session_key, turns.id, ${index} as term`;
-    if (/^\p{Script=Han}{1,2}$/u.test(clause)) {
-      // Pending turns have no postings. Include them in the same read snapshot.
-      params.push(clause, clause);
-      return `select ${columns}
-        from session_turns_han
-        join session_turns turns on turns.rowid = session_turns_han.rowid
-        where session_turns_han match ?
-        union all
-        select ${columns}
-        from session_turns_han_pending pending
-        cross join session_turns turns on turns.rowid = pending.turn_rowid
-        where instr(turns.search_text, ?) > 0`;
-    }
-    if (canUseFts5Trigram(clause)) {
-      params.push(fts5TrigramQuery(clause));
-      return `select ${columns}
-        from session_turns_fts
-        join session_turns turns on turns.rowid = session_turns_fts.rowid
-        where session_turns_fts match ?`;
-    }
-    params.push(`%${escapeLike(clause)}%`);
-    return `select ${columns} from session_turns turns where turns.search_text like ? escape '\\'`;
-  });
+  const matches = clauses.map(turnsContainingSql);
   return {
     sql: `turn_matches as materialized (
       select session_key, json_group_array(id) as turn_ids
-      from (${matches.join(" union all ")})
+      from (${matches.map(({ sql }) => sql).join(" union all ")})
       group by session_key
       ${clauses.length > 1 ? `having count(distinct term) = ${clauses.length}` : ""}
     ),`,
-    params,
+    params: matches.flatMap(({ params }) => params),
   };
 }
 
@@ -241,7 +219,8 @@ export class SqliteSessionSearchRepository {
   }
 
   async searchSessions(options: SearchOptions = {}): Promise<SessionSearchResult[]> {
-    return this.searchRows(options, "list").sessions;
+    const { sessions } = this.searchRows(options, "list");
+    return [...sessions, ...this.partialMatches(options, sessions)];
   }
 
   /**
@@ -398,17 +377,6 @@ export class SqliteSessionSearchRepository {
       : "";
 
     if (clauses.length > 0) {
-      const metadataText = `
-        concat_ws(
-          ' ',
-          sessions.custom_title,
-          sessions.original_title,
-          sessions.first_question,
-          sessions.project_path,
-          sessions.raw_id,
-          sessions.ai_summary
-        )
-      `;
       const metadataPredicates = clauses.map((clause) => {
         if (canUseFts5Trigram(clause)) {
           baseFilterParams.push(fts5TrigramQuery(clause));
@@ -419,7 +387,7 @@ export class SqliteSessionSearchRepository {
         }
         baseFilterParams.push(`%${escapeLike(clause)}%`);
         baseFilterParams.push(`%${escapeLike(clause)}%`);
-        return `(${metadataText} like ? escape '\\' or sessions.session_key in
+        return `(${SESSION_METADATA_TEXT_SQL} like ? escape '\\' or sessions.session_key in
           (select session_key from ssh_search_messages where content like ? escape '\\'))`;
       });
       baseFilters.push(`(turn_matches.turn_ids is not null or (${metadataPredicates.join(" and ")}))`);
@@ -540,10 +508,17 @@ export class SqliteSessionSearchRepository {
   }
 
   localQuestionScope(options: SearchOptions) {
-    const { baseSql, baseFilterParams, pageFilter, pageParams } = this.searchPlan({
-      ...options, query: "", environmentId: "local", excludeSubagents: true, excludeEmptyCodexSessions: true,
-    });
+    return this.filterScope({ ...options, environmentId: "local", excludeSubagents: true, excludeEmptyCodexSessions: true });
+  }
+
+  /** The sessions the filters allow, whatever the query. */
+  private filterScope(options: SearchOptions) {
+    const { baseSql, baseFilterParams, pageFilter, pageParams } = this.searchPlan({ ...options, query: "" });
     return { sql: pageFilter ? `${baseSql} and ${pageFilter}` : baseSql, params: [...baseFilterParams, ...pageParams] };
+  }
+
+  private partialMatches(options: SearchOptions, full: readonly SessionSearchResult[]): SessionSearchResult[] {
+    return options.offset ? [] : partialSessionMatches(this.database, options, full, () => this.filterScope(options));
   }
 
   private searchRows(options: SearchOptions, mode: "list" | "page") {
@@ -639,6 +614,7 @@ export class SqliteSessionSearchRepository {
 
     return {
       sessions,
+      partialMatches: this.partialMatches(options, sessions),
       totalCount,
       hasMore: offset + sessions.length < totalCount,
       originCounts,

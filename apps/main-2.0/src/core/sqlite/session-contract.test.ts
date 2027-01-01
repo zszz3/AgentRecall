@@ -923,7 +923,7 @@ describe("SQLite core session/search/stats/family contract", () => {
     expect(crossTurn.sessions.map((s) => s.sessionKey)).toEqual(["codex:one"]);
     expect(crossTurn.sessions[0]).toMatchObject({ turnMatchCount: 2, metadataMatch: null });
     expect(crossTurn.sessions[0].matchHits?.map((hit) => [hit.turnIndex, hit.messageIndex])).toEqual([[0, 0], [1, 2]]);
-    expect(await h.search.searchSessions({ query: "登录 timeout", excludeSubagents: true })).toEqual(crossTurn.sessions);
+    expect(await h.search.searchSessions({ query: "登录 timeout", excludeSubagents: true })).toEqual([...crossTurn.sessions, ...crossTurn.partialMatches!]);
 
     // 3. Chinese 5-char trigram + tool exclusion
     const cnPage = await h.search.searchSessionPage({ query: "中文关键词", excludeSubagents: true });

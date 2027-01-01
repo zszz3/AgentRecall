@@ -189,6 +189,15 @@ describe("session backend host", () => {
       gate.resolve(ok);
       expect((await missing).body).toMatchObject({ sessions: [{ sessionKey: "codex-cli:arriving" }] });
 
+      // A partial match does not prove that no session has every word.
+      gate = slow();
+      const partial = search("existing later");
+      expect(await settled(partial)).toBe(false);
+      await add("existing later");
+      gate.resolve(ok);
+      const { sessions } = (await partial).body as { sessions: Array<{ sessionKey: string; missingTerms?: string[] }> };
+      expect(sessions.map(({ sessionKey, missingTerms }) => [sessionKey, missingTerms])).toEqual([["codex-cli:existing later", undefined]]);
+
       elapsed += 6_000;
       gate = slow();
       expect((await search("existing")).status).toBe(200);

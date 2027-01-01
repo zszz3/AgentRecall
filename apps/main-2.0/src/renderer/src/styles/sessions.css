@@ -1408,6 +1408,12 @@
 .similar-match > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .similar-match span { color: var(--text-muted); }
 
+.partial-matches-head {
+  padding: 14px 10px 6px;
+  color: var(--text-muted);
+  font-size: var(--type-xs);
+}
+
 /* ============================================================
    Session Row — Frameless Agent SVG & Clean Rounded Card
    ============================================================ */

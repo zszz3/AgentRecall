@@ -1,5 +1,6 @@
 import { cleanTitle } from "../format-adapters";
 import { mergeSessionModelUsages } from "../model-pricing";
+import { escapeLike } from "../session-search-query";
 import type {
   EnvironmentKind,
   RuntimeInvocationSummary,
@@ -592,6 +593,42 @@ export function fts5TrigramQuery(clause: string): string {
 export function canUseFts5Trigram(clause: string): boolean {
   return [...clause].length >= 3;
 }
+
+/** Selects `session_key, id, term` of every turn that contains the clause, from the index that serves its length. */
+export function turnsContainingSql(clause: string, term: number): { sql: string; params: string[] } {
+  const columns = `turns.session_key, turns.id, ${term} as term`;
+  if (/^\p{Script=Han}{1,2}$/u.test(clause)) {
+    // Pending turns have no postings. Include them in the same read snapshot.
+    return { params: [clause, clause], sql: `select ${columns}
+      from session_turns_han
+      join session_turns turns on turns.rowid = session_turns_han.rowid
+      where session_turns_han match ?
+      union all
+      select ${columns}
+      from session_turns_han_pending pending
+      cross join session_turns turns on turns.rowid = pending.turn_rowid
+      where instr(turns.search_text, ?) > 0` };
+  }
+  if (canUseFts5Trigram(clause)) {
+    return { params: [fts5TrigramQuery(clause)], sql: `select ${columns}
+      from session_turns_fts
+      join session_turns turns on turns.rowid = session_turns_fts.rowid
+      where session_turns_fts match ?` };
+  }
+  return { params: [`%${escapeLike(clause)}%`], sql: `select ${columns} from session_turns turns where turns.search_text like ? escape '\\'` };
+}
+
+export const SESSION_METADATA_TEXT_SQL = `
+  concat_ws(
+    ' ',
+    sessions.custom_title,
+    sessions.original_title,
+    sessions.first_question,
+    sessions.project_path,
+    sessions.raw_id,
+    sessions.ai_summary
+  )
+`;
 
 function metadataMatch(
   row: SessionSearchResult,

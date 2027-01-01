@@ -27,6 +27,7 @@ export async function searchLocalKnowledge(
     sessions: sessions.map((session) => ({
       sessionKey: session.sessionKey, title: session.displayTitle, source: session.source,
       project: session.projectPath, timestamp: session.timestamp, summary: (session.aiSummary ?? session.firstQuestion)?.slice(0, 600) ?? null,
+      ...(session.missingTerms ? { missingTerms: session.missingTerms } : {}),
       matchedTurns: session.turnMatchCount ?? 0,
       hits: (session.matchHits ?? []).map((hit) => ({
         turnIndex: hit.turnIndex, messageIndex: hit.messageIndex, role: hit.role, snippet: hit.snippet, matchedTerms: hit.matchedTerms,

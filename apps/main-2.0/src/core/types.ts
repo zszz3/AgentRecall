@@ -574,6 +574,8 @@ export interface SessionSearchResult extends IndexedSession {
   models?: SessionModelUsage[];
   customTitle: string | null;
   displayTitle: string;
+  /** Query words the session lacks. Only set on sessions that were added because few contain every word. */
+  missingTerms?: string[];
   favorited: boolean;
   hidden: boolean;
   sourceAvailable?: boolean;
@@ -666,6 +668,8 @@ export interface SessionTurnMatch {
 
 export interface SessionSearchPage {
   sessions: SessionSearchResult[];
+  /** Sessions with only some of the words, listed when few have them all. Never part of the counts or the pages. */
+  partialMatches?: SessionSearchResult[];
   totalCount: number;
   hasMore: boolean;
   /** Counts for each origin under the active non-origin filters. */
