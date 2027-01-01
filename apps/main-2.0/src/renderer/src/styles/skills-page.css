@@ -43,7 +43,22 @@
   white-space: nowrap;
 }
 
-.managed-skill-actions button,
+.managed-skill-actions button.primary {
+  width: auto;
+  min-width: 0;
+  padding: 0 12px;
+  border-color: var(--brand);
+  background: var(--brand);
+  color: var(--brand-contrast);
+  white-space: nowrap;
+}
+
+.managed-skill-actions button.primary:hover:not(:disabled) {
+  border-color: var(--brand-hover);
+  background: var(--brand-hover);
+  color: var(--brand-contrast);
+}
+
 .managed-skill-sync-actions .icon-button {
   width: var(--control-md);
   min-width: var(--control-md);
@@ -329,7 +344,7 @@
 }
 
 .managed-skill-sync {
-  margin: 12px 14px 18px;
+  margin: 12px 0 6px;
   overflow: hidden;
   border: 1px solid var(--line-subtle);
   border-radius: 8px;
@@ -1066,10 +1081,16 @@
 
 .skill-files-bar {
   display: flex;
-  flex: 1;
+  flex: 0 0 auto;
+  width: 100%;
   min-width: 0;
   flex-direction: column;
   gap: 8px;
+}
+
+.skill-content-header > .skill-files-bar {
+  flex: 1 1 0%;
+  width: auto;
 }
 
 .skill-file-tabs {

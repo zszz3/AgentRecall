@@ -174,7 +174,7 @@ export function McpClientConnectionsDialog({
                             className={client.transport === "http" ? "is-active" : ""}
                             disabled={Boolean(busy)}
                             onClick={() => void updateClient(client.clientId, {
-                              enabled: connected,
+                              enabled: client.enabled,
                               transport: "http",
                             })}
                           >
@@ -185,7 +185,7 @@ export function McpClientConnectionsDialog({
                             className={client.transport === "stdio" ? "is-active" : ""}
                             disabled={Boolean(busy)}
                             onClick={() => void updateClient(client.clientId, {
-                              enabled: connected,
+                              enabled: client.enabled,
                               transport: "stdio",
                             })}
                           >
@@ -269,7 +269,7 @@ export function McpClientConnectionsDialog({
                             type="checkbox"
                             checked={checked}
                             disabled={Boolean(busy)}
-                            onChange={() => toggleAllowedServer(client, server.id, connected)}
+                            onChange={() => toggleAllowedServer(client, server.id, client.enabled)}
                           />
                           <span>{serverLabel(server)}</span>
                         </label>
@@ -281,7 +281,7 @@ export function McpClientConnectionsDialog({
                         className="control-btn compact secondary"
                         disabled={Boolean(busy)}
                         onClick={() => void updateClient(client.clientId, {
-                          enabled: connected,
+                          enabled: client.enabled,
                           transport: client.transport,
                           allowedServerIds: null,
                         })}

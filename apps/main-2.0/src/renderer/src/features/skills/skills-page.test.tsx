@@ -144,7 +144,7 @@ it("lists used Skills first and opens the step behind a use", async () => {
   expect(rows()).toEqual(["beta2"]);
   expect(sections()).toEqual(["Used", "Not used", "Team"]);
   expect(container.querySelector(".skill-head h2")?.textContent).toBe("beta");
-  expect(container.querySelector(".skill-chart")?.textContent).toContain("2uses on 1 of the last 90 days");
+  expect(container.querySelector(".skill-chart")?.textContent).toContain("2usesActive on 1 of the last 90 days");
   const uses = [...container.querySelectorAll<HTMLButtonElement>(".skill-history li button")];
   expect(uses.map((node) => node.textContent)).toEqual([expect.stringContaining("Fix login“ship it”app"), expect.stringContaining("Fix loginIn a subagentapp")]);
 
@@ -152,9 +152,14 @@ it("lists used Skills first and opens the step behind a use", async () => {
   expect(onOpenTrigger).toHaveBeenCalledWith(triggers[0]);
 });
 
-it("shows the content of a Skill that has not been used, and what is in the other sections", async () => {
+it("shows the content of a Skill that has not been used, and keeps sections open independently", async () => {
   await render();
   await openSection("Not used");
+  expect(rows()).toEqual(["beta2", "alpha", "system-tool"]);
+
+  // Collapsing "Used" leaves "Not used" open instead of toggling mutually exclusively.
+  await openSection("Used");
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 250)); });
   expect(rows()).toEqual(["alpha", "system-tool"]);
 
   await act(async () => row("alpha").click());
@@ -229,7 +234,7 @@ it("deletes the copy of the project it was opened from", async () => {
   listSkillImportCandidates.mockImplementation(async () => snapshot(inProject("one"), inProject("two")));
   await render();
   await openSection("In projects");
-  await act(async () => container.querySelectorAll<HTMLButtonElement>(".skill-row")[1]!.click());
+  await act(async () => container.querySelectorAll<HTMLButtonElement>('[aria-label="In projects"] .skill-row')[1]!.click());
   expect(container.querySelector(".skill-places")?.textContent).toContain("two");
   await openMore();
   await act(async () => menuItem("Delete…").click());
@@ -240,7 +245,7 @@ it("deletes the copy of the project it was opened from", async () => {
 it("previews a team Skill and gets a local copy", async () => {
   await render();
   await openSection("Team");
-  expect(rows()).toEqual(["alpha", "gamma"]);
+  expect(rows()).toEqual(["beta2", "alpha", "gamma"]);
   await act(async () => row("gamma").click());
   expect(container.querySelector(".catalog-markdown")?.textContent).toContain("Gamma steps");
   await act(async () => button("Get a local copy").click());

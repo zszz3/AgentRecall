@@ -1,7 +1,8 @@
-import { useState, type ReactElement } from "react";
+import { useRef, useState, type ReactElement } from "react";
 import { ChevronRight } from "lucide-react";
 import type { McpProblem, McpSessionUsage } from "../../../../shared/ipc/agent-mcp";
 import { localize, type LanguageMode } from "../../language";
+import { Collapsible } from "../../ui/collapsible";
 import { Button } from "../../ui/primitives";
 import { issueKindLabel } from "../observability/issue-copy";
 import { AgentIcon } from "../sessions/agent-icon";
@@ -83,8 +84,9 @@ export function McpProblemList({ problems, command, language, onOpen }: {
   onOpen(sessionKey: string, spanId: string): void;
 }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
-  const [open, setOpen] = useState<string | null>(problems[0]?.key ?? null);
+  const [openKeys, setOpenKeys] = useState<ReadonlySet<string>>(() => new Set(problems[0] ? [problems[0].key] : []));
   const [showAll, setShowAll] = useState(false);
+  const hasToggledRef = useRef(false);
   const reasons = problems.map((problem) => ({ problem, fix: command === null ? null : problemFix(problem, command, language) }));
   const rest = reasons.filter(({ fix }, index) => index >= SHOWN_REASONS && !fix);
   const folded = showAll || rest.length < 2 ? [] : rest;
@@ -92,22 +94,34 @@ export function McpProblemList({ problems, command, language, onOpen }: {
     <ul className="mcp-problems">
       {reasons.filter((reason) => !folded.includes(reason)).map(({ problem, fix }) => {
         const { title, detail } = problemText(problem, language);
-        const isOpen = problem.key === open;
+        const isOpen = openKeys.has(problem.key);
         return (
           <li key={problem.key}>
-            <button type="button" className="mcp-problem-head" aria-expanded={isOpen} onClick={() => setOpen(isOpen ? null : problem.key)}>
+            <button
+              type="button"
+              className="mcp-problem-head"
+              aria-expanded={isOpen}
+              onClick={() => {
+                hasToggledRef.current = true;
+                setOpenKeys((current) => {
+                  const next = new Set(current);
+                  if (!next.delete(problem.key)) next.add(problem.key);
+                  return next;
+                });
+              }}
+            >
               <ChevronRight size={14} aria-hidden="true" />
               <strong title={title}>{title}</strong>
               <span title={detail ?? undefined}>{detail}</span>
               <em>{l(`${problem.count}×`, `${problem.count} 次`)}</em>
               <time dateTime={new Date(problem.lastAt).toISOString()}>{ago(problem.lastAt, language)}</time>
             </button>
-            {isOpen ? (
+            <Collapsible open={isOpen} animate={hasToggledRef.current}>
               <div className="mcp-problem-body">
                 {fix ? <p>{fix}</p> : null}
                 <McpSessionList sessions={problem.sessions} language={language} onOpen={onOpen} />
               </div>
-            ) : null}
+            </Collapsible>
           </li>
         );
       })}

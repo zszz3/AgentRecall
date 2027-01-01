@@ -183,6 +183,7 @@ export function useMcpRegistry(initialServers?: readonly McpServerDefinition[] |
         if (draft?.id === id) setDirty(false);
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : String(cause));
+        throw cause;
       } finally {
         setBusy(undefined);
       }

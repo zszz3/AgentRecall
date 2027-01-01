@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { ReactElement } from "react";
 import { ChevronDown, Cloud, Download, RefreshCw, Trash2, Upload } from "lucide-react";
+import { Collapsible } from "../../ui/collapsible";
 import type { ManagedSkill } from "../../../../core/managed-skill-library";
 import type { SkillDiffSnapshot } from "../../../../core/skill-diff";
 import type {
@@ -149,7 +150,7 @@ export function SkillSyncPanel({
         </span>
       </button>
 
-      {expanded ? (
+      <Collapsible open={expanded} animate>
         <div className="managed-skill-sync-body">
           {snapshot.status.kind !== "ready" ? (
             <SupabaseSetupGuide
@@ -252,7 +253,7 @@ export function SkillSyncPanel({
             </>
           )}
         </div>
-      ) : null}
+      </Collapsible>
     </section>
   );
 }

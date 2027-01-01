@@ -73,7 +73,7 @@ async function click(label: string, selector = "button") {
 const file = (name: string, agent = "PI-Desktop") => ({ agent, file: `/home/${agent}/${name}.json`, name, project: null });
 async function failures() {
   await click("Calls");
-  await click("Only failed ones");
+  await click("Only failed");
 }
 const places = () => [...container.querySelectorAll(".mcp-place")].map((node) => node.textContent);
 const toolRows = () => [...container.querySelectorAll(".mcp-tool-list li")].map((node) => node.textContent);
@@ -177,10 +177,13 @@ it("says which server fails, why and what to change, and opens the call that fai
   expect([...container.querySelectorAll(".mcp-problem-head")].map((node) => node.textContent)).toEqual([
     expect.stringContaining("Used a folder that is not allowed"), expect.stringContaining("Called a tool that does not exist"),
   ]);
-  // Knowing the reason is not knowing what to change.
+  // Knowing the reason is not knowing what to change. Independent multi-expand keeps the first item open.
   await click("Called a tool", ".mcp-problem-head");
-  expect(container.querySelector(".mcp-problem-body p")).toBeNull();
-  await click("Used a folder", ".mcp-problem-head");
+  const calledToolBody = [...container.querySelectorAll("li")]
+    .find((node) => node.textContent?.includes("Called a tool"))
+    ?.querySelector(".mcp-problem-body");
+  expect(calledToolBody).not.toBeNull();
+  expect(calledToolBody?.querySelector("p")).toBeNull();
   await click("Draw the map", ".mcp-problem-body button *");
   expect(onOpenStep).toHaveBeenCalledWith("pi:1", "span-9");
 
@@ -215,7 +218,7 @@ it("shows AgentRecall's own tools under the name agents use for it, however each
   await render();
   expect(rows()).toEqual([FILES, OWN]);
   await click("agent-recall", ".mcp-row-main");
-  expect(places()).toEqual(["CodexOn", "ZCode", "Connect other agents"]);
+  expect(places()).toEqual(["CodexOn", "ZCodeOn", "Connect other agents"]);
 
   await click("search_sessions", '[role="switch"], input');
   expect(api.automation.saveMcpServer).toHaveBeenCalledWith(expect.objectContaining({ id: "agent-recall-session-search", disabledTools: ["search_sessions"] }));
@@ -244,7 +247,7 @@ it.each([
   await render();
   await click("Let other agents use it");
   expect(api.automation.saveMcpServer.mock.calls.map(([server]) => server.enabled)).toEqual([false]);
-  expect(container.querySelector('.mcp-list > [role="alert"]')?.textContent).toContain(message);
+  expect(container.querySelector('.mcp-detail > [role="alert"]')?.textContent).toContain(message);
   expect(container.querySelector(".mcp-source-editor")).not.toBeNull();
 });
 

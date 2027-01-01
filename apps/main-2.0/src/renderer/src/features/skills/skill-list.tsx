@@ -3,6 +3,7 @@ import { ChevronRight } from "lucide-react";
 import { LIBRARY_DAYS } from "../../components/day-chart";
 import { SectionList, SectionListRow } from "../../components/section-list";
 import { localize, type LanguageMode } from "../../language";
+import { Collapsible } from "../../ui/collapsible";
 import { groupSkillsByProject, type SkillEntry } from "./skill-entries";
 
 export interface TeamSkillRow { key: string; id: string; description: string; teamName: string }
@@ -19,7 +20,7 @@ export function SkillList({ entries, teamSkills, selection, language, action, lo
   onSelect(selection: SkillSelection): void;
 }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
-  const [openProjects, setOpenProjects] = useState<ReadonlySet<string>>(new Set());
+  const [projectOpenOverrides, setProjectOpenOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map());
 
   const used = entries.filter((entry) => entry.triggers.length > 0 && entry.home?.kind !== "cloud");
   const unused = entries.filter((entry) => entry.triggers.length === 0 && entry.home && entry.home.kind !== "cloud");
@@ -42,20 +43,23 @@ export function SkillList({ entries, teamSkills, selection, language, action, lo
   );
 
   const projectList = projects.map((project) => {
-    const isOpen = projects.length <= 3 || openProjects.has(project.key);
+    const isOpen = projectOpenOverrides.get(project.key) ?? projects.length <= 3;
     return (
       <section key={project.key}>
         <button
           type="button" className="skill-project-head" aria-expanded={isOpen} title={project.path}
-          onClick={() => setOpenProjects((current) => {
-            const next = new Set(current);
-            if (!next.delete(project.key)) next.add(project.key);
+          onClick={() => setProjectOpenOverrides((current) => {
+            const next = new Map(current);
+            const currentOpen = next.get(project.key) ?? projects.length <= 3;
+            next.set(project.key, !currentOpen);
             return next;
           })}
         >
           <ChevronRight size={12} aria-hidden="true" /><span>{project.name}</span><em>{project.entries.length}</em>
         </button>
-        {isOpen ? <ul>{project.entries.map((entry) => skillRow(entry, project.key))}</ul> : null}
+        <Collapsible open={isOpen} animate={projectOpenOverrides.has(project.key)}>
+          <ul>{project.entries.map((entry) => skillRow(entry, project.key))}</ul>
+        </Collapsible>
       </section>
     );
   });

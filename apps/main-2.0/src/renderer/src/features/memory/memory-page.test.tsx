@@ -99,7 +99,7 @@ describe("MemoryPage", () => {
     const onOpenAgentModel = vi.fn();
     await render({}, { onSettingsChange, onOpenAgentModel });
 
-    const toggle = container.querySelector<HTMLButtonElement>(".catalog-head button[role=switch]");
+    const toggle = container.querySelector<HTMLButtonElement>(".memory-toolbar button[role=switch]");
     await act(async () => toggle?.click());
 
     expect(onSettingsChange).not.toHaveBeenCalled();
@@ -113,7 +113,7 @@ describe("MemoryPage", () => {
     const onSettingsChange = vi.fn(async () => undefined);
     await render({}, { onSettingsChange, gatewayModelLabel: "DeepSeek · deepseek-chat" });
 
-    const head = container.querySelector(".catalog-head")!;
+    const head = container.querySelector(".memory-toolbar")!;
     expect(head.textContent).toContain("DeepSeek · deepseek-chat");
     await act(async () => head.querySelector<HTMLButtonElement>("button[role=switch]")?.click());
     expect(onSettingsChange).toHaveBeenCalledWith({ experienceCardsEnabled: true });
@@ -124,10 +124,10 @@ describe("MemoryPage", () => {
     const onSettingsChange = vi.fn(async () => undefined);
     await render({ agentModel: deepseek }, { onSettingsChange });
 
-    const head = container.querySelector(".catalog-head")!;
+    const head = container.querySelector(".memory-toolbar")!;
     expect(head.textContent).toContain("deepseek · deepseek-v4-pro");
     expect(head.textContent).toContain("1 张经验卡 · 1 个项目");
-    expect(container.querySelector(".memory-status")?.textContent).toContain("Token 未知 / 未知");
+    expect(head.textContent).toContain("Token 未知 输入 / 未知 输出");
     expect(container.querySelector(".memory-failures summary")?.textContent).toContain("1 个会话处理失败");
     expect(container.textContent).toContain("多次失败后已停止");
     await act(async () => head.querySelector<HTMLButtonElement>("button[role=switch]")?.click());
@@ -147,7 +147,7 @@ describe("MemoryPage", () => {
     expect(button("编辑卡片")).toBeUndefined();
 
     const source = detail.querySelector<HTMLButtonElement>(".memory-source")!;
-    expect(source.textContent).toBe(`第 3–5 轮 · ${new Date("2026-11-15T08:00:00.000Z").toLocaleDateString()}`);
+    expect(source.textContent).toBe(`第 3–5 轮 · ${new Date("2026-11-15T08:00:00.000Z").toLocaleDateString("zh-CN")}`);
     await act(async () => source.click());
     expect(onViewSource).toHaveBeenCalledWith("codex:abc", 2);
 

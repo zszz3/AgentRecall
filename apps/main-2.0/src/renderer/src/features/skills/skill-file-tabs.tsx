@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type ReactElement } from "react";
-import { ChevronDown, ChevronUp, FileCode, FolderTree, Search } from "lucide-react";
+import { ChevronRight, FileCode, FolderTree, Search } from "lucide-react";
 import { localize, type LanguageMode } from "../../language";
+import { Collapsible } from "../../ui/collapsible";
 
 const COLLAPSE_THRESHOLD = 4;
 const FILTER_THRESHOLD = 12;
@@ -79,43 +80,45 @@ export function SkillFileTabs({
                 ? l(`Hide files (${files.length})`, `收起文件（${files.length}）`)
                 : l(`+${hiddenCount} more files`, `展开全部文件（+${hiddenCount}）`)}
             </span>
-            {expanded ? <ChevronUp size={12} aria-hidden="true" /> : <ChevronDown size={12} aria-hidden="true" />}
+            <ChevronRight size={12} className={`motion-chevron${expanded ? " is-open" : ""}`} aria-hidden="true" />
           </button>
         ) : null}
       </div>
 
-      {collapsible && expanded ? (
-        <div className="skill-files-drawer">
-          {files.length >= FILTER_THRESHOLD ? (
-            <label className="skill-files-filter">
-              <Search size={12} aria-hidden="true" />
-              <input
-                type="search"
-                value={filter}
-                aria-label={l("Filter Skill files", "筛选 Skill 文件")}
-                placeholder={l(`Filter ${files.length} files…`, `在 ${files.length} 个文件中筛选…`)}
-                onChange={(event) => setFilter(event.currentTarget.value)}
-              />
-            </label>
-          ) : null}
-          <div className="skill-file-tabs skill-files-scroll" role="tablist" aria-label={ariaLabel}>
-            {visibleFiles.map((file) => (
-              <button
-                key={file.path}
-                type="button"
-                role="tab"
-                aria-selected={activeFile === file.path}
-                onClick={() => onSelect(file.path)}
-              >
-                <FileCode size={12} aria-hidden="true" />
-                <span>{file.path}</span>
-              </button>
-            ))}
-            {visibleFiles.length === 0 ? (
-              <span className="skill-files-empty">{l("No matching files.", "没有匹配的文件。")}</span>
+      {collapsible ? (
+        <Collapsible open={expanded} animate>
+          <div className="skill-files-drawer">
+            {files.length >= FILTER_THRESHOLD ? (
+              <label className="skill-files-filter">
+                <Search size={12} aria-hidden="true" />
+                <input
+                  type="search"
+                  value={filter}
+                  aria-label={l("Filter Skill files", "筛选 Skill 文件")}
+                  placeholder={l(`Filter ${files.length} files…`, `在 ${files.length} 个文件中筛选…`)}
+                  onChange={(event) => setFilter(event.currentTarget.value)}
+                />
+              </label>
             ) : null}
+            <div className="skill-file-tabs skill-files-scroll" role="tablist" aria-label={ariaLabel}>
+              {visibleFiles.map((file) => (
+                <button
+                  key={file.path}
+                  type="button"
+                  role="tab"
+                  aria-selected={activeFile === file.path}
+                  onClick={() => onSelect(file.path)}
+                >
+                  <FileCode size={12} aria-hidden="true" />
+                  <span>{file.path}</span>
+                </button>
+              ))}
+              {visibleFiles.length === 0 ? (
+                <span className="skill-files-empty">{l("No matching files.", "没有匹配的文件。")}</span>
+              ) : null}
+            </div>
           </div>
-        </div>
+        </Collapsible>
       ) : null}
     </div>
   );

@@ -8,20 +8,23 @@ import type { ExperienceCardStatus, MemoryCard } from "../../../../shared/ipc/ex
 import type { LibrarySkillDraft } from "../../../../shared/ipc/skills";
 import { localize, type LanguageMode } from "../../language";
 import { ResizableSplit } from "../../components/resizable-split";
-import { CatalogDetail, CatalogGroup, CatalogItem, CatalogPage, CatalogSearch } from "../../ui/catalog";
+import { CatalogDetail, CatalogGroup, CatalogItem, CatalogSearch } from "../../ui/catalog";
 import { MenuButton } from "../../ui/menu";
 import { Badge, Button, buttonClass, EmptyState, IconButton, Notice, Switch } from "../../ui/primitives";
 import { errorText } from "../status/status-messages";
 import { cardSkill } from "./card-promotion";
 
 interface MemoryPageProps {
+  active?: boolean;
+  sidebarCollapsed?: boolean;
   language: LanguageMode;
   settings: AppSettings | null;
   gatewayModelLabel?: string | null;
-  onSettingsChange: (update: AppSettingsUpdate) => Promise<void>;
+  onSettingsChange: (update: AppSettingsUpdate) => Promise<boolean | void>;
   /** Opens Gateway, where the model shared with AgentRecall is configured. */
   onOpenAgentModel: () => void;
   onViewSource: (sessionKey: string, turnIndex: number) => void;
+  onSkillCreated?: () => void;
 }
 
 function folderName(folder: string): string {
@@ -33,7 +36,7 @@ function folderName(folder: string): string {
  * extraction switch, its model and progress; cards can be opened at their source Turns, promoted
  * to a Skill or deleted. Agents keep cards current, so the page does not edit them.
  */
-export function MemoryPage({ language, settings, gatewayModelLabel, onSettingsChange, onOpenAgentModel, onViewSource }: MemoryPageProps): ReactElement {
+export function MemoryPage({ active = true, sidebarCollapsed = false, language, settings, gatewayModelLabel, onSettingsChange, onOpenAgentModel, onViewSource, onSkillCreated }: MemoryPageProps): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
   const [status, setStatus] = useState<ExperienceCardStatus | null>(null);
   const [cards, setCards] = useState<MemoryCard[] | null>(null);
@@ -43,6 +46,7 @@ export function MemoryPage({ language, settings, gatewayModelLabel, onSettingsCh
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [skillDraft, setSkillDraft] = useState<(LibrarySkillDraft & { cardId: string }) | null>(null);
+  const [promotionError, setPromotionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const listRequest = useRef(0);
 
@@ -60,10 +64,12 @@ export function MemoryPage({ language, settings, gatewayModelLabel, onSettingsCh
   }, []);
 
   useEffect(() => {
+    if (!active) return;
     void refreshStatus().catch((cause) => setError(errorText(cause)));
-  }, [refreshStatus]);
+  }, [active, refreshStatus]);
 
   useEffect(() => {
+    if (!active) return;
     if (!query) {
       void refreshCards("", includeSuperseded).catch((cause) => setError(errorText(cause)));
       return;
@@ -72,7 +78,7 @@ export function MemoryPage({ language, settings, gatewayModelLabel, onSettingsCh
       void refreshCards(query, includeSuperseded).catch((cause) => setError(errorText(cause)));
     }, 180);
     return () => window.clearTimeout(timer);
-  }, [query, includeSuperseded, refreshCards]);
+  }, [active, query, includeSuperseded, refreshCards]);
 
   const groups = useMemo(() => {
     const byProject = new Map<string, MemoryCard[]>();
@@ -104,7 +110,10 @@ export function MemoryPage({ language, settings, gatewayModelLabel, onSettingsCh
     if (!enabled && !model) {
       throw new Error(l("Add a model service in Gateway before turning extraction on.", "请先在「网关」中设置模型服务，再开启。"));
     }
-    await onSettingsChange({ experienceCardsEnabled: !enabled });
+    const saved = await onSettingsChange({ experienceCardsEnabled: !enabled });
+    if (saved === false) {
+      throw new Error(l("Could not save the extraction setting. Please try again.", "无法保存提炼设置，请重试。"));
+    }
     await refreshStatus();
   });
 
@@ -113,18 +122,34 @@ export function MemoryPage({ language, settings, gatewayModelLabel, onSettingsCh
     await refreshStatus();
   });
 
-  // Promotion writes nothing by itself here: the Skill goes into the library only after the member reviews the draft.
-  const createSkill = (current: LibrarySkillDraft & { cardId: string }) => act(`skill:${current.cardId}`, async () => {
-    const { cardId: _cardId, ...skill } = current;
-    const result = await window.sessionSearch.createLibrarySkill(skill);
-    if (result.status === "conflict") {
-      throw new Error(l(`The Skill library already has a different "${skill.id}". Choose another ID.`, `Skill 库里已经有另一个「${skill.id}」，请换一个标识。`));
-    }
-    setSkillDraft(null);
-    setNotice(result.status === "existing"
-      ? l(`The Skill library already has the same "${skill.id}".`, `Skill 库里已经有相同的「${skill.id}」。`)
-      : l(`Added "${skill.id}" to the Skill library. Install it to agents on the Skills page, or add it to a team under Team Skills.`, `已把「${skill.id}」加入 Skill 库，可以在 Skills 页安装到各个 Agent，也可以在「团队 Skill」里加进团队。`));
+  const refresh = () => act("refresh", async () => {
+    await Promise.all([refreshStatus(), refreshCards(query, includeSuperseded)]);
   });
+
+  // Promotion writes nothing by itself here: the Skill goes into the library only after the member reviews the draft.
+  const createSkill = async (currentDraft: LibrarySkillDraft & { cardId: string }): Promise<void> => {
+    if (busy) return;
+    setBusy(`skill:${currentDraft.cardId}`);
+    setPromotionError(null);
+    setNotice(null);
+    try {
+      const { cardId: _cardId, ...skill } = currentDraft;
+      const result = await window.sessionSearch.createLibrarySkill(skill);
+      if (result.status === "conflict") {
+        throw new Error(l(`The Skill library already has a different "${skill.id}". Choose another ID.`, `Skill 库里已经有另一个「${skill.id}」，请换一个标识。`));
+      }
+      setSkillDraft(null);
+      setPromotionError(null);
+      if (result.status === "imported") onSkillCreated?.();
+      setNotice(result.status === "existing"
+        ? l(`The Skill library already has the same "${skill.id}".`, `Skill 库里已经有相同的「${skill.id}」。`)
+        : l(`Added "${skill.id}" to the Skill library. Install it to agents on the Skills page, or add it to a team under Team Skills.`, `已把「${skill.id}」加入 Skill 库，可以在 Skills 页安装到各个 Agent，也可以在「团队 Skill」里加进团队。`));
+    } catch (cause) {
+      setPromotionError(errorText(cause));
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const remove = (card: MemoryCard) => act(`delete:${card.id}`, async () => {
     if (!window.confirm(l(
@@ -137,6 +162,9 @@ export function MemoryPage({ language, settings, gatewayModelLabel, onSettingsCh
   });
 
   const tokens = (value: number | null | undefined) => value === null || value === undefined ? l("unknown", "未知") : value.toLocaleString();
+  const locale = language === "zh" ? "zh-CN" : "en-US";
+  const formatDate = (value: string | number) => new Date(value).toLocaleDateString(locale);
+  const formatDateTime = (value: string | number) => new Date(value).toLocaleString(locale, language === "zh" ? { hour12: false } : undefined);
   const turns = (first: number, last: number) => first === last
     ? l(`Turn ${first + 1}`, `第 ${first + 1} 轮`)
     : l(`Turns ${first + 1}–${last + 1}`, `第 ${first + 1}–${last + 1} 轮`);
@@ -148,7 +176,7 @@ export function MemoryPage({ language, settings, gatewayModelLabel, onSettingsCh
   const statusLine = status ? [
     status.running ? l("Processing", "处理中") : enabled ? l("Waiting for new Turns", "等待新的轮次") : l("Extraction off", "提炼已关闭"),
     l(`${status.processedToday} Sessions today, ${status.processedSessions} in total`, `今日处理 ${status.processedToday} 个会话，累计 ${status.processedSessions} 个`),
-    l(`Tokens ${tokens(status.inputTokens)} in / ${tokens(status.outputTokens)} out`, `Token ${tokens(status.inputTokens)} / ${tokens(status.outputTokens)}`),
+    l(`Tokens ${tokens(status.inputTokens)} in / ${tokens(status.outputTokens)} out`, `Token ${tokens(status.inputTokens)} 输入 / ${tokens(status.outputTokens)} 输出`),
   ].join(" · ") : null;
 
   const actions = <>
@@ -172,21 +200,25 @@ export function MemoryPage({ language, settings, gatewayModelLabel, onSettingsCh
     <IconButton
       label={l("Refresh", "刷新")}
       icon={<RefreshCw size={15} />}
-      onClick={() => void Promise.all([refreshStatus(), refreshCards(query, includeSuperseded)]).catch((cause) => setError(errorText(cause)))}
+      disabled={busy !== null}
+      onClick={() => void refresh()}
     />
   </>;
 
   const list = <div className="catalog-list" aria-label={l("Experience cards", "经验卡")}>
+    <div className="memory-list-head">
+      <CatalogSearch value={query} onChange={setQuery} label={l("Search cards", "搜索经验卡")} placeholder={l("Search", "搜索")} />
+    </div>
     {groups.map(([projectPath, projectCards]) => (
       <CatalogGroup key={projectPath} title={projectPath ? folderName(projectPath) : l("No project", "无项目")} hint={projectPath} count={projectCards.length}>
         {projectCards.map((card) => <CatalogItem
           key={card.id}
           title={card.problem}
-          meta={`${kindLabel(card)} · ${new Date(card.updatedAt).toLocaleDateString()}`}
+          meta={`${kindLabel(card)} · ${formatDate(card.updatedAt)}`}
           icon={card.kind === "decision" ? <Scale size={13} /> : <Lightbulb size={13} />}
           trailing={card.status === "superseded" ? <Badge>{l("Superseded", "已被取代")}</Badge> : undefined}
           selected={current?.id === card.id}
-          onSelect={() => { setSelectedId(card.id); setSkillDraft(null); setNotice(null); }}
+          onSelect={() => { setSelectedId(card.id); setSkillDraft(null); setPromotionError(null); setNotice(null); }}
         />)}
       </CatalogGroup>
     ))}
@@ -213,12 +245,12 @@ export function MemoryPage({ language, settings, gatewayModelLabel, onSettingsCh
       facts={[
         { label: l("Kind", "类型"), value: kindLabel(card) },
         { label: l("State", "状态"), value: card.status === "superseded" ? l("Superseded", "已被取代") : l("Active", "有效") },
-        { label: l("Updated", "更新时间"), value: new Date(card.updatedAt).toLocaleString() },
+        { label: l("Updated", "更新时间"), value: formatDateTime(card.updatedAt) },
         ...(card.model ? [{ label: l("Model", "模型"), value: card.model }] : []),
       ]}
       actions={<>
         {card.status === "active" ? <Button size="sm" icon={<ArrowUpFromLine size={14} />} disabled={busy !== null || drafting !== null}
-          onClick={() => { setNotice(null); setError(null); setSkillDraft({ cardId: card.id, ...cardSkill(card, l) }); }}>
+          onClick={() => { setNotice(null); setError(null); setPromotionError(null); setSkillDraft({ cardId: card.id, ...cardSkill(card, l) }); }}>
           {l("Promote to Skill", "提升为 Skill")}
         </Button> : null}
         <IconButton label={l("Delete card", "删除卡片")} icon={<Trash2 size={14} />} disabled={busy !== null} onClick={() => void remove(card)} />
@@ -227,11 +259,12 @@ export function MemoryPage({ language, settings, gatewayModelLabel, onSettingsCh
       {notice ? <Notice kind="success">{notice}</Notice> : null}
       {drafting ? (
         <form className="memory-skill-form" onSubmit={(event) => { event.preventDefault(); void createSkill(drafting); }}>
+          {promotionError ? <Notice kind="error">{promotionError}</Notice> : null}
           <label><span>{l("Skill ID", "Skill 标识")}</span><input name="skill-id" value={drafting.id} pattern="[a-z0-9][a-z0-9._\-]*" maxLength={80} required onChange={(event) => setSkillDraft({ ...drafting, id: event.currentTarget.value })} /></label>
           <label><span>{l("Description (when agents should use it)", "说明（Agent 何时使用）")}</span><input name="skill-description" value={drafting.description} maxLength={1024} required onChange={(event) => setSkillDraft({ ...drafting, description: event.currentTarget.value })} /></label>
           <label><span>{l("Content", "内容")}</span><textarea value={drafting.body} required onChange={(event) => setSkillDraft({ ...drafting, body: event.currentTarget.value })} /></label>
           <div className="ui-form-actions">
-            <Button size="sm" onClick={() => setSkillDraft(null)} disabled={busy !== null}>{l("Cancel", "取消")}</Button>
+            <Button size="sm" onClick={() => { setSkillDraft(null); setPromotionError(null); }} disabled={busy !== null}>{l("Cancel", "取消")}</Button>
             <Button size="sm" variant="primary" type="submit" disabled={busy !== null}>
               {busy === `skill:${card.id}` ? l("Adding…", "正在加入…") : l("Add to Skill library", "加入 Skill 库")}
             </Button>
@@ -260,7 +293,7 @@ export function MemoryPage({ language, settings, gatewayModelLabel, onSettingsCh
           {card.sources.map((source) => (
             <button key={`${source.sessionKey}:${source.firstTurnIndex}`} type="button" className="memory-source" title={source.sessionKey}
               onClick={() => onViewSource(source.sessionKey, source.firstTurnIndex)}>
-              {turns(source.firstTurnIndex, source.lastTurnIndex)}{" · "}{new Date(source.lastTurnAt).toLocaleDateString()}
+              {turns(source.firstTurnIndex, source.lastTurnIndex)}{" · "}{formatDate(source.lastTurnAt)}
             </button>
           ))}
         </div>
@@ -268,17 +301,16 @@ export function MemoryPage({ language, settings, gatewayModelLabel, onSettingsCh
     </CatalogDetail>;
   }
 
-  return <CatalogPage
-    title="Memory"
-    meta={meta}
-    search={<CatalogSearch value={query} onChange={setQuery} label={l("Search cards", "搜索经验卡")} placeholder={l("Search problems, solutions or keywords", "搜索问题、做法或关键词")} />}
-    actions={actions}
-  >
+  return <section className="memory-page" aria-label={l("Experience cards", "经验卡")}>
+    <div className="memory-toolbar">
+      <span className="memory-toolbar-meta">{meta}</span>
+      {statusLine ? <span className="memory-toolbar-status">{statusLine}</span> : null}
+      <div className="memory-toolbar-actions">{actions}</div>
+    </div>
     {error ? <Notice kind="error" className="catalog-error">{error}</Notice> : null}
     {status?.lastRunError ? <Notice kind="error" className="catalog-error">{status.lastRunError}</Notice> : null}
-    {statusLine || (status && status.failures.length > 0) ? <div className="memory-status">
-      {statusLine ? <span>{statusLine}</span> : null}
-      {status && status.failures.length > 0 ? <details className="memory-failures">
+    {status && status.failures.length > 0 ? <div className="memory-status">
+      <details className="memory-failures">
         <summary>{l(`${status.failures.length} Sessions failed`, `${status.failures.length} 个会话处理失败`)}</summary>
         <div className="memory-failures-body">
           <ul>
@@ -288,7 +320,7 @@ export function MemoryPage({ language, settings, gatewayModelLabel, onSettingsCh
                 <span className="memory-failure-error">{failure.lastError}</span>
                 <span className="memory-failure-meta">
                   {failure.nextRetryAt
-                    ? l(`Retries automatically after ${new Date(failure.nextRetryAt).toLocaleString()}`, `将于 ${new Date(failure.nextRetryAt).toLocaleString()} 后自动重试`)
+                    ? l(`Retries automatically after ${formatDateTime(failure.nextRetryAt)}`, `将于 ${formatDateTime(failure.nextRetryAt)} 后自动重试`)
                     : l("Stopped after repeated failures", "多次失败后已停止")}
                 </span>
                 <Button size="sm" disabled={busy !== null} onClick={() => void retry(failure.sessionKey)}>{l("Retry", "重试")}</Button>
@@ -300,11 +332,11 @@ export function MemoryPage({ language, settings, gatewayModelLabel, onSettingsCh
             <Button size="sm" icon={<RotateCcw size={14} />} disabled={busy !== null} onClick={() => void retry(null)}>{l("Retry all", "全部重试")}</Button>
           </div>
         </div>
-      </details> : null}
+      </details>
     </div> : null}
-    <ResizableSplit className="catalog-split" label={l("Resize the list", "调整列表宽度")} storageKey="agent-recall-memory-pane.v2" initialWidth={268} minWidth={210} maxWidth={380}>
+    <ResizableSplit className="catalog-split" label={l("Resize the list", "调整列表宽度")} storageKey="agent-recall-library-split" initialWidth={280} minWidth={220} maxWidth={380} collapsed={sidebarCollapsed}>
       {list}
       <div className="catalog-detail-pane">{detail}</div>
     </ResizableSplit>
-  </CatalogPage>;
+  </section>;
 }

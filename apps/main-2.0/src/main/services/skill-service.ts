@@ -1,3 +1,4 @@
+import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { AppSettings } from "../../core/platform";
@@ -241,12 +242,12 @@ export class SkillService {
   }
 
   async openSkillFile(skillPath: string): Promise<void> {
-    const skill = await this.findInstalledSkill(skillPath);
+    const targetPath = await this.resolveOpenableSkillFilePath(skillPath);
     if (!this.dependencies.openPath) {
-      await this.dependencies.revealPath(skill.path);
+      await this.dependencies.revealPath(targetPath);
       return;
     }
-    const error = await this.dependencies.openPath(skill.path);
+    const error = await this.dependencies.openPath(targetPath);
     if (error) throw new Error(error);
   }
 
@@ -460,7 +461,7 @@ export class SkillService {
     };
     const imported = existing ? this.managedLibrary.replaceFiles(input) : this.managedLibrary.importFiles(input);
     this.importCandidatesCache = null;
-    const identity = `agent-recall/${imported.managedId}`;
+    const identity = `agent-recall-v2/${imported.managedId}`;
     const binding = await this.persistBinding(imported.skill.path, identity, remoteSkill.id, remoteSkill.updatedAt, remoteSkill.version, remoteSkill.contentHash, "download");
     return { remoteSkill, binding, installedPath: imported.skill.path, overwritten: existing };
   }
@@ -576,13 +577,52 @@ export class SkillService {
     const projectDirs = this.operations.skillProjectDirsFromIndexedProjects(
       await this.dependencies.getStore().listProjects(),
     );
-    const result = this.operations.deleteInstalledSkill(skillPath, {
-      homeDir: this.dependencies.homeDir,
-      codexHome: this.dependencies.codexHome,
-      projectDirs,
-    });
+    let result: DeleteInstalledSkillResult;
+    try {
+      result = this.operations.deleteInstalledSkill(skillPath, {
+        homeDir: this.dependencies.homeDir,
+        codexHome: this.dependencies.codexHome,
+        projectDirs,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (message !== "Skill is no longer installed or is outside managed roots.") throw error;
+      const fallback = this.deleteProjectSkillFallback(skillPath, projectDirs);
+      if (!fallback) throw error;
+      result = fallback;
+    }
     this.importCandidatesCache = null;
     return result;
+  }
+
+  private deleteProjectSkillFallback(
+    skillPath: string,
+    projectDirs: string[],
+  ): DeleteInstalledSkillResult | null {
+    if (!this.managedLibrary) return null;
+    const normalized = path.resolve(skillPath);
+    const skill = this.managedLibrary.listImportCandidates(projectDirs).skills.find((item) =>
+      item.source.endsWith("-project")
+      && (path.resolve(item.path) === normalized || path.resolve(item.directoryPath) === normalized));
+    if (!skill) return null;
+    const directoryPath = path.resolve(skill.directoryPath);
+    const rootPath = path.resolve(skill.rootPath);
+    const relativeToRoot = path.relative(rootPath, directoryPath);
+    if (!relativeToRoot || relativeToRoot.startsWith("..") || path.isAbsolute(relativeToRoot)) {
+      throw new Error("Refusing to delete an unsafe skill directory.");
+    }
+    // Verify the resolved real path stays inside the project skill root before recursive removal.
+    const stat = fs.lstatSync(directoryPath);
+    if (!stat.isSymbolicLink()) {
+      const rootReal = fs.realpathSync(rootPath);
+      const dirReal = fs.realpathSync(directoryPath);
+      const realRelative = path.relative(rootReal, dirReal);
+      if (!realRelative || realRelative.startsWith("..") || path.isAbsolute(realRelative)) {
+        throw new Error("Refusing to delete an unsafe skill directory.");
+      }
+    }
+    fs.rmSync(directoryPath, { recursive: true, force: false });
+    return { deletedPath: directoryPath, skillName: skill.name, retainedBackupPaths: [] };
   }
 
   async listSkillTriggers(days: number): Promise<SkillTrigger[]> {
@@ -635,6 +675,29 @@ export class SkillService {
       : null;
     if (!localSkill) throw new Error("Skill is no longer installed or is outside managed roots.");
     return localSkill;
+  }
+
+  private async resolveOpenableSkillFilePath(skillPath: string): Promise<string> {
+    const normalized = path.resolve(skillPath);
+    const allSkills = [
+      ...(await this.listSkills()).skills,
+      ...(this.managedLibrary ? (await this.listImportCandidates()).skills : []),
+    ];
+    const exact = allSkills.find((item) =>
+      path.resolve(item.path) === normalized || path.resolve(item.directoryPath) === normalized);
+    if (exact) return exact.path;
+    const owner = allSkills.find((item) => {
+      const relative = path.relative(path.resolve(item.directoryPath), normalized);
+      return Boolean(relative) && !relative.startsWith("..") && !path.isAbsolute(relative);
+    });
+    if (!owner) throw new Error("Skill is no longer installed or is outside managed roots.");
+    const ownerReal = fs.realpathSync(path.resolve(owner.directoryPath));
+    const targetReal = fs.realpathSync(normalized);
+    const realRelative = path.relative(ownerReal, targetReal);
+    if (!realRelative || realRelative.startsWith("..") || path.isAbsolute(realRelative)) {
+      throw new Error("Refusing to open a file outside the skill directory.");
+    }
+    return normalized;
   }
 
   private async buildSyncRelations(
