@@ -126,7 +126,7 @@ MCP 页列出各个 Agent 自己配置的 MCP 服务和团队 MCP，不经过 Ga
 | ZCode | `~/.zcode/cli/config.json` 的 `mcp.servers` | — |
 | PI-Desktop | `~/.agents/servers/*.json`，每个文件一个服务；是否启用由 PI-Desktop 另存，见[开关](#开关) | `.agents/servers/*.json` |
 | DeepSeek Harness | `$DSH_HOME/mcp-registry/registry.json` 的 `connectors` | — |
-| Antigravity | `~/.gemini/config/mcp_config.json`，空文件视为没有服务 | — |
+| Antigravity | `~/.gemini/config/mcp_config.json`，空文件视为没有服务（支持一键接入 Gateway，默认 STDIO，卸载时仅清理 `agent-recall` 条目） | — |
 
 - 名称、传输方式、命令、参数和地址都相同的配置只列一次，并列出全部位置；项目目录就是主目录时，用户级文件只读一次。
 - 环境变量和请求头只返回名称。名称像密钥的参数值、`NAME=value` 形式的参数、地址中的查询参数和用户信息替换为 `[redacted]`，再经过经验卡使用的同一套密钥打码。

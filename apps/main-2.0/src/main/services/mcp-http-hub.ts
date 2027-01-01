@@ -24,6 +24,7 @@ export const MCP_HUB_CLIENT_IDS = new Set<McpExternalClientId>([
   "opencode",
   "qwen",
   "zcode",
+  "antigravity",
 ]);
 
 const HUB_INSTRUCTIONS = "AgentRecall 保存了本机编码 Agent 的历史会话和从中提炼的经验卡。排查报错、改动不熟悉的代码或做技术取舍之前，先用 search_sessions 搜索报错原文或任务关键词，看这个项目以前怎么解决、哪些做法无效、用户做过什么决定。结论较旧时先核对再用。";

@@ -84,6 +84,7 @@ interface McpClientPreferenceStore {
   opencode?: boolean;
   qwen?: boolean;
   zcode?: boolean;
+  antigravity?: boolean;
   transports?: Partial<Record<McpExternalClientId, McpClientTransportPreference>>;
   allowedServerIds?: Partial<Record<McpExternalClientId, string[]>>;
   hubToken?: string;
