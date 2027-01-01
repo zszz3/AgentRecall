@@ -63,6 +63,8 @@ describe("SessionBulkDeleteService", () => {
       target("favorite", { favorited: true }),
       target("recent", { lastActivityAt: 500 }),
       target("pi", { source: "pi-cli" }),
+      target("pi-desktop-db", { source: "pi-desktop", filePath: "/fixtures/pi.sqlite", sourceAvailable: true }),
+      target("pi-desktop-jsonl", { source: "pi-desktop", filePath: "/fixtures/sessions/s1.jsonl", sourceAvailable: true }),
       target("workbuddy", { source: "workbuddy-cli", filePath: "/fixtures/workbuddy.jsonl", sourceAvailable: true }),
       target("kimi", { source: "kimi-cli", filePath: "/fixtures/kimi/context.jsonl", sourceAvailable: true }),
       target("qwen", { source: "qwen-code", filePath: "/fixtures/qwen/session.jsonl", sourceAvailable: true }),
@@ -78,7 +80,7 @@ describe("SessionBulkDeleteService", () => {
     });
     expect(preview.deletableCount).toBe(2);
     expect(preview.skipped.map((item) => item.reason)).toEqual([
-      "live", "favorite", "recent", "read-only", "read-only", "read-only",
+      "live", "favorite", "recent", "read-only", "read-only", "read-only", "read-only", "read-only",
       "shared-database", "shared-database", "shared-database", "shared-database", "not-found",
     ]);
     expect(store.getSessionDeletionTargets).toHaveBeenCalledTimes(1);
