@@ -376,6 +376,7 @@ export function createIndexedSession(input: {
     | "gemini"
     | "deepseek"
     | "antigravity"
+    | "antigravity-ide"
     | "antigravity-cli"
     | "omp";
   rawId: string;

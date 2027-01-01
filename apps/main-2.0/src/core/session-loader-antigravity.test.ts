@@ -10,6 +10,10 @@ import { loadDefaultSessions } from "./session-loader";
 import { defaultSettings } from "./platform";
 import { migrateSessionForMcp } from "./mcp-migration";
 import { createInMemoryStore } from "./sqlite/test-session-store";
+import { SqliteDatabase } from "./sqlite/database";
+import { SQLITE_MIGRATIONS } from "./sqlite/schema";
+import { SqliteSkillRepository } from "./sqlite/skill-repository";
+import { SessionStore } from "./session-store";
 
 const require = createRequire(import.meta.url);
 const { DatabaseSync } = require("node:sqlite") as { DatabaseSync: new (path: string) => import("node:sqlite").DatabaseSync };
@@ -775,6 +779,100 @@ describe("Antigravity sessions", () => {
 
     for (const entry of cases) {
       expect(byId.get(entry.id)).toBe(entry.expectedPath(transcriptsById.get(entry.id)!));
+    }
+  });
+
+  it("indexes antigravity-ide sessions under source antigravity with distinct keys and ignores antigravity-backup", () => {
+    const root = fixture();
+    const sharedId = "99999999-1111-2222-3333-444455556666";
+    const desktop = antigravityPaths(root, sharedId, "antigravity");
+    const ide = antigravityPaths(root, sharedId, "antigravity-ide");
+    const backup = antigravityPaths(root, "aaaaaaaa-1111-2222-3333-444455556666", "antigravity-backup");
+    writeTranscript(desktop.transcript, [
+      { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: "2026-12-20T01:00:00Z", content: "<USER_REQUEST>\nDesktop question\n</USER_REQUEST>" },
+      { step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-12-20T01:00:01Z", content: "Desktop answer", input_tokens: 10, output_tokens: 5, cache_read_tokens: 2 },
+    ]);
+    writeTranscript(ide.transcript, [
+      { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: "2026-12-20T02:00:00Z", content: "<USER_REQUEST>\nIDE question\n</USER_REQUEST>" },
+      { step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-12-20T02:00:01Z", content: "IDE answer", input_tokens: 20, output_tokens: 7, cache_read_tokens: 3 },
+    ]);
+    writeTranscript(backup.transcript, [
+      { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: "2026-12-20T03:00:00Z", content: "<USER_REQUEST>\nBackup copy\n</USER_REQUEST>" },
+    ]);
+
+    const loaded = loadDefaultSessions({ homeDir: root, includeAntigravity: true })
+      .filter((item) => item.session.source === "antigravity");
+
+    expect(loaded).toHaveLength(2);
+    const byKey = new Map(loaded.map((item) => [item.session.sessionKey, item]));
+    expect(byKey.get(`antigravity:${sharedId}`)?.session.firstQuestion).toBe("Desktop question");
+    expect(byKey.get(`antigravity-ide:${sharedId}`)?.session.firstQuestion).toBe("IDE question");
+    expect(byKey.get(`antigravity:${sharedId}`)?.tokenEvents?.[0]?.dedupeKey).toBe(`antigravity:${sharedId}:1`);
+    expect(byKey.get(`antigravity-ide:${sharedId}`)?.tokenEvents?.[0]?.dedupeKey).toBe(`antigravity-ide:${sharedId}:1`);
+  });
+
+  it("reads model and token fields from agy 1.6.6+ transcript rows", () => {
+    const root = fixture();
+    const paths = antigravityPaths(root, CONVERSATION_ID, "antigravity-cli");
+    writeTranscript(paths.transcript, [
+      { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: "2026-12-30T10:00:00Z", content: "<USER_REQUEST>\nCheck model fields\n</USER_REQUEST>" },
+      {
+        step_index: 1,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-30T10:00:02Z",
+        model: "gemini-3-pro",
+        input_tokens: 120,
+        output_tokens: 45,
+        cache_read_tokens: 300,
+        content: "Checked.",
+      },
+    ]);
+
+    const loaded = loadDefaultSessions({ homeDir: root, includeAntigravityCli: true })
+      .filter((item) => item.session.source === "antigravity-cli");
+
+    expect(loaded).toHaveLength(1);
+    expect(loaded[0].tokenEvents).toEqual([
+      expect.objectContaining({
+        dedupeKey: `antigravity:${CONVERSATION_ID}:1`,
+        model: "gemini-3-pro",
+        inputTokens: 120,
+        outputTokens: 45,
+        cachedInputTokens: 300,
+      }),
+    ]);
+  });
+
+  it("emits SKILL.md reads in tool_call traces so Skill usage queries recognize them without hooks", async () => {
+    const root = fixture();
+    const paths = antigravityPaths(root, CONVERSATION_ID, "antigravity");
+    const ts = "2026-12-30T11:00:00Z";
+    writeTranscript(paths.transcript, [
+      { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: ts, content: "<USER_REQUEST>\nUse demo skill\n</USER_REQUEST>" },
+      {
+        step_index: 1,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: ts,
+        tool_calls: [{ name: "view_file", args: { AbsolutePath: "/workspace/.agents/skills/demo/SKILL.md" } }],
+      },
+      { step_index: 2, source: "MODEL", type: "GENERIC", status: "DONE", created_at: ts, content: "# Demo skill" },
+    ]);
+
+    const database = SqliteDatabase.open(":memory:", { migrations: SQLITE_MIGRATIONS });
+    const store = new SessionStore(database, database.initialize(), null);
+    try {
+      await syncDefaultSessionsInBatches(store, { loadOptions: { homeDir: root, includeAntigravity: true } });
+      const skills = new SqliteSkillRepository(database);
+      const triggers = await skills.listSkillTriggers(Date.parse("2026-12-30T00:00:00Z"));
+      expect(triggers).toEqual(expect.arrayContaining([
+        expect.objectContaining({ sessionKey: `antigravity:${CONVERSATION_ID}`, skill: "demo" }),
+      ]));
+    } finally {
+      await store.close();
     }
   });
 });

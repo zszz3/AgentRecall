@@ -28,12 +28,13 @@ Antigravity 是常见的同类编码代理之一，但 AgentRecall 此前无法�
 - 不写入 Antigravity 原生 `conversations/<id>.db`，也不合成 `transcript_full.jsonl`。
 - 不展示模型名：会话 DB 中只有配置 id 和混杂在提示文本里的模型串，无法可靠归属到单次会话，AgentRecall 也没有模型展示位。
 - 不索引 `conversations/*.db` 中未出现在 `brain/` 的会话（例如仅剩归档注解的已删除会话）。
-- 不实现 `~/.gemini/antigravity-ide/`、`-backup`、`-acp`、`.config/antigravity` 等未经本机验证的候选路径（社区适配器列出了它们，见参考）。
+- 不实现 `~/.gemini/antigravity-backup/`、`-acp`、`.config/antigravity` 等未经本机验证的候选或备份路径（社区适配器列出了它们，见参考）。
 
 ## 数据结构（实测）
 
 ```
 ~/.gemini/antigravity-cli/                  # `agy` CLI 根目录：brain/、conversations/ 与桌面版同构
+~/.gemini/antigravity-ide/                  # Antigravity IDE 根目录（2026-12 实测与桌面版同构）
 ~/.gemini/antigravity/                      # 桌面版根目录（Windows/macOS/Linux 同构）
 ├── brain/<会话id>/.system_generated/logs/
 │   ├── transcript_full.jsonl               # 主数据源：逐行 JSON，长字段不截断
@@ -84,7 +85,7 @@ DB `steps.step_type` 与转录类型的对应（逐条 join 验证）：`14→US
 
 ### 发现与身份
 
-- 根目录：`<homeDir>/.gemini/antigravity`（源 `antigravity`）与 `<homeDir>/.gemini/antigravity-cli`（源 `antigravity-cli`）；两者共用下面的布局与解析规则，`homeDir` 来自加载选项，测试用临时目录注入。
+- 根目录：`<homeDir>/.gemini/antigravity`（源 `antigravity`，key 前缀 `antigravity`）、`<homeDir>/.gemini/antigravity-ide`（并入源 `antigravity`，key 前缀 `antigravity-ide`，用量去重键同步带上该前缀以避免同 UUID 冲突）与 `<homeDir>/.gemini/antigravity-cli`（源 `antigravity-cli`）；三者共用下面的布局与解析规则，`homeDir` 来自加载选项，测试用临时目录注入。`antigravity-backup` 属于备份目录，不参与索引。
 - 会话枚举 `brain/*/`，其 `.system_generated/logs/` 下存在可用转录（优先 `transcript_full.jsonl`，回退 `transcript.jsonl`）才成为会话。`chunks/` 分片与转录内容重复且边界语义未验证，不参与读取。
 - 身份：`rawId = 会话目录名`（UUID），`sessionKey = "<source>:<uuid>"`，`filePath = 转录文件`。
 - 父子关系：元数据字段 5 记录派生它的会话。字段 5 等于本会话 id 的自引用按根会话处理（旧版本这样写）；子代理会话的字段 5、6 都是父会话 id，因此只与自身 id 比较。子会话标记 `isSubagent` 并保留 `parentSessionId`。

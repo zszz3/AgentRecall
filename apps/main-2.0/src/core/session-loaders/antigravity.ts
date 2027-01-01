@@ -41,6 +41,8 @@ export const ANTIGRAVITY_DIR = "antigravity";
 
 // The `agy` CLI stores the same layout under its own sibling directory.
 export const ANTIGRAVITY_CLI_DIR = "antigravity-cli";
+// Antigravity IDE stores the same layout under its own sibling directory.
+export const ANTIGRAVITY_IDE_DIR = "antigravity-ide";
 /** Model checks ask their questions from temporary directories with this name; those are not the user's conversations. */
 export const MODEL_CHECK_DIRECTORY_PREFIX = "agent-recall-probe-";
 
@@ -451,6 +453,7 @@ export function loadAntigravitySessionRows(
   source: "antigravity" | "antigravity-cli",
   transcript: unknown[],
   sidecars: AntigravitySidecars,
+  keyPrefix: "antigravity" | "antigravity-ide" | "antigravity-cli" = source === "antigravity-cli" ? "antigravity-cli" : "antigravity",
 ): LoadedSession | null {
   const traceSource = source;
   const rows = transcript.filter(isRecord);
@@ -467,8 +470,8 @@ export function loadAntigravitySessionRows(
   const traceDrafts: TraceEventDraft[] = [];
   const tokenEntries = new Map<string, TokenUsageEvent>();
   // Step numbers restart in every conversation, so usage keys carry the
-  // conversation; usage totals keep one row per key across all Sessions.
-  const usageKey = (stepIndex: number) => `antigravity:${conversationId}:${stepIndex}`;
+  // session prefix and conversation; usage totals keep one row per key across all Sessions.
+  const usageKey = (stepIndex: number) => `${keyPrefix === "antigravity-ide" ? "antigravity-ide" : "antigravity"}:${conversationId}:${stepIndex}`;
   const pendingCalls: Array<{ callId: string; title: string }> = [];
   const createdAtByStep = new Map<number, string>();
   const modelByStep = new Map<number, string>();
@@ -676,7 +679,7 @@ export function loadAntigravitySessionRows(
   const annotationTitle = antigravityAnnotationTitle(sidecars.annotation);
   return {
     session: createIndexedSession({
-      keyPrefix: source === "antigravity-cli" ? "antigravity-cli" : "antigravity",
+      keyPrefix,
       rawId: conversationId,
       source,
       projectPath: conversationDb?.projectPath || filePath,
@@ -700,10 +703,13 @@ export function loadAntigravitySessionRows(
 // freshness check. Remember their file revisions to avoid parsing them every pass.
 const messagelessRevisions = new Map<string, string>();
 
-// Desktop Antigravity and the `agy` CLI share the same brain layout, transcript
-// format, and step database; only the root directory and source id differ.
+// Desktop Antigravity, Antigravity IDE, and the `agy` CLI share the same
+// brain layout, transcript format, and step database; only the root directory,
+// key prefix, and source id differ.
 export function* loadAntigravitySessionsIterator(root: string, options: SessionLoadOptions): Generator<LoadedSession> {
-  const source: SessionSource = path.basename(root) === ANTIGRAVITY_CLI_DIR ? "antigravity-cli" : "antigravity";
+  const rootDirName = path.basename(root);
+  const source: SessionSource = rootDirName === ANTIGRAVITY_CLI_DIR ? "antigravity-cli" : "antigravity";
+  const keyPrefix: "antigravity" | "antigravity-ide" | "antigravity-cli" = rootDirName === ANTIGRAVITY_IDE_DIR ? "antigravity-ide" : source;
   const brainRoot = path.join(root, "brain");
   let conversationDirs: fs.Dirent[];
   try {
@@ -734,7 +740,7 @@ export function* loadAntigravitySessionsIterator(root: string, options: SessionL
     if (shouldSkipFile(options, transcriptPath, stat, dependencyMtimeMs, source)) continue;
     const revision = [stat, ...dependencies].map((file) => `${file.mtimeMs}:${file.size}`).join("|");
     if (messagelessRevisions.get(transcriptPath) === revision) continue;
-    const loaded = loadAntigravitySessionRows(transcriptPath, entry.name, stat, source, readJsonl(transcriptPath), readAntigravitySidecars(root, entry.name));
+    const loaded = loadAntigravitySessionRows(transcriptPath, entry.name, stat, source, readJsonl(transcriptPath), readAntigravitySidecars(root, entry.name), keyPrefix);
     if (loaded) {
       messagelessRevisions.delete(transcriptPath);
       yield loaded;
