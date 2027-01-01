@@ -1,8 +1,8 @@
 import { useMemo, useState } from "react";
 import type { ReactElement } from "react";
-import { ChevronDown, ChevronUp, Paperclip, X } from "lucide-react";
+import { ChevronRight, Paperclip, X } from "lucide-react";
 import { formatMessageTime } from "../../../../core/format-session";
-import { traceCompactionSummary, traceDetailText, traceDurationLabel } from "../../../../core/trace-presentation";
+import { traceCompactionSummary, traceDetailText, traceDurationLabel, tracePresentation } from "../../../../core/trace-presentation";
 import type { SessionMessage, SessionTraceEvent } from "../../../../core/types";
 import { localize, type LanguageMode } from "../../language";
 import { HighlightedSearchText, searchHighlightTerms } from "../../search-highlight";
@@ -93,7 +93,7 @@ export function MessageBlock({
       ) : null}
       {truncated ? (
         <button className="expand-toggle" aria-expanded={expanded} onClick={() => setExpanded((prev) => !prev)}>
-          {expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+          <ChevronRight size={14} className={`motion-chevron${expanded ? " is-open" : ""}`} />
           {expanded ? localize(language, "Collapse", "收起") : localize(language, "Show full content", "展开全文")}
         </button>
       ) : null}
@@ -140,6 +140,10 @@ export function TraceEventBlock({ event, language, timelineKey }: { event: Sessi
   const durationText = traceDurationLabel(event.attributes);
   const compactionSummary = traceCompactionSummary(event.attributes);
   const collaboration = collaborationMessageMetadata(event.attributes);
+  const showStatus = tracePresentation(event).category === "tool"
+    || event.status === "failed"
+    || event.status === "aborted"
+    || event.status === "running";
   const detail = useMemo(() => {
     if (!event.detail) return localize(language, "No detail captured.", "没有记录详情。");
     const readable = traceDetailText(event.detail);
@@ -153,7 +157,7 @@ export function TraceEventBlock({ event, language, timelineKey }: { event: Sessi
         <strong>
           <span className="trace-symbol">{traceStatusSymbol(event)}</span>
           {event.title}
-          <span className="trace-status-label">{traceStatusLabel(event, language)}</span>
+          {showStatus ? <span className="trace-status-label">{traceStatusLabel(event, language)}</span> : null}
         </strong>
         <span>{formatMessageTime(event.timestamp, language)}</span>
       </summary>
@@ -180,7 +184,7 @@ export function TraceEventBlock({ event, language, timelineKey }: { event: Sessi
       <pre>{detail}</pre>
       {truncated ? (
         <button className="expand-toggle" aria-expanded={expanded} onClick={() => setExpanded((prev) => !prev)}>
-          {expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+          <ChevronRight size={14} className={`motion-chevron${expanded ? " is-open" : ""}`} />
           {expanded ? localize(language, "Collapse", "收起") : localize(language, "Show full detail", "展开详情")}
         </button>
       ) : null}

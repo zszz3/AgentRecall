@@ -1,4 +1,4 @@
-import { useState, type ReactElement } from "react";
+import { useEffect, useState, type ReactElement } from "react";
 import { Copy, X } from "lucide-react";
 import type {
   MigrationTarget,
@@ -8,6 +8,7 @@ import type {
   SessionSearchResult,
 } from "../../../core/types";
 import { isLocalSessionEnvironment } from "../../../core/session-environment";
+import { sshMigrationTarget } from "../../../core/session-migration";
 import { localize, type LanguageMode } from "../language";
 import { migrationAgentLabel } from "../session-ui";
 import { environmentTarget } from "../features/environments/environment-display";
@@ -38,17 +39,33 @@ export function SessionMigrationDialog({
   const [targetEnvironmentId, setTargetEnvironmentId] = useState(() => session.environmentId);
   const [withoutProjectPath, setWithoutProjectPath] = useState(() => !session.projectPath.trim());
   const [targetProjectPath, setTargetProjectPath] = useState(() => session.projectPath.trim());
+  useEffect(() => {
+    setTargetEnvironmentId(session.environmentId);
+    setWithoutProjectPath(!session.projectPath.trim());
+    setTargetProjectPath(session.projectPath.trim());
+  }, [session.sessionKey]);
   const targetEnvironment = environments.find((environment) => environment.id === targetEnvironmentId)
     ?? environments.find((environment) => environment.id === session.environmentId);
   const destinationIsLocal = targetEnvironment?.kind === "local";
   const crossEnvironment = targetEnvironmentId !== session.environmentId;
   const visibleTargets = targetEnvironment?.kind === "wsl"
     ? targets.filter((target) => target === "claude" || target === "codex" || target === "codebuddy" || target === "cursor")
-    : targets;
+    : targetEnvironment?.kind === "ssh"
+      ? targets.filter((target) => {
+          if (ssh && !crossEnvironment) return target === sshMigrationTarget(session.source);
+          return target === "claude" || target === "codex";
+        })
+      : targets;
 
   return (
     <div className="dialog-backdrop" onMouseDown={onClose}>
-      <div className="command-dialog migration-dialog" onMouseDown={(event) => event.stopPropagation()}>
+      <div
+        className="command-dialog migration-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label={l("Migrate session to…", "迁移会话到…")}
+        onMouseDown={(event) => event.stopPropagation()}
+      >
         <div className="dialog-title">
           <span>{l("Migrate session to…", "迁移会话到…")}</span>
           <button type="button" className="icon-button" onClick={onClose} aria-label={busy ? l("Continue in background", "转到后台") : l("Close", "关闭")}>
@@ -151,7 +168,10 @@ export function SessionMigrationDialog({
                 <button
                   key={target}
                   type="button"
-                  onClick={() => onSelect(target, withoutProjectPath, targetEnvironmentId, targetProjectPath.trim() || undefined)}
+                  onClick={() => {
+                    if (busy) return;
+                    onSelect(target, withoutProjectPath, targetEnvironmentId, targetProjectPath.trim() || undefined);
+                  }}
                   disabled={disabled}
                 >
                 {migrationAgentLabel(target)}
@@ -178,7 +198,13 @@ export function SessionMigrationLaunchFailedDialog({
   const l = (en: string, zh: string) => localize(language, en, zh);
   return (
     <div className="dialog-backdrop" onMouseDown={onClose}>
-      <div className="command-dialog migration-dialog" onMouseDown={(event) => event.stopPropagation()}>
+      <div
+        className="command-dialog migration-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label={l("Migration created", "迁移会话已创建")}
+        onMouseDown={(event) => event.stopPropagation()}
+      >
         <div className="dialog-title">
           <span>{l("Migration created", "迁移会话已创建")}</span>
           <button type="button" className="icon-button" onClick={onClose} aria-label={l("Close", "关闭")}>

@@ -27,6 +27,7 @@ export function DetailHeader({
   readOnly,
   hideClose = false,
   traceCount,
+  actions,
   onRename,
   onClose,
   children,
@@ -37,6 +38,7 @@ export function DetailHeader({
   readOnly: boolean;
   hideClose?: boolean;
   traceCount: number;
+  actions?: ReactNode;
   onRename: () => void;
   onClose: () => void;
   children: ReactNode;
@@ -55,6 +57,14 @@ export function DetailHeader({
     <div className="detail-header">
       <div className="detail-header-main">
         <div className="detail-title-row">
+          <h2 title={session.displayTitle}>{session.displayTitle}</h2>
+          {!readOnly ? (
+            <button type="button" className="title-edit-button detail-title-edit" onClick={onRename} aria-label={l("Rename session", "重命名会话")} title={l("Rename session", "重命名会话")}>
+              <Edit3 size={13} />
+            </button>
+          ) : null}
+        </div>
+        <div className="detail-meta-row">
           <div className="detail-badges">
             {sessionAvailableSources(session).map((source) => (
               <div className={`source-badge ${sourceUiFamily(source)}`} key={source}>
@@ -65,7 +75,10 @@ export function DetailHeader({
             {session.sourceAvailable === false ? (
               <span
                 className="source-cache-badge"
-                title={l("The original Cursor session is unavailable. AgentRecall is showing its cached messages.", "原始 Cursor 会话已不可用，当前展示的是 AgentRecall 缓存消息。")}
+                title={l(
+                  `The original ${SOURCE_LABEL[session.source]} session is unavailable. AgentRecall is showing its cached messages.`,
+                  `原始 ${SOURCE_LABEL[session.source]} 会话已不可用，当前展示的是 AgentRecall 缓存消息。`,
+                )}
               >
                 {l("Cache", "缓存")}
               </span>
@@ -81,27 +94,24 @@ export function DetailHeader({
               </span>
             ) : null}
           </div>
-          <h2 title={session.displayTitle}>{session.displayTitle}</h2>
-          {!readOnly ? (
-            <button type="button" className="title-edit-button detail-title-edit" onClick={onRename} aria-label={l("Rename session", "重命名会话")} title={l("Rename session", "重命名会话")}>
-              <Edit3 size={13} />
+          <p title={session.projectPath || undefined}>
+            {detailMetaItems.map((item, index) => (
+              <Fragment key={index}>
+                {index > 0 ? " · " : null}
+                {item}
+              </Fragment>
+            ))}
+          </p>
+        </div>
+      </div>
+      {actions || !hideClose ? (
+        <div className="detail-header-actions">
+          {actions}
+          {!hideClose ? (
+            <button type="button" className="icon-button" onClick={onClose} aria-label={l("Close", "关闭")} title={l("Close", "关闭")}>
+              <X size={15} />
             </button>
           ) : null}
-        </div>
-        <p title={session.projectPath || undefined}>
-          {detailMetaItems.map((item, index) => (
-            <Fragment key={index}>
-              {index > 0 ? " · " : null}
-              {item}
-            </Fragment>
-          ))}
-        </p>
-      </div>
-      {!hideClose ? (
-        <div className="detail-header-actions">
-          <button type="button" className="icon-button" onClick={onClose} aria-label={l("Close", "关闭")} title={l("Close", "关闭")}>
-            <X size={15} />
-          </button>
         </div>
       ) : null}
       {children}

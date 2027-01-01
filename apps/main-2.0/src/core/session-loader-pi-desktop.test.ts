@@ -243,7 +243,7 @@ describe("PI-Desktop sessions", () => {
     const traceEvents = main.traceEvents ?? [];
     const tokenEvents = main.tokenEvents ?? [];
     expect(traceEvents.map((event) => [event.kind, event.eventType, event.title, event.status, event.callId])).toEqual([
-      ["event", "pi-desktop.thinking", "Thinking", null, null],
+      ["event", "pi-desktop.thinking", "Thinking", "completed", null],
       ["tool_call", "tool", expect.stringContaining("npm run build"), "completed", "call-1"],
     ]);
     expect(traceEvents[1]?.detail).toContain("build ok");

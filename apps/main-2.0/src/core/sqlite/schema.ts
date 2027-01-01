@@ -1689,4 +1689,18 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
           AND storage_environment_id = 'local' AND team_snapshot_key IS NULL`,
     ],
   },
+  {
+    version: 32,
+    name: "Index single-turn prompt templates for recurring automation detection",
+    statements: [
+      `CREATE INDEX IF NOT EXISTS sessions_recurring_auto_idx
+        ON sessions (
+          environment_id,
+          project_path,
+          substr(ltrim(first_question, char(32, 9, 10, 13)), 1, 96),
+          started_at
+        )
+        WHERE team_snapshot_key IS NULL AND hidden = 0 AND is_subagent = 0 AND turn_count <= 1`,
+    ],
+  },
 ];

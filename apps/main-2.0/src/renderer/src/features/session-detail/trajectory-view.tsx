@@ -5,7 +5,6 @@ import {
   Activity,
   AlertTriangle,
   BarChart3,
-  ChevronDown,
   ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
@@ -37,6 +36,7 @@ import { Markdown } from "../../markdown";
 import { markdownPreview } from "../../markdown-preview";
 import { ipcErrorText } from "../status/status-messages";
 import { sessionReadCache } from "../sessions/session-read-cache";
+import { Collapsible } from "../../ui/collapsible";
 import { IconButton, Notice } from "../../ui/primitives";
 import { contextChart } from "./context-chart";
 import { ContextLine } from "./context-line";
@@ -50,8 +50,10 @@ type Selection =
   | { key: string; turnId: string; kind: "message"; messageIndex: number }
   | { key: string; turnId: string; kind: "span"; spanId: string };
 
-const TURN_ROW_HEIGHT = 32;
-const ROW_HEIGHT = 28;
+const TURN_ROW_HEIGHT = 36;
+const ROW_HEIGHT = 32;
+const MAX_FLIP_SHIFT_PX = 260;
+const FLIP_CLEANUP_MS = 210;
 const INSPECTOR_TEXT_LIMIT = 60_000;
 const LOADING_INDICATOR_DELAY_MS = 120;
 const NO_TURNS: ReadonlySet<string> = new Set();
@@ -138,28 +140,85 @@ export function TrajectoryView({
   } | null>(null);
   const [showLoading, setShowLoading] = useState(false);
   const [mode, setMode] = useState<TrajectoryMode>("ledger");
+  const [slowOnly, setSlowOnly] = useState(false);
   const [options, setOptions] = useState<Omit<TrajectoryOptions, "query">>({ turns: true, calls: true, subcalls: true });
   // A filter typed for one Session or search hit must not hide the next one.
   const target = JSON.stringify([sessionKey, matchedTurnId, matchedMessageIndex]);
   const [filter, setFilter] = useState({ target, text: "" });
   const filterText = filter.target === target ? filter.text : "";
   const [showDuration, setShowDuration] = useState(true);
-  const [foldedState, setFoldedState] = useState({ sessionKey, turnIds: NO_TURNS });
-  const folded = foldedState.sessionKey === sessionKey ? foldedState.turnIds : NO_TURNS;
+  const [showContextChart, setShowContextChart] = useState(false);
+  const [foldedState, setFoldedState] = useState<{ sessionKey: string | null; turnIds: ReadonlySet<string> }>({ sessionKey: null, turnIds: NO_TURNS });
   /** A row to bring into view once the ledger has rendered it. */
   const [reveal, setReveal] = useState<{ key: string; align: "start" | "center" } | null>(null);
   const [selectionState, setSelectionState] = useState<{
     sessionKey: string;
     selection: Selection;
   } | null>(null);
+  const [enteringTurnId, setEnteringTurnId] = useState<string | null>(null);
+  const enteringTimerRef = useRef<number | null>(null);
+  const pendingFlipRef = useRef<{
+    turnId: string;
+    direction: "expand" | "collapse";
+    rawDeltaPx: number;
+    prevScrollTop: number;
+    seq: number;
+  } | null>(null);
+  const flipSeqRef = useRef(0);
+  const shiftTimerRef = useRef<number | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const ledgerRef = useRef<HTMLDivElement>(null);
   const waterfallWrapRef = useRef<HTMLDivElement>(null);
   const positionedSessionRef = useRef<string | null>(null);
 
+  const clearEnteringTurn = useCallback(() => {
+    if (enteringTimerRef.current !== null) {
+      window.clearTimeout(enteringTimerRef.current);
+      enteringTimerRef.current = null;
+    }
+    setEnteringTurnId(null);
+  }, []);
+
+  const clearShiftAnimation = useCallback(() => {
+    if (shiftTimerRef.current !== null) {
+      window.clearTimeout(shiftTimerRef.current);
+      shiftTimerRef.current = null;
+    }
+    pendingFlipRef.current = null;
+    const container = ledgerRef.current;
+    if (!container) return;
+    for (const slot of container.querySelectorAll<HTMLElement>(".trajectory-slot[data-shifting]")) {
+      delete slot.dataset.shifting;
+      delete slot.dataset.shiftPhase;
+      (slot.firstElementChild as HTMLElement | null)?.style.removeProperty("--flip-from-y");
+    }
+  }, []);
+
+  useEffect(() => () => {
+    if (enteringTimerRef.current !== null) {
+      window.clearTimeout(enteringTimerRef.current);
+      enteringTimerRef.current = null;
+    }
+    if (shiftTimerRef.current !== null) {
+      window.clearTimeout(shiftTimerRef.current);
+      shiftTimerRef.current = null;
+    }
+    pendingFlipRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    clearEnteringTurn();
+    clearShiftAnimation();
+  }, [clearEnteringTurn, clearShiftAnimation, filterText, mode, sessionKey]);
+
   const trajectory = trajectoryState.sessionKey === sessionKey
     ? trajectoryState.turns
     : (cachedTrajectory ?? null);
+  const defaultFolded = useMemo(
+    () => (trajectory && trajectory.length > 1 ? new Set(trajectory.map((turn) => turn.id)) : NO_TURNS),
+    [trajectory],
+  );
+  const folded = foldedState.sessionKey === sessionKey ? foldedState.turnIds : defaultFolded;
   const context = contextState.sessionKey === sessionKey
     ? contextState.samples
     : (cachedContext ?? []);
@@ -169,6 +228,7 @@ export function TrajectoryView({
   useLayoutEffect(() => {
     positionedSessionRef.current = null;
     setSelectionState(null);
+    waterfallWrapRef.current?.scrollTo?.({ top: 0, left: 0 });
     if (matchedMessageIndex !== null) setMode("ledger");
   }, [diagnosticSpanIds, matchedMessageIndex, target]);
 
@@ -270,12 +330,113 @@ export function TrajectoryView({
 
   const setTurnFolded = useCallback((turnId: string, fold: boolean) => {
     setFoldedState((current) => {
-      const turnIds = new Set(current.sessionKey === sessionKey ? current.turnIds : NO_TURNS);
+      const turnIds = new Set(current.sessionKey === sessionKey ? current.turnIds : defaultFolded);
       if (fold) turnIds.add(turnId);
       else turnIds.delete(turnId);
       return { sessionKey, turnIds };
     });
-  }, [sessionKey]);
+  }, [defaultFolded, sessionKey]);
+
+  const toggleSingleTurn = useCallback((turnId: string, fold: boolean) => {
+    const reduced = typeof window !== "undefined"
+      && (window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ?? false);
+    const childCount = allRows.reduce(
+      (count, candidate) => (candidate.kind !== "turn" && candidate.turnId === turnId ? count + 1 : count),
+      0,
+    );
+    const rawDeltaPx = childCount * ROW_HEIGHT;
+
+    if (!reduced && rawDeltaPx > 0) {
+      pendingFlipRef.current = {
+        turnId,
+        direction: fold ? "collapse" : "expand",
+        rawDeltaPx,
+        prevScrollTop: ledgerRef.current?.scrollTop ?? 0,
+        seq: ++flipSeqRef.current,
+      };
+    } else {
+      pendingFlipRef.current = null;
+    }
+
+    setTurnFolded(turnId, fold);
+
+    if (!fold && !reduced) {
+      if (enteringTimerRef.current !== null) {
+        window.clearTimeout(enteringTimerRef.current);
+        enteringTimerRef.current = null;
+      }
+      setEnteringTurnId(turnId);
+      enteringTimerRef.current = window.setTimeout(() => {
+        enteringTimerRef.current = null;
+        setEnteringTurnId(null);
+      }, 280);
+    } else {
+      clearEnteringTurn();
+    }
+  }, [allRows, clearEnteringTurn, setTurnFolded]);
+
+  useLayoutEffect(() => {
+    const pending = pendingFlipRef.current;
+    if (!pending) return;
+    pendingFlipRef.current = null;
+    const container = ledgerRef.current;
+    if (!container) return;
+
+    const turnHeaderIndex = rows.findIndex((candidate) => candidate.kind === "turn" && candidate.turn.id === pending.turnId);
+    if (turnHeaderIndex < 0) return;
+    let afterRowIndex = turnHeaderIndex;
+    while (rows[afterRowIndex + 1] && rowTurnId(rows[afterRowIndex + 1]!) === pending.turnId) {
+      afterRowIndex += 1;
+    }
+
+    const nextScrollTop = container.scrollTop;
+    const scrollDiff = nextScrollTop - pending.prevScrollTop;
+    const signedShift = pending.direction === "collapse"
+      ? pending.rawDeltaPx + scrollDiff
+      : -(pending.rawDeltaPx - scrollDiff);
+
+    let shiftPx = 0;
+    let wasClamped = false;
+    if (pending.direction === "collapse") {
+      if (signedShift <= 1) return;
+      wasClamped = signedShift > MAX_FLIP_SHIFT_PX;
+      shiftPx = Math.min(MAX_FLIP_SHIFT_PX, signedShift);
+    } else {
+      if (signedShift >= -1) return;
+      wasClamped = -signedShift > MAX_FLIP_SHIFT_PX;
+      shiftPx = -Math.min(MAX_FLIP_SHIFT_PX, -signedShift);
+    }
+
+    if (shiftTimerRef.current !== null) {
+      window.clearTimeout(shiftTimerRef.current);
+      shiftTimerRef.current = null;
+    }
+    for (const stale of container.querySelectorAll<HTMLElement>(".trajectory-slot[data-shifting]")) {
+      delete stale.dataset.shifting;
+      delete stale.dataset.shiftPhase;
+      (stale.firstElementChild as HTMLElement | null)?.style.removeProperty("--flip-from-y");
+    }
+
+    const phaseKey = `${wasClamped ? "clamped-" : ""}${pending.seq % 2 === 0 ? "a" : "b"}`;
+    const roundedShift = `${Math.round(shiftPx)}px`;
+    let applied = false;
+    for (const slot of container.querySelectorAll<HTMLElement>(".trajectory-slot")) {
+      const idx = Number(slot.dataset.rowIndex);
+      if (!Number.isFinite(idx) || idx <= afterRowIndex) continue;
+      const inner = slot.firstElementChild as HTMLElement | null;
+      if (!inner) continue;
+      inner.style.setProperty("--flip-from-y", roundedShift);
+      slot.dataset.shiftPhase = pending.direction;
+      slot.dataset.shifting = phaseKey;
+      applied = true;
+    }
+    if (applied) {
+      shiftTimerRef.current = window.setTimeout(() => {
+        shiftTimerRef.current = null;
+        clearShiftAnimation();
+      }, FLIP_CLEANUP_MS);
+    }
+  }, [clearShiftAnimation, rows]);
 
   // Evidence is counted over every row, so folding its Turn does not make it disappear.
   const linked = useMemo(() => {
@@ -286,11 +447,13 @@ export function TrajectoryView({
   const linkedKeys = useMemo(() => new Set(linked.map((row) => row.key)), [linked]);
   const linkedIndex = linked.findIndex((row) => row.key === selection?.key);
   const selectRow = useCallback((row: TrajectoryRow) => {
+    clearEnteringTurn();
+    clearShiftAnimation();
     const next = selectionOf(row);
     if (next) setSelectionState({ sessionKey, selection: next });
     setTurnFolded(rowTurnId(row), false);
     setReveal({ key: row.key, align: "center" });
-  }, [sessionKey, setTurnFolded]);
+  }, [clearEnteringTurn, clearShiftAnimation, sessionKey, setTurnFolded]);
 
   // Open at the Turn the reader came for, otherwise at the newest records, like a log.
   useLayoutEffect(() => {
@@ -306,19 +469,29 @@ export function TrajectoryView({
       selectRow(matched);
       return;
     }
-    const start = matchedTurnId === null ? -1 : rows.findIndex((row) => rowTurnId(row) === matchedTurnId);
-    virtualizer.scrollToIndex(start >= 0 ? start : rows.length - 1, { align: start >= 0 ? "start" : "end" });
-  }, [allRows, linked, matchedMessageIndex, matchedTurnId, mode, rows, selectRow, sessionKey, virtualizer]);
+    if (matchedTurnId !== null) {
+      const start = allRows.findIndex((row) => rowTurnId(row) === matchedTurnId);
+      if (start >= 0) {
+        setTurnFolded(matchedTurnId, false);
+        setReveal({ key: `turn:${matchedTurnId}`, align: "start" });
+        return;
+      }
+    }
+    const openFoldedOverview = folded.size > 0 && trajectory !== null && trajectory.length > 1;
+    virtualizer.scrollToIndex(openFoldedOverview ? 0 : rows.length - 1, { align: openFoldedOverview ? "start" : "end" });
+  }, [allRows, folded.size, linked, matchedMessageIndex, matchedTurnId, mode, rows, selectRow, sessionKey, setTurnFolded, trajectory, virtualizer]);
 
   const jumpToTurn = useCallback((turnId: string) => {
+    clearEnteringTurn();
+    clearShiftAnimation();
     if (mode === "waterfall") {
       const targetEl = waterfallWrapRef.current?.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(turnId)}"]`);
       targetEl?.scrollIntoView({ behavior: "smooth", block: "start" });
       return;
     }
-    const index = rows.findIndex((row) => rowTurnId(row) === turnId);
-    if (index >= 0) virtualizer.scrollToIndex(index, { align: "start" });
-  }, [mode, rows, virtualizer]);
+    setTurnFolded(turnId, false);
+    setReveal({ key: `turn:${turnId}`, align: "start" });
+  }, [clearEnteringTurn, clearShiftAnimation, mode, setTurnFolded]);
 
   const focusSpan = useCallback((turnId: string, spanId: string | null) => {
     const row = mode === "ledger" && spanId ? allRows.find((candidate) => candidate.key === `span:${spanId}`) : undefined;
@@ -358,6 +531,8 @@ export function TrajectoryView({
   const allFolded = trajectory !== null && trajectory.length > 0 && trajectory.every((turn) => folded.has(turn.id));
   const toggleAllTurns = () => {
     if (!trajectory) return;
+    clearEnteringTurn();
+    clearShiftAnimation();
     setFoldedState({ sessionKey, turnIds: allFolded ? NO_TURNS : new Set(trajectory.map((turn) => turn.id)) });
     if (firstVisibleTurnId) setReveal({ key: `turn:${firstVisibleTurnId}`, align: "start" });
   };
@@ -368,6 +543,9 @@ export function TrajectoryView({
     { label: l("Turns", "轮次"), icon: <Rows3 size={13} />, pressed: options.turns, onClick: () => toggle("turns") },
     { label: l("Calls", "调用"), icon: <Wrench size={13} />, pressed: options.calls, onClick: () => toggle("calls") },
     { label: l("Subcalls", "子调用"), icon: <CornerDownRight size={13} />, pressed: options.subcalls, onClick: () => toggle("subcalls") },
+    ...(chart
+      ? [{ label: l("Context", "上下文"), icon: <Activity size={13} />, pressed: showContextChart, onClick: () => setShowContextChart((value) => !value) }]
+      : []),
   ];
 
   const selectedAnomalies = useMemo(() => {
@@ -375,6 +553,14 @@ export function TrajectoryView({
     if (selection.kind === "span") return anomalyReport.bySpanId.get(selection.spanId);
     return anomalyReport.byTurnId.get(selection.turnId);
   }, [anomalyReport, selection]);
+
+  const selectEvidenceRow = useCallback((row: TrajectoryRow) => {
+    if (mode === "waterfall") {
+      focusSpan(rowTurnId(row), row.kind === "span" ? row.span.id : null);
+      return;
+    }
+    selectRow(row);
+  }, [focusSpan, mode, selectRow]);
 
   const showDiagnosticsStrip = Boolean(
     waterfall
@@ -389,14 +575,14 @@ export function TrajectoryView({
   return (
     <section className="trajectory" aria-label={l("Run trajectory", "运行轨迹")} data-duration={showDuration ? "shown" : "hidden"}>
       <div className="trajectory-toolbar">
-        {diagnosticSpanIds && trajectory && mode === "ledger" && (
+        {diagnosticSpanIds && trajectory && (
           <div className="obs-head-controls">
             {linked.length ? <>
               <button type="button" className="obs-button" aria-label={l("Previous evidence", "上一条证据")}
-                onClick={() => selectRow(linked[(linkedIndex <= 0 ? linked.length : linkedIndex) - 1]!)}>↑</button>
+                onClick={() => selectEvidenceRow(linked[(linkedIndex <= 0 ? linked.length : linkedIndex) - 1]!)}>↑</button>
               <span>{l("Evidence", "关联调用")} {linkedIndex + 1}/{linked.length}</span>
               <button type="button" className="obs-button" aria-label={l("Next evidence", "下一条证据")}
-                onClick={() => selectRow(linked[(linkedIndex + 1) % linked.length]!)}>↓</button>
+                onClick={() => selectEvidenceRow(linked[(linkedIndex + 1) % linked.length]!)}>↓</button>
             </> : <span role="status">{l("Evidence unavailable. Check filters or refresh diagnostics.", "证据不可见，请检查筛选或刷新诊断。")}</span>}
           </div>
         )}
@@ -419,7 +605,7 @@ export function TrajectoryView({
             onClick={() => setMode("waterfall")}
           >
             <BarChart3 size={13} aria-hidden="true" />
-            <span>{l("Flamegraph", "瀑布火焰图")}</span>
+            <span>{l("Waterfall", "时序瀑布图")}</span>
           </button>
         </div>
 
@@ -436,7 +622,14 @@ export function TrajectoryView({
               <span>{allFolded ? l("Unfold all", "全部展开") : l("Fold all", "全部折叠")}</span>
             </button>
           </div>
-        ) : null}
+        ) : (
+          <div className="trajectory-toggles" role="group" aria-label={l("Waterfall filters", "瀑布图筛选")}>
+            <button type="button" aria-pressed={slowOnly} onClick={() => setSlowOnly((value) => !value)}>
+              <Flame size={13} aria-hidden="true" />
+              <span>{l("Slow & errors", "仅看慢调用与异常")}</span>
+            </button>
+          </div>
+        )}
 
         {trajectory ? (
           <span className="trajectory-count">
@@ -548,14 +741,16 @@ export function TrajectoryView({
       ) : null}
 
       {chart ? (
-        <ContextLine
-          chart={chart}
-          firstVisibleTurnId={firstVisibleTurnId}
-          lastVisibleTurnId={lastVisibleTurnId}
-          language={language}
-          onJump={jumpToTurn}
-          onOpenContext={onOpenContext}
-        />
+        <Collapsible open={showContextChart} animate className="trajectory-context-collapsible">
+          <ContextLine
+            chart={chart}
+            firstVisibleTurnId={firstVisibleTurnId}
+            lastVisibleTurnId={lastVisibleTurnId}
+            language={language}
+            onJump={jumpToTurn}
+            onOpenContext={onOpenContext}
+          />
+        </Collapsible>
       ) : null}
       {loadError ? <Notice kind="error">{l(`Could not load the trajectory: ${loadError}`, `没能读取运行轨迹：${loadError}`)}</Notice> : null}
       <div className="trajectory-body" data-inspecting={selection ? "true" : "false"}>
@@ -569,6 +764,7 @@ export function TrajectoryView({
                 waterfall={waterfall}
                 query={filterText}
                 language={language}
+                slowOnly={slowOnly}
                 selectedSpanId={selection?.kind === "span" ? selection.spanId : null}
                 selectedTurnId={selection?.turnId ?? null}
                 onSelectSpan={(turnId, spanId) => {
@@ -609,6 +805,8 @@ export function TrajectoryView({
                   pinned
                   anomaly={anomalyReport?.byTurnId.get(pinnedTurn.turn.id)?.[0]}
                   onToggle={foldable ? () => {
+                    clearEnteringTurn();
+                    clearShiftAnimation();
                     setTurnFolded(pinnedTurn.turn.id, true);
                     setReveal({ key: pinnedTurn.key, align: "start" });
                   } : undefined}
@@ -616,40 +814,57 @@ export function TrajectoryView({
               </div>
             ) : null}
             <div className="trajectory-rows" style={{ height: virtualizer.getTotalSize() }}>
-              {items.map((item) => {
-                const row = rows[item.index];
-                if (!row) return null;
-                const position = { height: item.size, transform: `translateY(${item.start}px)` };
-                if (row.kind === "turn") {
-                  const turnFolded = foldable && folded.has(row.turn.id);
+              {(() => {
+                const enteringTurnStartIndex = enteringTurnId
+                  ? rows.findIndex((candidate) => candidate.kind === "turn" && candidate.turn.id === enteringTurnId)
+                  : -1;
+                return items.map((item) => {
+                  const row = rows[item.index];
+                  if (!row) return null;
+                  const position: CSSProperties = { height: item.size, transform: `translateY(${item.start}px)` };
+                  if (row.kind === "turn") {
+                    const turnFolded = foldable && folded.has(row.turn.id);
+                    return (
+                      <div key={item.key} className="trajectory-slot" data-row-index={item.index} role="listitem" style={position}>
+                        <TurnHeader
+                          row={row}
+                          language={language}
+                          folded={turnFolded}
+                          anomaly={anomalyReport?.byTurnId.get(row.turn.id)?.[0]}
+                          onToggle={foldable ? () => toggleSingleTurn(row.turn.id, !turnFolded) : undefined}
+                        />
+                      </div>
+                    );
+                  }
+                  const entering = enteringTurnId !== null && row.turnId === enteringTurnId && enteringTurnStartIndex >= 0;
+                  const enterDelayMs = entering ? Math.min(Math.max(0, item.index - enteringTurnStartIndex - 1), 6) * 14 : 0;
+                  const slotStyle = entering
+                    ? ({ ...position, "--row-enter-delay": `${enterDelayMs}ms` } as CSSProperties)
+                    : position;
                   return (
-                    <div key={item.key} className="trajectory-slot" role="listitem" style={position}>
-                      <TurnHeader
+                    <div
+                      key={item.key}
+                      className="trajectory-slot"
+                      data-row-index={item.index}
+                      data-evidence={linkedKeys.has(row.key) || undefined}
+                      data-entering={entering ? "true" : undefined}
+                      style={slotStyle}
+                    >
+                      <LedgerRow
                         row={row}
                         language={language}
-                        folded={turnFolded}
-                        anomaly={anomalyReport?.byTurnId.get(row.turn.id)?.[0]}
-                        onToggle={foldable ? () => setTurnFolded(row.turn.id, !turnFolded) : undefined}
+                        selected={selection?.key === row.key}
+                        anomalies={row.kind === "span" ? anomalyReport?.bySpanId.get(row.span.id) : undefined}
+                        maxSpanDurationMs={maxSpanDurationMs}
+                        onSelect={() => {
+                          const next = selectionOf(row);
+                          setSelectionState(next ? { sessionKey, selection: next } : null);
+                        }}
                       />
                     </div>
                   );
-                }
-                return (
-                  <div key={item.key} className="trajectory-slot" data-evidence={linkedKeys.has(row.key) || undefined} style={position}>
-                    <LedgerRow
-                      row={row}
-                      language={language}
-                      selected={selection?.key === row.key}
-                      anomalies={row.kind === "span" ? anomalyReport?.bySpanId.get(row.span.id) : undefined}
-                      maxSpanDurationMs={maxSpanDurationMs}
-                      onSelect={() => {
-                        const next = selectionOf(row);
-                        setSelectionState(next ? { sessionKey, selection: next } : null);
-                      }}
-                    />
-                  </div>
-                );
-              })}
+                });
+              })()}
             </div>
           </div>
         )}
@@ -711,7 +926,7 @@ function TurnHeader({
       disabled={!onToggle}
       onClick={onToggle}
     >
-      {folded ? <ChevronRight size={13} aria-hidden="true" /> : <ChevronDown size={13} aria-hidden="true" />}
+      <ChevronRight size={13} className={`motion-chevron${folded ? "" : " is-open"}`} aria-hidden="true" />
       <strong>{l(`Turn ${turn.turnIndex + 1}`, `第 ${turn.turnIndex + 1} 轮`)}</strong>
       <span className="trajectory-turn-question">{folded || pinned ? question : ""}</span>
       {anomaly ? (

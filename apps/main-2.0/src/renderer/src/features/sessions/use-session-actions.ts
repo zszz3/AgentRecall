@@ -1,4 +1,4 @@
-import { useCallback, useState, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import type { IndexStatus } from "../../../../core/indexer";
 import type { SessionSearchResult } from "../../../../core/types";
 import type { ActionStatus, ContextMenuState, DialogState, RefreshFeedback } from "../../app-types";
@@ -38,6 +38,8 @@ export function useSessionActions(options: UseSessionActionsOptions) {
 
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [dialog, setDialog] = useState<DialogState>(null);
+  const [dialogSubmitting, setDialogSubmitting] = useState(false);
+  const dialogSubmittingRef = useRef(false);
   const [deleteTagName, setDeleteTagName] = useState<string | null>(null);
   const [actionStatus, setActionStatus] = useState<ActionStatus | null>(null);
   const [refreshFeedback, setRefreshFeedback] = useState<RefreshFeedback>(null);
@@ -64,16 +66,25 @@ export function useSessionActions(options: UseSessionActionsOptions) {
   }, []);
 
   const submitDialog = useCallback(async (valueOverride?: string): Promise<void> => {
-    if (!dialog) return;
+    if (!dialog || dialogSubmittingRef.current) return;
     const dialogKind = dialog.kind;
     const value = (valueOverride ?? dialog.value).trim();
-    if (dialog.kind === "rename") {
-      await window.sessionSearch.setCustomTitle(dialog.session.sessionKey, dialog.useDefaultTitle ? null : value || null);
-    } else if (value) {
-      await window.sessionSearch.addTag(dialog.session.sessionKey, value);
+    dialogSubmittingRef.current = true;
+    setDialogSubmitting(true);
+    try {
+      if (dialog.kind === "rename") {
+        await window.sessionSearch.setCustomTitle(dialog.session.sessionKey, dialog.useDefaultTitle ? null : value || null);
+      } else if (value) {
+        await window.sessionSearch.addTag(dialog.session.sessionKey, value);
+      }
+      setDialog(null);
+      await refreshAfterAction({ metadata: dialogKind === "tag" && Boolean(value) });
+    } catch (error) {
+      setActionStatus({ kind: "error", message: errorText(error) });
+    } finally {
+      dialogSubmittingRef.current = false;
+      setDialogSubmitting(false);
     }
-    setDialog(null);
-    await refreshAfterAction({ metadata: dialogKind === "tag" && Boolean(value) });
   }, [dialog, refreshAfterAction]);
 
   const removeTag = useCallback(async (session: SessionSearchResult, tagName: string): Promise<void> => {
@@ -228,6 +239,7 @@ export function useSessionActions(options: UseSessionActionsOptions) {
     closeContextMenu,
     dialog,
     setDialog,
+    dialogSubmitting,
     deleteTagName,
     setDeleteTagName,
     actionStatus,

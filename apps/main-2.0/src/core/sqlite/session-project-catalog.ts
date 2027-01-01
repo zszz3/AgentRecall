@@ -15,7 +15,9 @@ import {
   normalizeProjectPath,
   numberValue,
   projectPathMatchVariants,
+  SQLITE_AGENTRECALL_CREATED_SESSION_SQL,
   SQLITE_SESSION_ACTIVITY_SQL,
+  sqliteAutomaticTaskSql,
   sqliteSessionOriginPredicate,
   timeValue,
 } from "./session-records";
@@ -234,6 +236,9 @@ function publicProjectSummary(draft: ProjectSummaryDraft): ProjectSummary {
     labelKind: draft.labelKind,
     labelSuffix: draft.labelSuffix,
     sessionCount: draft.sessionCount,
+    ...(draft.automaticSessionCount && draft.automaticSessionCount > 0
+      ? { automaticSessionCount: draft.automaticSessionCount }
+      : {}),
     environmentId: draft.environmentId,
     environmentLabel: draft.environmentLabel,
     createdAt: draft.createdAt,
@@ -324,23 +329,36 @@ export async function listTagsByProject(
 
 export async function listProjects(
   database: SqliteSessionDatabase,
-  options: ProjectQueryOptions = {},
+  options: ProjectQueryOptions & { excludeEmptyCodexSessions?: boolean } = {},
 ): Promise<ProjectSummary[]> {
   const values: SQLInputValue[] = [];
   const conditions = ["trim(sessions.project_path) <> ''", "sessions.hidden = 0"];
   if (options.excludeSubagents) conditions.push("sessions.is_subagent = 0");
-  const originPredicate = sqliteSessionOriginPredicate(options.origin);
-  if (originPredicate) conditions.push(originPredicate);
+  const isOrdinaryOrigin = options.origin === "ordinary";
+  const isAllOrigin = options.origin === "all";
+  const splitAutomatic = isOrdinaryOrigin || isAllOrigin;
+  if (isOrdinaryOrigin) {
+    // Keep automatic sessions in the same scan so each project can report its collapsed
+    // automation bucket count without changing ordinary session counts or adding extra IPC calls.
+    conditions.push(`not (${SQLITE_AGENTRECALL_CREATED_SESSION_SQL})`);
+  } else if (!isAllOrigin) {
+    const originPredicate = sqliteSessionOriginPredicate(options.origin);
+    if (originPredicate) conditions.push(originPredicate);
+  }
   if (options.environmentId && options.environmentId !== "all") {
     values.push(options.environmentId);
     conditions.push("sessions.environment_id = ?");
   }
   const normalizedPathSql = normalizedProjectPathSql("sessions.project_path");
+  const baseNormalizedPathSql = normalizedProjectPathSql("base_sessions.project_path");
+  const autoBucketSql = `(${sqliteAutomaticTaskSql} and not (${SQLITE_AGENTRECALL_CREATED_SESSION_SQL}))`;
+  const nonAutoFilterSql = `not ${autoBucketSql}`;
   const rows = database.all<{
     project_path: string;
     environment_id: string;
     environment_label: string;
     session_count: number | string;
+    automatic_session_count: number | string;
     created_at: number | string;
     last_activity_at: number | string;
     root_count: number | string;
@@ -355,25 +373,61 @@ export async function listProjects(
         ${normalizedPathSql} as project_path,
         sessions.environment_id,
         environments.label as environment_label,
-        count(*) as session_count,
-        max(sessions.started_at) as created_at,
-        max(${SQLITE_SESSION_ACTIVITY_SQL}) as last_activity_at,
-        sum(case when sessions.is_subagent = 0 then 1 else 0 end) as root_count,
-        max(case when sessions.is_subagent = 0 then sessions.source end) as root_source,
-        max(case when sessions.is_subagent = 0 then sessions.custom_title end) as root_custom_title,
-        max(case when sessions.is_subagent = 0 then sessions.original_title end) as root_original_title,
-        max(case when sessions.is_subagent = 0 then sessions.first_question end) as root_first_question,
+        ${splitAutomatic ? `sum(case when ${nonAutoFilterSql} then 1 else 0 end)` : "count(*)"} as session_count,
+        ${splitAutomatic ? `sum(case when ${autoBucketSql} then 1 else 0 end)` : "0"} as automatic_session_count,
+        ${splitAutomatic
+          ? `case when sum(case when ${nonAutoFilterSql} then 1 else 0 end) > 0
+               then max(case when ${nonAutoFilterSql} then sessions.started_at else 0 end)
+               else max(sessions.started_at)
+             end`
+          : "max(sessions.started_at)"} as created_at,
+        ${splitAutomatic
+          ? `case when sum(case when ${nonAutoFilterSql} then 1 else 0 end) > 0
+               then max(case when ${nonAutoFilterSql} then ${SQLITE_SESSION_ACTIVITY_SQL} else 0 end)
+               else max(${SQLITE_SESSION_ACTIVITY_SQL})
+             end`
+          : `max(${SQLITE_SESSION_ACTIVITY_SQL})`} as last_activity_at,
+        sum(case when sessions.is_subagent = 0${splitAutomatic ? ` and ${nonAutoFilterSql}` : ""} then 1 else 0 end) as root_count,
+        max(case when sessions.is_subagent = 0${splitAutomatic ? ` and ${nonAutoFilterSql}` : ""} then sessions.source end) as root_source,
+        max(case when sessions.is_subagent = 0${splitAutomatic ? ` and ${nonAutoFilterSql}` : ""} then sessions.custom_title end) as root_custom_title,
+        max(case when sessions.is_subagent = 0${splitAutomatic ? ` and ${nonAutoFilterSql}` : ""} then sessions.original_title end) as root_original_title,
+        max(case when sessions.is_subagent = 0${splitAutomatic ? ` and ${nonAutoFilterSql}` : ""} then sessions.first_question end) as root_first_question,
         max(
-          case when sessions.is_subagent = 0 and sessions.source = 'codex-app' then (
+          case when sessions.is_subagent = 0${splitAutomatic ? ` and ${nonAutoFilterSql}` : ""} and sessions.source = 'codex-app' then (
             select min(events.occurred_at)
             from session_message_events events
             where events.session_key = sessions.session_key
           ) end
         ) as root_started_at
-      from local_sessions sessions
+      from (
+        select
+          base_sessions.session_key,
+          row_number() over (
+            partition by
+              base_sessions.environment_id,
+              base_sessions.raw_id,
+              ${baseNormalizedPathSql},
+              base_sessions.is_subagent,
+              base_sessions.parent_session_id,
+              case
+                when base_sessions.source in ('claude-cli', 'claude-app') then 'claude'
+                when base_sessions.source in ('codex-cli', 'codex-app') then 'codex'
+                else base_sessions.source
+              end
+            order by base_sessions.session_key
+          ) as source_rank
+        from local_sessions base_sessions
+        where trim(base_sessions.project_path) <> ''
+          and base_sessions.hidden = 0
+          ${options.excludeEmptyCodexSessions
+            ? "and (base_sessions.message_count > 0 or base_sessions.source not in ('codex-cli', 'codex-app', 'tcodex-cli'))"
+            : ""}
+      ) ranked
+      join local_sessions sessions on sessions.session_key = ranked.session_key
       join environments on environments.id = sessions.environment_id
-      where ${conditions.join(" and ")}
+      where ranked.source_rank = 1 and ${conditions.join(" and ")}
       group by ${normalizedPathSql}, sessions.environment_id, environments.label
+      ${splitAutomatic ? "having session_count > 0 or automatic_session_count > 0" : ""}
     `,
     ...values,
   );
@@ -383,6 +437,7 @@ export async function listProjects(
       : null;
     const rootTitle = rootProjectTitle(row);
     const taskWorkspace = taskDate !== null;
+    const automaticSessionCount = numberValue(row.automatic_session_count);
     return {
       path: row.project_path,
       label: taskWorkspace ? (rootTitle || "Untitled session") : projectBasename(row.project_path),
@@ -393,6 +448,7 @@ export async function listProjects(
         : "path",
       labelSuffix: null,
       sessionCount: numberValue(row.session_count),
+      ...(automaticSessionCount > 0 ? { automaticSessionCount } : {}),
       environmentId: row.environment_id,
       environmentLabel: row.environment_label,
       createdAt: timeValue(row.created_at),

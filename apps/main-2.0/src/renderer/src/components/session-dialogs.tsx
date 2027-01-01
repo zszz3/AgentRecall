@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight, RotateCcw, X } from "lucide-react";
 import type { SessionSearchResult } from "../../../core/types";
-import { displayTagName, isBranchTag } from "../session-ui";
+import { displayTagName, isBranchTag, SOURCE_LABEL } from "../session-ui";
 import { localize, type LanguageMode } from "../language";
 import type { DialogState } from "../app-types";
 import {
@@ -24,7 +24,7 @@ export function DeleteTagDialog({
   const l = (en: string, zh: string) => localize(language, en, zh);
   return (
     <div className="dialog-backdrop" onMouseDown={onCancel}>
-      <div className="command-dialog" onMouseDown={(event) => event.stopPropagation()}>
+      <div className="command-dialog" role="dialog" aria-modal="true" aria-label={l("Delete Tag", "删除标签")} onMouseDown={(event) => event.stopPropagation()}>
         <div className="dialog-title">
           <span>{l("Delete Tag", "删除标签")}</span>
           <button type="button" className="icon-button" onClick={onCancel} aria-label={l("Close", "关闭")}>
@@ -74,16 +74,23 @@ export function DeleteSessionDialog({
   onCancel: () => void;
 }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
+  const confirmToken = l("DELETE", "确认删除");
   const [confirmationText, setConfirmationText] = useState("");
   const requiresConfirmation =
     (cascadeCount ?? 0) > 1 || hasLiveSession || liveSessionCheckFailed || isOpen;
-  const canConfirm = !requiresConfirmation || confirmationText === "确认删除";
+  const canConfirm = !requiresConfirmation || confirmationText === confirmToken;
   useEffect(() => {
     setConfirmationText("");
   }, [confirmationVersion, session.sessionKey]);
   return (
     <div className="dialog-backdrop" onMouseDown={onCancel}>
-      <div className="command-dialog delete-session-dialog" onMouseDown={(event) => event.stopPropagation()}>
+      <div
+        className="command-dialog delete-session-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label={session.sourceAvailable === false ? l("Delete Cache", "删除缓存") : l("Delete Session", "删除会话")}
+        onMouseDown={(event) => event.stopPropagation()}
+      >
         <div className="dialog-title">
           <span>{session.sourceAvailable === false ? l("Delete Cache", "删除缓存") : l("Delete Session", "删除会话")}</span>
           <button type="button" className="icon-button" onClick={onCancel} disabled={deleting} aria-label={l("Close", "关闭")}>
@@ -105,7 +112,7 @@ export function DeleteSessionDialog({
         {hasLiveSession ? (
           <p className="dialog-copy danger-copy">
             {l(
-              'A session in this tree is still running. Type "确认删除" to force deletion; the running process may fail or recreate session data.',
+              'A session in this tree is still running. Type "DELETE" to force deletion; the running process may fail or recreate session data.',
               "会话树中有会话正在运行。输入“确认删除”后可强制删除；运行中的进程可能报错或重新生成会话数据。",
             )}
           </p>
@@ -113,7 +120,7 @@ export function DeleteSessionDialog({
         {liveSessionCheckFailed ? (
           <p className="dialog-copy danger-copy">
             {l(
-              'AgentRecall could not verify whether this session tree is still running. Type "确认删除" to continue; a running process may fail or recreate session data.',
+              'AgentRecall could not verify whether this session tree is still running. Type "DELETE" to continue; a running process may fail or recreate session data.',
               "AgentRecall 无法确认该会话树是否仍在运行。输入“确认删除”后继续；运行中的进程可能报错或重新生成会话数据。",
             )}
           </p>
@@ -130,8 +137,8 @@ export function DeleteSessionDialog({
         <p className="dialog-copy danger-copy">
           {session.sourceAvailable === false
             ? l(
-                "This only deletes the messages cached by AgentRecall. It does not change Cursor or any cloud copy.",
-                "这只会删除 AgentRecall 缓存的消息，不会修改 Cursor 或任何云端副本。",
+                `This only deletes the messages cached by AgentRecall. It does not change ${SOURCE_LABEL[session.source]} or any cloud copy.`,
+                `这只会删除 AgentRecall 缓存的消息，不会修改 ${SOURCE_LABEL[session.source]} 或任何云端副本。`,
               )
             : session.source === "zcode-cli"
             ? l(
@@ -165,11 +172,11 @@ export function DeleteSessionDialog({
         </p>
         {requiresConfirmation ? (
           <label className="delete-confirmation-field">
-            <span>{l('Type "确认删除" to continue', '请输入“确认删除”以继续')}</span>
+            <span>{l('Type "DELETE" to continue', '请输入“确认删除”以继续')}</span>
             <input
               type="text"
               value={confirmationText}
-              placeholder="确认删除"
+              placeholder={confirmToken}
               onChange={(event) => setConfirmationText(event.target.value)}
               disabled={deleting}
               autoComplete="off"
@@ -231,6 +238,7 @@ export function BulkDeleteDialog({
   onCancel: () => void;
 }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
+  const confirmToken = l("DELETE", "确认删除");
   const [confirmationText, setConfirmationText] = useState("");
   useEffect(() => {
     setConfirmationText("");
@@ -242,11 +250,21 @@ export function BulkDeleteDialog({
     || preview.includesOpenSession
     || preview.liveSessionCheckFailed
   ));
-  const canConfirm = !requiresTypedConfirmation || confirmationText === "确认删除";
+  const canConfirm = !requiresTypedConfirmation || confirmationText === confirmToken;
   const skippedCounts = preview ? countIssueReasons(preview) : [];
   return (
     <div className="dialog-backdrop" onMouseDown={onCancel}>
-      <div className={`command-dialog bulk-delete-dialog${mode === "orphans" ? " orphan-delete-dialog" : ""}`} onMouseDown={(event) => event.stopPropagation()}>
+      <div
+        className={`command-dialog bulk-delete-dialog${mode === "orphans" ? " orphan-delete-dialog" : ""}`}
+        role="dialog"
+        aria-modal="true"
+        aria-label={mode === "cleanup"
+          ? l("Clean Up Sessions", "按日期清理会话")
+          : mode === "orphans"
+            ? l("Clean Up Leftover Subagent Chats", "清理残留子对话")
+            : l("Delete Selected Sessions", "删除所选会话")}
+        onMouseDown={(event) => event.stopPropagation()}
+      >
         <div className="dialog-title">
           <span>{mode === "cleanup"
             ? l("Clean Up Sessions", "按日期清理会话")
@@ -295,11 +313,11 @@ export function BulkDeleteDialog({
                 <p className="dialog-copy danger-copy">{l("Original session data may be deleted. This cannot be undone.", "原始会话数据可能被删除，且无法撤销。")}</p>
                 {requiresTypedConfirmation ? (
                   <label className="delete-confirmation-field">
-                    <span>{l('Type "确认删除" to continue', '请输入“确认删除”以继续')}</span>
+                    <span>{l('Type "DELETE" to continue', '请输入“确认删除”以继续')}</span>
                     <input
                       type="text"
                       value={confirmationText}
-                      placeholder="确认删除"
+                      placeholder={confirmToken}
                       onChange={(event) => setConfirmationText(event.target.value)}
                       disabled={busy}
                       autoComplete="off"
@@ -448,6 +466,7 @@ export function CommandDialog({
   dialog,
   tags,
   language,
+  submitting = false,
   onChange,
   onRestoreDefault,
   onSubmit,
@@ -456,6 +475,7 @@ export function CommandDialog({
   dialog: NonNullable<DialogState>;
   tags: string[];
   language: LanguageMode;
+  submitting?: boolean;
   onChange: (value: string) => void;
   onRestoreDefault: () => void;
   onSubmit: (value?: string) => void;
@@ -477,21 +497,26 @@ export function CommandDialog({
     <div className="dialog-backdrop" onMouseDown={onCancel}>
       <form
         className="command-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label={dialog.kind === "rename" ? l("Rename Session", "重命名会话") : l("Add Tag", "添加标签")}
         onMouseDown={(event) => event.stopPropagation()}
         onSubmit={(event) => {
           event.preventDefault();
+          if (submitting) return;
           onSubmit();
         }}
       >
         <div className="dialog-title">
           <span>{dialog.kind === "rename" ? l("Rename Session", "重命名会话") : l("Add Tag", "添加标签")}</span>
-          <button type="button" className="icon-button" onClick={onCancel} aria-label={l("Close", "关闭")}>
+          <button type="button" className="icon-button" onClick={onCancel} disabled={submitting} aria-label={l("Close", "关闭")}>
             <X size={16} />
           </button>
         </div>
         <input
           ref={inputRef}
           value={dialog.value}
+          disabled={submitting}
           onChange={(event) => onChange(event.target.value)}
           placeholder={dialog.kind === "rename" ? l("Session title", "会话标题") : l("Tag name", "标签名")}
         />
@@ -500,7 +525,7 @@ export function CommandDialog({
             {dialog.kind === "rename" && dialog.useDefaultTitle ? (
               <span>{l("The title will follow future Cursor changes after saving.", "保存后将自动跟随 Cursor 会话名称变化。")}</span>
             ) : (
-              <button type="button" className="rename-default-button" onClick={onRestoreDefault}>
+              <button type="button" className="rename-default-button" disabled={submitting} onClick={onRestoreDefault}>
                 <RotateCcw size={13} />
                 {l("Restore default name", "恢复默认名称")}
               </button>
@@ -510,18 +535,18 @@ export function CommandDialog({
         {matchingTags.length > 0 ? (
           <div className="tag-suggestions">
             {matchingTags.map((tagName) => (
-              <button key={tagName} type="button" onClick={() => onSubmit(tagName)}>
+              <button key={tagName} type="button" disabled={submitting} onClick={() => { if (!submitting) onSubmit(tagName); }}>
                 #{displayTagName(tagName)}
               </button>
             ))}
           </div>
         ) : null}
         <div className="dialog-actions">
-          <button type="button" onClick={onCancel}>
+          <button type="button" onClick={onCancel} disabled={submitting}>
             {l("Cancel", "取消")}
           </button>
-          <button type="submit" className="primary-action">
-            {l("Save", "保存")}
+          <button type="submit" className="primary-action" disabled={submitting}>
+            {submitting ? l("Saving...", "保存中...") : l("Save", "保存")}
           </button>
         </div>
       </form>

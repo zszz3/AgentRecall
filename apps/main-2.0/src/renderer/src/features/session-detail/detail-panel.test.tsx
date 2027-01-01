@@ -181,7 +181,7 @@ describe("DetailPanel", () => {
     expect(container.querySelector(".subagent-session-card")).toBeNull();
   });
 
-  it("shows every session action as a button, renders the export menu outside scroller, and keeps CodeWiz summary read-only", async () => {
+  it("keeps primary session actions top-level, groups secondary actions in the More menu outside scroller, and keeps CodeWiz summary read-only", async () => {
     const onExportMarkdown = vi.fn();
     const onDelete = vi.fn();
     await renderPanel({
@@ -190,19 +190,27 @@ describe("DetailPanel", () => {
       onDelete,
     });
     const actionButtons = () => [...container.querySelectorAll<HTMLButtonElement>(".detail-action-group > button")];
-    for (const label of ["Add Tag", "Migrate to…", "Copy MD", "Export MD", "Export JSON", "Copy Text", "Delete"]) {
-      expect(actionButtons().some((button) => button.textContent?.includes(label))).toBe(true);
-    }
-    await act(async () => actionButtons().find((button) => button.textContent?.includes("Delete"))!.click());
-    expect(onDelete).toHaveBeenCalledTimes(1);
-    const trigger = container.querySelector<HTMLButtonElement>('button[title="Export Markdown"]')!;
-    await act(async () => trigger.click());
-    const menu = document.querySelector<HTMLElement>('[role="menu"][aria-label="Export Markdown"]')!;
-    expect(menu.closest(".detail-body")).toBeNull();
-    const items = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
-    await act(async () => items[1]!.click());
-    expect(onExportMarkdown).toHaveBeenLastCalledWith(true);
+    expect(actionButtons().some((button) => button.textContent?.includes("Explorer"))).toBe(true);
+    expect(actionButtons().some((button) => button.textContent?.includes("Add Tag"))).toBe(true);
+    expect(actionButtons().some((button) => button.textContent?.includes("More"))).toBe(true);
     expect(actionButtons().some((button) => button.textContent?.includes("AI Summary"))).toBe(false);
+
+    const trigger = container.querySelector<HTMLButtonElement>('button[title="More actions"]')!;
+    await act(async () => trigger.click());
+    const menu = document.querySelector<HTMLElement>('[role="menu"][aria-label="More actions"]')!;
+    expect(menu.closest(".detail-body")).toBeNull();
+    const menuItems = () => [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+    for (const label of ["Migrate to…", "Copy MD", "Export MD (Complete record)", "Export JSON", "Copy Text", "Delete"]) {
+      expect(menuItems().some((button) => button.textContent?.includes(label))).toBe(true);
+    }
+    await act(async () => menuItems().find((button) => button.textContent?.includes("Export MD (Complete record)"))!.click());
+    expect(onExportMarkdown).toHaveBeenLastCalledWith(true);
+
+    await act(async () => trigger.click());
+    const deleteMenu = document.querySelector<HTMLElement>('[role="menu"][aria-label="More actions"]')!;
+    await act(async () => [...deleteMenu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+      .find((button) => button.textContent?.includes("Delete"))!.click());
+    expect(onDelete).toHaveBeenCalledTimes(1);
   });
 
   it("renders Open in Antigravity primary action when resume is unavailable and openApp is supported", async () => {
@@ -251,7 +259,8 @@ describe("DetailPanel", () => {
 
     expect([...container.querySelectorAll('[role="tablist"][aria-label="Session view"] [role="tab"]')]
       .map((tab) => tab.textContent)).toEqual(["Turns", "Trajectory", "Context"]);
-    expect(viewTab("Trajectory").getAttribute("aria-selected")).toBe("true");
+    expect(viewTab("Turns").getAttribute("aria-selected")).toBe("true");
+    await act(async () => viewTab("Trajectory").click());
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true }));
     });
@@ -261,8 +270,7 @@ describe("DetailPanel", () => {
     expect(loadContext).toHaveBeenCalledWith(session.sessionKey);
 
     await renderPanel({ session: { ...session, sessionKey: "pi:another-session" }, turns: Array.from({ length: 101 }, (_, i) => ({ ...turn, id: `turn-${i}`, turnIndex: i })) });
-    expect(viewTab("Trajectory").getAttribute("aria-selected")).toBe("true");
-    await act(async () => viewTab("Turns").click());
+    expect(viewTab("Turns").getAttribute("aria-selected")).toBe("true");
     const turnList = container.querySelector(".turn-list");
     expect(turnList?.getAttribute("data-virtualized")).toBe("true");
     expect(turnList?.closest(".detail-body-chrome")).toBeNull();
@@ -413,6 +421,7 @@ describe("DetailPanel", () => {
       expect(container.querySelector(".detail-backdrop")).toBeNull();
       expect(container.querySelector(".detail.detail-inline")).not.toBeNull();
       expect(container.querySelector(".favorite-button")).toBeNull();
+      expect(container.querySelector('button[aria-label="Close"]')).not.toBeNull();
       expect([...container.querySelectorAll('[role="tablist"][aria-label="Session view"] [role="tab"]')]
         .map((tab) => tab.textContent)).toEqual(["Turns", "Trajectory", "Context"]);
       await act(async () => viewTab("Turns").click());

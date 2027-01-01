@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactElement } from "react";
+import type { MigrationTargetSettings } from "../../../../core/migration-targets";
 import type { RemoteSessionDetailSnapshot } from "../../../../core/remote-session-sync";
 import type { SessionFamily } from "../../../../core/storage/types";
 import type {
@@ -44,6 +45,8 @@ export interface SessionDetailsActions {
   rename(session: SessionSearchResult): void;
   addTag(session: SessionSearchResult): void;
   removeTag(session: SessionSearchResult, tagName: string): void;
+  toggleFavorite?(session: SessionSearchResult): void;
+  toggleHidden?(session: SessionSearchResult): void;
   resume(session: SessionSearchResult): void;
   resumeInIterm(session: SessionSearchResult): void;
   openApp?(session: SessionSearchResult): void;
@@ -74,6 +77,7 @@ export function SessionDetails({
   revealLabel,
   showItermAction,
   familyRefreshVersion,
+  appSettings,
   inline = false,
   mode = "all",
   actions,
@@ -92,6 +96,7 @@ export function SessionDetails({
   revealLabel: string;
   showItermAction: boolean;
   familyRefreshVersion: number;
+  appSettings?: MigrationTargetSettings | null;
   inline?: boolean;
   mode?: "all" | "local" | "remote-only";
   actions: SessionDetailsActions;
@@ -154,7 +159,7 @@ export function SessionDetails({
       : (cachedFamily ?? EMPTY_SESSION_FAMILY);
     const familyLoadFailed = familyState.sessionKey === effectiveDetail.sessionKey
       && familyState.status === "error";
-    const canMigrate = canMigrateSession(effectiveDetail);
+    const canMigrate = canMigrateSession(effectiveDetail, appSettings ?? undefined);
     const migrationTitle = canMigrate
         ? l("Migrate session to…", "迁移会话到…")
         : effectiveDetail.environmentKind === "ssh"
@@ -197,6 +202,8 @@ export function SessionDetails({
         onRename={() => actions.rename(effectiveDetail)}
         onAddTag={() => actions.addTag(effectiveDetail)}
         onRemoveTag={(tagName) => actions.removeTag(effectiveDetail, tagName)}
+        onToggleFavorite={actions.toggleFavorite ? () => actions.toggleFavorite?.(effectiveDetail) : undefined}
+        onToggleHidden={actions.toggleHidden ? () => actions.toggleHidden?.(effectiveDetail) : undefined}
         canResume={supportsResumeSource(effectiveDetail.source)}
         canOpenApp={showItermAction && !isRemoteSession(effectiveDetail) && supportsOpenAppSource(effectiveDetail.source)}
         canMigrate={canMigrate}

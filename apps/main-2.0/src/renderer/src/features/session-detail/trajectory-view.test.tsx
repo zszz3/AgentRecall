@@ -165,6 +165,11 @@ describe("TrajectoryView", () => {
     expect(loadTrajectory).toHaveBeenCalledWith("deepseek:s1");
     expect(element.querySelector(".trajectory-count")?.textContent).toBe("2 Turns · 3 calls");
     expect(rowTexts(element)).toEqual([
+      expect.stringMatching(/^Turn 1 List the files /),
+      expect.stringMatching(/^Turn 2 Run the tests /),
+    ]);
+    await act(async () => button(element, "Unfold all").click());
+    expect(rowTexts(element)).toEqual([
       expect.stringMatching(/^Turn 1 .*10s .*12K/),
       "User List the files",
       expect.stringMatching(/^Tool bash ls -la → a\.md b\.md… 2\.0s$/),
@@ -179,6 +184,7 @@ describe("TrajectoryView", () => {
 
   it("folds subcalls and calls from the toolbar and searches what is folded", async () => {
     const { host: element } = await render();
+    await act(async () => button(element, "Unfold all").click());
 
     await act(async () => button(element, "Subcalls").click());
     expect(button(element, "Subcalls").getAttribute("aria-pressed")).toBe("false");
@@ -206,24 +212,46 @@ describe("TrajectoryView", () => {
   });
 
   it("folds a Turn from its header to one line that says what was asked, and unfolds it again", async () => {
-    const { host: element } = await render();
-    const header = () => element.querySelector<HTMLButtonElement>("button[data-row-kind=turn]")!;
-    expect(header().getAttribute("aria-expanded")).toBe("true");
+    vi.useFakeTimers();
+    try {
+      const { host: element } = await render();
+      const header = () => element.querySelector<HTMLButtonElement>("button[data-row-kind=turn]")!;
+      expect(header().getAttribute("aria-expanded")).toBe("false");
+      expect(button(element, "Unfold all")).toBeDefined();
 
-    await act(async () => header().click());
-    expect(header().getAttribute("aria-expanded")).toBe("false");
-    expect(rowTexts(element).slice(0, 3)).toEqual([
-      expect.stringMatching(/^Turn 1 List the files .*2 calls/),
-      expect.stringMatching(/^Turn 2 /),
-      "User Run the tests",
-    ]);
+      // Single-turn unfold immediately reveals child rows and shifts subsequent Turn 2 down via FLIP.
+      await act(async () => header().click());
+      expect(header().getAttribute("aria-expanded")).toBe("true");
+      expect(rowTexts(element)).toHaveLength(6);
+      const turnSlots = () => [...element.querySelectorAll<HTMLElement>(".trajectory-slot")]
+        .filter((slot) => slot.querySelector('button[data-row-kind="turn"]'));
+      const secondAfterExpand = turnSlots()[1]!;
+      expect(secondAfterExpand.dataset.shiftPhase).toBe("expand");
+      expect(secondAfterExpand.dataset.shifting).toBeTruthy();
+      expect((secondAfterExpand.firstElementChild as HTMLElement).style.getPropertyValue("--flip-from-y")).toBe("-128px");
 
-    await act(async () => header().click());
-    expect(rowTexts(element)).toHaveLength(9);
+      // Single-turn fold immediately removes child rows and shifts subsequent Turn 2 up from prior offset.
+      await act(async () => header().click());
+      expect(header().getAttribute("aria-expanded")).toBe("false");
+      expect(rowTexts(element)).toEqual([
+        expect.stringMatching(/^Turn 1 List the files .*2 calls/),
+        expect.stringMatching(/^Turn 2 /),
+      ]);
+      const secondAfterCollapse = turnSlots()[1]!;
+      expect(secondAfterCollapse.dataset.shiftPhase).toBe("collapse");
+      expect(secondAfterCollapse.dataset.shifting).toBeTruthy();
+      expect((secondAfterCollapse.firstElementChild as HTMLElement).style.getPropertyValue("--flip-from-y")).toBe("128px");
+
+      await act(async () => { vi.advanceTimersByTime(230); });
+      expect(element.querySelectorAll(".trajectory-slot[data-shifting]")).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("folds and unfolds every Turn at once, and still searches what is folded", async () => {
     const { host: element } = await render();
+    await act(async () => button(element, "Unfold all").click());
 
     await act(async () => button(element, "Fold all").click());
     expect(rowTexts(element)).toEqual([expect.stringMatching(/^Turn 1 /), expect.stringMatching(/^Turn 2 /)]);
@@ -265,6 +293,7 @@ describe("TrajectoryView", () => {
 
   it("opens a call with its full input and output from the loaded Turn", async () => {
     const { host: element, onLoadTurn } = await render();
+    await act(async () => button(element, "Unfold all").click());
 
     const callRow = [...element.querySelectorAll<HTMLElement>("[data-row-kind=span]")][0];
     await act(async () => callRow.click());
@@ -280,6 +309,18 @@ describe("TrajectoryView", () => {
 
     await act(async () => button(inspector, "Close").click());
     expect(element.querySelector(".trajectory-inspector")).toBeNull();
+  });
+
+  it("summarizes JSON tool inputs cleanly in the ledger while preserving search", async () => {
+    const jsonToolTurn = turn("t-json", 0, [], [
+      call("j1", 0, {
+        name: "run_command",
+        input: { text: JSON.stringify({ CommandLine: "git status -sb", WaitMsBeforeAsync: 5000 }) },
+      }),
+    ]);
+    const { host: element } = await render({ loadTrajectory: async () => [jsonToolTurn] });
+    expect(rowTexts(element)[1]).toContain("git status -sb");
+    expect(rowTexts(element)[1]).not.toContain("WaitMsBeforeAsync");
   });
 
   it("says why the trajectory could not load", async () => {
@@ -308,6 +349,9 @@ describe("TrajectoryView", () => {
 
     expect(loadContext).toHaveBeenCalledWith("deepseek:s1");
     expect(host!.querySelector(".trajectory-lanes")).toBeNull();
+    // Context line is collapsed by default behind a toolbar toggle.
+    expect(host!.querySelector(".trajectory-context")).toBeNull();
+    await act(async () => button(host!, "Context").click());
     const chart = host!.querySelector<SVGSVGElement>(".trajectory-context svg")!;
     expect(host!.querySelector(".trajectory-context-label")?.textContent).toBe("Context180K");
     expect(host!.querySelectorAll(".trajectory-context-compaction")).toHaveLength(1);
@@ -346,7 +390,7 @@ describe("TrajectoryView", () => {
 
     await show({ sessionKey: "s2", matchedTurnId: null, matchedMessageIndex: null, query: "" });
     expect(current()).toBeUndefined();
-    expect(rowTexts(host)).toHaveLength(9);
+    expect(rowTexts(host)).toHaveLength(2);
   });
 
   it("leaves out the context line for a Session without usage per model call", async () => {
@@ -424,7 +468,7 @@ describe("TrajectoryView", () => {
     const { host: element } = await render({ loadTrajectory: async () => pricedTurns });
     expect(rowTexts(element)[0]).toMatch(/^Turn 1 .*claude-opus-5-5 12K tokens ~\$0\.64$/);
     expect(element.querySelector(".trajectory-turn-cost")?.textContent).toBe("~$0.64");
-    expect(rowTexts(element)[5]).not.toContain("$");
+    expect(rowTexts(element)[1]).not.toContain("$");
   });
 
   it("downsamples dense context charts while preserving endpoints and compaction points", () => {
@@ -491,8 +535,8 @@ describe("TrajectoryView", () => {
     expect(diag.textContent).toContain("Error storm");
     expect(diag.textContent).toContain("Bottleneck");
 
-    // Switch to Flamegraph view and click the bottleneck span bar.
-    await act(async () => button(element, "Flamegraph").click());
+    // Switch to Waterfall view and click the bottleneck span bar.
+    await act(async () => button(element, "Waterfall").click());
     expect(element.querySelector(".trajectory-waterfall")).not.toBeNull();
     const bottleneckBar = element.querySelector<HTMLButtonElement>(".trajectory-wf-bar[data-bottleneck='true']")!;
     expect(bottleneckBar).not.toBeNull();
@@ -502,5 +546,60 @@ describe("TrajectoryView", () => {
     const inspector = element.querySelector<HTMLElement>(".trajectory-inspector")!;
     expect(inspector.textContent).toContain("Error storm");
     expect(inspector.textContent).toContain("FAIL 3");
+  });
+
+  it("animates only manually unfolded single turns and unmounts ContextLine after collapse", async () => {
+    vi.useFakeTimers();
+    try {
+      const turnIds = preview.map((t) => t.id);
+      const { host: element } = await render({
+        loadContext: vi.fn(async () => [
+          {
+            turnId: turnIds[0],
+            turnIndex: 0,
+            occurredAt: "2026-11-23T08:00:01.000Z",
+            inputTokens: 10,
+            cachedInputTokens: 90_000,
+            cacheCreationInputTokens: 0,
+            outputTokens: 5,
+          },
+          {
+            turnId: turnIds[1],
+            turnIndex: 1,
+            occurredAt: "2026-11-23T08:01:01.000Z",
+            inputTokens: 10,
+            cachedInputTokens: 120_000,
+            cacheCreationInputTokens: 0,
+            outputTokens: 5,
+          },
+        ]),
+      });
+
+      // Manual single-turn unfold marks only that turn's child slots as entering.
+      const header = element.querySelector<HTMLButtonElement>("button[data-row-kind=turn]")!;
+      await act(async () => header.click());
+      const enteringSlots = element.querySelectorAll('.trajectory-slot[data-entering="true"]');
+      expect(enteringSlots.length).toBeGreaterThan(0);
+
+      // Clears entering flag once the short reveal window ends.
+      await act(async () => { vi.advanceTimersByTime(300); });
+      expect(element.querySelectorAll('.trajectory-slot[data-entering="true"]')).toHaveLength(0);
+
+      // Bulk Unfold all / Fold all skip entering & FLIP shifting animations.
+      await act(async () => button(element, "Fold all").click());
+      expect(element.querySelectorAll(".trajectory-slot[data-shifting]")).toHaveLength(0);
+      await act(async () => button(element, "Unfold all").click());
+      expect(element.querySelectorAll('.trajectory-slot[data-entering="true"]')).toHaveLength(0);
+      expect(element.querySelectorAll(".trajectory-slot[data-shifting]")).toHaveLength(0);
+
+      // ContextLine opens via Collapsible and unmounts after collapse settles.
+      await act(async () => button(element, "Context").click());
+      expect(element.querySelector(".trajectory-context")).not.toBeNull();
+      await act(async () => button(element, "Context").click());
+      await act(async () => { vi.advanceTimersByTime(260); });
+      expect(element.querySelector(".trajectory-context")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

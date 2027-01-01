@@ -404,20 +404,21 @@ export class SqliteSessionTurnRepository {
     });
   }
 
-  async listSessionContext(sessionKey: string): Promise<SessionContextSample[]> {
+  async listSessionContext(sessionKey: string): Promise<Array<SessionContextSample & { reasoningOutputTokens?: number }>> {
     const callRows = this.database.all<{
       occurred_at: unknown;
       input_tokens: unknown;
       cached_input_tokens: unknown;
       cache_creation_input_tokens: unknown;
       output_tokens: unknown;
+      reasoning_output_tokens: unknown;
       model: string | null;
       estimated_cost_usd: number | string | null;
       reported_window: number | null;
     }>(
       `
         select events.occurred_at, events.input_tokens, events.cached_input_tokens, events.cache_creation_input_tokens,
-               events.output_tokens, events.model, events.estimated_cost_usd,
+               events.output_tokens, events.reasoning_output_tokens, events.model, events.estimated_cost_usd,
                ${sqliteReportedContextWindowSql("events")} as reported_window
         from token_events events
         where events.session_key = ?
@@ -445,6 +446,7 @@ export class SqliteSessionTurnRepository {
       const time = Date.parse(occurredAt);
       while (turn + 1 < turns.length && turns[turn + 1].startedAt <= time) turn += 1;
       const owner = turn >= 0 ? turns[turn] : null;
+      const reasoningOutputTokens = numberValue(row.reasoning_output_tokens);
       return {
         turnId: owner?.id ?? null,
         turnIndex: owner?.turnIndex ?? null,
@@ -453,6 +455,7 @@ export class SqliteSessionTurnRepository {
         cachedInputTokens: numberValue(row.cached_input_tokens),
         cacheCreationInputTokens: numberValue(row.cache_creation_input_tokens),
         outputTokens: numberValue(row.output_tokens),
+        ...(reasoningOutputTokens > 0 ? { reasoningOutputTokens } : {}),
         ...(row.model ? { model: row.model } : {}),
         ...(row.estimated_cost_usd !== null && row.estimated_cost_usd !== undefined
           ? { estimatedCostUsd: numberValue(row.estimated_cost_usd) }

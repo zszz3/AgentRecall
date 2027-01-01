@@ -245,7 +245,7 @@ function readPiDesktopTranscript(filePath: string, sessionModel: string): PiDesk
           timestamp: createdAt,
           callId: null,
           eventType: "pi-desktop.thinking",
-          status: null,
+          status: "completed",
         });
       } else if (blockType === "tool_call") {
         const name = stringField(block, "name") || stringField(row, "toolName") || "tool";

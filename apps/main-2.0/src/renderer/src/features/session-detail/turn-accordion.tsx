@@ -2,7 +2,7 @@ import { MAX_SHARED_TURNS } from "../../../../shared/team-sessions";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
-import { AlertCircle, ArrowRightLeft, BotMessageSquare, ChevronDown, ChevronRight, Clock3, Copy, GitFork, ListChecks, LoaderCircle, RotateCw, Wrench } from "lucide-react";
+import { AlertCircle, ArrowRightLeft, BotMessageSquare, ChevronRight, Clock3, Copy, GitFork, ListChecks, LoaderCircle, RotateCw, Wrench } from "lucide-react";
 
 import { formatMessageTime } from "../../../../core/format-session";
 import type {
@@ -15,6 +15,7 @@ import {
   formatModelDisplayName,
   formatTokenCount,
 } from "../../format-count";
+import { Collapsible } from "../../ui/collapsible";
 import { ContextMenu, type ContextMenuPoint } from "../../ui/context-menu";
 import { HighlightedSearchText, searchHighlightTerms } from "../../search-highlight";
 import { localize, type LanguageMode } from "../../language";
@@ -31,6 +32,17 @@ import {
 import { TurnDetailTimeline, TurnDisplayState } from "./turn-blocks";
 
 const EMPTY_TURN_DETAILS: Record<string, SessionTurnDetail | undefined> = {};
+
+function plainMarkdownPreview(text: string): string {
+  return text
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
 
 interface TurnFindMatch {
   key: string;
@@ -87,6 +99,7 @@ export function TurnAccordion({
   const sessionGeneration = useRef(0);
   const rootRef = useRef<HTMLDivElement>(null);
   const focusFrame = useRef<number | null>(null);
+  const manualTurnIdsRef = useRef(new Set<string>());
   const highlightTerms = useMemo(() => searchHighlightTerms(query), [query]);
   const findTerms = useMemo(() => searchHighlightTerms(findQuery), [findQuery]);
   const displayHighlightTerms = findTerms.length > 0 ? findTerms : highlightTerms;
@@ -224,6 +237,7 @@ export function TurnAccordion({
     activeSessionRef.current = sessionKey;
     sessionGeneration.current++;
     inFlightRef.current.clear();
+    manualTurnIdsRef.current.clear();
     dispatch({ type: "reset", sessionKey });
     setTurnMenu(null);
     setSelection(null);
@@ -256,6 +270,7 @@ export function TurnAccordion({
 
   useEffect(() => {
     if (!activeFindMatch) return;
+    manualTurnIdsRef.current.delete(activeFindMatch.turnId);
     dispatch({ type: "open", turnId: activeFindMatch.turnId });
     scrollToTurn(activeFindMatch.turnId);
     const frame = window.requestAnimationFrame(() => {
@@ -269,6 +284,7 @@ export function TurnAccordion({
   const closeTurnMenu = useCallback(() => setTurnMenu(null), []);
 
   const revealTurn = useCallback((turnId: string): (() => void) => {
+    manualTurnIdsRef.current.delete(turnId);
     dispatch({ type: "open", turnId });
     void loadTurn(turnId);
     scrollToTurn(turnId);
@@ -299,6 +315,7 @@ export function TurnAccordion({
 
   function toggleTurn(turnId: string): void {
     const opening = !stateMatchesSession || !state.expandedTurnIds.has(turnId);
+    manualTurnIdsRef.current.add(turnId);
     dispatch({ type: "toggle", turnId });
     if (opening) void loadTurn(turnId);
   }
@@ -422,10 +439,10 @@ export function TurnAccordion({
             ? live ? "running" : "completed"
             : turn.status;
         const primaryPreview = roleFilter === "assistant"
-          ? turn.assistantPreview
-          : turn.userPreview || (roleFilter === "all" ? turn.assistantPreview : "");
+          ? plainMarkdownPreview(turn.assistantPreview)
+          : turn.userPreview || (roleFilter === "all" ? plainMarkdownPreview(turn.assistantPreview) : "");
         const secondaryPreview = roleFilter === "all" && turn.userPreview && turn.assistantPreview
-          ? turn.assistantPreview
+          ? plainMarkdownPreview(turn.assistantPreview)
           : "";
         const previewText = primaryPreview || (presentation.agentTriggered
           ? localize(
@@ -496,7 +513,7 @@ export function TurnAccordion({
               onClick={() => toggleTurn(turn.id)}
             >
               <span className="turn-card-chevron">
-                {expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                <ChevronRight size={15} className={`motion-chevron${expanded ? " is-open" : ""}`} />
               </span>
               <span className="turn-card-copy">
                 <span className="turn-card-eyebrow">
@@ -550,8 +567,13 @@ export function TurnAccordion({
               </span>
             </button>
             </div>
-            {expanded ? (
-              <div className="turn-card-detail" id={`turn-detail-${turn.id}`}>
+            <Collapsible
+              id={`turn-detail-${turn.id}`}
+              className="turn-card-detail-collapsible"
+              open={expanded}
+              animate={!virtualized && manualTurnIdsRef.current.has(turn.id)}
+            >
+              <div className="turn-card-detail">
                 {loadingDetail ? (
                   <div className="turn-detail-state">
                     <LoaderCircle size={15} className="spin" />
@@ -582,7 +604,7 @@ export function TurnAccordion({
                   </TurnDisplayState.Provider>
                 ) : null}
               </div>
-            ) : null}
+            </Collapsible>
             </article>
           </div>
         );

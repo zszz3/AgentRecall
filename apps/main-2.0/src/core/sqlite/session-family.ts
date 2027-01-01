@@ -21,6 +21,7 @@ interface SqliteSessionFamilyRow extends Record<string, unknown> {
   ai_summary: string | null;
   parent_session_id: string | null;
   origin_turn_index?: number | string | null;
+  display_title_override?: string | null;
 }
 
 interface ParentCollabSpanRow extends Record<string, unknown> {
@@ -28,6 +29,24 @@ interface ParentCollabSpanRow extends Record<string, unknown> {
   turn_id: string;
   started_at: number | string | null;
   attributes: string;
+}
+
+interface ParentSubagentToolRow extends Record<string, unknown> {
+  parent_session_key: string;
+  turn_id: string;
+  started_at: number | string | null;
+  name: string;
+  attributes: string | null;
+  input: string | null;
+  output: string | null;
+}
+
+interface ChildTurnPreviewRow extends Record<string, unknown> {
+  session_key: string;
+  user_text: string | null;
+  assistant_text: string | null;
+  subagent_execution_start: number | string | null;
+  turn_index: number | string;
 }
 
 interface VisibleParentTurnRow extends Record<string, unknown> {
@@ -42,6 +61,12 @@ interface MatchedSpawnEvent {
   parentSessionKey: string;
   turnId: string;
   spawnedAt: number | null;
+  spawnTitle: string | null;
+}
+
+interface SpawnResolution {
+  originBySessionKey: Map<string, number>;
+  titleBySessionKey: Map<string, string>;
 }
 
 const EMPTY_FAMILY: SessionFamily = {
@@ -133,10 +158,11 @@ export async function findSqliteSessionFamily(
     childrenByParentId.set(row.parent_session_id, children);
   }
 
-  const originBySessionKey = resolveSpawnOrigins(database, rows, rowsByRawId);
+  const { originBySessionKey, titleBySessionKey } = resolveSpawnOrigins(database, rows, rowsByRawId);
   for (const row of rows) {
     row.origin_turn_index = originBySessionKey.get(row.session_key) ?? null;
   }
+  applyResolvedChildTitles(database, rows, rowsByRawId, titleBySessionKey);
 
   let truncated = false;
   let nodeCount = 0;
@@ -192,7 +218,7 @@ function resolveSpawnOrigins(
   database: SqliteDatabase,
   rows: readonly SqliteSessionFamilyRow[],
   rowsByRawId: ReadonlyMap<string, SqliteSessionFamilyRow>,
-): Map<string, number> {
+): SpawnResolution {
   const childrenByParentKey = new Map<string, SqliteSessionFamilyRow[]>();
   for (const row of rows) {
     if (!row.parent_session_id) continue;
@@ -203,7 +229,9 @@ function resolveSpawnOrigins(
     childrenByParentKey.set(parentRow.session_key, list);
   }
   const parentKeys = [...childrenByParentKey.keys()];
-  if (parentKeys.length === 0) return new Map();
+  if (parentKeys.length === 0) {
+    return { originBySessionKey: new Map(), titleBySessionKey: new Map() };
+  }
 
   const parentPlaceholders = parentKeys.map(() => "?").join(", ");
   const collabSpans = database.all<ParentCollabSpanRow>(
@@ -222,15 +250,39 @@ function resolveSpawnOrigins(
     `,
     ...parentKeys,
   );
-  if (collabSpans.length === 0) return new Map();
+  const subagentToolSpans = database.all<ParentSubagentToolRow>(
+    `
+      select
+        turns.session_key as parent_session_key,
+        spans.turn_id,
+        spans.started_at,
+        spans.name,
+        spans.attributes,
+        spans.input,
+        spans.output
+      from session_turns turns
+      join trace_spans spans on spans.turn_id = turns.id
+      where turns.session_key in (${parentPlaceholders})
+        and spans.kind = 'tool'
+        and spans.name like 'invoke_subagent%'
+      order by turns.session_key, turns.turn_index, spans.span_index
+    `,
+    ...parentKeys,
+  );
+  if (collabSpans.length === 0 && subagentToolSpans.length === 0) {
+    return { originBySessionKey: new Map(), titleBySessionKey: new Map() };
+  }
 
   const spawnByChildKey = new Map<string, MatchedSpawnEvent>();
   const matchedParentKeys = new Set<string>();
+  const titleBySessionKey = new Map<string, string>();
   for (const span of collabSpans) {
     const children = childrenByParentKey.get(span.parent_session_key);
     if (!children) continue;
-    const spawnedIds = extractSpawnedThreadIds(jsonValue(span.attributes));
+    const attributes = jsonValue(span.attributes);
+    const spawnedIds = extractSpawnedThreadIds(attributes);
     if (spawnedIds.size === 0) continue;
+    const spawnTitle = extractCollabSpawnTitle(attributes);
     const spawnedAt = span.started_at === null || span.started_at === undefined
       ? null
       : timeValue(span.started_at);
@@ -240,11 +292,34 @@ function resolveSpawnOrigins(
         parentSessionKey: span.parent_session_key,
         turnId: span.turn_id,
         spawnedAt,
+        spawnTitle,
       });
+      if (spawnTitle) titleBySessionKey.set(child.session_key, spawnTitle);
       matchedParentKeys.add(span.parent_session_key);
     }
   }
-  if (spawnByChildKey.size === 0) return new Map();
+  for (const span of subagentToolSpans) {
+    const children = childrenByParentKey.get(span.parent_session_key);
+    if (!children || !span.output) continue;
+    const spawnTitle = extractInvokeSubagentTitle(span);
+    const spawnedAt = span.started_at === null || span.started_at === undefined
+      ? null
+      : timeValue(span.started_at);
+    for (const child of children) {
+      if (spawnByChildKey.has(child.session_key) || !span.output.includes(child.raw_id)) continue;
+      spawnByChildKey.set(child.session_key, {
+        parentSessionKey: span.parent_session_key,
+        turnId: span.turn_id,
+        spawnedAt,
+        spawnTitle,
+      });
+      if (spawnTitle) titleBySessionKey.set(child.session_key, spawnTitle);
+      matchedParentKeys.add(span.parent_session_key);
+    }
+  }
+  if (spawnByChildKey.size === 0) {
+    return { originBySessionKey: new Map(), titleBySessionKey };
+  }
 
   const matchedParents = [...matchedParentKeys];
   const matchedPlaceholders = matchedParents.map(() => "?").join(", ");
@@ -321,7 +396,116 @@ function resolveSpawnOrigins(
     }
     if (best) origins.set(childKey, best.visibleTurnIndex);
   }
-  return origins;
+  return { originBySessionKey: origins, titleBySessionKey };
+}
+
+function cleanSnippetTitle(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const line = value.split(/\r?\n/u).map((part) => part.trim()).find(Boolean);
+  if (!line) return null;
+  const chars = Array.from(line);
+  return chars.length <= 96 ? line : `${chars.slice(0, 96).join("")}…`;
+}
+
+function extractCollabSpawnTitle(attributes: Record<string, unknown>): string | null {
+  const collab = attributes.collaboration;
+  if (!collab || typeof collab !== "object" || Array.isArray(collab)) return null;
+  const record = collab as Record<string, unknown>;
+  return cleanSnippetTitle(record.agentRole)
+    ?? cleanSnippetTitle(record.role)
+    ?? cleanSnippetTitle(record.agentNickname)
+    ?? cleanSnippetTitle(record.prompt);
+}
+
+function extractInvokeSubagentTitle(span: ParentSubagentToolRow): string | null {
+  if (span.input) {
+    try {
+      const parsed = JSON.parse(span.input) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const outer = parsed as Record<string, unknown>;
+        let record = outer;
+        // derive-turns wraps tool input strings as {"text":"{...}"} when persisting spans.
+        if (typeof outer.text === "string") {
+          try {
+            const inner = JSON.parse(outer.text) as unknown;
+            if (inner && typeof inner === "object" && !Array.isArray(inner)) {
+              record = inner as Record<string, unknown>;
+            }
+          } catch {
+            // Non-JSON text payload falls through to attributes/name title extraction.
+          }
+        }
+        const candidate = cleanSnippetTitle(record.Role)
+          ?? cleanSnippetTitle(record.Description)
+          ?? cleanSnippetTitle(record.Prompt);
+        if (candidate) return candidate;
+      }
+    } catch {
+      // Malformed or truncated span input falls back to attributes/name title extraction.
+    }
+  }
+  const attrTitle = span.attributes ? jsonValue(span.attributes).title : null;
+  for (const label of [attrTitle, span.name]) {
+    if (typeof label !== "string") continue;
+    const separator = label.indexOf("·");
+    if (separator >= 0) {
+      const cleaned = cleanSnippetTitle(label.slice(separator + 1));
+      if (cleaned) return cleaned;
+    }
+    const cleaned = cleanSnippetTitle(label);
+    if (cleaned && cleaned !== span.name) return cleaned;
+  }
+  return null;
+}
+
+function applyResolvedChildTitles(
+  database: SqliteDatabase,
+  rows: SqliteSessionFamilyRow[],
+  rowsByRawId: ReadonlyMap<string, SqliteSessionFamilyRow>,
+  titleBySessionKey: ReadonlyMap<string, string>,
+): void {
+  const unresolved: SqliteSessionFamilyRow[] = [];
+  for (const row of rows) {
+    if (!row.parent_session_id || row.custom_title) continue;
+    const parentRow = rowsByRawId.get(row.parent_session_id);
+    const parentHeadline = parentRow ? (parentRow.original_title || parentRow.first_question || "") : "";
+    const rawTitle = row.original_title?.trim() ?? "";
+    const needsBetterTitle = !rawTitle
+      || rawTitle === row.raw_id
+      || Boolean(parentHeadline && rawTitle === parentHeadline.trim());
+    if (!needsBetterTitle) continue;
+    const spawnTitle = titleBySessionKey.get(row.session_key);
+    if (spawnTitle) {
+      row.display_title_override = spawnTitle;
+    } else {
+      unresolved.push(row);
+    }
+  }
+  if (unresolved.length === 0) return;
+  const placeholders = unresolved.map(() => "?").join(", ");
+  const previews = database.all<ChildTurnPreviewRow>(
+    `
+      select session_key, user_text, assistant_text, subagent_execution_start, turn_index
+      from session_turns
+      where session_key in (${placeholders})
+      order by session_key, coalesce(subagent_execution_start, 0) desc, turn_index asc
+    `,
+    ...unresolved.map((row) => row.session_key),
+  );
+  const previewByKey = new Map<string, string>();
+  for (const preview of previews) {
+    if (previewByKey.has(preview.session_key)) continue;
+    const candidate = cleanSnippetTitle(preview.user_text) ?? cleanSnippetTitle(preview.assistant_text);
+    if (candidate) previewByKey.set(preview.session_key, candidate);
+  }
+  for (const row of unresolved) {
+    const parentRow = row.parent_session_id ? rowsByRawId.get(row.parent_session_id) : undefined;
+    const parentHeadline = parentRow ? (parentRow.original_title || parentRow.first_question || "").trim() : "";
+    const candidate = previewByKey.get(row.session_key);
+    if (candidate && candidate !== parentHeadline) {
+      row.display_title_override = candidate;
+    }
+  }
 }
 
 function extractSpawnedThreadIds(attributes: Record<string, unknown>): Set<string> {
@@ -381,7 +565,7 @@ function summaryFrom(row: SqliteSessionFamilyRow, includeOrigin = true): Subagen
   return {
     sessionKey: row.session_key,
     rawId: row.raw_id,
-    title: row.custom_title || row.original_title || row.first_question || "Untitled Session",
+    title: row.custom_title || row.display_title_override || row.original_title || row.first_question || "Untitled Session",
     source: row.source,
     environmentId: row.environment_id,
     environmentLabel: row.environment_label || (row.environment_id === "local" ? "Local" : row.environment_id),
@@ -405,5 +589,5 @@ function compareRows(left: SqliteSessionFamilyRow, right: SqliteSessionFamilyRow
 }
 
 function sessionTitle(row: SqliteSessionFamilyRow): string {
-  return (row.custom_title || row.original_title || row.first_question || "Untitled Session").toLocaleLowerCase();
+  return (row.custom_title || row.display_title_override || row.original_title || row.first_question || "Untitled Session").toLocaleLowerCase();
 }

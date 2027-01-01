@@ -185,9 +185,9 @@
 }
 
 .sessions-view-popover {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: -140px;
+  position: fixed;
+  top: 0;
+  left: 0;
   z-index: 60;
   width: 264px;
   border: 1px solid var(--line-strong);
@@ -195,8 +195,51 @@
   background: var(--popover);
   color: var(--popover-foreground);
   box-shadow: var(--elevation-dialog);
+  overflow: visible;
+  -webkit-app-region: no-drag;
+  animation: motion-popover-in var(--duration-dialog-in) var(--motion-easing-standard);
+}
+
+.sessions-popover-flyout {
+  position: absolute;
+  top: 0;
+  z-index: 61;
+  width: 220px;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: var(--elevation-dialog);
   overflow: hidden;
   -webkit-app-region: no-drag;
+}
+
+.sessions-popover-flyout::before {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 10px;
+  content: "";
+}
+
+.sessions-popover-flyout.is-wide {
+  width: 292px;
+}
+
+.sessions-popover-flyout.is-right {
+  left: calc(100% + 6px);
+}
+
+.sessions-popover-flyout.is-right::before {
+  left: -10px;
+}
+
+.sessions-popover-flyout.is-left {
+  right: calc(100% + 6px);
+}
+
+.sessions-popover-flyout.is-left::before {
+  right: -10px;
 }
 
 .sessions-popover-body {
@@ -233,7 +276,8 @@
   transition: background var(--duration-fast) var(--motion-ease-out);
 }
 
-.sessions-popover-row:hover {
+.sessions-popover-row:hover,
+.sessions-popover-row.is-active {
   background: var(--panel-hover);
 }
 
@@ -386,22 +430,10 @@
   border-bottom: 1px solid var(--border-subtle);
 }
 
-.sessions-popover-back {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 6px 3px 2px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
+.sessions-popover-subhead-title {
   color: var(--text);
   font-size: var(--type-xs);
   font-weight: 600;
-  cursor: pointer;
-}
-
-.sessions-popover-back:hover {
-  background: var(--panel-hover);
 }
 
 .sessions-popover-inline-action {
@@ -779,6 +811,7 @@
   border-radius: 9px;
   background: var(--panel-bg);
   box-shadow: var(--shadow-popover);
+  animation: motion-popover-in var(--duration-dialog-in) var(--motion-easing-standard);
 }
 
 .recent-search-header {
@@ -1069,7 +1102,7 @@
   align-items: center;
   gap: 8px;
   height: 32px;
-  padding: 0 8px;
+  padding: 0 9px 0 8px;
   border: 0;
   border-radius: var(--corner-md);
   background: transparent;
@@ -1117,33 +1150,45 @@
 
 .project-folder-count {
   flex: 0 0 auto;
+  min-width: 20px;
   color: var(--text-faint);
   font-family: var(--font-mono);
   font-size: var(--type-xs);
   font-variant-numeric: tabular-nums;
+  text-align: right;
+  transition: opacity var(--duration-fast) var(--motion-ease-out);
 }
 
 .project-folder-scope {
+  position: absolute;
+  top: 50%;
+  right: 4px;
   display: inline-grid;
   width: 24px;
   height: 24px;
-  flex: 0 0 auto;
-  margin-right: 4px;
   place-items: center;
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: var(--text-faint);
+  color: var(--text-muted);
   opacity: 0;
+  pointer-events: none;
+  transform: translateY(-50%);
   cursor: pointer;
   transition: opacity var(--duration-fast) var(--motion-ease-out),
     background var(--duration-fast) var(--motion-ease-out),
     color var(--duration-fast) var(--motion-ease-out);
 }
 
+.project-folder-head:has(> .project-folder-scope):hover .project-folder-count,
+.project-folder-head:has(> .project-folder-scope:focus-visible) .project-folder-count {
+  opacity: 0;
+}
+
 .project-folder-head:hover .project-folder-scope,
 .project-folder-scope:focus-visible {
   opacity: 1;
+  pointer-events: auto;
 }
 
 .project-folder-scope:hover {
@@ -1226,8 +1271,10 @@
   opacity: 1;
 }
 
-.project-folder-threads {
+.project-folder-threads,
+.project-folder-threads-extra {
   display: flex;
+  min-width: 0;
   flex-direction: column;
   gap: 2px;
 }
@@ -1273,6 +1320,10 @@
   color: var(--text-faint);
 }
 
+.project-folder-less:only-child {
+  flex: 1 1 auto;
+}
+
 .project-tree-more,
 .sessions-load-more {
   width: 100%;
@@ -1313,6 +1364,63 @@
 .project-ephemeral-toggle:hover {
   background: var(--panel-hover);
   color: var(--text-muted);
+}
+
+.project-auto-bucket {
+  margin-top: 4px;
+  border: 1px solid color-mix(in oklab, var(--warning) 28%, var(--border-subtle));
+  border-radius: var(--corner-md);
+  background: color-mix(in oklab, var(--warning-soft) 36%, transparent);
+}
+
+.project-auto-bucket-toggle {
+  display: flex;
+  width: 100%;
+  height: 28px;
+  align-items: center;
+  gap: 5px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--corner-md);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--type-xs);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.project-auto-bucket-toggle:hover {
+  background: color-mix(in oklab, var(--warning-soft) 65%, transparent);
+  color: var(--text);
+}
+
+.project-auto-bucket-toggle > svg:nth-of-type(2) {
+  color: var(--warning);
+}
+
+.project-auto-bucket-count {
+  margin-left: auto;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--warning) 16%, transparent);
+  color: var(--warning);
+  font-family: var(--font-mono);
+  font-size: var(--type-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.project-auto-bucket-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 4px 6px;
+  border-top: 1px solid color-mix(in oklab, var(--warning) 22%, var(--border-subtle));
+}
+
+.project-auto-bucket-status {
+  padding: 6px 8px;
+  color: var(--text-faint);
+  font-size: var(--type-xs);
 }
 
 .project-ephemeral-toggle > span:nth-child(2) {
@@ -1610,6 +1718,13 @@
   font-size: var(--type-xs);
   font-weight: 600;
   line-height: 1.4;
+}
+
+.environment-badge {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .environment-badge.local {

@@ -158,7 +158,15 @@ export function DetailSheet({
 
   return (
     <div className={`detail-backdrop ${backdropClassName} ${resizing ? "is-resizing" : ""}`.trim()} onClick={onClose}>
-      <aside className="detail" ref={detailRef} style={detailStyle} onClick={(event) => event.stopPropagation()}>
+      <aside
+        className="detail"
+        role="dialog"
+        aria-modal="true"
+        aria-label={localize(language, "Session details", "会话详情")}
+        ref={detailRef}
+        style={detailStyle}
+        onClick={(event) => event.stopPropagation()}
+      >
         <div
           className="detail-resize-handle"
           role="separator"

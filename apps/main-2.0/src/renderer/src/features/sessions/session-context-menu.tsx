@@ -5,11 +5,14 @@ import {
   Copy,
   Download,
   Ellipsis,
+  Eye,
+  EyeOff,
   FolderOpen,
   ListChecks,
   Pencil,
   Play,
   Share2,
+  Star,
   Tag,
   Terminal,
   Trash2,
@@ -40,6 +43,8 @@ export function SessionContextMenu({
   onShareTeam,
   onRename,
   onAddTag,
+  onToggleFavorite,
+  onToggleHidden,
   onSelectMultiple,
   onResume,
   onResumeIterm,
@@ -64,6 +69,8 @@ export function SessionContextMenu({
   onShareTeam(): void;
   onRename(): void;
   onAddTag(): void;
+  onToggleFavorite?(): void;
+  onToggleHidden?(): void;
   onSelectMultiple(): void;
   onResume(): void;
   onResumeIterm(): void;
@@ -141,6 +148,22 @@ export function SessionContextMenu({
             },
         { key: "rename", label: l("Rename…", "重命名…"), icon: <Pencil size={ICON_SIZE} />, onSelect: onRename },
         { key: "tag", label: l("Add tag…", "添加标签…"), icon: <Tag size={ICON_SIZE} />, onSelect: onAddTag },
+        ...(onToggleFavorite
+          ? [{
+              key: "favorite",
+              label: session.favorited ? l("Remove favorite", "取消收藏") : l("Favorite", "收藏"),
+              icon: <Star size={ICON_SIZE} />,
+              onSelect: onToggleFavorite,
+            }]
+          : []),
+        ...(onToggleHidden
+          ? [{
+              key: "hidden",
+              label: session.hidden ? l("Unhide session", "取消隐藏") : l("Hide session", "隐藏会话"),
+              icon: session.hidden ? <Eye size={ICON_SIZE} /> : <EyeOff size={ICON_SIZE} />,
+              onSelect: onToggleHidden,
+            }]
+          : []),
         "separator",
         {
           key: "copy", label: l("Copy", "复制"), icon: <Copy size={ICON_SIZE} />,

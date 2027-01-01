@@ -43,7 +43,7 @@ import { durationLabel } from "./turn-timeline";
 const ZOOM_STEP = 1.5;
 const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 16;
-const CHART_HEIGHT = 300;
+const CHART_HEIGHT = 215;
 const TOP_GAP = 12;
 const TURN_LABEL_GAP = 72;
 const TURN_LINE_MIN_GAP = 4;
@@ -120,8 +120,8 @@ function cacheBustDetailText(event: CacheBustEvent, language: LanguageMode): str
     case "model_switch":
       return localize(
         language,
-        `Switched ${event.fromModel ?? "model"} → ${event.toModel ?? "model"} · rebuilt ${rebuilt}`,
-        `从 ${event.fromModel ?? "原模型"} 切至 ${event.toModel ?? "新模型"}，前缀不互通重写 ${rebuilt}`,
+        `${event.fromModel ?? "model"} → ${event.toModel ?? "model"} · rewrote ${rebuilt}`,
+        `${event.fromModel ?? "原模型"} → ${event.toModel ?? "新模型"} · 重建 ${rebuilt}`,
       );
     case "prefix_mutation":
       return localize(
@@ -207,6 +207,7 @@ export function ContextView({
   const [showLoading, setShowLoading] = useState(false);
   const [hovered, setHovered] = useState<number | null>(null);
   const [focusedWaffleLayer, setFocusedWaffleLayer] = useState<HarnessWaffleLayerId | null>(null);
+  const [diagTab, setDiagTab] = useState<"busts" | "offenders" | null>(null);
   /** Show the tip left of the cursor when it would run past the visible part of the chart. */
   const [tipOnLeft, setTipOnLeft] = useState(false);
   const [viewport, setViewport] = useState(0);
@@ -231,6 +232,7 @@ export function ContextView({
   useEffect(() => {
     setHovered(null);
     setZoom(1);
+    setDiagTab(null);
   }, [sessionKey]);
 
   useEffect(() => {
@@ -339,12 +341,32 @@ export function ContextView({
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
     if (!scroller) return;
-    setViewport(scroller.clientWidth);
+    const measure = () => {
+      if (scroller.clientWidth > 0) setViewport(scroller.clientWidth);
+    };
+    measure();
     if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => setViewport(scroller.clientWidth));
+    let frame: number | null = null;
+    let timer: number | null = null;
+    const flush = () => {
+      timer = null;
+      if (frame !== null) window.cancelAnimationFrame(frame);
+      frame = window.requestAnimationFrame(() => {
+        frame = null;
+        measure();
+      });
+    };
+    const observer = new ResizeObserver(() => {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(flush, 100);
+    });
     observer.observe(scroller);
-    return () => observer.disconnect();
-  }, [hasPoints]);
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      if (frame !== null) window.cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  }, [hasPoints, loadError, sessionKey]);
 
   /** Zooms around a point of the visible chart, the centre unless the pointer gives one. */
   const zoomBy = useCallback((factor: number, offset?: number) => {
@@ -397,15 +419,23 @@ export function ContextView({
     return { zero, cached, created, total };
   }, [chart]);
 
+  const svgWidth = chart.points.length > 0 ? Math.max(width, viewport) : width;
+
   const labelledTurns = useMemo(() => {
-    let lastX = -Infinity;
-    return chart.turns.filter((turn) => {
-      const x = turn.index * callWidth;
-      if (x - lastX < TURN_LABEL_GAP) return false;
-      lastX = x;
-      return true;
-    });
-  }, [callWidth, chart]);
+    const placed: Array<{ turn: (typeof chart.turns)[number]; x: number; alignEnd: boolean }> = [];
+    let lastRight = -Infinity;
+    for (let i = 0; i < chart.turns.length; i += 1) {
+      const turn = chart.turns[i];
+      const rawX = turn.index * callWidth;
+      const alignEnd = svgWidth > 80 && rawX > svgWidth - 68;
+      const textX = alignEnd ? svgWidth - 6 : rawX + 2;
+      const effectiveLeft = alignEnd ? textX - 56 : textX;
+      if (effectiveLeft < lastRight) continue;
+      placed.push({ turn, x: textX, alignEnd });
+      lastRight = alignEnd ? svgWidth : textX + TURN_LABEL_GAP;
+    }
+    return placed;
+  }, [callWidth, chart, svgWidth]);
 
   const visibleTurnLines = useMemo(() => {
     let lastX = -Infinity;
@@ -451,8 +481,20 @@ export function ContextView({
     }
     if (priced) return total;
     const sessionCost = session?.tokenUsage.estimatedCostUsd;
-    return typeof sessionCost === "number" && Number.isFinite(sessionCost) && sessionCost > 0 ? sessionCost : null;
-  }, [samples, session?.tokenUsage.estimatedCostUsd]);
+    if (typeof sessionCost === "number" && Number.isFinite(sessionCost) && sessionCost > 0) {
+      return sessionCost;
+    }
+    let modelsCost = 0;
+    let hasModelsCost = false;
+    for (const model of session?.models ?? []) {
+      const cost = model.estimatedCostUsd;
+      if (typeof cost === "number" && Number.isFinite(cost) && cost > 0) {
+        modelsCost += cost;
+        hasModelsCost = true;
+      }
+    }
+    return hasModelsCost ? modelsCost : null;
+  }, [samples, session?.tokenUsage.estimatedCostUsd, session?.models]);
 
   const totalCacheSavingsUsd = useMemo(() => {
     let saved = 0;
@@ -609,6 +651,18 @@ export function ContextView({
     () => cacheBusts.filter((ev) => ev.reason !== "compaction_rebuild"),
     [cacheBusts],
   );
+  const hasPerCallSamples = chart.points.length > 0;
+  const showWaffle = hasPerCallSamples && nonZeroBuckets.length > 0 && attribution.referencePromptTokens > 0;
+  const hasBusts = cacheBusts.length > 0;
+  const hasOffenders = attribution.topOffenders.length > 0;
+  const activeDiagTab: "busts" | "offenders" =
+    diagTab === "busts" && hasBusts
+      ? "busts"
+      : diagTab === "offenders" && hasOffenders
+        ? "offenders"
+        : hasBusts
+          ? "busts"
+          : "offenders";
 
   if (loadError) return <Notice kind="error">{l(`Could not load the context: ${loadError}`, `没能读取上下文记录：${loadError}`)}</Notice>;
   if (samples === null) return <div className="context-empty">{showLoading ? l("Loading the context…", "正在读取上下文记录…") : null}</div>;
@@ -625,7 +679,8 @@ export function ContextView({
 
   return (
     <section className="context-view" aria-label={l("Session model spend and context", "本会话分模型花费与上下文")}>
-      <dl className="context-stats context-kpi-grid">
+      {hasPerCallSamples ? (
+      <dl className="context-stats context-kpi-grid" data-cols={totalCostText ? "4" : "3"}>
         {totalCostText ? (
           <div className="context-kpi-card">
             <dt>{l("Est. cost", "本会话估算花费")}</dt>
@@ -671,6 +726,7 @@ export function ContextView({
           </span>
         </div>
       </dl>
+      ) : null}
 
       {attribution.gateway ? (
         <div className="context-gateway-strip" aria-label={l("Correlated local gateway wire telemetry", "关联本地网关实测遥测")}>
@@ -698,248 +754,18 @@ export function ContextView({
         </div>
       ) : null}
 
-      {nonZeroBuckets.length > 0 && attribution.referencePromptTokens > 0 ? (
-        <section className="context-model-card context-attribution-card" aria-label={l("Context window waffle and attribution", "上下文百格空间图与构成归因")}>
-          <header className="context-model-head">
-            <strong>{l("Context window waffle & attribution", "上下文百格空间图与构成归因")}</strong>
-            <span className="context-precision-badge" data-precision={attribution.precision}>
-              {attribution.precision === "wire"
-                ? l("Gateway wire-exact", "网关报文字节实测")
-                : l(`Calibrated to ${formatTokenCount(attribution.referencePromptTokens)} peak`, `按峰值 ${formatTokenCount(attribution.referencePromptTokens)} 载荷归因`)}
-            </span>
-          </header>
-
-          <div className="context-headroom-bar">
-            <span className="context-headroom-usage">
-              {l(
-                `Window ${formatTokenCount(waffle.usedTokens)} / ${formatTokenCount(waffle.windowTokens)} (${waffle.usedPercent}%) · Free ${formatTokenCount(waffle.freeTokens)}`,
-                `窗口占用 ${formatTokenCount(waffle.usedTokens)} / ${formatTokenCount(waffle.windowTokens)} (${waffle.usedPercent}%) · 空闲 ${formatTokenCount(waffle.freeTokens)}`,
-              )}
-            </span>
-            <span className="context-headroom-pill" data-tone={waffle.headroom.healthTone}>
-              {waffle.headroom.estimatedCallsRemaining !== null
-                ? l(
-                    `+${formatTokenCount(waffle.headroom.medianGrowthTokens)}/call · ~${waffle.headroom.estimatedCallsRemaining} calls left`,
-                    `+${formatTokenCount(waffle.headroom.medianGrowthTokens)}/次 · 预计还可运行 ~${waffle.headroom.estimatedCallsRemaining} 次调用`,
-                  )
-                : l(
-                    `${Math.max(0, 100 - waffle.usedPercent)}% headroom free`,
-                    `剩余容量 ${Math.max(0, 100 - waffle.usedPercent)}%`,
-                  )}
-            </span>
-          </div>
-
-          <div
-            className="context-waffle-grid"
-            role="img"
-            aria-label={l(
-              `100-cell context window waffle map: ${waffle.usedPercent}% used of ${formatTokenCount(waffle.windowTokens)} window`,
-              `上下文百格空间图：${formatTokenCount(waffle.windowTokens)} 窗口已占用 ${waffle.usedPercent}%`,
-            )}
-            onMouseLeave={() => setFocusedWaffleLayer(null)}
-          >
-            {waffle.cells.map((layerId, cellIdx) => (
-              <i
-                key={`waffle-${cellIdx}`}
-                className="context-waffle-cell"
-                data-layer={layerId}
-                data-dimmed={focusedWaffleLayer !== null && focusedWaffleLayer !== layerId ? "true" : undefined}
-                onMouseEnter={() => setFocusedWaffleLayer(layerId)}
-                title={`${waffleLayerTitle(layerId, language)} (${cellIdx + 1}/100)`}
-              />
-            ))}
-          </div>
-
-          <div className="context-attr-grid">
-            {visibleWaffleSegments.map((seg) => (
-              <div
-                key={seg.id}
-                className="context-attr-item"
-                data-active={focusedWaffleLayer === seg.id ? "true" : undefined}
-                onMouseEnter={() => setFocusedWaffleLayer(seg.id)}
-                onMouseLeave={() => setFocusedWaffleLayer(null)}
-                title={seg.items.length > 0 ? seg.items.join(", ") : undefined}
-              >
-                <span className="context-attr-label">
-                  <i className="context-attr-dot" data-layer={seg.id} aria-hidden="true" />
-                  <span>{waffleLayerTitle(seg.id, language)}</span>
-                </span>
-                <span className="context-attr-val">
-                  <strong>
-                    {seg.id === "free_space"
-                      ? formatTokenCount(seg.tokens)
-                      : `~${formatTokenCount(seg.tokens)}`}
-                  </strong>
-                  <em>{`${seg.shareOfWindowPercent}%`}</em>
-                </span>
-              </div>
-            ))}
-          </div>
-        </section>
-      ) : null}
-
-      {attribution.topOffenders.length > 0 || cacheBusts.length > 0 ? (
-        <div className="context-diagnostics-grid">
-          {attribution.topOffenders.length > 0 ? (
-            <section className="context-model-card context-offenders-card" aria-label={l("Top context offenders", "Top 上下文吞金操作")}>
-              <header className="context-model-head">
-                <strong>
-                  <Flame size={13} aria-hidden="true" />
-                  {" "}
-                  {l("Top context offenders", "Top 上下文吞金操作")}
-                </strong>
-                <span>{l("Click to open Turn", "点击跳转对应轮次")}</span>
-              </header>
-              <div className="context-offender-list" role="list">
-                {attribution.topOffenders.slice(0, 5).map((item, idx) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    role="listitem"
-                    className="context-offender-row"
-                    onClick={() => onOpenTurn(item.turnId)}
-                  >
-                    <span className="context-offender-rank">{`#${idx + 1}`}</span>
-                    <span className="context-offender-main">
-                      <code>{item.toolName}</code>
-                      {item.targetLabel ? <span>{item.targetLabel}</span> : null}
-                    </span>
-                    <span className="context-offender-turn">
-                      {l(`Turn ${item.turnIndex + 1}`, `第 ${item.turnIndex + 1} 轮`)}
-                    </span>
-                    <strong className="context-offender-tok">
-                      {`~${formatTokenCount(item.estimatedTokens)}`}
-                    </strong>
-                    <ArrowUpRight size={12} className="context-offender-go" aria-hidden="true" />
-                  </button>
-                ))}
-              </div>
-            </section>
-          ) : null}
-
-          {cacheBusts.length > 0 ? (
-            <section className="context-model-card context-busts-card" aria-label={l("Cache bust root-cause diagnostics", "缓存失效根因诊断")}>
-              <header className="context-model-head">
-                <strong>
-                  <AlertTriangle size={13} aria-hidden="true" />
-                  {" "}
-                  {l("Cache invalidation diagnostics", "缓存失效根因诊断")}
-                </strong>
-                {bustPenaltyText ? (
-                  <span className="context-bust-penalty">
-                    {l(`Extra rebuild cost +${bustPenaltyText}`, `重写多耗费 +${bustPenaltyText}`)}
-                  </span>
-                ) : (
-                  <span>{l(`${cacheBusts.length} events`, `${cacheBusts.length} 次重建`)}</span>
-                )}
-              </header>
-              <div className="context-bust-list" role="list">
-                {cacheBusts.slice(0, 5).map((ev) => {
-                  const extraText = formatEstimatedCost(ev.extraCostUsd);
-                  const clickable = Boolean(ev.turnId);
-                  return (
-                    <button
-                      key={`bust-${ev.sampleIndex}`}
-                      type="button"
-                      role="listitem"
-                      className="context-bust-row"
-                      disabled={!clickable}
-                      onClick={() => { if (ev.turnId) onOpenTurn(ev.turnId); }}
-                    >
-                      <span className="context-bust-badge" data-reason={ev.reason}>
-                        {cacheBustBadgeLabel(ev.reason, language)}
-                      </span>
-                      <span className="context-bust-detail">
-                        {cacheBustDetailText(ev, language)}
-                      </span>
-                      {extraText && ev.reason !== "compaction_rebuild" ? (
-                        <strong className="context-bust-cost">{`+${extraText}`}</strong>
-                      ) : null}
-                      {ev.turnIndex !== null ? (
-                        <span className="context-offender-turn">
-                          {l(`T${ev.turnIndex + 1}`, `第 ${ev.turnIndex + 1} 轮`)}
-                        </span>
-                      ) : null}
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
-          ) : null}
-        </div>
-      ) : null}
-
-      {modelLedgerRows.length > 0 ? (
-        <section className="context-model-card" aria-label={l("Per-model spend in this session", "本会话分模型账单明细")}>
-          <header className="context-model-head">
-            <strong>{l("Per-model spend in this session", "本会话分模型账单明细")}</strong>
-            <span>
-              {l("Canonical merged model IDs", "已自动合并同模型不同渠道别名")}
-            </span>
-          </header>
-
-          <div className="context-model-stack-bar" aria-hidden="true">
-            {modelLedgerRows.map((row) => (
-              <i
-                key={row.model}
-                data-tone={row.tone}
-                style={{ width: `${Math.max(2, row.costSharePercent)}%` } as CSSProperties}
-              />
-            ))}
-          </div>
-
-          <div className="context-model-table">
-            <div className="context-model-row is-head" aria-hidden="true">
-              <span>{l("Model", "模型名称")}</span>
-              <span>{l("Prompts", "提问次数")}</span>
-              <span>{l("Uncached In", "新增输入")}</span>
-              <span>{l("Cache Read", "缓存命中")}</span>
-              <span>{l("Output", "输出")}</span>
-              <span>{l("Share", "花费占比")}</span>
-              <span className="is-end">{l("Est. Cost", "估算花费")}</span>
-            </div>
-
-            {modelLedgerRows.map((row) => {
-              const rowCost = formatEstimatedCost(row.estimatedCostUsd);
-              return (
-                <div key={row.model} className="context-model-row">
-                  <span className="context-model-name">
-                    <i className="context-model-dot" data-tone={row.tone} aria-hidden="true" />
-                    <code>{row.model}</code>
-                  </span>
-                  <span className="context-model-cell">{row.calls.toLocaleString()}</span>
-                  <span className="context-model-cell">
-                    {row.inputTokens > 0 ? formatTokenCount(row.inputTokens) : "—"}
-                  </span>
-                  <span className="context-model-cell">
-                    {row.cachedInputTokens > 0 ? formatTokenCount(row.cachedInputTokens) : "—"}
-                    {row.cacheHitPercent !== null ? (
-                      <em className="context-model-cache">{` (${row.cacheHitPercent}%)`}</em>
-                    ) : null}
-                  </span>
-                  <span className="context-model-cell">
-                    {row.outputTokens > 0 ? formatTokenCount(row.outputTokens) : formatTokenCount(row.totalTokens)}
-                  </span>
-                  <span className="context-model-share">
-                    <span className="context-model-share-track" aria-hidden="true">
-                      <i
-                        data-tone={row.tone}
-                        style={{ width: `${Math.min(100, Math.max(2, row.costSharePercent))}%` } as CSSProperties}
-                      />
-                    </span>
-                    <span>{`${row.costSharePercent}%`}</span>
-                  </span>
-                  <strong className="context-model-cost is-end">{rowCost ?? "—"}</strong>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      ) : null}
-
       {chart.points.length > 0 ? (
-      <>
-      <div className="context-toolbar">
+      <section className="context-model-card context-chart-card" aria-label={l("Context evolution and cache", "上下文演变与缓存水位")}>
+        <header className="context-model-head">
+          <strong>{l("Context evolution & cache", "上下文演变与缓存水位")}</strong>
+          <div className="context-zoom" role="group" aria-label={l("Zoom", "缩放")}>
+            <IconButton size="sm" label={l("Show more Turns", "显示更多轮次")} icon={<ZoomOut size={14} />} disabled={zoom <= MIN_ZOOM} onClick={() => zoomBy(1 / ZOOM_STEP)} />
+            <Button size="sm" variant="ghost" disabled={zoom === 1} onClick={() => zoomBy(1 / zoom)}>
+              {chart.turns.length > 100 ? l("About 100 Turns", "约 100 轮") : l("Fit all", "适配全部")}
+            </Button>
+            <IconButton size="sm" label={l("Show fewer Turns", "显示更少轮次")} icon={<ZoomIn size={14} />} disabled={zoom >= MAX_ZOOM} onClick={() => zoomBy(ZOOM_STEP)} />
+          </div>
+        </header>
         <div className="context-legend" aria-hidden="true">
           <span data-layer="cached">{l("Read from cache", "缓存读取")}</span>
           <span data-layer="created">{l("Written to cache", "本次新写入缓存")}</span>
@@ -949,108 +775,387 @@ export function ContextView({
             <span data-layer="bust">{l("Cache bust", "缓存失效点")}</span>
           ) : null}
         </div>
-        <div className="context-zoom" role="group" aria-label={l("Zoom", "缩放")}>
-          <IconButton size="sm" label={l("Show more Turns", "显示更多轮次")} icon={<ZoomOut size={14} />} disabled={zoom <= MIN_ZOOM} onClick={() => zoomBy(1 / ZOOM_STEP)} />
-          <Button size="sm" variant="ghost" disabled={zoom === 1} onClick={() => zoomBy(1 / zoom)}>{l("About 100 Turns", "约 100 轮")}</Button>
-          <IconButton size="sm" label={l("Show fewer Turns", "显示更少轮次")} icon={<ZoomIn size={14} />} disabled={zoom >= MAX_ZOOM} onClick={() => zoomBy(ZOOM_STEP)} />
-        </div>
-      </div>
-      <div className="context-chart">
-        <div className="context-axis" aria-hidden="true">
-          {gridLines.map((value) => (
-            <span key={value} style={{ top: scale(value) }}>{formatTokenCount(value)}</span>
-          ))}
-        </div>
-        <div className="context-scroll" ref={scrollRef}>
-          <svg
-            width={width}
-            height={CHART_HEIGHT + 22}
-            role="img"
-            aria-label={l(
-              `Context sent by each of ${summary.calls} model calls, up to ${formatTokenCount(summary.peak)} tokens. Click a call to open its Turn in the trajectory.`,
-              `${summary.calls} 次模型调用各自发送的上下文，最多 ${formatTokenCount(summary.peak)} Token。点击某次调用，在轨迹中打开它所在的轮次。`,
-            )}
-            onMouseMove={(event) => {
-              const rect = event.currentTarget.getBoundingClientRect();
-              const index = Math.floor((event.clientX - rect.left) / callWidth);
-              setHovered(index >= 0 && index < chart.points.length ? index : null);
-              const visible = scrollRef.current?.getBoundingClientRect();
-              setTipOnLeft(visible !== undefined && event.clientX > visible.left + visible.width / 2);
-            }}
-            onMouseLeave={() => setHovered(null)}
-            onClick={() => {
-              const turnId = point?.sample.turnId;
-              if (turnId) onOpenTurn(turnId);
-            }}
-          >
+        <div className="context-chart">
+          <div className="context-axis" aria-hidden="true">
             {gridLines.map((value) => (
-              <line key={value} className="context-grid" x1={0} x2={width} y1={scale(value)} y2={scale(value)} />
+              <span key={value} style={{ top: scale(value) }}>{formatTokenCount(value)}</span>
             ))}
-            {visibleTurnLines.map((turn) => (
-              <line key={`turn-${turn.index}`} className="context-turn" x1={turn.index * callWidth} x2={turn.index * callWidth} y1={TOP_GAP} y2={CHART_HEIGHT} />
-            ))}
-            <path className="context-area" data-layer="cached" d={svgGeometry.cachedArea} />
-            <path className="context-area" data-layer="created" d={svgGeometry.createdArea} />
-            <path className="context-area" data-layer="input" d={svgGeometry.inputArea} />
-            <polyline className="context-line" points={svgGeometry.totalLine} />
-            {svgGeometry.compactionIndices.map((index) => (
-              <line key={`compaction-${index}`} className="context-compaction" x1={index * callWidth} x2={index * callWidth} y1={TOP_GAP} y2={CHART_HEIGHT} />
-            ))}
-            {nonCompactionBusts.map((bust) => {
-              const pt = chart.points[bust.sampleIndex];
-              if (!pt) return null;
-              return (
-                <circle
-                  key={`bust-dot-${bust.sampleIndex}`}
-                  className="context-bust-marker"
-                  cx={bust.sampleIndex * callWidth + callWidth / 2}
-                  cy={scale(pt.total)}
-                  r={4}
-                />
-              );
-            })}
-            {labelledTurns.map((turn) => (
-              <text key={`label-${turn.index}`} className="context-turn-label" x={turn.index * callWidth + 2} y={CHART_HEIGHT + 15}>
-                {turn.turnIndex === null ? "" : l(`Turn ${turn.turnIndex + 1}`, `第 ${turn.turnIndex + 1} 轮`)}
-              </text>
-            ))}
-            {hovered !== null ? (
-              <line className="context-cursor" x1={hovered * callWidth + callWidth / 2} x2={hovered * callWidth + callWidth / 2} y1={TOP_GAP} y2={CHART_HEIGHT} />
-            ) : null}
-          </svg>
-          {point && hovered !== null ? (
-            <div
-              className="context-tip"
-              role="status"
-              data-side={tipOnLeft ? "left" : "right"}
-              style={{ left: tipOnLeft ? hovered * callWidth - 8 : hovered * callWidth + callWidth + 8 }}
+          </div>
+          <div className="context-scroll" ref={scrollRef} data-no-history-swipe="true">
+            <svg
+              width={svgWidth}
+              height={CHART_HEIGHT + 22}
+              role="img"
+              aria-label={l(
+                `Context sent by each of ${summary.calls} model calls, up to ${formatTokenCount(summary.peak)} tokens. Click a call to open its Turn in the trajectory.`,
+                `${summary.calls} 次模型调用各自发送的上下文，最多 ${formatTokenCount(summary.peak)} Token。点击某次调用，在轨迹中打开它所在的轮次。`,
+              )}
+              onMouseMove={(event) => {
+                const rect = event.currentTarget.getBoundingClientRect();
+                const index = Math.floor((event.clientX - rect.left) / callWidth);
+                setHovered(index >= 0 && index < chart.points.length ? index : null);
+                const visible = scrollRef.current?.getBoundingClientRect();
+                setTipOnLeft(visible !== undefined && event.clientX > visible.left + visible.width / 2);
+              }}
+              onMouseLeave={() => setHovered(null)}
+              onClick={() => {
+                const turnId = point?.sample.turnId;
+                if (turnId) onOpenTurn(turnId);
+              }}
             >
-              <strong>
-                {point.sample.turnIndex === null ? l("Before the first Turn", "第一轮之前") : l(`Turn ${point.sample.turnIndex + 1}`, `第 ${point.sample.turnIndex + 1} 轮`)}
-                {" · "}
-                {formatMessageTime(point.sample.occurredAt, language)}
-              </strong>
-              <span>{l(`Context ${point.total.toLocaleString()}`, `上下文 ${point.total.toLocaleString()}`)}{point.compacted ? l(" · after a compaction", " · 压缩之后") : ""}</span>
-              <span>
-                {l(
-                  `Cache ${formatTokenCount(point.sample.cachedInputTokens)} · written ${formatTokenCount(point.sample.cacheCreationInputTokens)} · uncached ${formatTokenCount(point.sample.inputTokens)}`,
-                  `缓存 ${formatTokenCount(point.sample.cachedInputTokens)} · 新写入 ${formatTokenCount(point.sample.cacheCreationInputTokens)} · 未缓存 ${formatTokenCount(point.sample.inputTokens)}`,
-                )}
-              </span>
-              {hoveredBust ? (
-                <span className="context-tip-bust">
-                  {`${cacheBustBadgeLabel(hoveredBust.reason, language)} · ${cacheBustDetailText(hoveredBust, language)}`}
+              {gridLines.map((value) => (
+                <line key={value} className="context-grid" x1={0} x2={width} y1={scale(value)} y2={scale(value)} />
+              ))}
+              {visibleTurnLines.map((turn) => (
+                <line key={`turn-${turn.index}`} className="context-turn" x1={turn.index * callWidth} x2={turn.index * callWidth} y1={TOP_GAP} y2={CHART_HEIGHT} />
+              ))}
+              <path className="context-area" data-layer="cached" d={svgGeometry.cachedArea} />
+              <path className="context-area" data-layer="created" d={svgGeometry.createdArea} />
+              <path className="context-area" data-layer="input" d={svgGeometry.inputArea} />
+              <polyline className="context-line" points={svgGeometry.totalLine} />
+              {svgGeometry.compactionIndices.map((index) => (
+                <line key={`compaction-${index}`} className="context-compaction" x1={index * callWidth} x2={index * callWidth} y1={TOP_GAP} y2={CHART_HEIGHT} />
+              ))}
+              {nonCompactionBusts.map((bust) => {
+                const pt = chart.points[bust.sampleIndex];
+                if (!pt) return null;
+                return (
+                  <circle
+                    key={`bust-dot-${bust.sampleIndex}`}
+                    className="context-bust-marker"
+                    cx={bust.sampleIndex * callWidth + callWidth / 2}
+                    cy={scale(pt.total)}
+                    r={4}
+                  />
+                );
+              })}
+              {labelledTurns.map(({ turn, x, alignEnd }) => (
+                <text
+                  key={`label-${turn.index}`}
+                  className="context-turn-label"
+                  x={x}
+                  y={CHART_HEIGHT + 15}
+                  textAnchor={alignEnd ? "end" : undefined}
+                >
+                  {turn.turnIndex === null ? "" : l(`Turn ${turn.turnIndex + 1}`, `第 ${turn.turnIndex + 1} 轮`)}
+                </text>
+              ))}
+              {hovered !== null ? (
+                <line className="context-cursor" x1={hovered * callWidth + callWidth / 2} x2={hovered * callWidth + callWidth / 2} y1={TOP_GAP} y2={CHART_HEIGHT} />
+              ) : null}
+            </svg>
+            {point && hovered !== null ? (
+              <div
+                className="context-tip"
+                role="status"
+                data-side={tipOnLeft ? "left" : "right"}
+                style={{ left: tipOnLeft ? hovered * callWidth - 8 : hovered * callWidth + callWidth + 8 }}
+              >
+                <strong>
+                  {point.sample.turnIndex === null ? l("Before the first Turn", "第一轮之前") : l(`Turn ${point.sample.turnIndex + 1}`, `第 ${point.sample.turnIndex + 1} 轮`)}
+                  {" · "}
+                  {formatMessageTime(point.sample.occurredAt, language)}
+                </strong>
+                <span>{l(`Context ${point.total.toLocaleString()}`, `上下文 ${point.total.toLocaleString()}`)}{point.compacted ? l(" · after a compaction", " · 压缩之后") : ""}</span>
+                <span>
+                  {l(
+                    `Cache ${formatTokenCount(point.sample.cachedInputTokens)} · written ${formatTokenCount(point.sample.cacheCreationInputTokens)} · uncached ${formatTokenCount(point.sample.inputTokens)}`,
+                    `缓存 ${formatTokenCount(point.sample.cachedInputTokens)} · 新写入 ${formatTokenCount(point.sample.cacheCreationInputTokens)} · 未缓存 ${formatTokenCount(point.sample.inputTokens)}`,
+                  )}
                 </span>
-              ) : null}
-              <span>{l(`Output ${formatTokenCount(point.sample.outputTokens)}`, `输出 ${formatTokenCount(point.sample.outputTokens)}`)}</span>
-              {pointModelText || pointCostText ? (
-                <span>{[pointModelText, pointCostText].filter(Boolean).join(" · ")}</span>
-              ) : null}
-            </div>
+                {hoveredBust ? (
+                  <span className="context-tip-bust">
+                    {`${cacheBustBadgeLabel(hoveredBust.reason, language)} · ${cacheBustDetailText(hoveredBust, language)}`}
+                  </span>
+                ) : null}
+                <span>{l(`Output ${formatTokenCount(point.sample.outputTokens)}`, `输出 ${formatTokenCount(point.sample.outputTokens)}`)}</span>
+                {pointModelText || pointCostText ? (
+                  <span>{[pointModelText, pointCostText].filter(Boolean).join(" · ")}</span>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        </div>
+      </section>
+      ) : null}
+
+      {showWaffle || modelLedgerRows.length > 0 ? (
+        <div className="context-breakdown-grid">
+          {showWaffle ? (
+            <section className="context-model-card context-attribution-card" aria-label={l("Context window waffle and attribution", "上下文百格空间图与构成归因")}>
+              <header className="context-model-head">
+                <strong>{l("Context window waffle & attribution", "上下文百格空间图与构成归因")}</strong>
+                <span className="context-precision-badge" data-precision={attribution.precision}>
+                  {attribution.precision === "wire"
+                    ? l("Gateway wire-exact", "网关报文字节实测")
+                    : l(`Calibrated to ${formatTokenCount(waffle.usedTokens)} live`, `按当前 ${formatTokenCount(waffle.usedTokens)} 载荷归因`)}
+                </span>
+              </header>
+
+              <div className="context-headroom-bar">
+                <span className="context-headroom-usage">
+                  {l(
+                    `Window ${formatTokenCount(waffle.usedTokens)} / ${formatTokenCount(waffle.windowTokens)} (${waffle.usedPercent}%) · Free ${formatTokenCount(waffle.freeTokens)}`,
+                    `窗口占用 ${formatTokenCount(waffle.usedTokens)} / ${formatTokenCount(waffle.windowTokens)} (${waffle.usedPercent}%) · 空闲 ${formatTokenCount(waffle.freeTokens)}`,
+                  )}
+                </span>
+                <span className="context-headroom-pill" data-tone={waffle.headroom.healthTone}>
+                  {waffle.headroom.estimatedCallsRemaining !== null
+                    ? l(
+                        `+${formatTokenCount(waffle.headroom.medianGrowthTokens)}/call · ~${waffle.headroom.estimatedCallsRemaining} calls left`,
+                        `+${formatTokenCount(waffle.headroom.medianGrowthTokens)}/次 · 预计还可运行 ~${waffle.headroom.estimatedCallsRemaining} 次调用`,
+                      )
+                    : l(
+                        `${Math.max(0, 100 - waffle.usedPercent)}% headroom free`,
+                        `剩余容量 ${Math.max(0, 100 - waffle.usedPercent)}%`,
+                      )}
+                </span>
+              </div>
+
+              <div className="context-waffle-layout">
+                <div
+                  className="context-waffle-grid"
+                  role="img"
+                  aria-label={l(
+                    `100-cell context window waffle map: ${waffle.usedPercent}% used of ${formatTokenCount(waffle.windowTokens)} window`,
+                    `上下文百格空间图：${formatTokenCount(waffle.windowTokens)} 窗口已占用 ${waffle.usedPercent}%`,
+                  )}
+                  onMouseLeave={() => setFocusedWaffleLayer(null)}
+                >
+                  {waffle.cells.map((layerId, cellIdx) => (
+                    <i
+                      key={`waffle-${cellIdx}`}
+                      className="context-waffle-cell"
+                      data-layer={layerId}
+                      data-dimmed={focusedWaffleLayer !== null && focusedWaffleLayer !== layerId ? "true" : undefined}
+                      onMouseEnter={() => setFocusedWaffleLayer(layerId)}
+                      title={`${waffleLayerTitle(layerId, language)} (${cellIdx + 1}/100)`}
+                    />
+                  ))}
+                </div>
+
+                <div className="context-attr-grid" data-layout={visibleWaffleSegments.length <= 2 ? "stack" : "grid"}>
+                  {visibleWaffleSegments.map((seg, idx) => {
+                    const spanFull = visibleWaffleSegments.length % 2 === 1 && idx === visibleWaffleSegments.length - 1;
+                    return (
+                      <div
+                        key={seg.id}
+                        className={`context-attr-item${spanFull ? " is-span-full" : ""}`}
+                        data-active={focusedWaffleLayer === seg.id ? "true" : undefined}
+                        onMouseEnter={() => setFocusedWaffleLayer(seg.id)}
+                        onMouseLeave={() => setFocusedWaffleLayer(null)}
+                        title={seg.items.length > 0 ? seg.items.join(", ") : undefined}
+                      >
+                        <div className="context-attr-top">
+                          <span className="context-attr-label">
+                            <i className="context-attr-dot" data-layer={seg.id} aria-hidden="true" />
+                            <span>{waffleLayerTitle(seg.id, language)}</span>
+                          </span>
+                          <span className="context-attr-val">
+                            <strong>
+                              {seg.id === "free_space"
+                                ? formatTokenCount(seg.tokens)
+                                : `~${formatTokenCount(seg.tokens)}`}
+                            </strong>
+                            <em>{`${seg.shareOfWindowPercent}%`}</em>
+                          </span>
+                        </div>
+                        <span className="context-attr-bar" aria-hidden="true">
+                          <i data-layer={seg.id} style={{ width: `${Math.min(100, Math.max(2, seg.shareOfWindowPercent))}%` } as CSSProperties} />
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </section>
+          ) : null}
+
+          {modelLedgerRows.length > 0 ? (
+            <section className="context-model-card" aria-label={l("Per-model spend in this session", "本会话分模型账单明细")}>
+              <header className="context-model-head">
+                <strong>{l("Per-model spend in this session", "本会话分模型账单明细")}</strong>
+                <span>
+                  {l("Canonical merged model IDs", "已自动合并同模型不同渠道别名")}
+                </span>
+              </header>
+
+              <div className="context-model-stack-bar" aria-hidden="true">
+                {modelLedgerRows.map((row) => (
+                  <i
+                    key={row.model}
+                    data-tone={row.tone}
+                    style={{ width: `${Math.max(2, row.costSharePercent)}%` } as CSSProperties}
+                  />
+                ))}
+              </div>
+
+              <div className="context-model-table">
+                <div className="context-model-row is-head" aria-hidden="true">
+                  <span>{l("Model", "模型名称")}</span>
+                  <span>{l("Prompts", "提问次数")}</span>
+                  <span>{l("Uncached In", "新增输入")}</span>
+                  <span>{l("Cache Read", "缓存命中")}</span>
+                  <span>{l("Output", "输出")}</span>
+                  <span>{l("Share", "花费占比")}</span>
+                  <span className="is-end">{l("Est. Cost", "估算花费")}</span>
+                </div>
+
+                {modelLedgerRows.map((row) => {
+                  const rowCost = formatEstimatedCost(row.estimatedCostUsd);
+                  return (
+                    <div key={row.model} className="context-model-row">
+                      <span className="context-model-name">
+                        <i className="context-model-dot" data-tone={row.tone} aria-hidden="true" />
+                        <code>{row.model}</code>
+                      </span>
+                      <span className="context-model-cell">{row.calls.toLocaleString()}</span>
+                      <span className="context-model-cell">
+                        {row.inputTokens > 0 ? formatTokenCount(row.inputTokens) : "—"}
+                      </span>
+                      <span className="context-model-cell">
+                        {row.cachedInputTokens > 0 ? formatTokenCount(row.cachedInputTokens) : "—"}
+                        {row.cacheHitPercent !== null ? (
+                          <em className="context-model-cache">{` (${row.cacheHitPercent}%)`}</em>
+                        ) : null}
+                      </span>
+                      <span
+                        className="context-model-cell"
+                        title={row.outputTokens <= 0 && row.totalTokens > 0
+                          ? l(
+                            `Total ${formatTokenCount(row.totalTokens)} tokens (no per-direction breakdown)`,
+                            `总计 ${formatTokenCount(row.totalTokens)} Token（无输入/输出拆分记录）`,
+                          )
+                          : undefined}
+                      >
+                        {row.outputTokens > 0 ? formatTokenCount(row.outputTokens) : "—"}
+                      </span>
+                      <span className="context-model-share">
+                        <span className="context-model-share-track" aria-hidden="true">
+                          <i
+                            data-tone={row.tone}
+                            style={{ width: `${Math.min(100, Math.max(2, row.costSharePercent))}%` } as CSSProperties}
+                          />
+                        </span>
+                        <span>{`${row.costSharePercent}%`}</span>
+                      </span>
+                      <strong className="context-model-cost is-end">{rowCost ?? "—"}</strong>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
           ) : null}
         </div>
-      </div>
-      </>
+      ) : null}
+
+      {hasOffenders || hasBusts ? (
+        <section className="context-model-card context-diagnostics-card" aria-label={l("Diagnostics and top offenders", "缓存失效与上下文吞金诊断")}>
+          <header className="context-model-head">
+            {hasOffenders && hasBusts ? (
+              <div className="context-diag-tabs" role="group" aria-label={l("Diagnostic view", "诊断视图")}>
+                <button
+                  type="button"
+                  className="context-diag-tab"
+                  aria-pressed={activeDiagTab === "busts"}
+                  onClick={() => setDiagTab("busts")}
+                >
+                  <AlertTriangle size={12} aria-hidden="true" />
+                  <span>{l("Cache invalidation", "缓存失效诊断")}</span>
+                  <span className="context-diag-tab-count">
+                    {bustPenaltyText ? `${cacheBusts.length} · +${bustPenaltyText}` : cacheBusts.length}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="context-diag-tab"
+                  aria-pressed={activeDiagTab === "offenders"}
+                  onClick={() => setDiagTab("offenders")}
+                >
+                  <Flame size={12} aria-hidden="true" />
+                  <span>{l("Top context offenders", "Top 上下文吞金")}</span>
+                  <span className="context-diag-tab-count">{Math.min(5, attribution.topOffenders.length)}</span>
+                </button>
+              </div>
+            ) : hasBusts ? (
+              <strong>
+                <AlertTriangle size={13} aria-hidden="true" />
+                {" "}
+                {l("Cache invalidation diagnostics", "缓存失效根因诊断")}
+              </strong>
+            ) : (
+              <strong>
+                <Flame size={13} aria-hidden="true" />
+                {" "}
+                {l("Top context offenders", "Top 上下文吞金操作")}
+              </strong>
+            )}
+            <span>
+              {activeDiagTab === "busts" && !hasOffenders && bustPenaltyText
+                ? l(`Extra rebuild cost +${bustPenaltyText}`, `重写多耗费 +${bustPenaltyText}`)
+                : l("Click to open Turn", "点击跳转对应轮次")}
+            </span>
+          </header>
+
+          {activeDiagTab === "busts" && hasBusts ? (
+            <div className="context-bust-list" role="list">
+              {cacheBusts.slice(0, 5).map((ev) => {
+                const extraText = formatEstimatedCost(ev.extraCostUsd);
+                const clickable = Boolean(ev.turnId);
+                return (
+                  <button
+                    key={`bust-${ev.sampleIndex}`}
+                    type="button"
+                    role="listitem"
+                    className="context-bust-row"
+                    disabled={!clickable}
+                    onClick={() => { if (ev.turnId) onOpenTurn(ev.turnId); }}
+                  >
+                    <span className="context-bust-badge" data-reason={ev.reason}>
+                      {cacheBustBadgeLabel(ev.reason, language)}
+                    </span>
+                    <span className="context-bust-detail">
+                      {cacheBustDetailText(ev, language)}
+                    </span>
+                    {extraText && ev.reason !== "compaction_rebuild" ? (
+                      <strong className="context-bust-cost">{`+${extraText}`}</strong>
+                    ) : null}
+                    {ev.turnIndex !== null ? (
+                      <span className="context-offender-turn">
+                        {l(`T${ev.turnIndex + 1}`, `第 ${ev.turnIndex + 1} 轮`)}
+                      </span>
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
+          ) : hasOffenders ? (
+            <div className="context-offender-list" role="list">
+              {attribution.topOffenders.slice(0, 5).map((item, idx) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="listitem"
+                  className="context-offender-row"
+                  onClick={() => onOpenTurn(item.turnId)}
+                >
+                  <span className="context-offender-rank">{`#${idx + 1}`}</span>
+                  <span className="context-offender-main">
+                    <code>{item.toolName}</code>
+                    {item.targetLabel ? <span>{item.targetLabel}</span> : null}
+                  </span>
+                  <span className="context-offender-turn">
+                    {l(`Turn ${item.turnIndex + 1}`, `第 ${item.turnIndex + 1} 轮`)}
+                  </span>
+                  <strong className="context-offender-tok">
+                    {`~${formatTokenCount(item.estimatedTokens)}`}
+                  </strong>
+                  <ArrowUpRight size={12} className="context-offender-go" aria-hidden="true" />
+                </button>
+              ))}
+            </div>
+          ) : null}
+        </section>
       ) : null}
 
       {session ? <SessionContextComponentsPanel session={session} language={language} /> : null}

@@ -214,16 +214,43 @@ function normalizeShellCommand(raw: string): string {
     .slice(0, 140);
 }
 
+function unwrapSpanInput(input: Record<string, unknown>): Record<string, unknown> {
+  const rawText = input.text;
+  if (typeof rawText === "string") {
+    const trimmed = rawText.trim();
+    if (trimmed.startsWith("{")) {
+      try {
+        const parsed: unknown = JSON.parse(trimmed);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          return parsed as Record<string, unknown>;
+        }
+      } catch (error) {
+        // Plain text starting with `{` is not a JSON wrapper; fall through to the original object.
+        if (!(error instanceof SyntaxError)) throw error;
+      }
+    }
+  }
+  return input;
+}
+
+function cleanTargetSnippet(raw: string, maxLen: number): string {
+  const cleaned = raw
+    .replace(/^#+\s*/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen)}…` : cleaned;
+}
+
 function extractSpanTarget(span: SessionTraceSpan): {
   rawTarget: string;
   shortTarget: string;
 } {
-  const input = span.input;
-  if (!input) {
+  if (!span.input) {
     return { rawTarget: "", shortTarget: "" };
   }
+  const input = unwrapSpanInput(span.input);
 
-  for (const pathKey of ["file_path", "path", "target_file", "notebook_path", "filePath", "Path"]) {
+  for (const pathKey of ["file_path", "path", "target_file", "notebook_path", "filePath", "Path", "TargetFile", "AbsolutePath", "DirectoryPath"]) {
     const val = input[pathKey];
     if (typeof val === "string" && val.trim()) {
       const clean = val.trim();
@@ -250,13 +277,13 @@ function extractSpanTarget(span: SessionTraceSpan): {
     }
   }
 
-  for (const queryKey of ["query", "pattern", "url", "prompt", "recipient"]) {
+  for (const queryKey of ["query", "Query", "pattern", "Pattern", "url", "Url", "prompt", "Prompt", "plan", "Description", "toolSummary", "recipient"]) {
     const val = input[queryKey];
     if (typeof val === "string" && val.trim()) {
-      const clean = val.trim().replace(/\s+/g, " ").slice(0, 120);
+      const clean = cleanTargetSnippet(val, 120);
       return {
         rawTarget: clean,
-        shortTarget: clean.length > 52 ? `${clean.slice(0, 52)}…` : clean,
+        shortTarget: cleanTargetSnippet(clean, 52),
       };
     }
   }
@@ -347,7 +374,9 @@ function isSpanFailed(span: SessionTraceSpan): boolean {
 
 export type DiagnosticTurn = Pick<SessionTurnDetail,
   "id" | "turnIndex" | "spans" | "startedAt"
->;
+> & {
+  status?: SessionTurnDetail["status"];
+};
 
 function outputSize(span: SessionTraceSpan): number {
   return span.diagnostics?.outputChars ?? (estimatePayloadChars(span.output) || span.error?.length || 0);
@@ -635,6 +664,10 @@ export function analyzeSessionAnomalies(
     if (anomaly.kind === "doom_loop") penalty += anomaly.severity === "critical" ? 24 : 14;
     else penalty += anomaly.severity === "critical" ? 18 : 10;
   }
+  const failedTurns = turns.filter((turn) => turn.status === "failed").length;
+  const uncoveredToolErrors = flatCalls.filter((call) => call.failed && !bySpanId.has(call.span.id)).length;
+  penalty += Math.min(30, failedTurns * 6);
+  penalty += Math.min(24, uncoveredToolErrors * 4);
   const healthScore = Math.max(15, 100 - Math.min(85, penalty));
 
   return {

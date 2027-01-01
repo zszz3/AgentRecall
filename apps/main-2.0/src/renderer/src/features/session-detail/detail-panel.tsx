@@ -20,6 +20,7 @@ import {
   mergeSessionModelUsages,
 } from "../../format-count";
 import { localize, type LanguageMode } from "../../language";
+import { Collapsible } from "../../ui/collapsible";
 import type { LiveSessionState } from "../../live-filter";
 import type { ActionStatus } from "../../app-types";
 import { searchHighlightTerms } from "../../search-highlight";
@@ -82,6 +83,8 @@ export function DetailPanel({
   onRename,
   onAddTag,
   onRemoveTag,
+  onToggleFavorite,
+  onToggleHidden,
   canResume,
   canOpenApp,
   canMigrate,
@@ -136,6 +139,8 @@ export function DetailPanel({
   onRename: () => void;
   onAddTag: () => void;
   onRemoveTag: (tagName: string) => void;
+  onToggleFavorite?: () => void;
+  onToggleHidden?: () => void;
   canResume: boolean;
   canOpenApp?: boolean;
   canMigrate: boolean;
@@ -189,7 +194,8 @@ export function DetailPanel({
     });
   };
 
-  const [view, setView] = useState<DetailView>("trajectory");
+  const [view, setView] = useState<DetailView>(() => (diagnosticSpanIds !== undefined ? "trajectory" : "turns"));
+  const [modelsExpanded, setModelsExpanded] = useState(false);
   const [trajectoryFindRequest, setTrajectoryFindRequest] = useState(0);
   /** The Turn a click on the context chart asked the trajectory to open at. */
   const [trajectoryTurnId, setTrajectoryTurnId] = useState<string | null>(null);
@@ -293,8 +299,10 @@ export function DetailPanel({
 
   useEffect(() => {
     pendingInitialScrollRef.current = session.sessionKey;
-    setView("trajectory");
+    setView(diagnosticSpanIds !== undefined ? "trajectory" : "turns");
+    setModelsExpanded(false);
     setTrajectoryTurnId(null);
+    setTrajectoryFindRequest(0);
     setRoleFilter("all");
     setTurnSearchMatchCount(0);
     setPanelSearchOpen(false);
@@ -308,7 +316,10 @@ export function DetailPanel({
     if (turns !== null) {
       if (turnsLoading || turns.length === 0) return;
       const frame = window.requestAnimationFrame(() => {
-        if (matchedTurnId === null) bodyRef.current?.scrollTo({ top: 0 });
+        if (matchedTurnId === null) {
+          bodyRef.current?.querySelector<HTMLElement>('.turn-list[data-virtualized="true"], .conversation')?.scrollTo({ top: 0 });
+          bodyRef.current?.scrollTo({ top: 0 });
+        }
         pendingInitialScrollRef.current = null;
       });
       return () => window.cancelAnimationFrame(frame);
@@ -368,6 +379,7 @@ export function DetailPanel({
       if (event.key === "Escape" && panelSearchOpen) {
         closePanelSearch();
         event.preventDefault();
+        event.stopPropagation();
         return;
       }
 
@@ -375,36 +387,36 @@ export function DetailPanel({
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "BUTTON") return;
       // The trajectory ledger and the context chart scroll themselves; the panel body around them does not move.
       if (trajectoryMode || contextMode) return;
-      const headerBottom = el.querySelector(".detail-header")?.getBoundingClientRect().bottom ?? 0;
-      const obscuredHeight = Math.min(el.clientHeight, Math.max(0, headerBottom - el.getBoundingClientRect().top - el.clientTop));
-      const page = (el.clientHeight - obscuredHeight) * 0.9;
+      const scrollEl = el.querySelector<HTMLElement>('.turn-list[data-virtualized="true"], .turn-conversation, .conversation') ?? el;
+      const page = Math.max(120, scrollEl.clientHeight * 0.9);
       switch (event.key) {
         case "ArrowDown":
-          el.scrollBy({ top: 64 });
+          scrollEl.scrollBy({ top: 64 });
           break;
         case "ArrowUp":
-          el.scrollBy({ top: -64 });
+          scrollEl.scrollBy({ top: -64 });
           break;
         case "PageDown":
         case " ":
-          el.scrollBy({ top: page });
+          scrollEl.scrollBy({ top: page });
           break;
         case "PageUp":
-          el.scrollBy({ top: -page });
+          scrollEl.scrollBy({ top: -page });
           break;
         case "Home":
-          el.scrollTo({ top: 0 });
+          scrollEl.scrollTo({ top: 0 });
           break;
         case "End":
-          el.scrollTo({ top: el.scrollHeight });
+          scrollEl.scrollTo({ top: scrollEl.scrollHeight });
           break;
         default:
           return;
       }
       event.preventDefault();
     };
-    window.addEventListener("keydown", onKey, inline);
-    return () => window.removeEventListener("keydown", onKey, inline);
+    const useCapture = inline || panelSearchOpen;
+    window.addEventListener("keydown", onKey, useCapture);
+    return () => window.removeEventListener("keydown", onKey, useCapture);
   }, [contextMode, inline, panelSearchOpen, trajectoryMode, turns]);
 
   const chooseView = (next: DetailView) => {
@@ -484,8 +496,37 @@ export function DetailPanel({
           liveState={liveState}
           language={language}
           readOnly={readOnly}
-          hideClose={inline}
+          hideClose={false}
           traceCount={traceCount}
+          actions={!readOnly ? (
+            <DetailActions
+              session={session}
+              language={language}
+              actionRunning={actionStatus?.kind === "running"}
+              revealLabel={revealLabel}
+              showItermAction={showItermAction}
+              canResume={canResume}
+              canOpenApp={canOpenApp}
+              canMigrate={canMigrate}
+              migrationTitle={migrationTitle}
+              remoteUploadDisabled={remoteUploadDisabled}
+              onResume={onResume}
+              onResumeIterm={onResumeIterm}
+              onOpenApp={onOpenApp}
+              onReveal={onReveal}
+              onAddTag={onAddTag}
+              onToggleFavorite={onToggleFavorite}
+              onToggleHidden={onToggleHidden}
+              onMigrate={onMigrate}
+              onUploadRemote={onUploadRemote}
+              onCopyResume={onCopyResume}
+              onCopyMarkdown={onCopyMarkdown}
+              onExportMarkdown={onExportMarkdown}
+              onExportJson={onExportJson}
+              onCopyPlain={onCopyPlain}
+              onDelete={onDelete}
+            />
+          ) : undefined}
           onRename={onRename}
           onClose={onClose}
         >
@@ -509,33 +550,6 @@ export function DetailPanel({
         </DetailHeader>
         <div className="detail-body-chrome">
           <RuntimeInvocationHistory session={session} language={language} />
-          {!readOnly ? (
-            <DetailActions
-              session={session}
-              language={language}
-              actionRunning={actionStatus?.kind === "running"}
-              revealLabel={revealLabel}
-              showItermAction={showItermAction}
-              canResume={canResume}
-              canOpenApp={canOpenApp}
-              canMigrate={canMigrate}
-              migrationTitle={migrationTitle}
-              remoteUploadDisabled={remoteUploadDisabled}
-              onResume={onResume}
-              onResumeIterm={onResumeIterm}
-              onOpenApp={onOpenApp}
-              onReveal={onReveal}
-              onAddTag={onAddTag}
-              onMigrate={onMigrate}
-              onUploadRemote={onUploadRemote}
-              onCopyResume={onCopyResume}
-              onCopyMarkdown={onCopyMarkdown}
-              onExportMarkdown={onExportMarkdown}
-              onExportJson={onExportJson}
-              onCopyPlain={onCopyPlain}
-              onDelete={onDelete}
-            />
-          ) : null}
 
           {showTelemetryStrip ? (
             <div className="detail-telemetry-strip" aria-label={l("Current session telemetry", "当前会话统计")}>
@@ -566,7 +580,7 @@ export function DetailPanel({
 
               {mergedModels.length > 0 ? (
                 <div className="detail-model-list" aria-label={l("Models used", "使用的模型")}>
-                  {mergedModels.map((entry) => {
+                  {mergedModels.slice(0, 2).map((entry) => {
                     const entryCost = formatApproxCost(entry.estimatedCostUsd, language, { compact: true });
                     const sharePct = mergedModels.length > 1 && totalModelCost > 0 && (entry.estimatedCostUsd ?? 0) > 0
                       ? `${Math.round(((entry.estimatedCostUsd ?? 0) / totalModelCost) * 100)}%`
@@ -602,24 +616,91 @@ export function DetailPanel({
                       </span>
                     );
                   })}
+                  {mergedModels.length > 2 ? (
+                    <button
+                      type="button"
+                      className="detail-model-chip is-clickable"
+                      onClick={() => setModelsExpanded((current) => !current)}
+                      aria-expanded={modelsExpanded}
+                    >
+                      <span>
+                        {modelsExpanded
+                          ? l("Collapse", "收起")
+                          : l(`+${mergedModels.length - 2} models`, `+${mergedModels.length - 2} 个模型`)}
+                      </span>
+                    </button>
+                  ) : null}
+                  {mergedModels.length > 2 ? (
+                    <Collapsible open={modelsExpanded} animate className="detail-model-list-collapsible">
+                      <div className="detail-model-list-extra">
+                        {mergedModels.slice(2).map((entry) => {
+                          const entryCost = formatApproxCost(entry.estimatedCostUsd, language, { compact: true });
+                          const sharePct = mergedModels.length > 1 && totalModelCost > 0 && (entry.estimatedCostUsd ?? 0) > 0
+                            ? `${Math.round(((entry.estimatedCostUsd ?? 0) / totalModelCost) * 100)}%`
+                            : null;
+                          const tone = classifyModelSpendTone(entry.model);
+                          const labelParts = [
+                            formatModelDisplayName(entry.model),
+                            l(entry.calls === 1 ? "1 prompt" : `${entry.calls} prompts`, `${entry.calls} 次提问`),
+                            ...(entry.totalTokens > 0 ? [formatTokenCount(entry.totalTokens)] : []),
+                            ...(entryCost ? [entryCost] : []),
+                            ...(sharePct ? [sharePct] : []),
+                          ];
+                          return turns !== null ? (
+                            <button
+                              key={entry.model}
+                              type="button"
+                              className="detail-model-chip is-clickable"
+                              title={`${formatModelUsageTooltip([entry], language)}\n${l("Click to view model & context breakdown", "点击查看本会话分模型账单与上下文明细")}`}
+                              onClick={() => chooseView("context")}
+                            >
+                              <i className="detail-model-dot" data-tone={tone} aria-hidden="true" />
+                              <span>{labelParts.join(" · ")}</span>
+                            </button>
+                          ) : (
+                            <span
+                              key={entry.model}
+                              className="detail-model-chip"
+                              title={formatModelUsageTooltip([entry], language)}
+                            >
+                              <i className="detail-model-dot" data-tone={tone} aria-hidden="true" />
+                              <span>{labelParts.join(" · ")}</span>
+                            </span>
+                          );
+                        })}
+                      </div>
+                    </Collapsible>
+                  ) : null}
                 </div>
               ) : null}
             </div>
           ) : null}
 
           <div className="detail-subbar">
-            {turns !== null ? (
-              <Segmented<DetailView>
-                label={l("Session view", "会话视图")}
-                value={view}
-                onChange={chooseView}
-                options={[
-                  { value: "turns", label: l("Turns", "对话") },
-                  { value: "trajectory", label: l("Trajectory", "轨迹") },
-                  { value: "context", label: l("Context", "模型与上下文") },
-                ]}
-              />
-            ) : <span />}
+            <div className="detail-subbar-leading">
+              {turns !== null ? (
+                <Segmented<DetailView>
+                  label={l("Session view", "会话视图")}
+                  value={view}
+                  onChange={chooseView}
+                  options={[
+                    { value: "turns", label: l("Turns", "对话") },
+                    { value: "trajectory", label: l("Trajectory", "轨迹") },
+                    { value: "context", label: l("Context", "模型与上下文") },
+                  ]}
+                />
+              ) : null}
+              {onOpenFamilySession ? (
+                <SubagentSessionTree
+                  key={session.sessionKey}
+                  family={sessionFamily}
+                  language={language}
+                  onOpen={onOpenFamilySession}
+                  loadFailed={sessionFamilyLoadFailed}
+                  onRetry={onRetrySessionFamily}
+                />
+              ) : null}
+            </div>
 
             {trajectoryMode || contextMode ? null : (
               <ConversationToolbar
@@ -651,20 +732,11 @@ export function DetailPanel({
               </div>
             ) : null;
           })()}
-          {onOpenFamilySession ? (
-            <SubagentSessionTree
-              key={session.sessionKey}
-              family={sessionFamily}
-              language={language}
-              onOpen={onOpenFamilySession}
-              loadFailed={sessionFamilyLoadFailed}
-              onRetry={onRetrySessionFamily}
-            />
-          ) : null}
         </div>
         {trajectoryMode ? (
           <section className="conversation trajectory-conversation">
             <TrajectoryView
+              key={session.sessionKey}
               sessionKey={session.sessionKey}
               version={JSON.stringify([session.fileMtimeMs, session.fileSize])}
               language={language}
@@ -682,6 +754,7 @@ export function DetailPanel({
         ) : contextMode ? (
           <section className="conversation trajectory-conversation">
             <ContextView
+              key={session.sessionKey}
               session={session}
               sessionKey={session.sessionKey}
               version={JSON.stringify([session.fileMtimeMs, session.fileSize])}
@@ -695,9 +768,10 @@ export function DetailPanel({
         ) : turns !== null ? (
           <section className="conversation turn-conversation">
             <TurnAccordion
-              key={JSON.stringify([session.sessionKey, session.fileMtimeMs, session.fileSize])}
+              key={session.sessionKey}
               sessionKey={session.sessionKey}
               turns={turns}
+              turnNumbering="source"
               loading={turnsLoading}
               matchedTurnId={matchedTurnId}
               matchedMessageIndex={matchedMessageIndex}

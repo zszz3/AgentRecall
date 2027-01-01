@@ -378,13 +378,13 @@ describe("SessionsPage Codex 2-pane workspace & popover", () => {
     await act(async () => popoverSubrow(container, "Leftover subagent chats").click());
     expect(actions.openOrphanCleanup).toHaveBeenCalledTimes(1);
 
-    // Session origin & localized invocation surfaces
+    // Session type & localized invocation surfaces
     await act(async () => root.render(
       <SessionsPage model={{ ...model, language: "zh", origin: "agentrecall" }} actions={actions} />,
     ));
     await act(async () => buttonByLabel(container, "视图与筛选选项").click());
-    await act(async () => popoverSubrow(container, "会话来源").click());
-    const originMenu = container.querySelector('[role="menu"][aria-label="会话来源"]')!;
+    await act(async () => popoverSubrow(container, "会话类型").click());
+    const originMenu = container.querySelector('[role="menu"][aria-label="会话类型"]')!;
     expect([...originMenu.querySelectorAll("button > span")].map((s) => s.textContent)).toEqual([
       "普通会话 (3)",
       "AgentRecall 调用 (2)",
@@ -475,6 +475,17 @@ describe("SessionsPage Codex 2-pane workspace & popover", () => {
           hasMore: offset === 0,
         };
       }
+      if (options.projectPath === undefined) {
+        return {
+          sessions: [
+            { ...session("ar-1", false), projectPath: "/Users/dev/agentrecall", displayTitle: "SQLite Speedup" },
+            { ...session("paper-0", false), projectPath: "/Users/dev/paper", displayTitle: "Paper Thread 0" },
+            { ...session("tmp-0", false), projectPath: "/tmp/scratch", displayTitle: "Scratch" },
+          ],
+          totalCount: 3,
+          hasMore: false,
+        };
+      }
       return {
         sessions: [{ ...session("ar-1", false), projectPath: "/Users/dev/agentrecall", displayTitle: "SQLite Speedup" }],
         totalCount: 1,
@@ -493,7 +504,6 @@ describe("SessionsPage Codex 2-pane workspace & popover", () => {
       origin: "ordinary",
       originCounts: { ordinary: 28, agentRecall: 0, automatic: 0, all: 28 },
       sessionTotalCount: 28,
-      modelUsage,
       expandedTreeProjects: expanded,
       sidebarTree: [{
         environment: localEnv,
@@ -513,24 +523,30 @@ describe("SessionsPage Codex 2-pane workspace & popover", () => {
     // Auto-expands top regular project
     expect(actions.toggleProject).toHaveBeenCalledWith("local:/Users/dev/agentrecall");
 
-    model = { ...model, expandedTreeProjects: new Set(expanded) };
+    model = { ...model, modelUsage, expandedTreeProjects: new Set(expanded) };
     await act(async () => root.render(<SessionsPage model={model} actions={actions} />));
     await vi.waitFor(() => expect(searchSessionPage).toHaveBeenCalledWith(
       expect.objectContaining({ projectPath: mainProject.path, modelUsage, offset: 0 }),
     ));
     expect(container.textContent).toContain("SQLite Speedup");
 
-    // Scratch /tmp folder is folded inside "Temporary & scratch folders" until clicked
+    // Scratch /tmp folder is folded inside "Temporary & scratch folders" when no active filter is set
+    model = { ...model, modelUsage: undefined };
+    await act(async () => root.render(<SessionsPage model={model} actions={actions} />));
     expect(container.querySelector(".project-ephemeral-list")).toBeNull();
     await act(async () => container.querySelector<HTMLButtonElement>(".project-ephemeral-toggle")!.click());
     expect(container.querySelector(".project-ephemeral-list")?.textContent).toContain("tmp");
+    model = { ...model, modelUsage, expandedTreeProjects: new Set(expanded) };
+    await act(async () => root.render(<SessionsPage model={model} actions={actions} />));
 
-    // Clicking an older project folder caps initial display at 5 sessions, then expands/collapses on demand
+    // Clicking an older project folder (if not already auto-expanded by the active filter) caps initial display at 5 sessions
     const paperBtn = [...container.querySelectorAll<HTMLButtonElement>(".project-folder-toggle")]
       .find((b) => b.textContent?.includes("paper"))!;
-    await act(async () => paperBtn.click());
-    model = { ...model, expandedTreeProjects: new Set(expanded) };
-    await act(async () => root.render(<SessionsPage model={model} actions={actions} />));
+    if (paperBtn.getAttribute("aria-expanded") !== "true") {
+      await act(async () => paperBtn.click());
+      model = { ...model, expandedTreeProjects: new Set(expanded) };
+      await act(async () => root.render(<SessionsPage model={model} actions={actions} />));
+    }
     await vi.waitFor(() => expect(container.textContent).toContain("Paper Thread 4"));
     expect(container.textContent).not.toContain("Paper Thread 5");
 
@@ -580,10 +596,15 @@ describe("SessionsPage Codex 2-pane workspace & popover", () => {
     };
     const page = (key: string) => ({ sessions: [session(key, false)], totalCount: 1, hasMore: false });
     let fail!: (error: Error) => void;
-    const searchSessionPage = vi.fn(async (_options: SearchOptions) => page("new-window"))
-      .mockResolvedValueOnce(page("first-model"))
-      .mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }))
-      .mockResolvedValueOnce(page("second-model"));
+    let folderCalls = 0;
+    const searchSessionPage = vi.fn(async (options: SearchOptions) => {
+      if (options.projectPath === undefined) return page("aggregate");
+      folderCalls += 1;
+      if (folderCalls === 1) return page("first-model");
+      if (folderCalls === 2) return new Promise<ReturnType<typeof page>>((_, reject) => { fail = reject; });
+      if (folderCalls === 3) return page("second-model");
+      return page("new-window");
+    });
     Object.assign(window.sessionSearch, { searchSessionPage });
     const actions = createActions();
     const render = (filter: SessionModelFilter) => act(async () => {
@@ -592,7 +613,7 @@ describe("SessionsPage Codex 2-pane workspace & popover", () => {
     const rows = () => [...container.querySelectorAll(".session-row")].map((row) => row.getAttribute("data-session-key"));
 
     await render(modelUsage);
-    expect(rows()).toEqual(["first-model"]);
+    await vi.waitFor(() => expect(rows()).toEqual(["first-model"]));
     const next = { ...modelUsage, model: "gpt-5-mini" };
     await render(next);
     expect(rows()).toEqual([]);
@@ -601,11 +622,11 @@ describe("SessionsPage Codex 2-pane workspace & popover", () => {
     expect(rows()).toEqual([]);
     expect(container.textContent).not.toContain("No matching sessions");
     await act(async () => buttonByLabel(container, "Retry loading sessions").click());
-    expect(searchSessionPage).toHaveBeenLastCalledWith(expect.objectContaining({ modelUsage: next, offset: 0 }));
+    expect(searchSessionPage).toHaveBeenLastCalledWith(expect.objectContaining({ projectPath: "/workspace", modelUsage: next, offset: 0 }));
     expect(rows()).toEqual(["second-model"]);
 
     await render({ ...next, range: { ...next.range, since: 1, until: 604800001 } });
-    expect(rows()).toEqual(["new-window"]);
+    await vi.waitFor(() => expect(rows()).toEqual(["new-window"]));
   });
 
   it("keeps project rows while an index refresh loads or fails, and retries from the first page", async () => {
@@ -621,9 +642,14 @@ describe("SessionsPage Codex 2-pane workspace & popover", () => {
     };
     const page = (key: string) => ({ sessions: [session(key, false)], totalCount: 1, hasMore: false });
     let fail!: (error: Error) => void;
-    const searchSessionPage = vi.fn(async (_options: SearchOptions) => page("after-refresh"))
-      .mockResolvedValueOnce(page("before-refresh"))
-      .mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+    let folderCalls = 0;
+    const searchSessionPage = vi.fn(async (options: SearchOptions) => {
+      if (options.projectPath === undefined) return page("aggregate");
+      folderCalls += 1;
+      if (folderCalls === 1) return page("before-refresh");
+      if (folderCalls === 2) return new Promise<ReturnType<typeof page>>((_, reject) => { fail = reject; });
+      return page("after-refresh");
+    });
     Object.assign(window.sessionSearch, { searchSessionPage });
     const actions = createActions();
     const render = (lastIndexedAt: number) => act(async () => {
@@ -633,14 +659,14 @@ describe("SessionsPage Codex 2-pane workspace & popover", () => {
     const rows = () => [...container.querySelectorAll(".session-row")].map((row) => row.getAttribute("data-session-key"));
 
     await render(1);
-    expect(rows()).toEqual(["before-refresh"]);
+    await vi.waitFor(() => expect(rows()).toEqual(["before-refresh"]));
     await render(2);
-    expect(searchSessionPage).toHaveBeenCalledTimes(2);
+    expect(folderCalls).toBe(2);
     expect(rows()).toEqual(["before-refresh"]);
     await act(async () => fail(new Error("unavailable")));
     expect(rows()).toEqual(["before-refresh"]);
     await act(async () => buttonByLabel(container, "Retry loading sessions").click());
-    expect(searchSessionPage).toHaveBeenLastCalledWith(expect.objectContaining({ modelUsage, offset: 0 }));
+    expect(searchSessionPage).toHaveBeenLastCalledWith(expect.objectContaining({ projectPath: "/workspace", modelUsage, offset: 0 }));
     expect(rows()).toEqual(["after-refresh"]);
   });
 
@@ -863,6 +889,258 @@ describe("SessionsPage Codex 2-pane workspace & popover", () => {
     await click('[data-session-key="c"]', { shiftKey: true });
     expect(actions.selectBulkSessions).toHaveBeenCalledExactlyOnceWith(["a", "b", "c"]);
     expect(actions.toggleBulkSession).toHaveBeenCalledTimes(3);
+  });
+
+  it("hides zero-count folders under active filters, updates counts immediately, auto-expands 1-3 matches, and shows unassigned sessions", async () => {
+    const model = createModel();
+    const baseSession = model.sessions[0]!;
+    const dayStart = Date.UTC(2026, 10, 1);
+    const dayEndExclusive = dayStart + 86_400_000;
+    const matchedSession = {
+      ...baseSession,
+      sessionKey: "matched-1",
+      rawId: "matched-1",
+      projectPath: "/repo/active",
+      environmentId: "local",
+      lastActivityAt: dayStart + 1000,
+    };
+    const unassignedSession = {
+      ...baseSession,
+      sessionKey: "unassigned-1",
+      rawId: "unassigned-1",
+      projectPath: "",
+      environmentId: "local",
+      lastActivityAt: dayStart + 2000,
+    };
+    const firstPage = {
+      sessions: [matchedSession, unassignedSession],
+      totalCount: 2,
+      hasMore: false,
+      originCounts: { ordinary: 2, agentRecall: 0, automatic: 0, all: 2 },
+      invocationSurfaceCounts: { workflow: 0, evaluation: 0, team_chat: 0, agent: 0, skill: 0, system: 0, all: 0 },
+    };
+    let resolveAggregate!: (value: typeof firstPage) => void;
+    const searchSessionPage = vi.fn(() => new Promise<typeof firstPage>((resolve) => {
+      resolveAggregate = resolve;
+    }));
+    Object.defineProperty(window, "sessionSearch", { configurable: true, value: { platform: "darwin", searchSessionPage } });
+    const actions = createActions();
+    model.customDateRange = { dayStart, dayEndExclusive };
+    model.sidebarTree = [{
+      environment: null,
+      projects: [
+        { path: "/repo/active", label: "active", labelKind: "path", labelSuffix: null, sessionCount: 42, environmentId: "local", environmentLabel: "Local", createdAt: 0, lastActivityAt: dayStart, tags: [] },
+        { path: "/repo/empty-on-day", label: "empty-on-day", labelKind: "path", labelSuffix: null, sessionCount: 99, environmentId: "local", environmentLabel: "Local", createdAt: 0, lastActivityAt: dayStart - 10_000, tags: [] },
+      ],
+    }];
+
+    await act(async () => root.render(<SessionsPage model={model} actions={actions} />));
+    // While the date aggregate query is in flight, avoid flashing unfiltered folders.
+    expect(container.querySelector('.project-folder-tree[aria-busy="true"]')).not.toBeNull();
+    expect(container.querySelectorAll(".project-folder-name")).toHaveLength(0);
+
+    await act(async () => {
+      resolveAggregate(firstPage);
+      await Promise.resolve();
+    });
+
+    const folderNames = [...container.querySelectorAll(".project-folder-name")].map((node) => node.textContent);
+    expect(folderNames).toEqual(["active", "Unassigned sessions"]);
+    const counts = [...container.querySelectorAll(".project-folder-count")].map((node) => node.textContent);
+    expect(counts).toEqual(["1", "1"]);
+    // 2 matching folders (1..3) auto-expand once for this filter scope.
+    expect(actions.toggleProject).toHaveBeenCalledWith("local:/repo/active");
+    expect(actions.toggleProject).toHaveBeenCalledWith("local:");
+    // Unassigned virtual folder omits the per-project filter icon.
+    expect(container.querySelectorAll(".project-folder-scope")).toHaveLength(1);
+  });
+
+  it("tucks automated tasks behind a collapsed in-folder bucket and lazy-loads them on expand", async () => {
+    const model = createModel();
+    model.origin = "ordinary";
+    model.expandedTreeProjects = new Set(["local:/repo/CalibraPM"]);
+    model.sidebarTree = [{
+      environment: null,
+      projects: [{
+        path: "/repo/CalibraPM",
+        label: "CalibraPM",
+        labelKind: "path",
+        labelSuffix: null,
+        sessionCount: 1,
+        automaticSessionCount: 680,
+        environmentId: "local",
+        environmentLabel: "Local",
+        createdAt: 0,
+        lastActivityAt: 1000,
+        tags: [],
+      }],
+    }];
+    const searchSessionPage = vi.fn(async (opts: SearchOptions) => {
+      if (opts.origin === "automatic") {
+        return {
+          sessions: [{ ...session("auto-cron-1", false), projectPath: "/repo/CalibraPM", isAutomatic: true, displayTitle: "Daily metrics check" }],
+          totalCount: 680,
+          hasMore: true,
+        };
+      }
+      return {
+        sessions: [{ ...session("human-1", false), projectPath: "/repo/CalibraPM", displayTitle: "Refactor payment ledger" }],
+        totalCount: 1,
+        hasMore: false,
+      };
+    });
+    Object.defineProperty(window, "sessionSearch", { configurable: true, value: { platform: "darwin", searchSessionPage } });
+
+    await act(async () => root.render(<SessionsPage model={model} actions={createActions()} />));
+    await vi.waitFor(() => expect(container.textContent).toContain("Refactor payment ledger"));
+    const bucketToggle = container.querySelector<HTMLButtonElement>(".project-auto-bucket-toggle")!;
+    expect(bucketToggle).not.toBeNull();
+    expect(bucketToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(bucketToggle.textContent).toContain("680");
+    expect(container.textContent).not.toContain("Daily metrics check");
+
+    await act(async () => bucketToggle.click());
+    await vi.waitFor(() => expect(container.textContent).toContain("Daily metrics check"));
+    expect(searchSessionPage).toHaveBeenCalledWith(expect.objectContaining({
+      projectPath: "/repo/CalibraPM",
+      origin: "automatic",
+    }));
+  });
+
+  it("opens popover flyouts on hover/focus beside the root menu, hides origin=all chip, and places folder show-more above automated tasks", async () => {
+    const model = createModel();
+    model.language = "zh";
+    model.origin = "all";
+    await act(async () => root.render(<SessionsPage model={model} actions={createActions()} />));
+
+    // origin === "all" with no other filters must NOT render a "全部来源" chip or filter badge
+    expect(container.querySelector(".sessions-active-chips")).toBeNull();
+    expect(container.querySelector(".sessions-view-badge")).toBeNull();
+
+    // Hovering a flyout row opens the side flyout while keeping the root menu mounted
+    await act(async () => buttonByLabel(container, "视图与筛选选项").click());
+    await act(async () => {
+      popoverRow(container, "分组方式").dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    expect(container.querySelector(".sessions-popover-flyout")).not.toBeNull();
+    expect(container.querySelector('[role="menu"][aria-label="分组方式"]')).not.toBeNull();
+    expect(popoverRow(container, "排序方式")).toBeTruthy();
+
+    await act(async () => {
+      popoverRow(container, "筛选条件").dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    expect(container.querySelector(".sessions-popover-flyout.is-wide")).not.toBeNull();
+
+    // Folder "Show more" control must render BEFORE the collapsed "Automated tasks" bucket
+    const folderModel = createModel();
+    folderModel.language = "zh";
+    folderModel.origin = "ordinary";
+    folderModel.expandedTreeProjects = new Set(["local:/repo/CalibraPM"]);
+    folderModel.sidebarTree = [{
+      environment: null,
+      projects: [{
+        path: "/repo/CalibraPM",
+        label: "CalibraPM",
+        labelKind: "path",
+        labelSuffix: null,
+        sessionCount: 8,
+        automaticSessionCount: 12,
+        environmentId: "local",
+        environmentLabel: "Local",
+        createdAt: 0,
+        lastActivityAt: 1000,
+        tags: [],
+      }],
+    }];
+    const searchSessionPage = vi.fn(async () => ({
+      sessions: Array.from({ length: 8 }, (_, idx) => ({
+        ...session(`human-${idx}`, false),
+        projectPath: "/repo/CalibraPM",
+        displayTitle: `Human Session ${idx}`,
+      })),
+      totalCount: 8,
+      hasMore: false,
+    }));
+    Object.defineProperty(window, "sessionSearch", { configurable: true, value: { platform: "darwin", searchSessionPage } });
+    await act(async () => root.render(<SessionsPage model={folderModel} actions={createActions()} />));
+    await vi.waitFor(() => expect(container.querySelector(".project-folder-more-row")).not.toBeNull());
+    const moreRow = container.querySelector(".project-folder-more-row")!;
+    const autoBucket = container.querySelector(".project-auto-bucket")!;
+    expect(moreRow.compareDocumentPosition(autoBucket) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("keeps automated tasks separated and never inflates their count when expanding origin=all folders", async () => {
+    const model = createModel();
+    model.language = "zh";
+    model.origin = "all";
+    model.expandedTreeProjects = new Set(["local:/repo/CalibraPM"]);
+    model.sidebarTree = [{
+      environment: null,
+      projects: [{
+        path: "/repo/CalibraPM",
+        label: "CalibraPM",
+        labelKind: "path",
+        labelSuffix: null,
+        sessionCount: 9,
+        automaticSessionCount: 806,
+        environmentId: "local",
+        environmentLabel: "Local",
+        createdAt: 0,
+        lastActivityAt: 1000,
+        tags: [],
+      }],
+    }];
+    const searchSessionPage = vi.fn(async (opts: SearchOptions) => {
+      if (opts.origin === "all" && opts.excludeAutomatic) {
+        return {
+          sessions: [
+            ...Array.from({ length: 8 }, (_, idx) => ({
+              ...session(`human-${idx}`, false),
+              projectPath: "/repo/CalibraPM",
+              displayTitle: `Regular Session ${idx}`,
+            })),
+            {
+              ...session("ar-1", true),
+              projectPath: "/repo/CalibraPM",
+              displayTitle: "AgentRecall Call 1",
+            },
+          ],
+          totalCount: 9,
+          hasMore: false,
+        };
+      }
+      if (opts.origin === "automatic") {
+        return {
+          sessions: [{
+            ...session("auto-1", false),
+            projectPath: "/repo/CalibraPM",
+            isAutomatic: true,
+            displayTitle: "Cron Check 1",
+          }],
+          totalCount: 806,
+          hasMore: true,
+        };
+      }
+      throw new Error(`Unexpected mixed origin query: ${opts.origin}`);
+    });
+    Object.defineProperty(window, "sessionSearch", { configurable: true, value: { platform: "darwin", searchSessionPage } });
+    await act(async () => root.render(<SessionsPage model={model} actions={createActions()} />));
+    await vi.waitFor(() => expect(container.querySelector(".project-folder-more")?.textContent).toContain("显示更多 (4)"));
+    expect(container.querySelector(".project-auto-bucket-count")?.textContent).toBe("806");
+
+    await act(async () => container.querySelector<HTMLButtonElement>(".project-folder-more")!.click());
+    await vi.waitFor(() => expect(container.textContent).toContain("Regular Session 7"));
+    expect(container.textContent).toContain("AgentRecall Call 1");
+    expect(container.querySelector(".project-auto-bucket-count")?.textContent).toBe("806");
+    expect(searchSessionPage).toHaveBeenCalledWith(expect.objectContaining({
+      projectPath: "/repo/CalibraPM",
+      origin: "all",
+      excludeAutomatic: true,
+    }));
+
+    await act(async () => container.querySelector<HTMLButtonElement>(".project-auto-bucket-toggle")!.click());
+    await vi.waitFor(() => expect(container.textContent).toContain("Cron Check 1"));
+    expect(searchSessionPage).toHaveBeenCalledWith(expect.objectContaining({ projectPath: "/repo/CalibraPM", origin: "automatic" }));
   });
 });
 

@@ -451,4 +451,94 @@ describe("findSessionFamily", () => {
     expect(rootFamily.children[0].children[0].originTurnIndex).toBe(1);
     expect((await findSessionFamily(database, "codex:grandchild")).parentOriginTurnIndex).toBe(1);
   });
+
+  it("resolves Antigravity invoke_subagent role titles and deduplicates repeated Codex child titles", async () => {
+    const parentMessages: SessionMessage[] = [
+      { index: 0, role: "user", content: "audit repo", timestamp: "2026-08-12T09:00:00.000Z", sourceTurnId: "ag-t1" },
+      { index: 1, role: "user", content: "spawn reviewers", timestamp: "2026-08-12T09:05:00.000Z", sourceTurnId: "ag-t2" },
+    ];
+    const agChildId = "2c293c56-a1d5-4522-b188-aab4508c06ef";
+    await repository.upsertIndexedSession(session({
+      sessionKey: "antigravity:parent",
+      rawId: "parent",
+      source: "antigravity",
+      filePath: "/tmp/ag-parent.jsonl",
+      originalTitle: "Full UI Audit",
+      firstQuestion: "audit repo",
+    }), parentMessages, [], [{
+      index: 0,
+      kind: "tool_call",
+      source: "antigravity",
+      title: "invoke_subagent · Library & Team Auditor",
+      detail: JSON.stringify({ Role: "Library & Team Auditor", Prompt: "Audit library pages" }),
+      timestamp: "2026-08-12T09:05:01.000Z",
+      callId: "ag-call-1",
+      sourceTurnId: "ag-t2",
+    }, {
+      index: 1,
+      kind: "tool_result",
+      source: "antigravity",
+      title: "invoke_subagent · Library & Team Auditor",
+      detail: JSON.stringify({ conversationId: agChildId }),
+      timestamp: "2026-08-12T09:05:02.000Z",
+      callId: "ag-call-1",
+      sourceTurnId: "ag-t2",
+      status: "completed",
+    }]);
+    await repository.upsertIndexedSession(session({
+      sessionKey: `antigravity:${agChildId}`,
+      rawId: agChildId,
+      source: "antigravity",
+      filePath: "/tmp/ag-child.jsonl",
+      originalTitle: agChildId,
+      firstQuestion: "",
+      isSubagent: true,
+      parentSessionId: "parent",
+    }), [], [], []);
+
+    const agFamily = await findSessionFamily(database, "antigravity:parent");
+    expect(agFamily.children[0]).toMatchObject({
+      rawId: agChildId,
+      title: "Library & Team Auditor",
+      originTurnIndex: 1,
+    });
+
+    await repository.upsertIndexedSession(session({
+      sessionKey: "codex:parent-dup",
+      rawId: "parent-dup",
+      source: "codex-cli",
+      filePath: "/tmp/codex-parent-dup.jsonl",
+      originalTitle: "Find trending repos",
+      firstQuestion: "Find trending repos",
+    }), [{ index: 0, role: "user", content: "Find trending repos", timestamp: "2026-08-12T10:00:00.000Z", sourceTurnId: "cp-1" }], [], []);
+    await repository.upsertIndexedSession(session({
+      sessionKey: "codex:child-dup",
+      rawId: "child-dup",
+      source: "codex-cli",
+      filePath: "/tmp/codex-child-dup.jsonl",
+      originalTitle: "Find trending repos",
+      firstQuestion: "Find trending repos",
+      isSubagent: true,
+      parentSessionId: "parent-dup",
+    }), [
+      { index: 0, role: "user", content: "Find trending repos", timestamp: "2026-08-12T10:00:00.000Z", sourceTurnId: "cc-1" },
+      { index: 1, role: "user", content: "Check GitHub issues for Switchyard", timestamp: "2026-08-12T10:01:00.000Z", sourceTurnId: "cc-2" },
+    ], [], [{
+      index: 0,
+      kind: "event",
+      source: "codex",
+      title: "collab",
+      detail: "",
+      timestamp: "2026-08-12T10:01:00.000Z",
+      eventType: "codex.collaboration.message",
+      status: "completed",
+      sourceTurnId: "cc-2",
+      attributes: {
+        collaboration: { direction: "incoming", triggerTurn: true, messageType: "new_task" },
+      },
+    }]);
+
+    const codexFamily = await findSessionFamily(database, "codex:parent-dup");
+    expect(codexFamily.children[0].title).toBe("Check GitHub issues for Switchyard");
+  });
 });
