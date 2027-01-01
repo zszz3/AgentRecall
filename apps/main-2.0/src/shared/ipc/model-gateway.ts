@@ -4,7 +4,7 @@ import { defineIpcRequest } from "./contract";
 export const GATEWAY_PROVIDER_PROTOCOLS = ["openai_chat", "openai_responses", "anthropic"] as const;
 export type GatewayProviderProtocol = (typeof GATEWAY_PROVIDER_PROTOCOLS)[number];
 
-export const GATEWAY_AGENT_IDS = ["claude-code", "codex", "deepseek-harness", "pi", "opencode"] as const;
+export const GATEWAY_AGENT_IDS = ["claude-code", "codex", "deepseek-harness", "pi", "opencode", "antigravity"] as const;
 export type GatewayAgentId = (typeof GATEWAY_AGENT_IDS)[number];
 
 export const DEFAULT_GATEWAY_PORT = 4325;
@@ -53,6 +53,8 @@ export interface GatewayAgentWiringStatus {
   label: string;
   detected: boolean;
   wired: boolean;
+  /** False for built-in direct agents (such as Antigravity) that do not support custom gateway proxy wiring. */
+  wireable?: boolean;
   hasBackup: boolean;
   configPath: string;
   currentSummary: string;

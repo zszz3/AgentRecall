@@ -45,6 +45,17 @@ function makeSnapshot(): GatewaySnapshot {
       currentSummary: "默认 DeepSeek 配置",
       routeOverride: null,
       snippet: "export OPENAI_BASE_URL=http://127.0.0.1:4325/agent/deepseek-harness/v1",
+    }, {
+      agentId: "antigravity",
+      label: "Antigravity",
+      detected: true,
+      wired: false,
+      wireable: false,
+      hasBackup: false,
+      configPath: "/tmp/.gemini/antigravity",
+      currentSummary: "官方账号 / 默认配置",
+      routeOverride: null,
+      snippet: "",
     }],
     requests: [],
   };
@@ -107,8 +118,11 @@ describe("GatewayPanel", () => {
     expect(host.textContent).toContain("DeepSeek Harness");
     const antigravityRow = host.querySelector('[data-agent="antigravity"]');
     expect(antigravityRow).toBeTruthy();
-    expect(antigravityRow?.textContent).toContain("官方直连");
-    expect(antigravityRow?.querySelector("button")).toBeNull();
+    expect(antigravityRow?.textContent).toContain("本机直连");
+    expect(antigravityRow?.textContent).toContain("官方账号 / 默认配置");
+    const agyButton = antigravityRow?.querySelector("button") as HTMLButtonElement | null;
+    expect(agyButton?.textContent).toContain("内置直连");
+    expect(agyButton?.disabled).toBe(true);
 
     const builtInSelect = host.querySelector('[data-agent="agentrecall"] select') as HTMLSelectElement | null;
     expect(builtInSelect).toBeTruthy();

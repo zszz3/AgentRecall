@@ -566,7 +566,7 @@ export function loadAntigravitySessionRows(
         timestamp,
         callId: null,
         eventType: "antigravity.thought",
-        status: "unknown",
+        status: "completed",
       });
     }
     const toolCalls = unknownField(row, "tool_calls");
@@ -674,7 +674,7 @@ export function loadAntigravitySessionRows(
         timestamp,
         callId: null,
         eventType: "antigravity.collaboration.message",
-        status: "unknown",
+        status: "completed",
       });
     }
     // Unknown entry types are ignored so a format change cannot fail the batch.
