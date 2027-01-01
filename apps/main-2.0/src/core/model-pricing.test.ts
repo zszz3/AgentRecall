@@ -47,6 +47,12 @@ describe("model pricing", () => {
     expect(lookupModelPrice("gemini-4-neon-xhigh")).toMatchObject({ input: 3, output: 15, cacheRead: 0.15 });
     expect(lookupModelPrice("gemini-4-hydrogen-tiered-high")).toMatchObject({ input: 1.5, output: 7.5 });
     expect(lookupModelPrice("gemini-4-argon")).toMatchObject({ input: 4, output: 20 });
+    expect(lookupModelPrice("gemini-4-helium")).toMatchObject({ input: 0.5, output: 2.5 });
+    expect(lookupModelPrice("gemini-helium-tiered-xhigh")).toMatchObject({ input: 0.5, output: 2.5 });
+    expect(lookupModelPrice("gemini-hydrogen-high")).toMatchObject({ input: 1.5, output: 7.5 });
+    expect(lookupModelPrice("gpt-6.3-astra")).toMatchObject({ input: 8, output: 40 });
+    expect(lookupModelPrice("gemini-3.8-flash-low")).toMatchObject({ input: 0.5, output: 3 });
+    expect(lookupModelPrice("glm-5.3-flash")).toMatchObject({ input: 0.2, output: 0.8 });
     expect(lookupModelPrice("deepseek-flash")).toMatchObject({ input: 0.15, output: 0.6, cacheRead: 0.003 });
     expect(lookupModelPrice("deepseek-v4.1-flash-1017")).toMatchObject({ input: 0.15, output: 0.6 });
     expect(lookupModelPrice("deepseek-v4-pro-ioa")).toMatchObject({ input: 0.66, output: 1.98 });

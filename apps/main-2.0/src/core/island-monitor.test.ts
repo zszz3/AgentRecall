@@ -251,6 +251,27 @@ describe("LocalSessionActivityMonitor", () => {
     expect(events[1]).toMatchObject({ source: "omp-cli", sessionId, status: "completed", summary: "构建已修复。", title: "Build fixed" });
   });
 
+  it("emits Dynamic Island events for Antigravity transcripts", async () => {
+    const homeDir = await fsp.mkdtemp(path.join(os.tmpdir(), "island-antigravity-"));
+    tempDirs.push(homeDir);
+    const id = "ag-island-1";
+    const logPath = path.join(homeDir, ".gemini", "antigravity", "brain", id, ".system_generated", "logs", "transcript_full.jsonl");
+    await fsp.mkdir(path.dirname(logPath), { recursive: true });
+    await fsp.writeFile(logPath, `${JSON.stringify({ step_index: 0, type: "USER_INPUT", content: "<USER_REQUEST>\nFix bug\n</USER_REQUEST>", created_at: new Date().toISOString() })}\n`);
+    const events: IslandSignalEvent[] = [];
+    const monitor = new LocalSessionActivityMonitor({ homeDir, onEvent: (event) => events.push(event) });
+    await monitor.scanOnce();
+    expect(events).toHaveLength(0);
+
+    await fsp.appendFile(logPath, `${JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", tool_calls: [{ name: "run_command", args: {} }], created_at: new Date().toISOString() })}\n`);
+    await monitor.scanOnce();
+    expect(events.at(-1)).toMatchObject({ source: "antigravity", sessionId: id, status: "running", activeTool: "run_command", appKind: "desktop" });
+
+    await fsp.appendFile(logPath, `${JSON.stringify({ step_index: 2, type: "PLANNER_RESPONSE", content: "All fixed.", created_at: new Date().toISOString() })}\n`);
+    await monitor.scanOnce();
+    expect(events.at(-1)).toMatchObject({ source: "antigravity", sessionId: id, status: "completed", summary: "All fixed." });
+  });
+
   it.skipIf(process.platform !== "darwin" && process.platform !== "win32")(
     "detects appended and brand-new session logs via OS fs.watch without waiting for fallback polling, and stops cleanly",
     async () => {

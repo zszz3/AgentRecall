@@ -56,6 +56,15 @@ export async function openNativeApp(
   if (!family) {
     throw new Error(`Native app opening is not configured for ${sourceDisplayName(session.source)} sessions yet.`);
   }
+  if (family === "antigravity") {
+    if (platform === "darwin") {
+      const runner = options.runProcess ?? runProcess;
+      const appName = await resolveMacApplicationName(["Antigravity", "Antigravity IDE"], runner);
+      if (!appName) throw new Error("Could not find Antigravity on this Mac.");
+      await runner("/usr/bin/open", ["-a", appName]);
+    }
+    return;
+  }
   const appName = family === "claude" ? "Claude" : family === "codebuddy" ? "CodeBuddy CN" : "Codex";
   if (platform === "darwin") {
     await (options.runProcess ?? runProcess)("/usr/bin/open", ["-a", appName]);

@@ -101,6 +101,28 @@ describe("session source deletion", () => {
     ], path.posix).directories).toEqual([]);
   });
 
+  it("deletes the full Antigravity brain folder and conversation sidecars", () => {
+    const root = "/home/me/.gemini/antigravity";
+    const id = "ag-conv-1";
+    expect(sessionSourceDeletionPaths([{
+      source: "antigravity",
+      rawId: id,
+      filePath: `${root}/brain/${id}/.system_generated/logs/transcript_full.jsonl`,
+      isSubagent: false,
+    }], path.posix)).toEqual({
+      files: [
+        `${root}/brain/${id}/.system_generated/logs/transcript_full.jsonl`,
+        `${root}/conversations/${id}.db`,
+        `${root}/conversations/${id}.db-wal`,
+        `${root}/conversations/${id}.db-shm`,
+        `${root}/annotations/${id}.pbtxt`,
+      ],
+      directories: [`${root}/brain/${id}`],
+      emptyDirectories: [],
+      requiredAbsentFiles: [],
+    });
+  });
+
   it("removes the complete artifact directory for an orphaned Claude family", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "agent-recall-orphan-tree-delete-"));
     const sessionDirectory = path.join(root, "missing-parent");

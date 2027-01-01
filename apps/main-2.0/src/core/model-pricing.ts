@@ -44,6 +44,7 @@ const RAW_MODEL_PRICE_ENTRIES: ReadonlyArray<readonly [string, ModelPriceRate]> 
   ["claude-3-haiku", { input: 0.25, output: 1.25, cacheWrite: 0.3, cacheRead: 0.03 }],
 
   // OpenAI GPT-6 / GPT-5 / Codex / GPT-4 / o-series
+  ["gpt-6.3-astra", { input: 8.0, output: 40.0, cacheWrite: 8.0, cacheRead: 0.4 }],
   ["gpt-6.2-astra", { input: 8.0, output: 40.0, cacheWrite: 8.0, cacheRead: 0.4 }],
   ["gpt-6-astra", { input: 10.0, output: 50.0, cacheWrite: 10.0, cacheRead: 1.0 }],
   ["gpt-6.2-sol", { input: 2.0, output: 10.0, cacheWrite: 2.0, cacheRead: 0.1 }],
@@ -75,11 +76,20 @@ const RAW_MODEL_PRICE_ENTRIES: ReadonlyArray<readonly [string, ModelPriceRate]> 
   ["o3-mini", { input: 1.1, output: 4.4, cacheWrite: 1.1, cacheRead: 0.55 }],
   ["o3", { input: 2.0, output: 8.0, cacheWrite: 2.0, cacheRead: 0.5 }],
 
-  // Google Gemini 4 / 3 / 2.x
+  // Google Gemini 4 / 3 / 2.x (includes Antigravity short aliases without `-4-`)
   ["gemini-4-hydrogen", { input: 1.5, output: 7.5, cacheWrite: 1.5, cacheRead: 0.075 }],
+  ["gemini-4-helium", { input: 0.5, output: 2.5, cacheWrite: 0.5, cacheRead: 0.05 }],
   ["gemini-4-neon", { input: 3.0, output: 15.0, cacheWrite: 3.0, cacheRead: 0.15 }],
   ["gemini-4-argon", { input: 4.0, output: 20.0, cacheWrite: 4.0, cacheRead: 0.2 }],
   ["gemini-4-carbon", { input: 4.0, output: 20.0, cacheWrite: 4.0, cacheRead: 0.2 }],
+  ["gemini-hydrogen", { input: 1.5, output: 7.5, cacheWrite: 1.5, cacheRead: 0.075 }],
+  ["gemini-helium", { input: 0.5, output: 2.5, cacheWrite: 0.5, cacheRead: 0.05 }],
+  ["gemini-neon", { input: 3.0, output: 15.0, cacheWrite: 3.0, cacheRead: 0.15 }],
+  ["gemini-argon", { input: 4.0, output: 20.0, cacheWrite: 4.0, cacheRead: 0.2 }],
+  ["gemini-carbon", { input: 4.0, output: 20.0, cacheWrite: 4.0, cacheRead: 0.2 }],
+  ["gemini-3.8-flash", { input: 0.5, output: 3.0, cacheWrite: 0.5, cacheRead: 0.05 }],
+  ["gemini-3.5-flash-lite", { input: 0.1, output: 0.4, cacheWrite: 0.1, cacheRead: 0.01 }],
+  ["gemini-3.5-flash", { input: 0.3, output: 2.5, cacheWrite: 0.3, cacheRead: 0.03 }],
   ["gemini-3.1-pro", { input: 2.0, output: 12.0, cacheWrite: 2.0, cacheRead: 0.2 }],
   ["gemini-3-pro", { input: 2.0, output: 12.0, cacheWrite: 2.0, cacheRead: 0.2 }],
   ["gemini-3-flash", { input: 0.5, output: 3.0, cacheWrite: 0.5, cacheRead: 0.05 }],
@@ -107,6 +117,8 @@ const RAW_MODEL_PRICE_ENTRIES: ReadonlyArray<readonly [string, ModelPriceRate]> 
   ["qwen3-max", { input: 1.2, output: 6.0, cacheWrite: 1.2, cacheRead: 0.24 }],
   ["kimi-k2.5", { input: 0.6, output: 3.0, cacheWrite: 0.6, cacheRead: 0.1 }],
   ["kimi-k2", { input: 0.6, output: 2.5, cacheWrite: 0.6, cacheRead: 0.15 }],
+  ["glm-5.3-flash", { input: 0.2, output: 0.8, cacheWrite: 0.2, cacheRead: 0.04 }],
+  ["glm-5", { input: 0.6, output: 2.2, cacheWrite: 0.6, cacheRead: 0.11 }],
   ["glm-4.7", { input: 0.6, output: 2.2, cacheWrite: 0.6, cacheRead: 0.11 }],
   ["glm-4.6", { input: 0.6, output: 2.2, cacheWrite: 0.6, cacheRead: 0.11 }],
   ["glm-4.5", { input: 0.6, output: 2.2, cacheWrite: 0.6, cacheRead: 0.11 }],
@@ -139,7 +151,7 @@ export function normalizeModelIdentifier(raw: string | null | undefined): string
   value = value.replace(/(claude-(?:opus|sonnet|haiku)-)(\d+)\.(\d+)/g, "$1$2-$3");
   value = value.replace(/(claude-)(\d+)\.(\d+)(-)/g, "$1$2-$3$4");
   // Strip trailing dated release / effort / preview tags
-  value = value.replace(/(?:-\d{8}|-v\d+(?::\d+)?|-latest|-preview|-thinking|-high|-medium|-low)+$/g, "");
+  value = value.replace(/(?:-\d{8}|-v\d+(?::\d+)?|-latest|-preview|-thinking|-tiered|-xhigh|-high|-medium|-low)+$/g, "");
   return value || null;
 }
 

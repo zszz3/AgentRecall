@@ -73,7 +73,7 @@ export interface SessionSourceDescriptor {
   migrationAgent: MigrationSourceAgent | null;
   resumeTarget: MigrationTarget | null;
   remoteFamily: "claude" | "codex" | "codebuddy" | "codewiz" | "opencode" | "qoder" | "omp" | "antigravity" | null;
-  nativeAppFamily: "claude" | "codex" | "codebuddy" | null;
+  nativeAppFamily: "claude" | "codex" | "codebuddy" | "antigravity" | null;
   capabilities: SessionSourceCapabilities;
 }
 
@@ -222,8 +222,8 @@ export const SESSION_SOURCE_REGISTRY = {
   antigravity: {
     id: "antigravity", label: "Antigravity", format: "antigravity", family: "antigravity", uiFamily: "other", statsGroup: null,
     optionalSetting: "includeAntigravity", pendingKey: "antigravity", remoteCollectorOptional: true, liveFamily: "antigravity", migrationAgent: "antigravity",
-    resumeTarget: null, remoteFamily: "antigravity", nativeAppFamily: null,
-    capabilities: { live: true, resume: false, migrate: true, sessionSync: false, openApp: false },
+    resumeTarget: null, remoteFamily: "antigravity", nativeAppFamily: "antigravity",
+    capabilities: { live: true, resume: false, migrate: true, sessionSync: false, openApp: true },
   },
   "antigravity-cli": {
     id: "antigravity-cli", label: "Antigravity CLI", format: "antigravity-cli", family: "antigravity-cli", uiFamily: "other", statsGroup: null,

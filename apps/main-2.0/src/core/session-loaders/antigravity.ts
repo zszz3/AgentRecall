@@ -202,16 +202,24 @@ export interface AntigravitySidecars {
   steps: AntigravityStepRow[];
 }
 
-function parseAntigravityMetadata(data: Uint8Array | undefined) {
+function parseAntigravityMetadata(data: Uint8Array | undefined, root?: string) {
   if (!data) return null;
   const outer = antigravityProtoFields(Buffer.from(data));
   const workspace = antigravityFieldBytes(outer, 1);
   const createdAt = antigravityFieldBytes(outer, 2);
-  const projectPath = workspace
+  let projectPath = workspace
     ? decodeFileUriToPath(antigravityFieldText(antigravityProtoFields(workspace), 1))
       || decodeFileUriToPath(antigravityFieldText(outer, 7))
     : "";
-  const gitBranch = workspace ? antigravityFieldText(antigravityProtoFields(workspace), 4) || null : null;
+  let gitBranch = workspace ? antigravityFieldText(antigravityProtoFields(workspace), 4) || null : null;
+  const projectId = antigravityFieldText(outer, 18);
+  if (!projectPath && projectId && projectId !== "outside-of-project" && root) {
+    const resolved = resolveAntigravityConfigProject(root, projectId);
+    if (resolved) {
+      projectPath = resolved.projectPath;
+      if (!gitBranch && resolved.gitBranch) gitBranch = resolved.gitBranch;
+    }
+  }
   const seconds = createdAt ? antigravityFieldVarint(antigravityProtoFields(createdAt), 1) : 0;
   // Field 5 names the conversation that spawned this one. It is absent for
   // user-started conversations; a subagent run carries the parent in both
@@ -227,6 +235,31 @@ function parseAntigravityMetadata(data: Uint8Array | undefined) {
     ownerConversationId,
     agentName,
   };
+}
+
+function resolveAntigravityConfigProject(root: string, projectId: string): { projectPath: string; gitBranch: string | null } | null {
+  if (!/^[A-Za-z0-9_-]+$/.test(projectId)) return null;
+  const configPath = path.join(path.dirname(root), "config", "projects", `${projectId}.json`);
+  try {
+    const parsed = JSON.parse(fs.readFileSync(configPath, "utf8")) as unknown;
+    if (!isRecord(parsed)) return null;
+    const resources = unknownField(unknownField(parsed, "projectResources"), "resources");
+    if (!Array.isArray(resources)) return null;
+    for (const resource of resources) {
+      if (!isRecord(resource)) continue;
+      const directUri = stringField(resource, "folderUri");
+      const gitFolder = unknownField(resource, "gitFolder");
+      const gitUri = isRecord(gitFolder) ? stringField(gitFolder, "folderUri") : "";
+      const projectPath = decodeFileUriToPath(directUri || gitUri);
+      if (projectPath) {
+        const gitBranch = isRecord(gitFolder) ? (stringField(gitFolder, "defaultBranch") || null) : null;
+        return { projectPath, gitBranch };
+      }
+    }
+  } catch {
+    // Missing or unreadable project registry entry leaves projectPath empty.
+  }
+  return null;
 }
 
 // The steps table carries what the display transcript drops: failed tool results,
@@ -446,6 +479,17 @@ function antigravityToolResultBody(content: string): string {
   return content.replace(/^(?:Created At:[^\n]*\n)?(?:Completed At:[^\n]*\n)?/u, "").trim();
 }
 
+function antigravityRootFromTranscript(filePath: string): string | undefined {
+  const logsDir = path.dirname(filePath);
+  const systemGenerated = path.dirname(logsDir);
+  const conversationDir = path.dirname(systemGenerated);
+  const brainDir = path.dirname(conversationDir);
+  if (path.basename(logsDir) !== "logs" || path.basename(systemGenerated) !== ".system_generated" || path.basename(brainDir) !== "brain") {
+    return undefined;
+  }
+  return path.dirname(brainDir);
+}
+
 export function loadAntigravitySessionRows(
   filePath: string,
   conversationId: string,
@@ -465,7 +509,10 @@ export function loadAntigravitySessionRows(
       return stepDelta !== 0 ? stepDelta : left.arrival - right.arrival;
     });
 
-  const conversationDb = { ...parseAntigravityMetadata(sidecars.metadata), ...parseAntigravitySteps(sidecars.steps) };
+  const conversationDb = {
+    ...parseAntigravityMetadata(sidecars.metadata, antigravityRootFromTranscript(filePath)),
+    ...parseAntigravitySteps(sidecars.steps),
+  };
   const messages: SessionMessage[] = [];
   const traceDrafts: TraceEventDraft[] = [];
   const tokenEntries = new Map<string, TokenUsageEvent>();
@@ -670,7 +717,7 @@ export function loadAntigravitySessionRows(
   }
 
   if (!messages.length) return null;
-  if (path.basename(path.dirname(conversationDb.projectPath ?? "")).startsWith(MODEL_CHECK_DIRECTORY_PREFIX)) return null;
+  if (conversationDb.projectPath && path.basename(path.dirname(conversationDb.projectPath)).startsWith(MODEL_CHECK_DIRECTORY_PREFIX)) return null;
   const question = firstUserQuestion;
   // A subagent run stores its spawning conversation as owner; a self-reference
   // (an older build wrote the conversation id here) is not a parent.
@@ -682,7 +729,7 @@ export function loadAntigravitySessionRows(
       keyPrefix,
       rawId: conversationId,
       source,
-      projectPath: conversationDb?.projectPath || filePath,
+      projectPath: conversationDb?.projectPath || "",
       filePath,
       originalTitle: annotationTitle || conversationDb?.title || cleanTitle(question) || conversationId,
       firstQuestion: cleanTitle(question),

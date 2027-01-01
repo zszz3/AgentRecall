@@ -360,7 +360,7 @@ describe("Antigravity sessions", () => {
       .filter((item) => item.session.source === "antigravity");
 
     expect(loaded.session).toMatchObject({
-      projectPath: paths.transcriptFallback,
+      projectPath: "",
       gitBranch: null,
       originalTitle: "Summarize the report",
       firstQuestion: "Summarize the report",
@@ -383,7 +383,7 @@ describe("Antigravity sessions", () => {
       .filter((item) => item.session.source === "antigravity");
 
     expect(loaded.session).toMatchObject({
-      projectPath: paths.transcript,
+      projectPath: "",
       originalTitle: "Recover the session",
     });
   });
@@ -753,12 +753,12 @@ describe("Antigravity sessions", () => {
       {
         id: "33333333-1111-2222-3333-444455556666",
         folderUri: "file://old-folder-id",
-        expectedPath: (transcript) => transcript,
+        expectedPath: () => "",
       },
       {
         id: "44444444-1111-2222-3333-444455556666",
         folderUri: "file://[malformed",
-        expectedPath: (transcript) => transcript,
+        expectedPath: () => "",
       },
     ];
 
@@ -874,5 +874,42 @@ describe("Antigravity sessions", () => {
     } finally {
       await store.close();
     }
+  });
+
+  it("resolves metadata field 18 from ~/.gemini/config/projects/<id>.json and leaves outside-of-project empty", () => {
+    const root = fixture();
+    const projectDir = path.join(root, "repo-from-registry");
+    const registryDir = path.join(root, ".gemini", "config", "projects");
+    fs.mkdirSync(registryDir, { recursive: true });
+    fs.writeFileSync(path.join(registryDir, "proj-123.json"), JSON.stringify({
+      id: "proj-123",
+      projectResources: { resources: [{ gitFolder: { folderUri: pathToFileURL(projectDir).href, defaultBranch: "develop" } }] },
+    }), "utf8");
+
+    const writeProjectRefDb = (dbPath: string, projectId: string) => {
+      fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+      const db = new DatabaseSync(dbPath);
+      db.exec("CREATE TABLE trajectory_metadata_blob (id TEXT DEFAULT 'main', data BLOB, PRIMARY KEY (id))");
+      db.prepare("INSERT INTO trajectory_metadata_blob (id, data) VALUES ('main', ?)").run(protoString(18, projectId));
+      db.close();
+    };
+
+    const linked = antigravityPaths(root, "55555555-1111-2222-3333-444455556666");
+    writeTranscript(linked.transcript, [
+      { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: "2026-12-01T10:00:00Z", content: "<USER_REQUEST>\nLinked\n</USER_REQUEST>" },
+    ]);
+    writeProjectRefDb(linked.metadataDb, "proj-123");
+
+    const outside = antigravityPaths(root, "66666666-1111-2222-3333-444455556666");
+    writeTranscript(outside.transcript, [
+      { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: "2026-12-01T11:00:00Z", content: "<USER_REQUEST>\nOutside\n</USER_REQUEST>" },
+    ]);
+    writeProjectRefDb(outside.metadataDb, "outside-of-project");
+
+    const loaded = loadDefaultSessions({ homeDir: root, includeAntigravity: true })
+      .filter((item) => item.session.source === "antigravity");
+    const byId = new Map(loaded.map((item) => [item.session.rawId, item.session]));
+    expect(byId.get("55555555-1111-2222-3333-444455556666")).toMatchObject({ projectPath: projectDir, gitBranch: "develop" });
+    expect(byId.get("66666666-1111-2222-3333-444455556666")?.projectPath).toBe("");
   });
 });
