@@ -11,7 +11,8 @@ type Fields = Record<string, unknown>;
 /** Where each agent keeps the settings of one server in its JSON file. */
 const JSON_SERVER: Record<string, (document: Fields, name: string) => Fields | undefined> = {
   ZCode: (document, name) => (document.mcp as { servers?: Record<string, Fields> } | undefined)?.servers?.[name],
-  OpenCode: (document, name) => (document.mcp as Record<string, Fields> | undefined)?.[name],
+  OpenCode: (document, name) => (document.mcp as { [key: string]: Fields } | undefined)?.[name],
+  Antigravity: (document, name) => (document.mcpServers as Record<string, Fields> | undefined)?.[name],
   "DeepSeek Harness": (document, name) => (document.connectors as Fields[] | undefined)?.find((connector) => connector.name === name),
 };
 
@@ -70,7 +71,15 @@ export async function setAgentMcpEnabled(input: AgentMcpInput, ref: AgentMcpRef,
     return;
   }
   const document = JSON.parse(text) as Fields;
-  switchFields(JSON_SERVER[ref.agent]!(document, ref.name)!, enabled);
+  const target = JSON_SERVER[ref.agent]!(document, ref.name)!;
+  if (ref.agent === "Antigravity") {
+    // Antigravity mcp_config.json uses `"disabled": true` rather than `"enabled": false`.
+    delete target.enabled;
+    if (enabled) delete target.disabled;
+    else target.disabled = true;
+  } else {
+    switchFields(target, enabled);
+  }
   const indent = /^\s*[{[]\r?\n([ \t]+)/u.exec(text)?.[1];
   await replaceFile(ref.file, `${JSON.stringify(document, null, indent)}${/\n$/u.test(text) ? "\n" : ""}`, JSON.parse, document);
 }

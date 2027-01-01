@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { sessionSourceDescriptor } from "../session-sources";
 import type { SessionSearchResult, SessionSource } from "../types";
 import {
@@ -32,7 +33,7 @@ export async function resolveMacApplicationName(names: string[], runner: Process
 }
 
 export async function openNativeApp(
-  session: Pick<SessionSearchResult, "source" | "rawId">,
+  session: Pick<SessionSearchResult, "source" | "rawId"> & { projectPath?: string },
   options: {
     platform?: NodeJS.Platform;
     openExternal?: (url: string) => Promise<unknown>;
@@ -61,7 +62,10 @@ export async function openNativeApp(
       const runner = options.runProcess ?? runProcess;
       const appName = await resolveMacApplicationName(["Antigravity", "Antigravity IDE"], runner);
       if (!appName) throw new Error("Could not find Antigravity on this Mac.");
-      await runner("/usr/bin/open", ["-a", appName]);
+      const args = session.projectPath && existsSync(session.projectPath)
+        ? ["-a", appName, session.projectPath]
+        : ["-a", appName];
+      await runner("/usr/bin/open", args);
     }
     return;
   }

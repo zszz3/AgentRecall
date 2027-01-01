@@ -51,7 +51,7 @@ describe("findAgentMcpServers", () => {
 
     await fs.writeFile(antigravity, JSON.stringify({ mcpServers: { herd: { command: "herd" } } }));
     const after = await findAgentMcpServers({ home, env: {}, projects: [] });
-    expect(after.servers.find(({ name }) => name === "herd")?.locations).toEqual([{ agent: "Antigravity", scope: "user", project: null, file: antigravity, disabled: false, canSwitch: false }]);
+    expect(after.servers.find(({ name }) => name === "herd")?.locations).toEqual([{ agent: "Antigravity", scope: "user", project: null, file: antigravity, disabled: false, canSwitch: true }]);
   });
 
   it("lists the servers each agent and project configures once, without the values of variables, headers or secrets", async () => {

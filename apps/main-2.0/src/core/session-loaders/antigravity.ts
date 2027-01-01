@@ -731,7 +731,7 @@ export function loadAntigravitySessionRows(
       source,
       projectPath: conversationDb?.projectPath || "",
       filePath,
-      originalTitle: annotationTitle || conversationDb?.title || cleanTitle(question) || conversationId,
+      originalTitle: annotationTitle || conversationDb?.title || cleanTitle(question) || conversationDb?.agentName || cleanTitle(messages[0]?.content ?? "") || conversationId,
       firstQuestion: cleanTitle(question),
       gitBranch: conversationDb?.gitBranch ?? null,
       timestamp: conversationDb?.createdAtMs || firstMs || lastMs || stat.mtimeMs,
