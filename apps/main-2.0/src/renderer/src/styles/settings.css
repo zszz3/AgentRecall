@@ -1,7 +1,7 @@
 .command-dialog.settings-dialog {
   display: flex;
-  width: min(820px, calc(100vw - 40px));
-  height: min(640px, calc(100vh - 40px));
+  width: min(840px, calc(100vw - 48px));
+  height: min(580px, calc(100vh - 64px));
   flex-direction: column;
   padding: 0;
   overflow: hidden;
@@ -445,6 +445,10 @@
 
 .spin {
   animation: spin 0.9s linear infinite;
+}
+
+.settings-pane-head.settings-subhead {
+  margin-top: 22px;
 }
 
 .settings-pane-head h3 {
@@ -1599,13 +1603,39 @@
   background: var(--danger-hover);
 }
 
+.settings-inline-field {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.settings-inline-error {
+  color: var(--danger);
+  font-size: var(--type-xs);
+  line-height: 1.4;
+}
+
+.settings-field input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
 @media (max-width: 860px) {
   .content {
     padding-right: 12px;
     padding-left: 12px;
   }
 
-  
+  .settings-pane-head-row,
+  .settings-field {
+    flex-wrap: wrap;
+  }
+
+  .skills-sync-field,
+  .remote-sync-field {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: stretch;
+  }
+
   .detail {
     width: calc(100vw - 20px);
     min-width: 0;
@@ -1631,8 +1661,11 @@ body.overlay-open .sidebar {
 .team-settings-section h4 > span { font-size: var(--type-xs); font-weight: 400; color: var(--ink-muted); }
 .team-settings-add { display: inline-flex; align-items: center; gap: 4px; padding: 4px 0 4px 6px; font-size: var(--type-sm); color: var(--brand); }
 .team-settings-empty { margin: 0; padding: 12px 0 14px; border-bottom: 1px solid var(--line-subtle); font-size: var(--type-sm); line-height: 1.6; color: var(--ink-muted); }
-.team-settings-item { display: flex; align-items: center; gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--line-subtle); min-width: 0; }
-.team-settings-item-icon { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; flex: 0 0 auto; border-radius: 7px; color: var(--ink-muted); background: var(--inset); }
+.team-settings-item { display: flex; align-items: flex-start; gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--line-subtle); min-width: 0; }
+.team-settings-item-icon { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; margin-top: 2px; flex: 0 0 auto; border-radius: 7px; color: var(--ink-muted); background: var(--inset); }
+.team-settings-guide { padding: 10px 14px; border: 1px solid var(--line-subtle); border-radius: var(--corner-lg); background: var(--inset); color: var(--ink-muted); font-size: var(--type-xs); line-height: 1.6; }
+.team-settings-guide summary { width: fit-content; color: var(--ink-2); font-size: var(--type-sm); font-weight: 500; cursor: pointer; }
+.team-settings-guide ul { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 4px; }
 .team-settings-item-copy { flex: 1; min-width: 0; }
 .team-settings-item-copy strong { display: block; font-size: var(--type-sm); font-weight: 500; overflow-wrap: anywhere; }
 .team-settings-item-copy small { display: block; margin-top: 3px; font-size: var(--type-xs); color: var(--ink-muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -1657,6 +1690,12 @@ body.overlay-open .sidebar {
 .team-settings-editor p { margin: 0; font-size: var(--type-xs); color: var(--ink-muted); line-height: 1.6; }
 .team-settings-editor footer { display: flex; justify-content: flex-end; gap: 8px; }
 .team-settings-editor .is-primary { color: var(--brand-contrast); background: var(--brand); border-color: var(--brand); }
+.team-settings-editor .is-primary:hover:not(:disabled) { color: var(--brand-contrast); background: var(--brand-hover); border-color: var(--brand-hover); }
+.team-settings-remove:hover:not(:disabled) { color: var(--danger); }
+.team-settings-remove-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; padding: 8px 10px; border: 1px solid color-mix(in oklab, var(--danger) 28%, transparent); border-radius: 7px; background: var(--danger-soft); color: var(--danger); font-size: var(--type-xs); }
+.team-settings-remove-confirm > span { flex: 1 1 100%; line-height: 1.5; }
+.team-settings-danger-btn { color: var(--danger-contrast); background: var(--danger); border-color: var(--danger); }
+.team-settings-danger-btn:hover:not(:disabled) { color: var(--danger-contrast); background: var(--danger-hover); border-color: var(--danger-hover); }
 .team-settings-editor details { color: var(--ink-muted); font-size: var(--type-sm); }
 .team-settings-editor summary { cursor: pointer; }
 .team-settings-editor details label { margin-top: 12px; }

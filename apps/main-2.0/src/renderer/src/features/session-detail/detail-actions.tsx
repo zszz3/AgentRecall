@@ -1,16 +1,15 @@
 import type { ReactElement, ReactNode } from "react";
-import { ArrowRightLeft, ChevronDown, CloudUpload, Copy, Download, FolderOpen, Play, Tag, Terminal as TerminalIcon, Trash2 } from "lucide-react";
+import { ArrowRightLeft, ChevronDown, CloudUpload, Copy, Download, ExternalLink, Eye, EyeOff, FolderOpen, MoreHorizontal, Play, Star, Tag, Terminal as TerminalIcon, Trash2 } from "lucide-react";
 import { canDeleteSessionLocally } from "../../../../core/session-environment";
 import { isSessionSource, sessionSourceDescriptor } from "../../../../core/session-sources";
 import type { SessionSearchResult } from "../../../../core/types";
 import { localize, type LanguageMode } from "../../language";
 import { isRemoteSession, remoteRevealTitle } from "../../session-ui";
-import { MenuButton } from "../../ui/menu";
+import { MenuButton, type MenuItem } from "../../ui/menu";
 
 /**
- * Session action bar: every action is a visible button grouped by purpose; only the
- * two Markdown export variants share a menu. Capability rules (local-only reveal, remote sync,
- * local deletion) are derived from the session here.
+ * Session action bar: keeps high-frequency controls top-level and moves secondary copy,
+ * export, migration, and delete actions into a compact overflow menu.
  */
 export function DetailActions({
   session,
@@ -19,13 +18,17 @@ export function DetailActions({
   revealLabel,
   showItermAction,
   canResume,
+  canOpenApp = false,
   canMigrate,
   migrationTitle,
   remoteUploadDisabled,
   onResume,
   onResumeIterm,
+  onOpenApp,
   onReveal,
   onAddTag,
+  onToggleFavorite,
+  onToggleHidden,
   onMigrate,
   onUploadRemote,
   onCopyResume,
@@ -42,13 +45,17 @@ export function DetailActions({
   revealLabel: string;
   showItermAction: boolean;
   canResume: boolean;
+  canOpenApp?: boolean;
   canMigrate: boolean;
   migrationTitle: string;
   remoteUploadDisabled: boolean;
   onResume: () => void;
   onResumeIterm: () => void;
+  onOpenApp?: () => void;
   onReveal: () => void;
   onAddTag: () => void;
+  onToggleFavorite?: () => void;
+  onToggleHidden?: () => void;
   onMigrate: () => void;
   onUploadRemote?: () => void;
   onCopyResume: () => void;
@@ -70,12 +77,134 @@ export function DetailActions({
       ? `${l(`Show session file in ${revealLabel}`, `在 ${revealLabel} 中定位会话文件`)}\n${session.filePath}`
       : l(`Show in ${revealLabel}`, `在 ${revealLabel} 中显示`);
 
+  const resumeLabel = session.source === "codex-app"
+    ? l("Open in Codex", "在 Codex 中打开")
+    : session.source === "antigravity"
+      ? l("Open in Antigravity", "在 Antigravity 中打开")
+      : l("Resume", "恢复");
+
+  const openAppLabel = session.source === "antigravity"
+    ? l("Open in Antigravity", "在 Antigravity 中打开")
+    : session.source === "claude-app"
+      ? l("Open in Claude", "在 Claude 中打开")
+      : l("Open App", "打开应用");
+
+  const moreItems: MenuItem[] = [
+    ...(onToggleFavorite
+      ? [{
+          key: "favorite",
+          section: l("Organize", "整理"),
+          label: session.favorited ? l("Remove favorite", "取消收藏") : l("Favorite", "收藏"),
+          icon: <Star size={13} />,
+          disabled: actionRunning,
+          onSelect: onToggleFavorite,
+        }]
+      : []),
+    ...(onToggleHidden
+      ? [{
+          key: "hidden",
+          section: l("Organize", "整理"),
+          label: session.hidden ? l("Unhide session", "取消隐藏") : l("Hide session", "隐藏会话"),
+          icon: session.hidden ? <Eye size={13} /> : <EyeOff size={13} />,
+          disabled: actionRunning,
+          onSelect: onToggleHidden,
+        }]
+      : []),
+    {
+      key: "migrate",
+      section: l("Organize", "整理"),
+      label: l("Migrate to…", "迁移"),
+      icon: <ArrowRightLeft size={13} />,
+      hint: !canMigrate ? migrationTitle : undefined,
+      disabled: actionRunning || !canMigrate,
+      onSelect: onMigrate,
+    },
+    ...(onUploadRemote && canSyncSession
+      ? [{
+          key: "upload-remote",
+          section: l("Organize", "整理"),
+          label: l("Save to Remote", "存云端"),
+          icon: <CloudUpload size={13} />,
+          hint: remoteUploadDisabled ? l("This session cannot be saved to cloud.", "此会话不能保存到云端。") : undefined,
+          disabled: actionRunning || remoteUploadDisabled,
+          onSelect: onUploadRemote,
+        }]
+      : []),
+    ...(canResume
+      ? [{
+          key: "copy-resume",
+          section: l("Copy", "复制"),
+          label: l("Copy Command", "复制命令"),
+          icon: <Copy size={13} />,
+          disabled: actionRunning,
+          onSelect: onCopyResume,
+        }]
+      : []),
+    {
+      key: "copy-md",
+      section: l("Copy", "复制"),
+      label: l("Copy MD", "复制 MD"),
+      icon: <Copy size={13} />,
+      disabled: actionRunning,
+      onSelect: onCopyMarkdown,
+    },
+    {
+      key: "copy-plain",
+      section: l("Copy", "复制"),
+      label: l("Copy Text", "复制文本"),
+      icon: <Copy size={13} />,
+      disabled: actionRunning,
+      onSelect: onCopyPlain,
+    },
+    {
+      key: "export-conversation",
+      section: l("Export", "导出"),
+      label: l("Export MD (Conversation only)", "导出 MD（仅会话）"),
+      icon: <Download size={13} />,
+      hint: l("No Tool Trace", "不含 Tool Trace"),
+      disabled: actionRunning,
+      onSelect: () => onExportMarkdown(false),
+    },
+    {
+      key: "export-complete",
+      section: l("Export", "导出"),
+      label: l("Export MD (Complete record)", "导出 MD（完整记录）"),
+      icon: <Download size={13} />,
+      hint: l("Include Tool Trace", "包含 Tool Trace"),
+      disabled: actionRunning,
+      onSelect: () => onExportMarkdown(true),
+    },
+    {
+      key: "export-json",
+      section: l("Export", "导出"),
+      label: l("Export JSON", "导出 JSON"),
+      icon: <Download size={13} />,
+      disabled: actionRunning,
+      onSelect: onExportJson,
+    },
+    ...(canDelete
+      ? [{
+          key: "delete",
+          section: l("Danger", "危险操作"),
+          label: session.sourceAvailable === false ? l("Delete Cache", "删缓存") : l("Delete", "删除"),
+          icon: <Trash2 size={13} />,
+          danger: true,
+          disabled: actionRunning,
+          onSelect: onDelete,
+        }]
+      : []),
+  ];
+
   return (
     <div className="detail-actions">
       <div className="detail-action-group">
         {canResume ? (
           <button className="primary" onClick={onResume} disabled={actionRunning}>
-            <Play size={12} /> {session.source === "codex-app" ? l("Open in Codex", "在 Codex 中打开") : l("Resume", "恢复")}
+            <Play size={12} /> {resumeLabel}
+          </button>
+        ) : canOpenApp && onOpenApp ? (
+          <button className="primary" onClick={onOpenApp} disabled={actionRunning}>
+            <ExternalLink size={12} /> {openAppLabel}
           </button>
         ) : null}
         {canResume && showItermAction ? (
@@ -86,53 +215,20 @@ export function DetailActions({
         <button onClick={onReveal} disabled={actionRunning || localOnlyDisabled} title={revealTitle}>
           <FolderOpen size={12} /> {revealLabel}
         </button>
-      </div>
-      <div className="detail-action-group">
-        <button onClick={onMigrate} disabled={actionRunning || !canMigrate} title={migrationTitle}>
-          <ArrowRightLeft size={12} /> {l("Migrate to…", "迁移")}
-        </button>
         <button onClick={onAddTag} disabled={actionRunning}>
           <Tag size={12} /> {l("Add Tag", "标签")}
         </button>
-        {onUploadRemote && canSyncSession ? (
-          <button
-            onClick={onUploadRemote}
-            disabled={actionRunning || remoteUploadDisabled}
-            title={remoteUploadDisabled ? l("This session cannot be saved to cloud.", "此会话不能保存到云端。") : undefined}
-          >
-            <CloudUpload size={12} /> {l("Save to Remote", "存云端")}
-          </button>
-        ) : null}
       </div>
-      <div className="detail-action-group">
-        {canResume ? (
-          <button onClick={onCopyResume} disabled={actionRunning} title={l("Copy resume command", "复制恢复命令")}>
-            <Copy size={12} /> {l("Copy Command", "复制命令")}
-          </button>
-        ) : null}
-        <button onClick={onCopyMarkdown} disabled={actionRunning} title={l("Copy Markdown", "复制 Markdown")}>{l("Copy MD", "复制 MD")}</button>
+      <div className="detail-action-group detail-action-group-end">
         <MenuButton
-          label={l("Export Markdown", "导出 Markdown")}
-          icon={<Download size={12} />}
-          text={<>{l("Export MD", "导出 MD")} <ChevronDown size={11} /></>}
+          className="detail-more"
+          label={l("More actions", "更多操作")}
+          icon={<MoreHorizontal size={13} />}
+          text={<>{l("More", "更多")} <ChevronDown size={11} /></>}
           disabled={actionRunning}
-          items={[
-            { key: "export-conversation", label: l("Conversation only", "仅导出会话内容"), hint: l("No Tool Trace", "不含 Tool Trace"), onSelect: () => onExportMarkdown(false) },
-            { key: "export-complete", label: l("Complete record", "导出完整记录"), hint: l("Include Tool Trace", "包含 Tool Trace"), onSelect: () => onExportMarkdown(true) },
-          ]}
+          items={moreItems}
         />
-        <button onClick={onExportJson} disabled={actionRunning}>
-          <Download size={12} /> {l("Export JSON", "导出 JSON")}
-        </button>
-        <button onClick={onCopyPlain} disabled={actionRunning} title={l("Copy plain text", "复制纯文本")}>{l("Copy Text", "复制文本")}</button>
       </div>
-      {canDelete ? (
-        <div className="detail-action-group detail-action-group-end">
-          <button className="danger" onClick={onDelete} disabled={actionRunning} title={session.sourceAvailable === false ? l("Delete Cache", "删除缓存") : l("Delete", "删除会话")}>
-            <Trash2 size={12} /> {session.sourceAvailable === false ? l("Delete Cache", "删缓存") : l("Delete", "删除")}
-          </button>
-        </div>
-      ) : null}
       {trailing ? <div className="detail-actions-trailing">{trailing}</div> : null}
     </div>
   );

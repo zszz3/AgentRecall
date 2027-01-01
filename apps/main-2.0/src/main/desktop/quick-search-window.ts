@@ -94,6 +94,7 @@ export function createQuickSearchWindowController(options: {
       );
       quickSearchWindow.show();
       quickSearchWindow.focus();
+      quickSearchWindow.webContents.focus();
     },
 
     hide(): void {

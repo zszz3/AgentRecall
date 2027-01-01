@@ -170,7 +170,7 @@ function CheckConsent({ language, targets, requests, onClose, onConfirm }: {
   );
 }
 
-export function ModelDiagnostics({ language }: { language: LanguageMode }) {
+export function ModelDiagnostics({ active = true, language }: { active?: boolean; language: LanguageMode }) {
   const label = (en: string, zh: string) => localize(language, en, zh);
   const text = labels(language);
   const [snapshot, setSnapshot] = useState<DiagnosticSnapshot | null>(null);
@@ -184,10 +184,19 @@ export function ModelDiagnostics({ language }: { language: LanguageMode }) {
   const [outcome, setOutcome] = useState<{ completed: number; total: number; partial: number } | null>(null);
   const generation = useRef(0);
   const running = useRef(false);
+  const selectAllRef = useRef<HTMLInputElement>(null);
   const { targets = [], untestable = [], history = [], requestsPerTarget = 0 } = snapshot ?? {};
   const batch = chosen.length ? targets.filter((target) => chosen.includes(target.id)) : targets;
+  const maxSelectable = Math.min(targets.length, MAX_DIAGNOSTIC_TARGETS);
+  const allSelected = maxSelectable > 0 && chosen.length === maxSelectable;
   const busy = loading || Boolean(progress);
   const current = targets.find((target) => target.id === progress?.targetId);
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = chosen.length > 0 && !allSelected;
+    }
+  }, [allSelected, chosen.length]);
 
   async function refresh() {
     const version = ++generation.current;
@@ -206,6 +215,16 @@ export function ModelDiagnostics({ language }: { language: LanguageMode }) {
       if (version === generation.current) setLoading(false);
     }
   }
+
+  useEffect(() => {
+    if (!active && running.current) {
+      setStopping(true);
+      void window.sessionSearch.cancelModelDiagnostics().catch(() => {
+        setStopping(false);
+        console.warn("Unable to cancel model checks while leaving Observability.");
+      });
+    }
+  }, [active]);
 
   useEffect(() => {
     void refresh();
@@ -276,7 +295,15 @@ export function ModelDiagnostics({ language }: { language: LanguageMode }) {
                 {stopping ? label("Stopping…", "正在停止…") : label("Stop checks", "停止检测")}
               </button>
             ) : (
-              <button type="button" className="control-btn primary" disabled={busy || !batch.length || batch.length > MAX_DIAGNOSTIC_TARGETS} onClick={() => setPending(batch)}>
+              <button
+                type="button"
+                className="control-btn primary"
+                disabled={busy || !batch.length || batch.length > MAX_DIAGNOSTIC_TARGETS}
+                title={batch.length > MAX_DIAGNOSTIC_TARGETS
+                  ? label(`Select up to ${MAX_DIAGNOSTIC_TARGETS} models per run.`, `每批最多检测 ${MAX_DIAGNOSTIC_TARGETS} 项，请先勾选。`)
+                  : undefined}
+                onClick={() => setPending(batch)}
+              >
                 <ScanLine size={15} aria-hidden="true" />
                 {chosen.length ? label(`Check selected (${chosen.length})`, `检测所选（${chosen.length}）`) : label("Check all", "检测全部")}
               </button>
@@ -323,7 +350,27 @@ export function ModelDiagnostics({ language }: { language: LanguageMode }) {
           <div className="diagnostic-table-wrap">
             <table aria-label={label("Recent models", "近期使用的模型")}>
               <thead><tr>
-                <th>{label("Model", "模型")}</th><th>{label("Channel", "渠道")}</th><th>{label("Last used", "最近使用")}</th>
+                <th>
+                  <label>
+                    <input
+                      ref={selectAllRef}
+                      type="checkbox"
+                      aria-label={targets.length > MAX_DIAGNOSTIC_TARGETS
+                        ? label(`Select first ${MAX_DIAGNOSTIC_TARGETS} models`, `全选前 ${MAX_DIAGNOSTIC_TARGETS} 项模型`)
+                        : label("Select all models", "全选模型")}
+                      title={targets.length > MAX_DIAGNOSTIC_TARGETS
+                        ? label(`Select up to ${MAX_DIAGNOSTIC_TARGETS} models per run`, `每批最多勾选 ${MAX_DIAGNOSTIC_TARGETS} 项`)
+                        : undefined}
+                      checked={allSelected}
+                      disabled={busy}
+                      onChange={() => {
+                        if (allSelected) setChosen([]);
+                        else setChosen(targets.slice(0, MAX_DIAGNOSTIC_TARGETS).map((target) => target.id));
+                      }}
+                    />
+                    {label("Model", "模型")}
+                  </label>
+                </th><th>{label("Channel", "渠道")}</th><th>{label("Last used", "最近使用")}</th>
                 <th>{label("Identity", "身份可信度")}</th><th>{label("Ability", "能力分")}</th>
                 <th>{label("Last result", "最近检测")}</th><th>{label("Action", "操作")}</th>
               </tr></thead>

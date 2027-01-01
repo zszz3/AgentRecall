@@ -15,7 +15,7 @@ const CODEX_USAGE_FALLBACK_URL = "https://chatgpt.com/api/codex/usage";
 const CLAUDE_OAUTH_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 const CLAUDE_OAUTH_BETA_HEADER = "oauth-2025-04-20";
 const HTTP_BODY_LIMIT = 64 * 1024;
-const ANTIGRAVITY_DIR_NAMES = ["antigravity", "antigravity-cli"] as const;
+const ANTIGRAVITY_DIR_NAMES = ["antigravity", "antigravity-ide", "antigravity-cli"] as const;
 const ANTIGRAVITY_REQUEST_TIMEOUT_MS = 5_000;
 // GetUserStatus also carries the full model catalog, which is far larger than the usage endpoints.
 const ANTIGRAVITY_BODY_LIMIT = 2 * 1024 * 1024;
@@ -1090,7 +1090,11 @@ async function codexRequestWith404Fallback(
 }
 
 function isCodexPythonUnavailable(error: unknown): boolean {
-  return (error as NodeJS.ErrnoException)?.code === "ENOENT";
+  if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return true;
+  if (error instanceof CodexHttpError || !(error instanceof Error)) return false;
+  return /xcrun:\s*error:\s*invalid active developer path|No module named ['"]?_ssl|CERTIFICATE_VERIFY_FAILED|python3 is not installed/i.test(
+    error.message,
+  );
 }
 
 function doCodexUsagePowerShellRequest(endpoint: string, accessToken: string, accountId: string): Promise<CodexUsageResponse> {
@@ -1166,12 +1170,35 @@ export function doCodexUsagePythonRequest(endpoint: string, accessToken: string,
   // Python transparently routes through the system proxy. An explicit proxyUrl from selectProxyUrl
   // (env-var based) overrides this when present.
   const script = `
-import os, sys, urllib.request, urllib.error
+import os, ssl, sys, urllib.request, urllib.error
 
 url = os.environ["AGENT_RECALL_CODEX_USAGE_URL"]
 token = os.environ["AGENT_RECALL_CODEX_ACCESS_TOKEN"]
 account = (os.environ.get("AGENT_RECALL_CODEX_ACCOUNT_ID") or "").strip()
 proxy_url = (os.environ.get("AGENT_RECALL_CODEX_PROXY") or "").strip()
+
+def build_ssl_context():
+    # python.org macOS installers ship a private OpenSSL without a default CA bundle.
+    # Keep strict certificate verification and fall back to certifi or OS root bundles.
+    paths = ssl.get_default_verify_paths()
+    if (paths.cafile and os.path.isfile(paths.cafile)) or (paths.capath and os.path.isdir(paths.capath)):
+        return ssl.create_default_context()
+    try:
+        import certifi
+        ca = certifi.where()
+        if ca and os.path.isfile(ca):
+            return ssl.create_default_context(cafile=ca)
+    except Exception:
+        pass
+    for candidate in (
+        "/etc/ssl/cert.pem",
+        "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/pki/tls/certs/ca-bundle.crt",
+        "/etc/ssl/ca-bundle.pem",
+    ):
+        if os.path.isfile(candidate):
+            return ssl.create_default_context(cafile=candidate)
+    return ssl.create_default_context()
 
 headers = {
     "Accept": "application/json",
@@ -1183,14 +1210,16 @@ if account:
     headers["ChatClaude-Account-Id"] = account
     headers["ChatGPT-Account-Id"] = account
 
+https_handler = urllib.request.HTTPSHandler(context=build_ssl_context())
 if proxy_url:
     opener = urllib.request.build_opener(
-        urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url})
+        urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}),
+        https_handler,
     )
 else:
     # Default handlers install a ProxyHandler that reads macOS SystemConfiguration proxies AND
     # *_proxy env vars — this is exactly what the Node path is missing.
-    opener = urllib.request.build_opener()
+    opener = urllib.request.build_opener(https_handler)
 req = urllib.request.Request(url, headers=headers, method="GET")
 
 try:

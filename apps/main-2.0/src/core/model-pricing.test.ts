@@ -38,6 +38,10 @@ describe("model pricing", () => {
     expect(lookupModelPrice("claude-opus-4-6")).toMatchObject({ input: 5, output: 25, cacheWrite: 6.25, cacheRead: 0.5 });
     expect(lookupModelPrice("claude-opus-4-1")).toMatchObject({ input: 15, output: 75 });
     expect(lookupModelPrice("gpt-5.4")).toMatchObject({ input: 2.5, output: 15, cacheRead: 0.25 });
+    expect(lookupModelPrice("gpt-5.5")).toMatchObject({ input: 1.75, output: 14, cacheRead: 0.175 });
+    expect(lookupModelPrice("gpt-5.6-sol")).toMatchObject({ input: 2, output: 10, cacheRead: 0.1 });
+    expect(lookupModelPrice("gpt-5.6-terra")).toMatchObject({ input: 1, output: 5, cacheRead: 0.05 });
+    expect(lookupModelPrice("gpt-5.6-luna")).toMatchObject({ input: 0.1, output: 0.5, cacheRead: 0.01 });
     expect(lookupModelPrice("gpt-5-mini")).toMatchObject({ input: 0.25, output: 2 });
     expect(lookupModelPrice("gpt-5-codex")).toMatchObject({ input: 1.25, output: 10 });
     expect(lookupModelPrice("deepseek-chat")).toMatchObject({ input: 0.28, output: 0.42, cacheRead: 0.028 });
@@ -47,6 +51,12 @@ describe("model pricing", () => {
     expect(lookupModelPrice("gemini-4-neon-xhigh")).toMatchObject({ input: 3, output: 15, cacheRead: 0.15 });
     expect(lookupModelPrice("gemini-4-hydrogen-tiered-high")).toMatchObject({ input: 1.5, output: 7.5 });
     expect(lookupModelPrice("gemini-4-argon")).toMatchObject({ input: 4, output: 20 });
+    expect(lookupModelPrice("gemini-4-helium")).toMatchObject({ input: 0.5, output: 2.5 });
+    expect(lookupModelPrice("gemini-helium-tiered-xhigh")).toMatchObject({ input: 0.5, output: 2.5 });
+    expect(lookupModelPrice("gemini-hydrogen-high")).toMatchObject({ input: 1.5, output: 7.5 });
+    expect(lookupModelPrice("gpt-6.3-astra")).toMatchObject({ input: 8, output: 40 });
+    expect(lookupModelPrice("gemini-3.8-flash-low")).toMatchObject({ input: 0.5, output: 3 });
+    expect(lookupModelPrice("glm-5.3-flash")).toMatchObject({ input: 0.2, output: 0.8 });
     expect(lookupModelPrice("deepseek-flash")).toMatchObject({ input: 0.15, output: 0.6, cacheRead: 0.003 });
     expect(lookupModelPrice("deepseek-v4.1-flash-1017")).toMatchObject({ input: 0.15, output: 0.6 });
     expect(lookupModelPrice("deepseek-v4-pro-ioa")).toMatchObject({ input: 0.66, output: 1.98 });

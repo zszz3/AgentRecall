@@ -37,7 +37,7 @@ export function createMainWindowController(options: MainWindowControllerOptions)
       ...(process.platform === "darwin"
         ? {
             titleBarStyle: "hiddenInset" as const,
-            trafficLightPosition: { x: 14, y: 11 },
+            trafficLightPosition: { x: 14, y: 12 },
             vibrancy: "sidebar" as const,
             visualEffectState: "followWindow" as const,
             backgroundColor: "#00000000",
@@ -67,6 +67,27 @@ export function createMainWindowController(options: MainWindowControllerOptions)
     window.webContents.on("context-menu", (_event, params) => {
       const template = textContextMenuTemplate(params, app.getLocale().startsWith("zh"));
       if (template.length > 0) Menu.buildFromTemplate(template).popup({ window });
+    });
+
+    let scrollGestureOpen = false;
+    window.webContents.on("input-event", (_event, input) => {
+      if (input.type === "gestureScrollBegin") {
+        if (!scrollGestureOpen) {
+          scrollGestureOpen = true;
+          window.webContents.send("input:scroll-gesture", "begin");
+        }
+      } else if (input.type === "gestureScrollEnd" || input.type === "gestureFlingStart") {
+        if (scrollGestureOpen) {
+          scrollGestureOpen = false;
+          window.webContents.send("input:scroll-gesture", "end");
+        }
+      }
+    });
+    window.on("blur", () => {
+      if (scrollGestureOpen && !window.isDestroyed()) {
+        scrollGestureOpen = false;
+        window.webContents.send("input:scroll-gesture", "cancel");
+      }
     });
 
     options.windowBounds.attach(mainWindow);

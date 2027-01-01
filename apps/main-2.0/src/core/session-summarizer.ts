@@ -4,6 +4,7 @@ import { rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { httpTransportFailureReason } from "./http-transport-error";
+import { buildUpstreamUrl } from "./model-gateway";
 
 export interface SummaryEndpoint {
   baseUrl: string;
@@ -156,7 +157,7 @@ async function openaiChatCompletion(endpoint: SummaryEndpoint, messages: ChatMes
   const response = await postWithOptionalKnobs(
     (knobs) =>
       postJson(
-        `${endpoint.baseUrl}/chat/completions`,
+        buildUpstreamUrl(endpoint.baseUrl, "/chat/completions"),
         { Authorization: `Bearer ${endpoint.apiKey}` },
         {
           model: endpoint.model,
@@ -182,7 +183,7 @@ async function openaiResponsesCompletion(endpoint: SummaryEndpoint, messages: Ch
   const response = await postWithOptionalKnobs(
     (knobs) =>
       postJson(
-        `${endpoint.baseUrl}/responses`,
+        buildUpstreamUrl(endpoint.baseUrl, "/responses"),
         { Authorization: `Bearer ${endpoint.apiKey}` },
         {
           model: endpoint.model,
@@ -763,7 +764,7 @@ async function anthropicCompletion(endpoint: SummaryEndpoint, messages: ChatMess
   const system = messages.find((m) => m.role === "system")?.content ?? "";
   const userMessages = messages.filter((m) => m.role === "user").map((m) => ({ role: "user", content: m.content }));
   const response = await postJson(
-    `${endpoint.baseUrl}/v1/messages`,
+    buildUpstreamUrl(endpoint.baseUrl, "/messages"),
     { "x-api-key": endpoint.apiKey, Authorization: `Bearer ${endpoint.apiKey}`, "anthropic-version": "2023-06-01" },
     { model: endpoint.model, max_tokens: 1024, system, messages: userMessages },
     signal,

@@ -37,6 +37,7 @@ const RETRY_POLICY = { maxAttempts: 5, baseDelayMs: 10 * 60 * 1000 };
  */
 export class ExperienceCardService implements ExperienceCardsIpcService {
   private current: { controller: AbortController; done: Promise<void> } | null = null;
+  private rerunAfterCurrent = false;
   private lastRunError: string | null = null;
 
   constructor(readonly dependencies: ExperienceCardServiceDependencies) {}
@@ -72,24 +73,41 @@ export class ExperienceCardService implements ExperienceCardsIpcService {
     const controller = new AbortController();
     const done = this.run(settings, controller.signal)
       .then(() => {
-        this.lastRunError = null;
+        if (!controller.signal.aborted) this.lastRunError = null;
       }, (error: unknown) => {
         if (!controller.signal.aborted) this.lastRunError = errorMessage(error);
       })
       .finally(() => {
-        if (this.current?.controller === controller) this.current = null;
+        if (this.current?.controller === controller) {
+          this.current = null;
+          if (this.rerunAfterCurrent) {
+            this.rerunAfterCurrent = false;
+            if (this.enabled(this.dependencies.settings())) void this.afterIndexRun();
+          }
+        }
       });
     this.current = { controller, done };
     return done;
   }
 
-  /** Aborts the active run when extraction was turned off. */
+  /** Aborts the active run when turned off; clears prior error and triggers (or queues) a run when turned on. */
   settingsChanged(): void {
     const settings = this.dependencies.settings();
-    if (!this.enabled(settings)) this.current?.controller.abort();
+    if (!this.enabled(settings)) {
+      this.rerunAfterCurrent = false;
+      this.current?.controller.abort();
+      return;
+    }
+    this.lastRunError = null;
+    if (this.current) {
+      if (this.current.controller.signal.aborted) this.rerunAfterCurrent = true;
+      return;
+    }
+    void this.afterIndexRun();
   }
 
   async stop(): Promise<void> {
+    this.rerunAfterCurrent = false;
     const current = this.current;
     if (!current) return;
     current.controller.abort();

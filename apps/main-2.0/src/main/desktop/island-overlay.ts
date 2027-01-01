@@ -5,6 +5,20 @@ import { ISLAND_SNAPSHOT_CHANNEL, type IslandSnapshot } from "../../shared/ipc/i
 
 const ISLAND_OVERLAY_WIDTH = 468;
 const ISLAND_OVERLAY_HEIGHT = 440;
+const ISLAND_STAGE_PADDING_TOP = 6;
+
+function linuxPillShape(snapshot: IslandSnapshot | null): Electron.Rectangle[] {
+  if (!snapshot?.enabled) return [];
+  const hasHighlight = Boolean(snapshot.highlightedTaskId && snapshot.tasks.some((task) => task.id === snapshot.highlightedTaskId));
+  const width = hasHighlight ? 440 : snapshot.tasks.length > 0 ? 248 : 156;
+  const height = hasHighlight ? 112 : snapshot.tasks.length > 0 ? 34 : 32;
+  return [{
+    x: Math.round((ISLAND_OVERLAY_WIDTH - width) / 2),
+    y: ISLAND_STAGE_PADDING_TOP,
+    width,
+    height,
+  }];
+}
 
 export function islandConfigFromSettings(settings: AppSettings) {
   return {
@@ -34,8 +48,24 @@ export function createIslandOverlayWindowPort(options: {
     window.setBounds({ x, y, width: ISLAND_OVERLAY_WIDTH, height: ISLAND_OVERLAY_HEIGHT }, false);
   };
 
-  const applyMouseIgnore = (window: BrowserWindow, nextInteractive: boolean): void => {
-    if (!supportsForwardClickThrough) return;
+  const applyMouseIgnore = (window: BrowserWindow, nextInteractive: boolean, hidden = false): void => {
+    if (!supportsForwardClickThrough) {
+      if (hidden || !pendingSnapshot?.enabled) {
+        window.setIgnoreMouseEvents(true);
+        return;
+      }
+      window.setIgnoreMouseEvents(false);
+      if (typeof window.setShape === "function") {
+        try {
+          window.setShape(nextInteractive
+            ? [{ x: 0, y: 0, width: ISLAND_OVERLAY_WIDTH, height: ISLAND_OVERLAY_HEIGHT }]
+            : linuxPillShape(pendingSnapshot));
+        } catch {
+          // Wayland/headless environments may ignore X11 window shaping.
+        }
+      }
+      return;
+    }
     if (nextInteractive) {
       window.setIgnoreMouseEvents(false);
     } else {
@@ -126,7 +156,7 @@ export function createIslandOverlayWindowPort(options: {
     hide() {
       interactive = false;
       if (islandWindow && !islandWindow.isDestroyed()) {
-        applyMouseIgnore(islandWindow, false);
+        applyMouseIgnore(islandWindow, false, true);
         if (islandWindow.isVisible()) islandWindow.hide();
       }
     },
@@ -145,7 +175,11 @@ export function createIslandOverlayWindowPort(options: {
     },
     sendSnapshot(snapshot: IslandSnapshot) {
       pendingSnapshot = snapshot;
-      if (!islandWindow || islandWindow.isDestroyed() || islandWindow.webContents.isLoading()) return;
+      if (!islandWindow || islandWindow.isDestroyed()) return;
+      if (!supportsForwardClickThrough && !interactive) {
+        applyMouseIgnore(islandWindow, false, !snapshot.enabled);
+      }
+      if (islandWindow.webContents.isLoading()) return;
       islandWindow.webContents.send(ISLAND_SNAPSHOT_CHANNEL, snapshot);
     },
   };

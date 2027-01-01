@@ -15,6 +15,7 @@ import {
 } from "../../../../core/observability-issues";
 import type { SessionStatsPeriod, SessionTurnSummary } from "../../../../core/types";
 import { localize, type LanguageMode } from "../../language";
+import { Collapsible } from "../../ui/collapsible";
 import { MenuButton, type MenuItem } from "../../ui/menu";
 import { AgentIcon } from "../sessions/agent-icon";
 import { cachedTokensLost, CacheLossPlace, CacheLossSteps, cacheLossStepsTarget } from "./cache-loss-detail";
@@ -54,7 +55,7 @@ function rangeStart(period: SessionStatsPeriod, now: number): number | null {
 
 function readIgnored(): Set<string> {
   try {
-    const saved: unknown = JSON.parse(window.localStorage.getItem(IGNORED_KEY) ?? "[]");
+    const saved: unknown = JSON.parse(window.localStorage?.getItem?.(IGNORED_KEY) ?? "[]");
     return new Set(Array.isArray(saved) ? saved.filter((key) => typeof key === "string") : []);
   } catch {
     // Unreadable storage or a malformed record must not hide problems.
@@ -87,7 +88,19 @@ function spend({ issue, cost }: IssueSummary): number {
 }
 
 /** Problems found in the sessions of every agent, and the exact calls behind each of them. */
-export function ObservabilityIssues({ report, loadedAt, period, language, harnessId, onHarnessChange, loadSteps, onOpenSession }: {
+export function ObservabilityIssues({
+  report,
+  loadedAt,
+  period,
+  language,
+  harnessId,
+  onHarnessChange,
+  loadSteps,
+  onOpenSession,
+  selectedKey: controlledSelectedKey,
+  onSelectedKeyChange,
+  onBackFromIssue,
+}: {
   report: ObservabilityIssueReport;
   loadedAt: number;
   period: SessionStatsPeriod;
@@ -97,12 +110,20 @@ export function ObservabilityIssues({ report, loadedAt, period, language, harnes
   onHarnessChange: (harnessId: string | null) => void;
   loadSteps: LoadIssueSteps;
   onOpenSession: (sessionKey: string, focus: readonly string[] | TurnFocus) => void;
+  selectedKey?: string | null;
+  onSelectedKeyChange?: (key: string | null) => void;
+  onBackFromIssue?: () => void;
 }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
   const [kind, setKind] = useState<IssueKind | "ignored" | null>(null);
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<SortKey>("sessions");
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [internalSelectedKey, setInternalSelectedKey] = useState<string | null>(null);
+  const selectedKey = controlledSelectedKey !== undefined ? controlledSelectedKey : internalSelectedKey;
+  const setSelectedKey = (next: string | null) => {
+    if (onSelectedKeyChange) onSelectedKeyChange(next);
+    else setInternalSelectedKey(next);
+  };
   const [ignored, setIgnored] = useState(readIgnored);
   const [saveFailed, setSaveFailed] = useState(false);
   const listRef = useRef<HTMLUListElement>(null);
@@ -128,6 +149,15 @@ export function ObservabilityIssues({ report, loadedAt, period, language, harnes
     .sort(compareBy(sort));
   const selected = selectedKey === null ? undefined : report.issues.find((issue) => issue.key === selectedKey);
 
+  const previousHarnessRef = useRef(harnessId);
+  useEffect(() => {
+    if (previousHarnessRef.current === harnessId) return;
+    previousHarnessRef.current = harnessId;
+    setSelectedKey(null);
+    setKind(null);
+    setQuery("");
+  }, [harnessId]);
+
   useEffect(() => {
     setSaveFailed(false);
     if (selectedKey !== null || returnKey.current === null) return;
@@ -142,7 +172,9 @@ export function ObservabilityIssues({ report, loadedAt, period, language, harnes
     const next = readIgnored();
     if (!next.delete(key)) next.add(key);
     try {
-      window.localStorage.setItem(IGNORED_KEY, JSON.stringify([...next]));
+      const storage = window.localStorage;
+      if (!storage?.setItem) throw new Error("storage unavailable");
+      storage.setItem(IGNORED_KEY, JSON.stringify([...next]));
       setIgnored(next);
       setSaveFailed(false);
     } catch {
@@ -197,7 +229,8 @@ export function ObservabilityIssues({ report, loadedAt, period, language, harnes
           loadSteps={loadSteps}
           onBack={() => {
             returnKey.current = selected.key;
-            setSelectedKey(null);
+            if (onBackFromIssue) onBackFromIssue();
+            else setSelectedKey(null);
           }}
           onToggleIgnored={() => toggleIgnored(selected.key)}
           onOpenSession={onOpenSession}
@@ -222,10 +255,10 @@ export function ObservabilityIssues({ report, loadedAt, period, language, harnes
           <div className="issue-head" aria-hidden="true">
             <span>{l("Problem", "问题")}</span>
             <span className="issue-recent">{l("Last seen", "最近")}</span>
-            <span>{l("30-day trend", "30 天趋势")}</span>
+            <span title={l("Daily occurrences over the last 30 days; the highlighted right tail matches the selected period.", "近 30 天每日分布；右侧高亮段对应当前所选时间范围。")}>{l("30-day trend", "近 30 天分布")}</span>
             <span className="issue-number">{l("Times", "次数")}</span>
             <span className="issue-number">{l("Sessions", "会话")}</span>
-            <span className="issue-number">{l("Cost", "代价")}</span>
+            <span className="issue-number" title={l("Extra spend for cache issues, wait time for timeouts, or repeated read size.", "缓存类问题显示多花金额，超时类显示耗时，重复读取显示字符量。")}>{l("Cost", "代价")}</span>
           </div>
           {shown.length > 0 ? (
             <ul ref={listRef}>
@@ -280,7 +313,12 @@ function IssueRow({ summary, agent, period, now, language, onSelect }: {
   const l = (en: string, zh: string) => localize(language, en, zh);
   const { issue, count, sessionCount, cost, lastAt, daily, trend } = summary;
   const subtitle = issueSubtitle(summary, language);
-  const trends = { new: l("New", "新出现"), more: l("More", "变多了"), less: l("Fewer", "变少了") } as const;
+  const trends = { new: l("New", "新"), more: "↑", less: "↓" } as const;
+  const trendTitles = {
+    new: l("Newly appeared recently", "近期新出现"),
+    more: l("Increased recently", "近期增多"),
+    less: l("Decreased recently", "近期减少"),
+  } as const;
   return (
     <button type="button" className="issue-row" data-issue={issue.key} onClick={onSelect}>
       <span className="issue-copy">
@@ -293,7 +331,7 @@ function IssueRow({ summary, agent, period, now, language, onSelect }: {
       <span className="issue-recent">{formatAgo(lastAt, now, language)}</span>
       <span className="issue-trend">
         <TrendBars daily={daily} period={period} label={l("Occurrences per day over the last 30 days", "最近 30 天每天的次数")} />
-        {trend ? <em data-trend={trend}>{trends[trend]}</em> : null}
+        {trend ? <em data-trend={trend} title={trendTitles[trend]} aria-label={trendTitles[trend]}>{trends[trend]}</em> : null}
       </span>
       <span className="issue-number"><b>{count.toLocaleString()}</b></span>
       <span className="issue-number">{sessionCount.toLocaleString()}</span>
@@ -302,7 +340,8 @@ function IssueRow({ summary, agent, period, now, language, onSelect }: {
   );
 }
 
-const occurrenceKey = ({ turnId, spanId, at }: IssueOccurrence): string => `${spanId ?? turnId} ${at}`;
+const occurrenceKey = ({ sessionKey, turnId, spanId, at, modelCall, subject }: IssueOccurrence): string =>
+  JSON.stringify([sessionKey, turnId, spanId ?? "", at, modelCall?.isSubagent ? 1 : 0, modelCall?.model ?? "", subject ?? ""]);
 
 function formatDayTime(at: number): string {
   const date = new Date(at);
@@ -343,16 +382,18 @@ function IssueDetail({ summary, title, agent, sessionTitles, period, language, i
           <h2>{title}</h2>
           {explanation ? <p>{explanation}</p> : null}
         </div>
-        {summary ? (
-          <dl>
-            <div><dt>{l("Times", "次数")}</dt><dd>{summary.count.toLocaleString()}</dd></div>
-            <div><dt>{l("Sessions", "会话")}</dt><dd>{summary.sessionCount.toLocaleString()}</dd></div>
-            {costLabel ? <div><dt>{costLabel}</dt><dd>{formatIssueCost(summary.issue.kind, summary.cost, language)}</dd></div> : null}
-          </dl>
-        ) : null}
-        <button type="button" className="obs-button" aria-pressed={isIgnored} onClick={onToggleIgnored}>
-          {isIgnored ? l("Stop ignoring", "取消忽略") : l("Ignore this problem", "忽略这个问题")}
-        </button>
+        <div className="issue-detail-head-meta">
+          {summary ? (
+            <dl>
+              <div><dt>{l("Times", "次数")}</dt><dd>{summary.count.toLocaleString()}</dd></div>
+              <div><dt>{l("Sessions", "会话")}</dt><dd>{summary.sessionCount.toLocaleString()}</dd></div>
+              {costLabel ? <div><dt>{costLabel}</dt><dd>{formatIssueCost(summary.issue.kind, summary.cost, language)}</dd></div> : null}
+            </dl>
+          ) : null}
+          <button type="button" className="obs-button" aria-pressed={isIgnored} onClick={onToggleIgnored}>
+            {isIgnored ? l("Stop ignoring", "取消忽略") : l("Ignore this problem", "忽略这个问题")}
+          </button>
+        </div>
       </header>
       {saveFailed ? (
         <p className="issue-ignored" role="alert">{l("Not saved. Check this device's storage and try again.", "没有保存，请检查本机存储后再试。")}</p>
@@ -475,13 +516,15 @@ function OccurrenceTable({ issue, occurrences, isGrouped, isByCost, onSort, sess
   const l = (en: string, zh: string) => localize(language, en, zh);
   const costLabel = issueCostLabel(issue.kind, language);
   const sorted = useMemo(() => {
-    const latestFirst = [...occurrences].reverse();
-    return isByCost ? latestFirst.sort((a, b) => b.cost - a.cost) : latestFirst;
+    const latestFirst = [...occurrences].reverse().sort((a, b) => b.at - a.at);
+    return isByCost ? latestFirst.sort((a, b) => b.cost - a.cost || b.at - a.at) : latestFirst;
   }, [isByCost, occurrences]);
   const [limit, setLimit] = useState(OCCURRENCE_LIMIT);
   // By identity, so a refresh keeps them open. An expired cache is told completely by its row.
   const [openKeys, setOpenKeys] = useState<ReadonlySet<string>>(() => new Set(issue.kind === "cacheIdle" ? [] : [occurrenceKey(sorted[0]!)]));
+  const hasToggledRef = useRef(false);
   const toggle = (key: string) => {
+    hasToggledRef.current = true;
     const next = new Set(openKeys);
     if (!next.delete(key)) next.add(key);
     setOpenKeys(next);
@@ -518,7 +561,9 @@ function OccurrenceTable({ issue, occurrences, isGrouped, isByCost, onSort, sess
               {item.modelCall ? <span className="issue-cached">{cachedTokensLost(item.modelCall)}</span> : null}
               {costLabel ? <b className="issue-cost">{formatIssueCost(issue.kind, item.cost, language)}</b> : null}
             </button>
-            {isOpen ? <OccurrenceDetail {...detail} issue={issue} occurrence={item} occurrences={occurrences} language={language} /> : null}
+            <Collapsible open={isOpen} animate={hasToggledRef.current}>
+              <OccurrenceDetail {...detail} issue={issue} occurrence={item} occurrences={occurrences} language={language} />
+            </Collapsible>
           </div>
         );
       })}

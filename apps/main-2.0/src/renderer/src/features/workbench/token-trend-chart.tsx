@@ -1,20 +1,39 @@
-import { memo, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from "react";
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import type { SessionDailyTokenUsage } from "../../../../core/types";
 import { formatTokenCount } from "../../format-count";
 import type { LanguageMode } from "../../language";
 import { localize } from "../../language";
 
-/** Recent weeks only; older history belongs to the usage report, not the workbench glance. */
-const MIN_WEEKS = 13;
-const MAX_WEEKS = 26;
-const MIN_CELL_SIZE = 12;
-const MAX_CELL_SIZE = 28;
-const CELL_GAP = 4;
+/** Available heatmap lookback spans; backend fetches 365 days so 52 weeks renders without refetching. */
+type HeatmapWeeks = 13 | 26 | 52;
+const HEATMAP_SPAN_OPTIONS: readonly HeatmapWeeks[] = [13, 26, 52];
+const HEATMAP_WEEKS_STORAGE_KEY = "agent-recall-heatmap-weeks";
+const DEFAULT_HEATMAP_WEEKS: HeatmapWeeks = 26;
+const MAX_CELL_SIZE = 26;
 const GUTTER_WIDTH = 18;
 const GUTTER_GAP = 6;
 const GUTTER_TOTAL = GUTTER_WIDTH + GUTTER_GAP;
-/** Body padding, month labels and the gap below them. */
-const MONTHS_TOTAL = 2 + 16 + 5;
+const TOOLTIP_WIDTH = 216;
+const TOOLTIP_VIEWPORT_MARGIN = 12;
+
+function cellGapForWeeks(weeks: HeatmapWeeks): number {
+  return weeks === 52 ? 2 : 3;
+}
+
+function minCellSizeForWeeks(weeks: HeatmapWeeks): number {
+  return weeks === 52 ? 6 : 9;
+}
+
+function readStoredHeatmapWeeks(): HeatmapWeeks {
+  try {
+    const raw = Number(window.localStorage?.getItem?.(HEATMAP_WEEKS_STORAGE_KEY));
+    if (raw === 13 || raw === 26 || raw === 52) return raw;
+  } catch {
+    // Ignore storage unavailability and fall back to default.
+  }
+  return DEFAULT_HEATMAP_WEEKS;
+}
 
 interface TokenTrendChartProps {
   points: SessionDailyTokenUsage[];
@@ -89,51 +108,75 @@ function computeCurrentStreak(history: readonly SessionDailyTokenUsage[]): numbe
   return streak;
 }
 
-function estimateInitialLayout(): { cellSize: number; visibleWeeks: number } {
+function computeCellSize(containerWidth: number, weeks: HeatmapWeeks, columns: number = weeks): number {
+  const gap = cellGapForWeeks(weeks);
+  const minSize = minCellSizeForWeeks(weeks);
+  const usable = containerWidth - GUTTER_TOTAL - 2 + gap;
+  if (usable <= 0 || columns <= 0) return minSize;
+  const raw = Math.floor(((usable / columns) - gap) * 100) / 100;
+  return Math.max(minSize, Math.min(MAX_CELL_SIZE, raw));
+}
+
+function estimateInitialCellSize(weeks: HeatmapWeeks): number {
   if (typeof window === "undefined" || !Number.isFinite(window.innerWidth) || window.innerWidth <= 0) {
-    return { cellSize: MIN_CELL_SIZE, visibleWeeks: MIN_WEEKS };
+    return minCellSizeForWeeks(weeks);
   }
-  const approxCardWidth = Math.max(240, Math.floor((window.innerWidth - 110) * 0.5) - 36 - GUTTER_TOTAL + CELL_GAP);
-  const visibleWeeks = Math.max(MIN_WEEKS, Math.min(MAX_WEEKS, Math.floor(approxCardWidth / (MIN_CELL_SIZE + CELL_GAP))));
-  const cellSize = Math.max(MIN_CELL_SIZE, Math.min(MAX_CELL_SIZE, Math.floor(approxCardWidth / visibleWeeks) - CELL_GAP));
-  return { cellSize, visibleWeeks };
+  const approxCardWidth = Math.max(240, Math.floor((window.innerWidth - 110) * 0.5) - 44);
+  return computeCellSize(approxCardWidth, weeks);
 }
 
 export const TokenTrendChart = memo(function TokenTrendChart({ points: history = [], language, onSelectDay, headerAction, summary }: TokenTrendChartProps): ReactElement {
   const bodyRef = useRef<HTMLDivElement | null>(null);
-  const [layout, setLayout] = useState(estimateInitialLayout);
+  const [selectedWeeks, setSelectedWeeks] = useState<HeatmapWeeks>(readStoredHeatmapWeeks);
+  const [containerWidth, setContainerWidth] = useState(0);
   const [selectedDayStart, setSelectedDayStart] = useState<number | null>(null);
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
   const [hasFocus, setHasFocus] = useState(false);
+  const [tooltipAnchor, setTooltipAnchor] = useState<{ centerX: number; top: number; bottom: number } | null>(null);
   const dayButtons = useRef<Array<HTMLButtonElement | null>>([]);
   const tooltipBaseId = `token-heatmap-${useId().replace(/:/g, "")}`;
   const locale = language === "zh" ? "zh-CN" : "en-US";
   const l = (en: string, zh: string) => localize(language, en, zh);
 
-  // Size the cells to the available height, then show as many recent weeks as fit the width.
-  useLayoutEffect(() => {
+  const visibleWeeks = selectedWeeks;
+
+  const chooseWeeks = (weeks: HeatmapWeeks) => {
+    setSelectedWeeks(weeks);
+    try {
+      window.localStorage?.setItem?.(HEATMAP_WEEKS_STORAGE_KEY, String(weeks));
+    } catch {
+      // Optional UI preference persistence.
+    }
+  };
+
+  // Measure container width so cells expand edge-to-edge cleanly on every span change and resize.
+  useEffect(() => {
     const element = bodyRef.current;
     if (!element) return;
     const measure = () => {
-      const width = element.clientWidth - GUTTER_TOTAL + CELL_GAP;
-      const height = element.clientHeight - MONTHS_TOTAL + CELL_GAP;
-      if (width <= 0 || height <= 0) return;
-      const tallest = Math.max(MIN_CELL_SIZE, Math.min(MAX_CELL_SIZE, Math.floor(height / 7) - CELL_GAP));
-      const visibleWeeks = Math.max(MIN_WEEKS, Math.min(MAX_WEEKS, Math.floor(width / (tallest + CELL_GAP))));
-      const cellSize = Math.max(MIN_CELL_SIZE, Math.min(tallest, Math.floor(width / visibleWeeks) - CELL_GAP));
-      setLayout((previous) => (
-        previous.cellSize === cellSize && previous.visibleWeeks === visibleWeeks ? previous : { cellSize, visibleWeeks }
-      ));
+      const style = window.getComputedStyle(element);
+      const padX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+      const width = Math.max(0, Math.floor(element.clientWidth - padX));
+      if (width > 0) setContainerWidth((previous) => (previous === width ? previous : width));
     };
     measure();
     if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
+    let timer: number | null = null;
+    const observer = new ResizeObserver(() => {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = null;
+        measure();
+      }, 120);
+    });
     observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      observer.disconnect();
+    };
+  }, [selectedWeeks]);
 
-  const { cellSize, visibleWeeks } = layout;
-  const cellStep = cellSize + CELL_GAP;
+  const cellGap = cellGapForWeeks(selectedWeeks);
 
   const fullDate = useMemo(
     () => new Intl.DateTimeFormat(locale, { year: "numeric", month: "short", day: "numeric", weekday: "short" }),
@@ -157,10 +200,19 @@ export const TokenTrendChart = memo(function TokenTrendChart({ points: history =
     return history.slice(-targetDays);
   }, [history, visibleWeeks]);
 
+  const firstWeekday = points.length > 0 ? new Date(points[0]!.dayStart).getDay() : 0;
+  const weekCount = points.length > 0 ? Math.ceil((firstWeekday + points.length) / 7) : 0;
+  const cellSize = useMemo(
+    () => (containerWidth > 0
+      ? computeCellSize(containerWidth, selectedWeeks, weekCount || selectedWeeks)
+      : estimateInitialCellSize(selectedWeeks)),
+    [containerWidth, selectedWeeks, weekCount],
+  );
+  const cellStep = cellSize + cellGap;
+
   const {
     cells,
     gridSlots,
-    weekCount,
     monthLabels,
     total,
     activeDays,
@@ -175,7 +227,6 @@ export const TokenTrendChart = memo(function TokenTrendChart({ points: history =
       return {
         cells: [] as HeatmapCell[],
         gridSlots: [] as Array<HeatmapCell | null>,
-        weekCount: 0,
         monthLabels: [] as MonthLabel[],
         total: 0,
         activeDays: 0,
@@ -183,9 +234,8 @@ export const TokenTrendChart = memo(function TokenTrendChart({ points: history =
       };
     }
 
-    const firstWeekday = new Date(points[0]!.dayStart).getDay();
-    const totalSlots = Math.ceil((firstWeekday + points.length) / 7) * 7;
-    const weeks = totalSlots / 7;
+    const totalSlots = weekCount * 7;
+    const weeks = weekCount;
     const slots: Array<HeatmapCell | null> = Array.from({ length: totalSlots }, () => null);
     const builtCells: HeatmapCell[] = [];
 
@@ -236,36 +286,75 @@ export const TokenTrendChart = memo(function TokenTrendChart({ points: history =
     return {
       cells: builtCells,
       gridSlots: slots,
-      weekCount: weeks,
       monthLabels: spacedMonths,
       total: totalTokens,
       activeDays: active,
       streak: currentStreak,
     };
-  }, [cellStep, fullDate, history, language, monthFormatter, numberFormatter, points]);
+  }, [cellStep, firstWeekday, fullDate, history, language, monthFormatter, numberFormatter, points, weekCount]);
 
   const savedIndex = points.findIndex((point) => point.dayStart === selectedDayStart);
   const selectedIndex = savedIndex < 0 ? points.length - 1 : savedIndex;
   const activeIndex = hoveredIndex ?? (hasFocus ? selectedIndex : null);
   const activeCell = activeIndex !== null ? cells[activeIndex] ?? null : null;
 
-  const matrixWidth = weekCount > 0 ? weekCount * cellSize + (weekCount - 1) * CELL_GAP : 0;
+  const matrixWidth = weekCount > 0 ? weekCount * cellSize + (weekCount - 1) * cellGap : 0;
+  const stageWidth = GUTTER_TOTAL + matrixWidth;
+  const isOverflowing = containerWidth > 0 && stageWidth > containerWidth;
 
-  const tooltipAlignment = activeCell && weekCount > 1
-    ? activeCell.weekIndex / (weekCount - 1) < 0.25
-      ? "start"
-      : activeCell.weekIndex / (weekCount - 1) > 0.75
-        ? "end"
-        : "center"
-    : "center";
+  // Keep the most recent weeks in view when the matrix scrolls horizontally (e.g. 52 weeks).
+  useEffect(() => {
+    const element = bodyRef.current;
+    if (!element) return;
+    if (element.scrollWidth > element.clientWidth) {
+      element.scrollLeft = element.scrollWidth;
+    }
+  }, [selectedWeeks, stageWidth, points.length]);
 
-  const tooltipStyle: CSSProperties | undefined = activeCell && matrixWidth > 0
-    ? tooltipAlignment === "start"
-      ? { left: GUTTER_TOTAL }
-      : tooltipAlignment === "end"
-        ? { right: 0 }
-        : { left: GUTTER_TOTAL + activeCell.weekIndex * cellStep + cellSize / 2 }
-    : undefined;
+  useLayoutEffect(() => {
+    if (activeIndex === null) {
+      setTooltipAnchor(null);
+      return;
+    }
+    const updateAnchor = () => {
+      const target = dayButtons.current[activeIndex];
+      if (!target) {
+        setTooltipAnchor(null);
+        return;
+      }
+      const rect = target.getBoundingClientRect();
+      setTooltipAnchor({
+        centerX: rect.left + rect.width / 2,
+        top: rect.top,
+        bottom: rect.bottom,
+      });
+    };
+    updateAnchor();
+    const body = bodyRef.current;
+    window.addEventListener("scroll", updateAnchor, true);
+    window.addEventListener("resize", updateAnchor);
+    body?.addEventListener("scroll", updateAnchor, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", updateAnchor, true);
+      window.removeEventListener("resize", updateAnchor);
+      body?.removeEventListener("scroll", updateAnchor);
+    };
+  }, [activeIndex, selectedWeeks, cellSize, cellGap]);
+
+  const fixedTooltipStyle: CSSProperties | undefined = (() => {
+    if (!activeCell) return undefined;
+    if (!tooltipAnchor || (tooltipAnchor.centerX === 0 && tooltipAnchor.top === 0 && tooltipAnchor.bottom === 0)) {
+      return { left: TOOLTIP_VIEWPORT_MARGIN + TOOLTIP_WIDTH / 2, top: TOOLTIP_VIEWPORT_MARGIN, transform: "translateX(-50%)" };
+    }
+    const viewportW = typeof window === "undefined" ? 1280 : window.innerWidth;
+    const viewportH = typeof window === "undefined" ? 800 : window.innerHeight;
+    const half = TOOLTIP_WIDTH / 2;
+    const left = Math.max(TOOLTIP_VIEWPORT_MARGIN + half, Math.min(viewportW - TOOLTIP_VIEWPORT_MARGIN - half, tooltipAnchor.centerX));
+    const placeAbove = tooltipAnchor.bottom + 128 > viewportH && tooltipAnchor.top > 136;
+    return placeAbove
+      ? { left, top: tooltipAnchor.top - 8, transform: "translate(-50%, -100%)" }
+      : { left, top: tooltipAnchor.bottom + 8, transform: "translateX(-50%)" };
+  })();
 
   const weekdayLabels = language === "zh"
     ? ["", "一", "", "三", "", "五", ""]
@@ -280,17 +369,37 @@ export const TokenTrendChart = memo(function TokenTrendChart({ points: history =
       <header className="workbench-token-trend-head">
         <div className="workbench-heatmap-title">
           <strong>{l("Activity", "活跃趋势")}</strong>
-          <span className="workbench-heatmap-period">{l(`${visibleWeeks} weeks`, `近 ${visibleWeeks} 周`)}</span>
+          <span className="workbench-heatmap-period">{l(`Token · ${visibleWeeks} weeks`, `Token 口径 · 近 ${visibleWeeks} 周`)}</span>
         </div>
-        {headerAction}
+        <div className="workbench-heatmap-controls">
+          <div className="workbench-pool-tabs workbench-heatmap-spans" role="group" aria-label={l("Heatmap span", "热力图跨度")}>
+            {HEATMAP_SPAN_OPTIONS.map((weeks) => (
+              <button
+                key={weeks}
+                type="button"
+                className={selectedWeeks === weeks ? "is-active" : ""}
+                aria-pressed={selectedWeeks === weeks}
+                onClick={() => chooseWeeks(weeks)}
+              >
+                {l(`${weeks}W`, `${weeks}周`)}
+              </button>
+            ))}
+          </div>
+          {headerAction ? (
+            <>
+              <span className="workbench-controls-divider" aria-hidden="true" />
+              {headerAction}
+            </>
+          ) : null}
+        </div>
       </header>
       {summary}
 
-      <div ref={bodyRef} className="workbench-heatmap-body">
+      <div ref={bodyRef} className={`workbench-heatmap-body${isOverflowing ? " is-scrollable" : ""}`}>
         {points.length > 0 ? (
           <div
             className="workbench-heatmap-stage"
-            style={{ width: `${GUTTER_TOTAL + matrixWidth}px`, "--heatmap-cell": `${cellSize}px` } as CSSProperties}
+            style={{ width: `${stageWidth}px`, "--heatmap-cell": `${cellSize}px`, "--heatmap-gap": `${cellGap}px` } as CSSProperties}
           >
             <div className="workbench-heatmap-months" style={{ width: `${matrixWidth}px`, marginLeft: `${GUTTER_TOTAL}px` }} aria-hidden="true">
               {monthLabels.map((entry) => (
@@ -370,28 +479,31 @@ export const TokenTrendChart = memo(function TokenTrendChart({ points: history =
               </div>
             </div>
 
-            {activeCell ? (
-              <div
-                id={`${tooltipBaseId}-tooltip`}
-                className={`workbench-token-trend-tooltip ${tooltipAlignment}`}
-                style={tooltipStyle}
-                role="tooltip"
-              >
-                <div>
-                  <strong>{fullDate.format(activeCell.day.dayStart)}</strong>
-                  <b>{activeCell.day.totalTokens > 0 ? formatTokenCount(activeCell.day.totalTokens) : l("0", "无用量")}</b>
-                </div>
-                {activeCell.day.totalTokens > 0 ? (
-                  <dl>
-                    <div><dt>{l("Input", "输入")}</dt><dd>{formatTokenCount(activeCell.day.inputTokens)}</dd></div>
-                    <div><dt>{l("Cache read", "缓存读取")}</dt><dd>{formatTokenCount(activeCell.day.cachedInputTokens)}</dd></div>
-                    <div><dt>{l("Cache write", "缓存写入")}</dt><dd>{formatTokenCount(activeCell.day.cacheCreationInputTokens ?? 0)}</dd></div>
-                    <div><dt>{l("Output", "输出")}</dt><dd>{formatTokenCount(activeCell.day.outputTokens)}</dd></div>
-                    <div><dt>{l("Reasoning", "推理")}</dt><dd>{formatTokenCount(activeCell.day.reasoningOutputTokens)}</dd></div>
-                  </dl>
-                ) : null}
-              </div>
-            ) : null}
+            {activeCell && typeof document !== "undefined"
+              ? createPortal(
+                  <div
+                    id={`${tooltipBaseId}-tooltip`}
+                    className="workbench-token-trend-tooltip"
+                    style={fixedTooltipStyle}
+                    role="tooltip"
+                  >
+                    <div>
+                      <strong>{fullDate.format(activeCell.day.dayStart)}</strong>
+                      <b>{activeCell.day.totalTokens > 0 ? `${formatTokenCount(activeCell.day.totalTokens)} Token` : l("0 Token", "无用量")}</b>
+                    </div>
+                    {activeCell.day.totalTokens > 0 ? (
+                      <dl>
+                        <div><dt>{l("Input", "输入")}</dt><dd>{formatTokenCount(activeCell.day.inputTokens)}</dd></div>
+                        <div><dt>{l("Cache read", "缓存读取")}</dt><dd>{formatTokenCount(activeCell.day.cachedInputTokens)}</dd></div>
+                        <div><dt>{l("Cache write", "缓存写入")}</dt><dd>{formatTokenCount(activeCell.day.cacheCreationInputTokens ?? 0)}</dd></div>
+                        <div><dt>{l("Output", "输出")}</dt><dd>{formatTokenCount(activeCell.day.outputTokens)}</dd></div>
+                        <div><dt>{l("Reasoning", "推理")}</dt><dd>{formatTokenCount(activeCell.day.reasoningOutputTokens)}</dd></div>
+                      </dl>
+                    ) : null}
+                  </div>,
+                  document.body,
+                )
+              : null}
           </div>
         ) : (
           <div className="workbench-heatmap-empty-state">
@@ -404,10 +516,20 @@ export const TokenTrendChart = memo(function TokenTrendChart({ points: history =
 
       <footer className="workbench-token-trend-foot">
         <span>
-          {streak > 1
-            ? l(`${activeDays}d active · ${streak}d streak`, `活跃 ${activeDays} 天 · 连续 ${streak} 天`)
-            : l(`${activeDays}d active`, `活跃 ${activeDays} 天`)}
-          {" · "}<b>{formatTokenCount(total)}</b>
+          {streak > 1 ? (
+            language === "zh" ? (
+              <>活跃 <b>{activeDays}</b> 天 · 连续 <b>{streak}</b> 天</>
+            ) : (
+              <><b>{`${activeDays}d`}</b> active · <b>{`${streak}d`}</b> streak</>
+            )
+          ) : (
+            language === "zh" ? (
+              <>活跃 <b>{activeDays}</b> 天</>
+            ) : (
+              <><b>{`${activeDays}d`}</b> active</>
+            )
+          )}
+          {" · "}<b>{`${formatTokenCount(total)} Token`}</b>
         </span>
         <span className="workbench-heatmap-legend" aria-label={l("Activity intensity legend", "活跃度图例")}>
           <span>{l("Less", "少")}</span>

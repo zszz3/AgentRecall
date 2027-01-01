@@ -8,7 +8,7 @@ export function readStoredLanguage(value: string | null): LanguageMode {
 
 export function readInitialLanguage(): LanguageMode {
   if (typeof window === "undefined") return "zh";
-  return readStoredLanguage(window.localStorage.getItem(LANGUAGE_STORAGE_KEY));
+  return readStoredLanguage(window.localStorage?.getItem?.(LANGUAGE_STORAGE_KEY) ?? null);
 }
 
 export function localize(language: LanguageMode, en: string, zh: string): string {

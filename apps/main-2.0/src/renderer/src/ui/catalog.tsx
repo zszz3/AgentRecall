@@ -1,27 +1,42 @@
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { ChevronDown, Search } from "lucide-react";
+import { Collapsible } from "./collapsible";
 
 /**
  * A resource page that finds things rather than edits them: a one-line header (title, count,
  * search, actions) over a full-width list and the selected item's detail. The marker classes
  * (catalog-head, catalog-item, …) name the parts for pages and tests; the look is in the utilities.
  */
-export function CatalogPage({ title, meta, search, actions, children }: {
-  title: string;
+export function CatalogPage({ title, meta, search, actions, centered = false, children }: {
+  title?: string;
   meta?: ReactNode;
   search?: ReactNode;
   actions?: ReactNode;
+  centered?: boolean;
   children: ReactNode;
 }) {
-  return <section className="catalog-page flex h-full min-h-0 flex-col bg-background">
-    <header className="app-page-head catalog-head flex items-center gap-3 px-6 py-3">
+  const headerContent = (
+    <>
       <div className="catalog-head-title flex w-auto min-w-0 flex-[0_1_auto] items-baseline gap-2.5">
-        <h2 className="m-0 text-base leading-6 font-semibold tracking-tight whitespace-nowrap text-foreground">{title}</h2>
+        <h2 className="m-0 whitespace-nowrap text-foreground">{title}</h2>
         {meta ? <span className="catalog-head-meta truncate text-[13px] text-muted-foreground">{meta}</span> : null}
       </div>
       {search}
       {actions ? <div className={`catalog-head-actions flex flex-none items-center gap-1.5 [-webkit-app-region:no-drag] ${search ? "" : "ml-auto"}`}>{actions}</div> : null}
-    </header>
+    </>
+  );
+  return <section className="catalog-page flex h-full min-h-0 flex-col bg-background">
+    {title ? (
+      <header className="app-page-head catalog-head">
+        {centered ? <div className="app-page-head-inner">{headerContent}</div> : headerContent}
+      </header>
+    ) : (
+      <header className="catalog-head flex items-center gap-3 border-b border-border bg-card/60 px-6 py-2">
+        {meta ? <span className="catalog-head-meta truncate text-[13px] text-muted-foreground">{meta}</span> : null}
+        {search}
+        {actions ? <div className={`catalog-head-actions flex flex-none items-center gap-1.5 [-webkit-app-region:no-drag] ${search ? "" : "ml-auto"}`}>{actions}</div> : null}
+      </header>
+    )}
     <div className="catalog-body flex min-h-0 flex-1 flex-col">{children}</div>
   </section>;
 }
@@ -57,6 +72,7 @@ export function CatalogGroup({
   onToggle?: () => void;
   children: ReactNode;
 }) {
+  const toggledRef = useRef(false);
   return <section className="catalog-group" aria-label={title}>
     {onToggle ? (
       <h3 title={hint} className="catalog-group-head is-collapsible">
@@ -64,7 +80,10 @@ export function CatalogGroup({
           type="button"
           className="catalog-group-toggle"
           aria-expanded={!collapsed}
-          onClick={onToggle}
+          onClick={() => {
+            toggledRef.current = true;
+            onToggle();
+          }}
         >
           <ChevronDown className={`catalog-group-chevron${collapsed ? " is-collapsed" : ""}`} size={13} aria-hidden="true" />
           {icon ? <span className="catalog-group-icon" aria-hidden="true">{icon}</span> : null}
@@ -79,7 +98,9 @@ export function CatalogGroup({
         {count === undefined ? null : <small className="catalog-group-count">{count}</small>}
       </h3>
     )}
-    {collapsed ? null : <ul className="m-0 flex list-none flex-col gap-0.5 p-0">{children}</ul>}
+    <Collapsible open={!collapsed} animate={toggledRef.current && Boolean(onToggle)}>
+      <ul className="m-0 flex list-none flex-col gap-0.5 p-0">{children}</ul>
+    </Collapsible>
   </section>;
 }
 
@@ -130,6 +151,6 @@ export function CatalogDetail({ title, subtitle, facts, actions, children }: {
         <dd className="m-0 text-sm break-words text-foreground">{fact.value}</dd>
       </div>)}
     </dl> : null}
-    {children ? <div className="catalog-detail-body mt-5 flex max-w-[940px] flex-col gap-4">{children}</div> : null}
+    {children ? <div className="catalog-detail-body mt-5 flex flex-col gap-4">{children}</div> : null}
   </article>;
 }

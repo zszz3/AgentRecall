@@ -30,7 +30,7 @@ export interface AppSettingsController {
   setFeedback: Dispatch<SetStateAction<SettingsFeedback>>;
   /** Source filters, revealing a newly enabled source only after its background load finished. */
   visibleSourceFilters: ReturnType<typeof sourceFilters>;
-  update(update: AppSettingsUpdate): Promise<void>;
+  update(update: AppSettingsUpdate): Promise<boolean>;
   applyCodexProfile(apiConfig: ApiConfig): Promise<void>;
   applyClaudeProfile(apiConfig: ClaudeApiConfig): Promise<void>;
 }
@@ -109,7 +109,7 @@ export function useAppSettings(options: AppSettingsOptions): AppSettingsControll
     }).catch(() => undefined);
   }, [refreshQueue]);
 
-  const performUpdate = useCallback(async (next: AppSettingsUpdate): Promise<void> => {
+  const performUpdate = useCallback(async (next: AppSettingsUpdate): Promise<boolean> => {
     const { api, invalidateRemoteSessions, refreshSessionHookStatus, t } = optionsRef.current;
     const current = settingsRef.current;
     const changedSources = OPTIONAL_SOURCE_SETTINGS.filter((item) => item.key in next && next[item.key] !== current?.[item.key]);
@@ -135,20 +135,22 @@ export function useAppSettings(options: AppSettingsOptions): AppSettingsControll
           else indexRefreshKeysRef.current.delete(item.pendingKey);
         }
         scheduleSourceRefresh();
-        return;
+        return true;
       }
       setFeedback({ kind: "success", message: t("Settings saved.", "设置已保存。") });
       window.setTimeout(() => {
         setFeedback((shown) => (shown?.kind === "success" ? null : shown));
       }, 1600);
+      return true;
     } catch (error) {
       setFeedback({ kind: "error", message: errorText(error) });
+      return false;
     }
   }, [replaceSettings, scheduleSourceRefresh]);
 
-  const update = useCallback((next: AppSettingsUpdate): Promise<void> => {
+  const update = useCallback((next: AppSettingsUpdate): Promise<boolean> => {
     const request = updateQueueRef.current.then(() => performUpdate(next));
-    updateQueueRef.current = request.catch(() => undefined);
+    updateQueueRef.current = request.then(() => undefined, () => undefined);
     return request;
   }, [performUpdate]);
 

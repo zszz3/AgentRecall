@@ -37,7 +37,7 @@ export function SkillCreateDialog({
   availableTargets: SkillInstallTarget[];
   targetLabels: Record<SkillInstallTarget, string>;
   onClose: () => void;
-  onCreated: (managedId: string, installedTargets: SkillInstallTarget[]) => void;
+  onCreated: (managedId: string, installedTargets: SkillInstallTarget[], installError?: string) => void;
 }): ReactElement | null {
   const l = (en: string, zh: string) => localize(language, en, zh);
   const [id, setId] = useState("");
@@ -92,15 +92,16 @@ export function SkillCreateDialog({
         return;
       }
       let installed: SkillInstallTarget[] = [];
+      let installError: string | undefined;
       if (targets.length > 0 && window.sessionSearch.updateManagedSkillTargets) {
         try {
           await window.sessionSearch.updateManagedSkillTargets(result.managedId, targets, []);
           installed = targets;
-        } catch {
-          // Creation succeeded; target conflicts can be resolved inline on the detail page.
+        } catch (err) {
+          installError = err instanceof Error ? err.message : String(err);
         }
       }
-      onCreated(result.managedId, installed);
+      onCreated(result.managedId, installed, installError);
       onClose();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));

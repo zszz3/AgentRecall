@@ -138,10 +138,34 @@ export function useBulkSessionDelete({
     if (selectedKeys.size === 0 || busy) return;
     setBusy(true);
     try {
-      const selected = (await searchAllMatching(false)).filter((session) => selectedKeys.has(session.sessionKey));
+      const matching = await searchAllMatching(false);
+      const matchedByKey = new Map(matching.map((session) => [session.sessionKey, session]));
+      const selected: SessionSearchResult[] = [];
+      const missingKeys: string[] = [];
+      for (const sessionKey of selectedKeys) {
+        const hit = matchedByKey.get(sessionKey);
+        if (hit) selected.push(hit);
+        else missingKeys.push(sessionKey);
+      }
+      // Include sessions checked from collapsed automated-task buckets even when the active origin is "ordinary".
+      const resolvedKeys = selected.map((session) => session.sessionKey);
+      if (missingKeys.length > 0) {
+        const getSession = typeof window !== "undefined" ? window.sessionSearch?.getSession : undefined;
+        if (typeof getSession === "function") {
+          const extras = await Promise.all(missingKeys.map((key) => getSession(key).catch(() => null)));
+          for (const extra of extras) {
+            if (extra) {
+              selected.push(extra);
+              resolvedKeys.push(extra.sessionKey);
+            }
+          }
+        } else {
+          resolvedKeys.push(...missingKeys);
+        }
+      }
       const liveCheck = await checkLiveSessions();
       const request: SessionBulkDeleteRequest = {
-        sessionKeys: selected.map((session) => session.sessionKey),
+        sessionKeys: resolvedKeys,
         ...liveCheck,
         protectFavorites: false,
         openSessionKey,

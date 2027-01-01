@@ -63,6 +63,8 @@ import { createIslandApi } from "./island";
 import { createModelGatewayApi } from "./model-gateway";
 import { createModelDiagnosticsApi } from "./model-diagnostics";
 
+export type ScrollGesturePhase = "begin" | "end" | "cancel";
+
 export interface AiAssistantReply {
   reply: string;
   sessions: SessionSearchResult[];
@@ -203,6 +205,11 @@ const api = {
     const listener = () => callback();
     ipcRenderer.on("focus-search", listener);
     return () => ipcRenderer.removeListener("focus-search", listener);
+  },
+  onScrollGesture: (callback: (phase: ScrollGesturePhase) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, phase: ScrollGesturePhase) => callback(phase);
+    ipcRenderer.on("input:scroll-gesture", listener);
+    return () => ipcRenderer.removeListener("input:scroll-gesture", listener);
   },
   openQuickSearchSession: (sessionKey: string): Promise<void> =>
     ipcRenderer.invoke("quick-search:open-session", sessionKey),

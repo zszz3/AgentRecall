@@ -28,9 +28,16 @@ export function isAgentTargetDetected(target: SkillInstallTarget, homeDir: strin
   if (target === "codex-shared") {
     return fs.existsSync(path.join(homeDir, ".agents"))
       || fs.existsSync(codexHome ?? path.join(homeDir, ".codex"))
-      || fs.existsSync(path.join(homeDir, ".gemini", "antigravity"));
+      || fs.existsSync(path.join(homeDir, ".gemini", "antigravity"))
+      || fs.existsSync(path.join(homeDir, ".gemini", "antigravity-ide"))
+      || fs.existsSync(path.join(homeDir, ".gemini", "antigravity-cli"));
   }
   const entry = AGENT_SKILL_REGISTRY.find((candidate) => candidate.installTarget === target);
   if (!entry?.detectDir) return false;
+  if (entry.id === "antigravity") {
+    return fs.existsSync(path.join(homeDir, ".gemini", "antigravity"))
+      || fs.existsSync(path.join(homeDir, ".gemini", "antigravity-ide"))
+      || fs.existsSync(path.join(homeDir, ".gemini", "antigravity-cli"));
+  }
   return fs.existsSync(path.join(homeDir, entry.detectDir));
 }

@@ -211,6 +211,7 @@ function isTrustedAttachmentPath(candidate: string, sessionFilePath: string, hom
     path.join(home, "AppData", "Roaming", "Cursor"),
     ...(appData ? [path.join(appData, "Cursor")] : []),
     path.join(home, ".gemini", "antigravity"),
+    path.join(home, ".gemini", "antigravity-ide"),
     path.join(home, ".gemini", "antigravity-cli"),
   ];
   return roots.some((root) => isWithin(candidate, root));

@@ -26,7 +26,7 @@
   --ink: var(--foreground);
   --ink-2: #374151;
   --ink-muted: var(--muted-foreground);
-  --ink-faint: #8a94a6;
+  --ink-faint: #5f6b7d;
 
   --brand: var(--primary);
   --brand-hover: #3d5af5;
@@ -57,6 +57,17 @@
   --zcode: #2563eb;
   --zcode-badge-bg: #e8f0fd;
   --zcode-badge-text: #1d4ed8;
+  --antigravity: #4f46e5;
+  --deepseek: #7c3aed;
+
+  /* Qualitative chart palette decoupled from status semantics. */
+  --chart-1: #0ea5e9;
+  --chart-2: #6366f1;
+  --chart-3: #8b5cf6;
+  --chart-4: #a855f7;
+  --chart-5: #3b82f6;
+  --chart-6: #ea580c;
+  --chart-7: #64748b;
 
   --branch-bg: #e3f1fb;
   --branch-bg-hover: #cde6f7;
@@ -113,7 +124,10 @@
   --control-sm: 26px;
   --control-md: 30px;
   --control-lg: 34px;
-  --navigation-width: 52px;
+  --navigation-width: 56px;
+  --navigation-expanded-width: 196px;
+  --page-max-width: 1400px;
+  --page-shell-max-width: calc(var(--page-max-width) + var(--space-6) * 2);
 
   /* Cards are flat; only popovers and dialogs float. */
   --elevation-xs: none;
@@ -122,6 +136,12 @@
   --duration-fast: 120ms;
   --duration-normal: 160ms;
   --duration-slow: 220ms;
+  --duration-theme: 280ms;
+  --duration-expand: 200ms;
+  --duration-collapse: 160ms;
+  --duration-dialog-in: 180ms;
+  --duration-dialog-out: 130ms;
+  --duration-backdrop: 160ms;
   --motion-enter: 160ms;
   --motion-exit: 120ms;
   --motion-easing-standard: cubic-bezier(0.2, 0, 0, 1);
@@ -149,7 +169,7 @@
   --text-dim: #334155;
   --text-secondary: var(--text-dim);
   --text-muted: var(--muted-foreground);
-  --text-faint: #8a94a6;
+  --text-faint: #5f6b7d;
   --accent-hover: #4338ca;
   --accent-bright: var(--primary);
   --accent-soft: color-mix(in oklab, var(--primary) 10%, transparent);
@@ -196,7 +216,7 @@ body {
   --text: var(--foreground);
   --text-dim: #c8cedc;
   --text-muted: var(--muted-foreground);
-  --text-faint: #5c6478;
+  --text-faint: #8b95ad;
   --accent-hover: #818cf8;
   --accent-bright: #818cf8;
   --accent-soft: rgba(99, 102, 241, 0.15);
@@ -217,7 +237,7 @@ body {
   --selected: rgba(255, 255, 255, 0.085);
   --line-subtle: var(--border);
   --ink-2: #c8cedc;
-  --ink-faint: #5c6478;
+  --ink-faint: #8b95ad;
 
   --brand-hover: #4f46e5;
   --brand-soft: rgba(99, 102, 241, 0.15);
@@ -246,6 +266,17 @@ body {
   --zcode: #60a5fa;
   --zcode-badge-bg: rgba(59, 130, 246, 0.18);
   --zcode-badge-text: #93c5fd;
+  --antigravity: #818cf8;
+  --deepseek: #a78bfa;
+
+  /* Qualitative chart palette decoupled from status semantics. */
+  --chart-1: #38bdf8;
+  --chart-2: #818cf8;
+  --chart-3: #a78bfa;
+  --chart-4: #c084fc;
+  --chart-5: #60a5fa;
+  --chart-6: #fb923c;
+  --chart-7: #64748b;
 
   --branch-bg: rgba(14, 165, 233, 0.16);
   --branch-bg-hover: rgba(14, 165, 233, 0.26);

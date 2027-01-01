@@ -54,7 +54,9 @@ export function readModelCalls(
     cached_input_tokens: number | string;
     cache_creation_input_tokens: number | string;
     output_tokens: number | string;
+    reasoning_output_tokens: number | string;
     total_tokens: number | string;
+    estimated_cost_usd: number | string | null;
     is_subagent: number | boolean;
   }>(
     `
@@ -70,7 +72,9 @@ export function readModelCalls(
         events.cached_input_tokens as cached_input_tokens,
         max(events.cache_creation_input_tokens, 0) as cache_creation_input_tokens,
         events.output_tokens as output_tokens,
+        events.reasoning_output_tokens as reasoning_output_tokens,
         events.total_tokens as total_tokens,
+        events.estimated_cost_usd as estimated_cost_usd,
         sessions.is_subagent as is_subagent
       from token_events events
       join local_sessions sessions on sessions.session_key = events.session_key
@@ -116,6 +120,9 @@ export function readModelCalls(
         cachedInputTokens: numberValue(row.cached_input_tokens),
         cacheCreationInputTokens: numberValue(row.cache_creation_input_tokens),
         outputTokens: numberValue(row.output_tokens),
+        reasoningOutputTokens: numberValue(row.reasoning_output_tokens),
+        totalTokens,
+        ...(row.estimated_cost_usd !== null ? { estimatedCostUsd: numberValue(row.estimated_cost_usd) } : {}),
         isSubagent: row.is_subagent === true || numberValue(row.is_subagent) === 1,
       },
       totalTokens,

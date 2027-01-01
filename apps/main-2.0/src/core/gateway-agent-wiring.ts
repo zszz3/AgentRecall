@@ -18,6 +18,8 @@ export interface GatewayWiringContext {
   localToken: string;
   defaultModel: string;
   agentModels: Partial<Record<GatewayAgentId, GatewayRouteTarget>>;
+  /** When true, skip capturing a new pre-wiring backup (used during re-syncs). */
+  skipBackupCapture?: boolean;
 }
 
 interface BackupFileRecord {
@@ -34,6 +36,7 @@ const AGENT_LABELS: Record<GatewayAgentId, string> = {
   "deepseek-harness": "DeepSeek Harness",
   pi: "Pi",
   opencode: "OpenCode",
+  antigravity: "Antigravity",
 };
 
 const DSH_GATEWAY_KEY_ENV = "AGENTRECALL_GATEWAY_KEY";
@@ -63,19 +66,23 @@ async function writeBackups(userDataPath: string, backups: BackupStore): Promise
 }
 
 async function captureBackupIfNeeded(
-  userDataPath: string,
   agentId: GatewayAgentId,
+  ctx: GatewayWiringContext,
   filePaths: string[],
 ): Promise<void> {
-  const backups = await readBackups(userDataPath);
+  if (ctx.skipBackupCapture) return;
+  const backups = await readBackups(ctx.userDataPath);
   if (backups[agentId]) return;
+  // Never snapshot a config that already points at the local gateway as the "original" backup.
+  const current = await inspectOneAgent(agentId, ctx, false);
+  if (current.wired) return;
   const files: BackupFileRecord[] = [];
   for (const filePath of filePaths) {
     const content = await readOptionalText(filePath);
     files.push({ path: filePath, existed: content !== null, content: content ?? "" });
   }
   backups[agentId] = { savedAt: new Date().toISOString(), files };
-  await writeBackups(userDataPath, backups);
+  await writeBackups(ctx.userDataPath, backups);
 }
 
 function normalizedOrigin(baseUrl: string): string {
@@ -85,7 +92,8 @@ function normalizedOrigin(baseUrl: string): string {
 function isGatewayUrl(candidate: string, gatewayBaseUrl: string): boolean {
   const clean = candidate.trim().replace(/\/+$/, "");
   const origin = normalizedOrigin(gatewayBaseUrl);
-  return Boolean(clean && origin && clean.startsWith(origin));
+  if (clean && origin && clean.startsWith(origin)) return true;
+  return /^https?:\/\/(?:127\.0\.0\.1|localhost):\d+\/agent\/[a-z0-9-]+(?:\/|$)/i.test(clean);
 }
 
 function claudePaths(ctx: GatewayWiringContext) {
@@ -101,23 +109,26 @@ function codexPaths(ctx: GatewayWiringContext) {
 async function deepSeekPaths(ctx: GatewayWiringContext) {
   const root = ctx.env?.DSH_HOME?.trim() || path.join(ctx.homeDir, ".dsh");
   const profilesDir = path.join(root, "profiles");
-  let profileName = "desktop";
+  const profileNames: string[] = [];
   try {
     const entries = await fsp.readdir(profilesDir, { withFileTypes: true });
     const dirs = entries.filter((e) => e.isDirectory()).map((e) => e.name);
-    // Prefer interactive Desktop / default / CLI profiles instead of auxiliary acp/headless profiles.
-    const preferred = ["desktop", "default", "cli"].find((name) => dirs.includes(name));
-    if (preferred) {
-      profileName = preferred;
-    } else if (dirs.length > 0) {
-      profileName = dirs.find((name) => name !== "acp" && name !== "headless") ?? dirs[0]!;
+    for (const name of ["desktop", "default", "cli"]) {
+      if (dirs.includes(name)) profileNames.push(name);
+    }
+    if (profileNames.length === 0 && dirs.length > 0) {
+      const fallback = dirs.find((name) => name !== "acp" && name !== "headless") ?? dirs[0]!;
+      profileNames.push(fallback);
     }
   } catch {
     // Use desktop profile directory when none exists yet.
   }
+  if (profileNames.length === 0) profileNames.push("desktop");
+  const patchPaths = profileNames.map((name) => path.join(profilesDir, name, "cordis.patch.yml"));
   return {
     root,
-    patchPath: path.join(profilesDir, profileName, "cordis.patch.yml"),
+    patchPath: patchPaths[0]!,
+    patchPaths,
     credentialsPath: path.join(root, ".credentials.yaml"),
   };
 }
@@ -131,6 +142,18 @@ function openCodePaths(ctx: GatewayWiringContext) {
   const xdg = ctx.env?.XDG_CONFIG_HOME?.trim() || path.join(ctx.homeDir, ".config");
   const root = path.join(xdg, "opencode");
   return { root, configPath: path.join(root, "opencode.json") };
+}
+
+async function antigravityPaths(ctx: GatewayWiringContext): Promise<{ detected: boolean; configPath: string }> {
+  const candidates = [
+    path.join(ctx.homeDir, ".gemini", "antigravity"),
+    path.join(ctx.homeDir, ".gemini", "antigravity-ide"),
+    path.join(ctx.homeDir, ".gemini", "antigravity-cli"),
+  ];
+  for (const candidate of candidates) {
+    if (await pathExists(candidate)) return { detected: true, configPath: candidate };
+  }
+  return { detected: false, configPath: candidates[0]! };
 }
 
 export async function inspectGatewayAgents(ctx: GatewayWiringContext): Promise<GatewayAgentWiringStatus[]> {
@@ -153,7 +176,7 @@ async function inspectOneAgent(
 
   if (agentId === "claude-code") {
     const { root, settingsPath } = claudePaths(ctx);
-    const detected = await pathExists(root);
+    const detected = await hasDirContent(root);
     const text = await readOptionalText(settingsPath);
     const parsed = safeJsonObject(text);
     const envObj = safeRecord(parsed?.env);
@@ -182,7 +205,7 @@ async function inspectOneAgent(
 
   if (agentId === "codex") {
     const { root, configPath } = codexPaths(ctx);
-    const detected = await pathExists(root);
+    const detected = await hasDirContent(root);
     const text = await readOptionalText(configPath);
     const parsed = safeTomlObject(text);
     const activeProvider = readStr(parsed?.model_provider);
@@ -212,13 +235,22 @@ async function inspectOneAgent(
   }
 
   if (agentId === "deepseek-harness") {
-    const { root, patchPath } = await deepSeekPaths(ctx);
-    const detected = await pathExists(root);
-    const text = await readOptionalText(patchPath);
-    const list = safeYamlArray(text);
-    const dsEntry = list.find((item) => item.id === "llm-deepseek" && item.disabled !== true);
-    const baseUrl = readStr(safeRecord(dsEntry?.config)?.baseURL);
-    const wired = isGatewayUrl(baseUrl, origin);
+    const { root, patchPath, patchPaths } = await deepSeekPaths(ctx);
+    const detected = await hasDirContent(root);
+    let baseUrl = "";
+    let wired = false;
+    for (const candidatePath of patchPaths) {
+      const text = await readOptionalText(candidatePath);
+      const list = safeYamlArray(text);
+      const dsEntry = list.find((item) => item.id === "llm-deepseek" && item.disabled !== true);
+      const candidateBase = readStr(safeRecord(dsEntry?.config)?.baseURL);
+      if (isGatewayUrl(candidateBase, origin)) {
+        wired = true;
+        baseUrl = candidateBase;
+        break;
+      }
+      if (!baseUrl && candidateBase) baseUrl = candidateBase;
+    }
     const currentSummary = wired
       ? "已接入本地网关"
       : baseUrl
@@ -235,13 +267,14 @@ async function inspectOneAgent(
       configPath: patchPath,
       currentSummary,
       routeOverride: override,
-      snippet: `export OPENAI_BASE_URL=${origin}/agent/deepseek-harness/v1\nexport ${DSH_GATEWAY_KEY_ENV}=${ctx.localToken}`,
+      // DeepSeek Harness reads cordis.patch.yml rather than OPENAI_BASE_URL shell env vars.
+      snippet: "",
     };
   }
 
   if (agentId === "pi") {
     const { root, modelsPath } = piPaths(ctx);
-    const detected = await pathExists(root);
+    const detected = await hasDirContent(root);
     const text = await readOptionalText(modelsPath);
     const parsed = safeJsonObject(text);
     const providers = safeRecord(parsed?.providers);
@@ -261,9 +294,25 @@ async function inspectOneAgent(
     };
   }
 
+  if (agentId === "antigravity") {
+    const { detected, configPath } = await antigravityPaths(ctx);
+    return {
+      agentId,
+      label,
+      detected,
+      wired: false,
+      wireable: false,
+      hasBackup: false,
+      configPath,
+      currentSummary: detected ? "Google 官方语言服务 · 桌面端内置模型通道" : "未检测到 ~/.gemini/antigravity",
+      routeOverride: null,
+      snippet: "",
+    };
+  }
+
   // opencode
   const { root, configPath } = openCodePaths(ctx);
-  const detected = await pathExists(root);
+  const detected = await hasDirContent(root);
   const text = await readOptionalText(configPath);
   const parsed = safeJsonObject(text);
   const providerObj = safeRecord(parsed?.provider);
@@ -296,7 +345,7 @@ export async function wireAgentToGateway(
 
   if (agentId === "claude-code") {
     const { settingsPath } = claudePaths(ctx);
-    await captureBackupIfNeeded(ctx.userDataPath, agentId, [settingsPath]);
+    await captureBackupIfNeeded(agentId, ctx, [settingsPath]);
     const existing = safeJsonObject(await readOptionalText(settingsPath)) ?? {};
     const env = { ...(safeRecord(existing.env) ?? {}) };
     env.ANTHROPIC_BASE_URL = `${origin}/agent/claude-code`;
@@ -314,7 +363,7 @@ export async function wireAgentToGateway(
 
   if (agentId === "codex") {
     const { configPath } = codexPaths(ctx);
-    await captureBackupIfNeeded(ctx.userDataPath, agentId, [configPath]);
+    await captureBackupIfNeeded(agentId, ctx, [configPath]);
     const existingText = (await readOptionalText(configPath)) ?? "";
     const updated = patchCodexToml(existingText, {
       baseUrl: `${origin}/agent/codex/v1`,
@@ -330,8 +379,8 @@ export async function wireAgentToGateway(
   }
 
   if (agentId === "deepseek-harness") {
-    const { patchPath, credentialsPath } = await deepSeekPaths(ctx);
-    await captureBackupIfNeeded(ctx.userDataPath, agentId, [patchPath, credentialsPath]);
+    const { patchPath, patchPaths, credentialsPath } = await deepSeekPaths(ctx);
+    await captureBackupIfNeeded(agentId, ctx, [...patchPaths, credentialsPath]);
 
     const existingCreds = safeYamlObject(await readOptionalText(credentialsPath)) ?? {};
     const refs = { ...(safeRecord(existingCreds.refs) ?? {}) };
@@ -343,36 +392,38 @@ export async function wireAgentToGateway(
       verify: async () => { parseYaml(await fsp.readFile(credentialsPath, "utf8")); },
     });
 
-    const entries = safeYamlArray(await readOptionalText(patchPath));
-    const idx = entries.findIndex((item) => item.id === "llm-deepseek");
-    const existingCfg = idx >= 0 ? (safeRecord(entries[idx]?.config) ?? {}) : {};
-    const nextEntry: Record<string, unknown> = {
-      ...(idx >= 0 ? entries[idx] : {}),
-      id: "llm-deepseek",
-      disabled: false,
-      config: {
-        ...existingCfg,
-        baseURL: `${origin}/agent/deepseek-harness/v1`,
-        apiKeyEnv: DSH_GATEWAY_KEY_ENV,
-        // DeepSeek Harness cordis.patch.yml models entries use `{ id }` objects.
-        ...(chosenModel !== "default" ? { models: [{ id: chosenModel }] } : {}),
-      },
-    };
-    const nextEntries = idx >= 0
-      ? entries.map((item, i) => (i === idx ? nextEntry : item))
-      : [...entries, nextEntry];
-    const nextPatch = stringifyYaml(nextEntries);
-    await writeVerifiedConfig({
-      targetPath: patchPath,
-      contents: nextPatch,
-      verify: async () => { parseYaml(await fsp.readFile(patchPath, "utf8")); },
-    });
-    return `已将本地网关写入 DeepSeek Harness 配置（${patchPath}），重启或新建会话生效。`;
+    for (const targetPatchPath of patchPaths) {
+      const entries = safeYamlArray(await readOptionalText(targetPatchPath));
+      const idx = entries.findIndex((item) => item.id === "llm-deepseek");
+      const existingCfg = idx >= 0 ? (safeRecord(entries[idx]?.config) ?? {}) : {};
+      const nextEntry: Record<string, unknown> = {
+        ...(idx >= 0 ? entries[idx] : {}),
+        id: "llm-deepseek",
+        disabled: false,
+        config: {
+          ...existingCfg,
+          baseURL: `${origin}/agent/deepseek-harness/v1`,
+          apiKeyEnv: DSH_GATEWAY_KEY_ENV,
+          // DeepSeek Harness cordis.patch.yml models entries use `{ id }` objects.
+          ...(chosenModel !== "default" ? { models: [{ id: chosenModel }] } : {}),
+        },
+      };
+      const nextEntries = idx >= 0
+        ? entries.map((item, i) => (i === idx ? nextEntry : item))
+        : [...entries, nextEntry];
+      const nextPatch = stringifyYaml(nextEntries);
+      await writeVerifiedConfig({
+        targetPath: targetPatchPath,
+        contents: nextPatch,
+        verify: async () => { parseYaml(await fsp.readFile(targetPatchPath, "utf8")); },
+      });
+    }
+    return `已将本地网关写入 DeepSeek Harness 配置（${patchPaths.length > 1 ? `${patchPaths.length} 个 profile` : patchPath}），重启或新建会话生效。`;
   }
 
   if (agentId === "pi") {
     const { modelsPath } = piPaths(ctx);
-    await captureBackupIfNeeded(ctx.userDataPath, agentId, [modelsPath]);
+    await captureBackupIfNeeded(agentId, ctx, [modelsPath]);
     const existing = safeJsonObject(await readOptionalText(modelsPath)) ?? {};
     const providers = { ...(safeRecord(existing.providers) ?? {}) };
     providers.agentrecall = {
@@ -390,9 +441,13 @@ export async function wireAgentToGateway(
     return `已将本地网关写入 Pi 配置（${modelsPath}）。`;
   }
 
+  if (agentId === "antigravity") {
+    throw new Error("Antigravity 使用内置 Google 语言服务，不支持改写为自定义模型网关。");
+  }
+
   // opencode
   const { configPath } = openCodePaths(ctx);
-  await captureBackupIfNeeded(ctx.userDataPath, agentId, [configPath]);
+  await captureBackupIfNeeded(agentId, ctx, [configPath]);
   const existing = safeJsonObject(await readOptionalText(configPath)) ?? {};
   const provider = { ...(safeRecord(existing.provider) ?? {}) };
   provider.agentrecall = {
@@ -420,6 +475,9 @@ export async function restoreAgentFromGateway(
   agentId: GatewayAgentId,
   ctx: GatewayWiringContext,
 ): Promise<string> {
+  if (agentId === "antigravity") {
+    throw new Error("Antigravity 使用内置 Google 语言服务，不支持改写为自定义模型网关。");
+  }
   const backups = await readBackups(ctx.userDataPath);
   const record = backups[agentId];
   if (!record) {
@@ -434,6 +492,18 @@ export async function restoreAgentFromGateway(
       });
     } else {
       await fsp.rm(file.path, { force: true });
+      // Remove empty parent directories created solely for the wired config.
+      let dir = path.dirname(file.path);
+      const stop = path.resolve(ctx.homeDir);
+      while (path.resolve(dir) !== stop && path.dirname(dir) !== dir) {
+        try {
+          await fsp.rmdir(dir);
+        } catch {
+          // Stop as soon as a directory is non-empty or already absent.
+          break;
+        }
+        dir = path.dirname(dir);
+      }
     }
   }
   delete backups[agentId];
@@ -505,6 +575,15 @@ function patchCodexToml(
     "",
   );
   return kept.join("\n");
+}
+
+async function hasDirContent(target: string): Promise<boolean> {
+  try {
+    const entries = await fsp.readdir(target);
+    return entries.length > 0;
+  } catch {
+    return false;
+  }
 }
 
 async function pathExists(target: string): Promise<boolean> {

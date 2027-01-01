@@ -4,10 +4,11 @@ import type { AppSettings, AppSettingsUpdate } from "../../../../core/platform";
 import type { SessionSyncHookStatus } from "../../../../core/session-sync-queue";
 import { localize, type LanguageMode } from "../../language";
 import { SupabaseSetupGuide } from "../../components/supabase-setup-guide";
-import { SettingsTextInput } from "./settings-text-input";
+import { SettingsNumberInput, SettingsTextInput } from "./settings-text-input";
 
 export function RemoteSyncSettings({
   language,
+  platform,
   settings,
   hasPendingSetting,
   sessionHookStatus,
@@ -17,6 +18,7 @@ export function RemoteSyncSettings({
   onOpenRemoteSessions,
 }: {
   language: LanguageMode;
+  platform?: NodeJS.Platform;
   settings: AppSettings | null;
   hasPendingSetting: (...keys: Array<keyof AppSettingsUpdate>) => boolean;
   sessionHookStatus: SessionSyncHookStatus | null;
@@ -26,6 +28,17 @@ export function RemoteSyncSettings({
   onOpenRemoteSessions: () => void;
 }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
+  const validateSupabaseUrl = (raw: string): string | null => {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    try {
+      const parsed = new URL(trimmed);
+      if ((parsed.protocol === "https:" || parsed.protocol === "http:") && parsed.hostname) return null;
+    } catch {
+      // Invalid URL syntax reported inline below.
+    }
+    return l("Enter a valid http(s) Supabase URL.", "请输入有效的 http(s) Supabase URL。");
+  };
   const sessionHookSummary = sessionHookStatus === null
     ? l("Checking Hook status...", "正在检查 Hook 状态...")
     : sessionHookStatus.installed
@@ -58,22 +71,24 @@ export function RemoteSyncSettings({
           </button>
         ) : null}
       </header>
-      <label className="settings-field">
-        <div className="settings-field-text">
-          <span className="settings-field-title">{l("WSL polling fallback (seconds)", "WSL 轮询回退间隔（秒）")}</span>
-          <span className="settings-field-sub">{l("Used when inotifywait/fswatch is unavailable or a distribution is restarting. 5–3600 seconds.", "监听工具不可用或发行版重启时使用。范围 5–3600 秒。")}</span>
-        </div>
-        <input
-          type="number"
-          min={5}
-          max={3600}
-          step={1}
-          className="settings-number"
-          value={Math.round((settings?.wslPollingIntervalMs ?? 60_000) / 1000)}
-          disabled={!settings}
-          onChange={(event) => onSettingsChange({ wslPollingIntervalMs: Number(event.currentTarget.value) * 1000 })}
-        />
-      </label>
+      {platform === "win32" ? (
+        <label className="settings-field">
+          <div className="settings-field-text">
+            <span className="settings-field-title">{l("WSL polling fallback (seconds)", "WSL 轮询回退间隔（秒）")}</span>
+            <span className="settings-field-sub">{l("Used when inotifywait/fswatch is unavailable or a distribution is restarting. 5–3600 seconds.", "监听工具不可用或发行版重启时使用。范围 5–3600 秒。")}</span>
+          </div>
+          <SettingsNumberInput
+            min={5}
+            max={3600}
+            step={1}
+            className="settings-number"
+            value={Math.round((settings?.wslPollingIntervalMs ?? 60_000) / 1000)}
+            disabled={!settings}
+            rangeError={l("Enter a value between 5 and 3600 seconds.", "请输入 5 到 3600 之间的秒数。")}
+            onCommit={(value) => onSettingsChange({ wslPollingIntervalMs: Math.round(value) * 1000 })}
+          />
+        </label>
+      ) : null}
       <label className="settings-field settings-toggle remote-sync-master-toggle">
         <div className="settings-field-text">
           <span className="settings-field-title">{l("Enable remote session sync", "启用远程会话同步")}</span>
@@ -104,6 +119,7 @@ export function RemoteSyncSettings({
               value={settings.remoteSyncSupabaseUrl}
               disabled={hasPendingSetting("remoteSyncSupabaseUrl")}
               placeholder="https://your-project.supabase.co"
+              validate={validateSupabaseUrl}
               onCommit={(value) => onSettingsChange({ remoteSyncSupabaseUrl: value })}
             />
           </label>

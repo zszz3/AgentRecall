@@ -27,8 +27,11 @@ export function SkillTriggerChart({ triggers, language }: { triggers: readonly S
   const days = useMemo(() => new Map([...groupByDay(triggers)].map(([day, { length }]) => [day, length])), [triggers]);
   return (
     <DayChart days={days} label={l("Uses per day", "每天触发次数")} language={language}>
-      <strong>{triggers.length}</strong>
-      {l(`uses on ${days.size} of the last ${LIBRARY_DAYS} days`, `次触发，分布在近 ${LIBRARY_DAYS} 天的 ${days.size} 天里`)}
+      <div className="skill-chart-kpi">
+        <strong>{triggers.length}</strong>
+        <span>{l("uses", "次触发")}</span>
+      </div>
+      <small>{l(`Active on ${days.size} of the last ${LIBRARY_DAYS} days`, `近 ${LIBRARY_DAYS} 天活跃 ${days.size} 天`)}</small>
     </DayChart>
   );
 }

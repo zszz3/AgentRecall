@@ -1,6 +1,6 @@
 import type { SessionTraceSpan, SessionTurnDetail, SessionTurnMessage } from "../../../../core/types";
 import { tracePresentation } from "../../../../core/trace-presentation";
-import { buildTurnTimeline, payloadText, spanDisplayName, type TurnTimelineSpanNode } from "./turn-timeline";
+import { buildTurnTimeline, parsedToolSummary, payloadText, spanDisplayName, type TurnTimelineSpanNode } from "./turn-timeline";
 
 /** What the trajectory ledger shows; each part folds independently. */
 export interface TrajectoryOptions {
@@ -39,6 +39,16 @@ function oneLine(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
+function cleanTurnPreview(text: string): string {
+  return text
+    .replace(/^\s*#{1,6}\s*/gm, "")
+    .replace(/\|?\s*:?-{3,}:?\s*\|/g, " ")
+    .replace(/\s*\|\s*/g, " ")
+    .replace(/(\*\*|__|`|~~)/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function isToolSpan(span: SessionTraceSpan): boolean {
   const traceKind = span.attributes.traceKind;
   const kind = traceKind === "tool_call" || traceKind === "tool_result" ? traceKind : "event";
@@ -59,7 +69,7 @@ function spanRow(turnId: string, span: SessionTraceSpan, depth: 0 | 1, foldedSub
     span,
     depth,
     tool: isToolSpan(span),
-    input: span.input ? oneLine(payloadText(span.input)) : "",
+    input: span.input ? oneLine(parsedToolSummary(span)) : "",
     output: oneLine(span.error ?? (span.output ? payloadText(span.output) : "")),
     foldedSubcalls,
   };
@@ -68,7 +78,8 @@ function spanRow(turnId: string, span: SessionTraceSpan, depth: 0 | 1, foldedSub
 function rowText(row: TrajectoryRow): string {
   if (row.kind === "turn") return "";
   if (row.kind === "message" || row.kind === "step") return row.text;
-  return `${spanDisplayName(row.span)} ${row.input} ${row.output}`;
+  const rawInput = row.span.input ? oneLine(payloadText(row.span.input)) : "";
+  return `${spanDisplayName(row.span)} ${row.input} ${rawInput} ${row.output}`;
 }
 
 /**
@@ -119,7 +130,7 @@ export function trajectoryRows(
         kind: "turn",
         key: `turn:${turn.id}`,
         turn,
-        question: question ? oneLine(question.content) : "",
+        question: question ? cleanTurnPreview(question.content) : "",
         calls: turn.spans.filter((span) => span.kind === "tool").length,
       });
     }

@@ -198,6 +198,55 @@ describe("deleteInstalledSkill", () => {
     expect(fs.existsSync(directoryPath)).toBe(true);
   });
 
+  it("parses folded (>-) and literal (|) YAML block scalar descriptions without reading nested keys", () => {
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-recall-skill-yaml-blocks-"));
+    temporaryDirectories.push(homeDir);
+    const shared = path.join(homeDir, ".agents", "skills");
+    const foldedDir = path.join(shared, "campus-proxy-doctor");
+    const literalDir = path.join(shared, "multi-line-skill");
+    fs.mkdirSync(foldedDir, { recursive: true });
+    fs.mkdirSync(literalDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(foldedDir, "SKILL.md"),
+      [
+        "---",
+        "name: campus-proxy-doctor",
+        "description: >-",
+        "  Diagnose and repair unstable Clash/Mihomo desktop",
+        "  and mobile proxy setups.",
+        "",
+        "  Works on campus networks.",
+        "metadata:",
+        "  name: nested-wrong-name",
+        "---",
+        "# Body",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(literalDir, "SKILL.md"),
+      [
+        "---",
+        "name: multi-line-skill",
+        "description: |",
+        "  First line",
+        "  Second line",
+        "---",
+        "# Body",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const snapshot = listInstalledSkills({ homeDir, codexHome: path.join(homeDir, ".codex"), localAgentRootsOnly: true });
+    const folded = snapshot.skills.find((skill) => skill.name === "campus-proxy-doctor");
+    const literal = snapshot.skills.find((skill) => skill.name === "multi-line-skill");
+
+    expect(folded?.description).toBe("Diagnose and repair unstable Clash/Mihomo desktop and mobile proxy setups.\n\nWorks on campus networks.");
+    expect(literal?.description).toBe("First line\nSecond line");
+  });
+
   it("refuses to delete read-only Claude plugin Skills", () => {
     const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-recall-delete-plugin-skill-"));
     temporaryDirectories.push(homeDir);

@@ -16,7 +16,7 @@ export function SkillDiscoveryPane({
   language: LanguageMode;
   availableTargets: SkillInstallTarget[];
   targetLabels: Record<SkillInstallTarget, string>;
-  onImported: (managedId: string, installedTargets: SkillInstallTarget[]) => void;
+  onImported: (managedId: string, installedTargets: SkillInstallTarget[], installError?: string) => void;
 }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
   const [input, setInput] = useState("");
@@ -166,16 +166,17 @@ export function SkillDiscoveryPane({
     try {
       const result = await window.sessionSearch.importDiscoveredSkill(selectedId);
       let installedTargets: SkillInstallTarget[] = [];
+      let installError: string | undefined;
       if (selectedTargets.length > 0 && window.sessionSearch.updateManagedSkillTargets) {
         try {
           await window.sessionSearch.updateManagedSkillTargets(result.managedId, selectedTargets, []);
           installedTargets = selectedTargets;
-        } catch (installError) {
-          // Imported successfully; surface any target conflict cleanly on the Skill detail page.
-          setDetailError(installError instanceof Error ? installError.message : String(installError));
+        } catch (err) {
+          installError = err instanceof Error ? err.message : String(err);
+          setDetailError(installError);
         }
       }
-      onImported(result.managedId, installedTargets);
+      onImported(result.managedId, installedTargets, installError);
     } catch (reason) {
       setDetailError(reason instanceof Error ? reason.message : String(reason));
     } finally {

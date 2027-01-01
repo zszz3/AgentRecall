@@ -33,7 +33,11 @@ export function SemanticIndexSettings({ language, settings, onSettingsChange }: 
     setBusy(true);
     setError(null);
     try {
-      setStatus(await api.semanticIndex(action));
+      const next = await api.semanticIndex(action);
+      setStatus(next);
+      if (action === "remove" && !next.installed && settings?.semanticIndexEnabled) {
+        onSettingsChange({ semanticIndexEnabled: false });
+      }
     } catch (cause) {
       setError(errorText(cause));
     } finally {
@@ -44,7 +48,9 @@ export function SemanticIndexSettings({ language, settings, onSettingsChange }: 
   const progress = status ? `${status.done.toLocaleString()} / ${status.total.toLocaleString()}` : "";
   const state = !status ? "" : status.phase === "downloading" ? l("Downloading and verifying the model…", "正在下载并校验模型…")
     : status.phase === "indexing" ? l(`Indexing questions in the background: ${progress}`, `正在后台建立索引：${progress}`)
-    : status.phase === "ready" ? l(`Ready: ${status.total.toLocaleString()} questions indexed.`, `已完成：已索引 ${status.total.toLocaleString()} 条提问。`)
+    : status.phase === "ready" ? (settings?.semanticIndexEnabled
+      ? l(`Ready: ${status.total.toLocaleString()} questions indexed.`, `已完成：已索引 ${status.total.toLocaleString()} 条提问。`)
+      : l(`Paused (${status.total.toLocaleString()} indexed questions kept locally).`, `已停用（本机保留 ${status.total.toLocaleString()} 条已索引提问）。`))
     : status.phase === "failed" ? (status.failure === "download"
       ? l("Model download failed. Check your network and retry.", "模型下载失败，请检查网络后重试。")
       : l(`Indexing stopped at ${progress}. Retry to continue.`, `索引在 ${progress} 处中断，重试可继续。`))
@@ -74,7 +80,10 @@ export function SemanticIndexSettings({ language, settings, onSettingsChange }: 
       </label>
       {status?.phase === "failed" || status?.installed ? (
         <div className="settings-field">
-          <div className="settings-field-text" />
+          <div className="settings-field-text">
+            <span className="settings-field-title">{l("Local index data", "本机索引数据")}</span>
+            <span className="settings-field-sub">{l("Remove the downloaded semantic model and vectors to free disk space.", "删除已下载的语义模型与向量文件以释放空间。")}</span>
+          </div>
           {status.phase === "failed" ? (
             <button type="button" className="settings-action-button" disabled={busy} onClick={() => void act("retry")}>
               {l("Retry", "重试")}

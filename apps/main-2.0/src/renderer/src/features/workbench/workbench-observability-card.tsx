@@ -1,6 +1,6 @@
 import { memo, useMemo } from "react";
 import type { ReactElement, ReactNode } from "react";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, Sparkles } from "lucide-react";
 import {
   HEALTH_SAMPLE_SESSIONS,
   HEALTH_MIN_TURNS,
@@ -11,18 +11,19 @@ import {
   type HealthDimensionKey,
 } from "../../../../core/agent-observability-report";
 import type { RecentAgentObservability } from "../../../../core/types";
+import { formatTokenCount } from "../../format-count";
 import { localize, type LanguageMode } from "../../language";
-import { formatUsd } from "./workbench-economics";
+import { formatUsd, type WorkbenchPrimaryMetric } from "./workbench-economics";
 
 const KNOWN_AGENT_COLORS: Record<string, string> = {
-  "deepseek-harness": "var(--accent-indigo)",
-  antigravity: "#0ea5e9",
+  "deepseek-harness": "var(--deepseek)",
+  antigravity: "var(--antigravity)",
   "claude-code": "var(--claude)",
   codex: "var(--codex)",
   codebuddy: "var(--codebuddy)",
   zcode: "var(--zcode)",
 };
-const FALLBACK_AGENT_COLORS = ["#8b5cf6", "#ec4899", "#14b8a6", "#64748b", "#f43f5e", "#84cc16"];
+const FALLBACK_AGENT_COLORS = ["var(--chart-3)", "var(--chart-4)", "var(--chart-1)", "var(--chart-7)", "var(--chart-6)", "var(--chart-5)"];
 
 function agentColor(harnessId: string, order: readonly string[]): string {
   const known = KNOWN_AGENT_COLORS[harnessId];
@@ -69,15 +70,15 @@ function dimensionHint(key: HealthDimensionKey, language: LanguageMode): string 
 function agentTopIssue(
   agent: AgentSummary,
   language: LanguageMode,
-): { label: string; hint: string } | null {
+): { key: HealthDimensionKey; label: string; hint: string } | null {
   const worst = agent.health.dimensions
     .filter((dimension) => dimension.pointsLost !== null && dimension.pointsLost > 0)
     .sort((a, b) => (b.pointsLost ?? 0) - (a.pointsLost ?? 0))[0];
   if (!worst) return null;
-  return { label: dimensionLabel(worst.key, language), hint: dimensionHint(worst.key, language) };
+  return { key: worst.key, label: dimensionLabel(worst.key, language), hint: dimensionHint(worst.key, language) };
 }
 
-function findingText(finding: Finding, language: LanguageMode): ReactNode {
+export function findingText(finding: Finding, language: LanguageMode): ReactNode {
   const l = (en: string, zh: string) => localize(language, en, zh);
   switch (finding.kind) {
     case "tool-errors":
@@ -123,40 +124,149 @@ function findingText(finding: Finding, language: LanguageMode): ReactNode {
   }
 }
 
+export type SummarizedAgentRow = NonNullable<ReturnType<typeof summarizeAgent>>;
+
+export interface TopAgentFinding {
+  harnessId: string;
+  label: string;
+  finding: Finding;
+}
+
+export function summarizeRecentAgentRows(recentAgents: RecentAgentObservability | null): SummarizedAgentRow[] | null {
+  return recentAgents?.agents.flatMap(({ detail }) => summarizeAgent(detail) ?? []) ?? null;
+}
+
+function findingDimension(kind: Finding["kind"]): HealthDimensionKey | null {
+  switch (kind) {
+    case "tool-errors":
+      return "stability";
+    case "repeated-calls":
+      return "redundancy";
+    case "cache-breaks":
+    case "low-cache":
+      return "cache";
+    case "mcp-slow":
+    case "subagent-heavy":
+      return null;
+  }
+}
+
+function findingHeadline(finding: Finding, language: LanguageMode): string {
+  const l = (en: string, zh: string) => localize(language, en, zh);
+  switch (finding.kind) {
+    case "cache-breaks":
+      return l("Sudden cache drops", "缓存突发失效");
+    case "tool-errors":
+      return l("High tool error rate", "工具报错偏高");
+    case "low-cache":
+      return l("Low cache hit rate", "缓存命中偏低");
+    case "repeated-calls":
+      return l("Repeated tool calls", "工具调用重复");
+    case "mcp-slow":
+      return l("Slow MCP latency", "MCP 响应偏慢");
+    case "subagent-heavy":
+      return l("Heavy subagent share", "子代理占比偏高");
+  }
+}
+
+function dimensionAffectedSummary(
+  agent: AgentSummary,
+  key: HealthDimensionKey,
+  language: LanguageMode,
+): string {
+  const dim = agent.health.dimensions.find((d) => d.key === key);
+  const affected = dim ? dim.problem + dim.tolerable : 0;
+  const total = agent.health.qualifiedSessionCount;
+  if (affected > 0 && total > 0) {
+    switch (key) {
+      case "stability":
+        return localize(
+          language,
+          `${affected} of ${total} sessions had errors or interruptions`,
+          `近 ${total} 个会话中有 ${affected} 个出现失败或中断`,
+        );
+      case "redundancy":
+        return localize(
+          language,
+          `${affected} of ${total} sessions repeated tool calls`,
+          `近 ${total} 个会话中有 ${affected} 个重复调用工具`,
+        );
+      case "cache":
+        return localize(
+          language,
+          `${affected} of ${total} sessions had low cache hit rate`,
+          `近 ${total} 个会话中有 ${affected} 个缓存命中偏低`,
+        );
+    }
+  }
+  return dimensionHint(key, language);
+}
+
+/** Picks the highest-severity actionable finding (high or medium) across recently used agents. */
+export function pickTopAgentFinding(rows: readonly SummarizedAgentRow[] | null): TopAgentFinding | null {
+  const rank = { high: 0, medium: 1 } as const;
+  let best: TopAgentFinding | null = null;
+  for (const row of rows ?? []) {
+    const first = row.findings[0];
+    if (!first || first.severity === "low") continue;
+    if (!best || rank[first.severity] < rank[best.finding.severity as "high" | "medium"]) {
+      best = { harnessId: row.agent.harnessId, label: row.agent.label, finding: first };
+    }
+  }
+  return best;
+}
+
+const SCORE_RING_RADIUS = 17.5;
+const SCORE_RING_CIRCUMFERENCE = 2 * Math.PI * SCORE_RING_RADIUS;
+
 export interface WorkbenchObservabilityCardProps {
   /** The most recently used agents, newest first; null while the first request is pending. */
   recentAgents: RecentAgentObservability | null;
+  /** Optional pre-computed summaries shared with the header alert pill to avoid recomputation. */
+  summarizedRows?: readonly SummarizedAgentRow[] | null;
+  /** Optional pre-computed highest-severity finding pinned at the top of the card. */
+  topFinding?: TopAgentFinding | null;
   loadFailed: boolean;
   language: LanguageMode;
+  primaryMetric?: WorkbenchPrimaryMetric;
   /** Opens the Observability page, focused on one agent when its id is given. */
   onOpenObservability?: (harnessId?: string) => void;
 }
 
 /**
  * One row per recently used agent, judged on its own latest sessions rather than the workbench period:
- * usage, checkup score, the dimension costing the most points, and how many findings await.
+ * usage, checkup score ring, top deduction / concrete finding, and severity-graded status badge.
  */
 export const WorkbenchObservabilityCard = memo(function WorkbenchObservabilityCard({
   recentAgents,
+  summarizedRows,
+  topFinding,
   loadFailed,
   language,
+  primaryMetric = "cost",
   onOpenObservability,
 }: WorkbenchObservabilityCardProps): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
-  const rows = useMemo(() => recentAgents?.agents.flatMap(({ detail }) => summarizeAgent(detail) ?? []) ?? null, [recentAgents]);
-  const agentOrder = rows?.map(({ agent }) => agent.harnessId) ?? [];
-  // Findings are ranked by severity within an agent; the card surfaces the single most severe one overall.
-  const topFinding = useMemo(() => {
-    const rank = { high: 0, medium: 1, low: 2 } as const;
-    let best: { harnessId: string; label: string; finding: NonNullable<typeof rows>[number]["findings"][number] } | null = null;
-    for (const row of rows ?? []) {
-      const first = row.findings[0];
-      if (first && (!best || rank[first.severity] < rank[best.finding.severity])) {
-        best = { harnessId: row.agent.harnessId, label: row.agent.label, finding: first };
+  const rows = useMemo(
+    () => (summarizedRows !== undefined ? summarizedRows : summarizeRecentAgentRows(recentAgents)),
+    [recentAgents, summarizedRows],
+  );
+  const resolvedTopFinding = useMemo(
+    () => (topFinding !== undefined ? topFinding : pickTopAgentFinding(rows)),
+    [rows, topFinding],
+  );
+  const totalTokensByHarness = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const entry of recentAgents?.agents ?? []) {
+      const { sessions } = entry.detail;
+      if (sessions.length === 0) continue;
+      if (sessions.every((row) => typeof row.totalTokens === "number" && Number.isFinite(row.totalTokens))) {
+        map.set(entry.harnessId, sessions.reduce((sum, row) => sum + (row.totalTokens ?? 0), 0));
       }
     }
-    return best;
-  }, [rows]);
+    return map;
+  }, [recentAgents]);
+  const agentOrder = rows?.map(({ agent }) => agent.harnessId) ?? [];
 
   const renderBody = (): ReactElement => {
     if (!rows) {
@@ -176,25 +286,15 @@ export const WorkbenchObservabilityCard = memo(function WorkbenchObservabilityCa
       );
     }
     return (
-      <>
-      {topFinding ? (
-        <button
-          type="button"
-          className="workbench-obs-top"
-          data-severity={topFinding.finding.severity}
-          disabled={!onOpenObservability}
-          onClick={() => onOpenObservability?.(topFinding.harnessId)}
-        >
-          <span className="workbench-obs-top-label">{l("Fix first", "最值得先处理")}</span>
-          <span className="workbench-obs-top-text">{topFinding.label} · {findingText(topFinding.finding, language)}</span>
-          <ArrowRight size={12} aria-hidden="true" />
-        </button>
-      ) : null}
       <ul className="workbench-obs-agents">
         {rows.map(({ agent, findings, lastActivityAt }) => {
           const findingCount = findings.length;
+          const topFinding = findings[0] ?? null;
+          const badgeSeverity = topFinding ? topFinding.severity : "clear";
           const { score } = agent.health;
           const issue = agentTopIssue(agent, language);
+          const clampedScore = score === null ? 0 : Math.max(0, Math.min(100, score));
+          const dashOffset = SCORE_RING_CIRCUMFERENCE * (1 - clampedScore / 100);
           return (
             <li key={agent.harnessId}>
               <button
@@ -208,36 +308,79 @@ export const WorkbenchObservabilityCard = memo(function WorkbenchObservabilityCa
                     {agent.label}
                   </strong>
                   <small>
-                    {l(
-                      `Last used ${formatLastUsed(lastActivityAt, language)} · ${agent.sessionCount} sessions · ${formatUsd(agent.costUsd)}`,
-                      `${formatLastUsed(lastActivityAt, language)}用过 · ${agent.sessionCount} 个会话 · ${formatUsd(agent.costUsd)}`,
-                    )}
+                    {(() => {
+                      const totalTokens = primaryMetric === "tokens" ? totalTokensByHarness.get(agent.harnessId) : undefined;
+                      const metricText = totalTokens !== undefined
+                        ? `${formatTokenCount(totalTokens)} Token`
+                        : formatUsd(agent.costUsd);
+                      return l(
+                        `${formatLastUsed(lastActivityAt, language)} · ${agent.sessionCount} sessions · ${metricText}`,
+                        `${formatLastUsed(lastActivityAt, language)} · ${agent.sessionCount} 会话 · ${metricText}`,
+                      );
+                    })()}
                   </small>
                 </span>
                 {score === null ? (
                   <span className="workbench-obs-agent-score is-none">{l("No score", "暂无评分")}</span>
                 ) : (
-                  <span className="workbench-obs-agent-score" data-grade={healthGrade(score)}>{score}</span>
+                  <span className="workbench-obs-score-ring" data-grade={healthGrade(score)}>
+                    <svg viewBox="0 0 42 42" width="42" height="42" aria-hidden="true">
+                      <circle className="workbench-obs-score-track" cx="21" cy="21" r={SCORE_RING_RADIUS} />
+                      <circle
+                        className="workbench-obs-score-arc"
+                        cx="21"
+                        cy="21"
+                        r={SCORE_RING_RADIUS}
+                        strokeDasharray={SCORE_RING_CIRCUMFERENCE}
+                        strokeDashoffset={dashOffset}
+                      />
+                    </svg>
+                    <span className="workbench-obs-score-value">{score}</span>
+                  </span>
                 )}
                 <span className="workbench-obs-agent-issue">
-                  {score === null ? (
+                  {score === null && !topFinding ? (
                     <small>
                       {l(
                         `No session of ${HEALTH_MIN_TURNS}+ turns to score yet`,
                         `还没有 ${HEALTH_MIN_TURNS} 轮以上的会话`,
                       )}
                     </small>
+                  ) : topFinding && (topFinding.severity === "high" || topFinding.severity === "medium") ? (
+                    <>
+                      <span>{findingHeadline(topFinding, language)}</span>
+                      <small>{findingText(topFinding, language)}</small>
+                    </>
                   ) : issue ? (
                     <>
                       <span>{l(`Most points lost: ${issue.label}`, `主要扣分：${issue.label}`)}</span>
-                      <small>{issue.hint}</small>
+                      <small>
+                        {(() => {
+                          const matching = findings.find((f) => findingDimension(f.kind) === issue.key);
+                          return matching
+                            ? findingText(matching, language)
+                            : dimensionAffectedSummary(agent, issue.key, language);
+                        })()}
+                      </small>
+                    </>
+                  ) : topFinding ? (
+                    <>
+                      <span>{l(`Suggestion · ${findingHeadline(topFinding, language)}`, `优化建议 · ${findingHeadline(topFinding, language)}`)}</span>
+                      <small>{findingText(topFinding, language)}</small>
                     </>
                   ) : (
-                    <span>{l("No dimension loses points", "各项都没有扣分")}</span>
+                    <>
+                      <span>{l("No dimension loses points", "各项均无扣分")}</span>
+                      <small>{l("Healthy · zero errors or interruptions", "运行健康 · 零中断报错")}</small>
+                    </>
                   )}
                 </span>
-                <span className="workbench-obs-agent-pending" data-pending={findingCount > 0 ? "true" : undefined}>
-                  {findingCount > 0 ? l(`${findingCount} to fix`, `${findingCount} 项待处理`) : l("All clear", "无待处理")}
+                <span className="workbench-obs-agent-pending" data-severity={badgeSeverity}>
+                  {findingCount === 0
+                    ? l("All clear ✓", "状态良好 ✓")
+                    : badgeSeverity === "low"
+                      ? l(`${findingCount} ${findingCount === 1 ? "tip" : "tips"}`, `${findingCount} 条建议`)
+                      : l(`${findingCount} to fix`, `${findingCount} 项待处理`)}
                 </span>
                 <ArrowRight size={12} aria-hidden="true" />
               </button>
@@ -245,7 +388,6 @@ export const WorkbenchObservabilityCard = memo(function WorkbenchObservabilityCa
           );
         })}
       </ul>
-      </>
     );
   };
 
@@ -256,8 +398,8 @@ export const WorkbenchObservabilityCard = memo(function WorkbenchObservabilityCa
           <strong>{l("Recent agents", "最近使用的 Agent")}</strong>
           <span className="workbench-obs-scope">
             {l(
-              `Each judged on its latest ${HEALTH_SAMPLE_SESSIONS} sessions of ${HEALTH_MIN_TURNS}+ turns`,
-              `各看最近 ${HEALTH_SAMPLE_SESSIONS} 个 ${HEALTH_MIN_TURNS} 轮以上的会话`,
+              `Latest ${HEALTH_SAMPLE_SESSIONS} sessions of ${HEALTH_MIN_TURNS}+ turns`,
+              `各看最近 ${HEALTH_SAMPLE_SESSIONS} 个 ${HEALTH_MIN_TURNS} 轮以上会话`,
             )}
           </span>
         </div>
@@ -268,6 +410,29 @@ export const WorkbenchObservabilityCard = memo(function WorkbenchObservabilityCa
           </button>
         ) : null}
       </header>
+      {resolvedTopFinding ? (
+        <button
+          type="button"
+          className="workbench-triage-banner"
+          data-severity={resolvedTopFinding.finding.severity}
+          disabled={!onOpenObservability}
+          onClick={() => onOpenObservability?.(resolvedTopFinding.harnessId)}
+        >
+          <span className="workbench-triage-badge">
+            <Sparkles size={12} aria-hidden="true" />
+            <span>{l("Fix first", "优先处理")}</span>
+          </span>
+          <span className="workbench-triage-text">
+            <strong>{resolvedTopFinding.label}</strong>
+            {" · "}
+            {findingText(resolvedTopFinding.finding, language)}
+          </span>
+          <span className="workbench-triage-cta">
+            <span>{l("Inspect", "定位问题")}</span>
+            <ArrowRight size={12} aria-hidden="true" />
+          </span>
+        </button>
+      ) : null}
       {renderBody()}
     </section>
   );

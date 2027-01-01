@@ -316,7 +316,10 @@ describe("SQLite core session/search/stats/family contract", () => {
 
   it("matches workbench model calls by event time, canonical name and winning usage before pagination", async () => {
     const now = Date.parse("2026-07-21T12:00:00Z");
-    const start = now - 7 * 86_400_000;
+    const startDate = new Date(now);
+    startDate.setHours(0, 0, 0, 0);
+    startDate.setDate(startDate.getDate() - 6);
+    const start = startDate.getTime();
     const model = "claude-opus-5-5";
     const call = (name: string, timestamp: number, dedupeKey: string, totalTokens = 175) =>
       ({ ...baseTokens[0], model: name, timestamp, dedupeKey, totalTokens });
@@ -333,6 +336,7 @@ describe("SQLite core session/search/stats/family contract", () => {
     await add("future", [call("gpt-5", now + 1, "edge", 350)]);
     const stats = await h.stats.getStats({ origin: "all", period: "sevenDay" }, now);
     expect(stats.byModel?.find(row => row.model === model)?.sessionCount).toBe(2);
+    expect(stats.dailyTokenUsage.reduce((sum, day) => sum + day.totalTokens, 0)).toBe(stats.total.totalTokens);
     const modelUsage = { model, range: stats.range };
     const first = await h.search.searchSessionPage({ modelUsage, limit: 1 });
     const second = await h.search.searchSessionPage({ modelUsage, limit: 1, offset: 1 });
@@ -610,7 +614,7 @@ describe("SQLite core session/search/stats/family contract", () => {
       attributes: { traceKind: "tool_call" },
     });
     expect(await h.turns.listSessionContext("codex:session-a")).toEqual([
-      { turnId: trajectory[0].id, turnIndex: 0, occurredAt: "2026-07-20T08:00:04.000Z", inputTokens: 100, cachedInputTokens: 40, cacheCreationInputTokens: 10, outputTokens: 20 },
+      { turnId: trajectory[0].id, turnIndex: 0, occurredAt: "2026-07-20T08:00:04.000Z", inputTokens: 100, cachedInputTokens: 40, cacheCreationInputTokens: 10, outputTokens: 20, reasoningOutputTokens: 5 },
       { turnId: trajectory[1].id, turnIndex: 1, occurredAt: "2026-07-20T08:01:02.000Z", inputTokens: 30, cachedInputTokens: 150, cacheCreationInputTokens: 0, outputTokens: 8 },
     ]);
     await h.setLegacyTraceStatusFailure("codex:session-a", 1);
@@ -745,6 +749,70 @@ describe("SQLite core session/search/stats/family contract", () => {
     expect((await h.sessions.listProjects({ origin: "automatic" }))[0]?.sessionCount).toBe(2);
     expect((await h.stats.getStats({ period: "allTime", origin: "automatic" })).total.sessionCount).toBe(2);
     expect(await h.search.searchSessions({ origin: "all" })).toHaveLength(4);
+  });
+
+  it("classifies >=3 recurring single-turn templates per project as automatic and reports automaticSessionCount", async () => {
+    const prompt = "Check daily CalibraPM metrics and report anomalies";
+    for (const [idx, ts] of [1000, 2000, 3000].entries()) {
+      await h.sessions.upsertIndexedSession(makeSession({
+        sessionKey: `antigravity:cron-${idx}`,
+        rawId: `cron-${idx}`,
+        source: "antigravity",
+        projectPath: "/repo/CalibraPM",
+        firstQuestion: prompt,
+        timestamp: ts,
+      }), [{ ...baseMessages[0], content: prompt }]);
+    }
+    await h.sessions.upsertIndexedSession(makeSession({
+      sessionKey: "antigravity:human-follow-up",
+      rawId: "human-follow-up",
+      source: "antigravity",
+      projectPath: "/repo/CalibraPM",
+      firstQuestion: prompt,
+      timestamp: 4000,
+    }), [
+      { ...baseMessages[0], content: prompt, timestamp: "2026-08-01T00:00:00.000Z" },
+      { ...baseMessages[1], content: "Done checking.", timestamp: "2026-08-01T00:00:05.000Z" },
+      { index: 2, role: "user", content: "Wait, inspect the spike in region EU", timestamp: "2026-08-01T00:01:00.000Z" },
+    ]);
+
+    const projects = await h.sessions.listProjects({ origin: "ordinary" });
+    const calibra = projects.find((p) => p.path === "/repo/CalibraPM");
+    expect(calibra).toMatchObject({ sessionCount: 1, automaticSessionCount: 3 });
+
+    await h.sessions.upsertIndexedSession(makeSession({
+      sessionKey: "codex:ar-created",
+      rawId: "ar-created",
+      source: "codex-cli",
+      projectPath: "/repo/CalibraPM",
+      firstQuestion: "Run AgentRecall summary",
+      timestamp: 5000,
+    }), [{ ...baseMessages[0], content: "Run AgentRecall summary", timestamp: "2026-08-01T00:02:00.000Z" }]);
+    await h.invocations.begin({
+      id: "inv-calibra-ar", initiator: "agentrecall", invocation: { surface: "workflow", ownerReference: { runId: "calibra" } },
+      runtimeId: "codex", environmentId: "local", startedAt: 5000,
+    });
+    await h.invocations.bind("inv-calibra-ar", {
+      runtimeId: "codex", environmentId: "local", sessionId: "ar-created", relation: "created", boundAt: 5001,
+    });
+    const allProjects = await h.sessions.listProjects({ origin: "all" });
+    expect(allProjects.find((p) => p.path === "/repo/CalibraPM")).toMatchObject({
+      sessionCount: 2,
+      automaticSessionCount: 3,
+    });
+
+    const nonAutoAll = await h.search.searchSessionPage({
+      origin: "all",
+      excludeAutomatic: true,
+      projectPath: "/repo/CalibraPM",
+    });
+    expect(nonAutoAll.totalCount).toBe(2);
+    expect(nonAutoAll.sessions.map((s) => s.rawId).sort()).toEqual(["ar-created", "human-follow-up"]);
+
+    const ordinary = await h.search.searchSessionPage({ origin: "ordinary", projectPath: "/repo/CalibraPM" });
+    expect(ordinary.sessions.map((s) => s.rawId)).toEqual(["human-follow-up"]);
+    const auto = await h.search.searchSessionPage({ origin: "automatic", projectPath: "/repo/CalibraPM" });
+    expect(auto.sessions.map((s) => s.isAutomatic)).toEqual([true, true, true]);
   });
 
   it("returns the same cross-turn hits and ordering for list and page searches across visibility filters", async () => {
@@ -1228,6 +1296,11 @@ describe("SQLite core session/search/stats/family contract", () => {
     expect(projects.some((p) => p.path === "c:\\repo")).toBe(false);
     expect(projects.filter((p) => p.path === "/work/Repo" || p.path === "/work/repo").map((p) => p.path).sort())
       .toEqual(["/work/Repo", "/work/repo"]);
+    await h.sessions.upsertIndexedSession(makeSession({
+      sessionKey: "codex:unassigned", rawId: "unassigned", projectPath: "", filePath: "/work/unassigned.jsonl", fileMtimeMs: 650,
+    }), baseMessages);
+    const unassignedPage = await h.search.searchSessionPage({ projectPath: "" });
+    expect(unassignedPage.sessions.map((s) => s.sessionKey)).toEqual(["codex:unassigned"]);
     await expect(h.sessions.listTags({ projectPath: "c:\\repo" })).resolves.toEqual([
       "branch:feature/search", "legacy-tag", "win-tag",
     ]);
@@ -1566,6 +1639,112 @@ describe("SQLite incremental indexing write avoidance", () => {
       // Sessions too short to score are skipped rather than counted toward the agent's sample.
       const longOnly = await statsRepo.getRecentAgentObservability({ sessionsPerAgent: 2, minTurns: 2, maxAgents: 3 }, day(42));
       expect(longOnly.agents).toEqual([]);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it("matches multi-day sessions by token_events date window even after last_activity_at advances", async () => {
+    const db = SqliteDatabase.open(":memory:", { migrations: SQLITE_MIGRATIONS });
+    await db.initialize();
+    try {
+      const repo = new SqliteSessionRepository(db);
+      const day1 = Date.parse("2026-07-01T10:00:00.000Z");
+      const day2 = Date.parse("2026-07-02T10:00:00.000Z");
+      await repo.upsertIndexedSession(
+        makeSession({
+          sessionKey: "codex-cli:multiday",
+          rawId: "multiday",
+          source: "codex-cli",
+          timestamp: day1,
+          fileMtimeMs: day2,
+        }),
+        [{ role: "user", content: "Day 1 work", timestamp: new Date(day1).toISOString(), index: 0 }],
+        [
+          {
+            timestamp: day1,
+            dedupeKey: "multiday:d1",
+            model: "gpt-5.4",
+            inputTokens: 1_000,
+            outputTokens: 200,
+            cachedInputTokens: 0,
+            reasoningOutputTokens: 0,
+            totalTokens: 1_200,
+          },
+          {
+            timestamp: day2,
+            dedupeKey: "multiday:d2",
+            model: "gpt-5.4",
+            inputTokens: 500,
+            outputTokens: 100,
+            cachedInputTokens: 0,
+            reasoningOutputTokens: 0,
+            totalTokens: 600,
+          },
+        ],
+      );
+
+      const searchRepo = new SqliteSessionSearchRepository(db);
+      const day1Start = Date.parse("2026-07-01T00:00:00.000Z");
+      const day1End = Date.parse("2026-07-01T23:59:59.999Z");
+      const day3Start = Date.parse("2026-07-03T00:00:00.000Z");
+      const day3End = Date.parse("2026-07-03T23:59:59.999Z");
+
+      const hitsDay1 = await searchRepo.searchSessions({ dateFrom: day1Start, dateTo: day1End, excludeSubagents: true });
+      expect(hitsDay1.map((item) => item.sessionKey)).toEqual(["codex-cli:multiday"]);
+      const hitsDay3 = await searchRepo.searchSessions({ dateFrom: day3Start, dateTo: day3End, excludeSubagents: true });
+      expect(hitsDay3).toEqual([]);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it("keeps dedupeAcrossHistory driving token_events_dedupe_idx and excludes hidden sessions", async () => {
+    const db = SqliteDatabase.open(":memory:", { migrations: SQLITE_MIGRATIONS });
+    await db.initialize();
+    try {
+      const plan = db.all<{ detail: string }>(
+        `EXPLAIN QUERY PLAN
+         with target_keys as (
+           select distinct events.dedupe_key
+           from token_events events
+           join local_sessions sessions on sessions.session_key = events.session_key
+           where events.occurred_at >= 1 and events.occurred_at <= 2 and +sessions.hidden = 0
+         ),
+         ranked as (
+           select events.occurred_at, events.total_tokens,
+             row_number() over (partition by events.dedupe_key order by events.total_tokens desc, events.occurred_at asc, events.session_key asc) as row_rank
+           from target_keys keys
+           join token_events events on events.dedupe_key = keys.dedupe_key
+           join local_sessions sessions on sessions.session_key = events.session_key
+           where events.occurred_at <= 2 and +sessions.hidden = 0
+         )
+         select count(*) from ranked where row_rank = 1`,
+      ).map((row) => row.detail);
+      expect(plan.some((line) => line.includes("token_events_time_idx"))).toBe(true);
+      expect(plan.some((line) => line.includes("token_events_dedupe_idx"))).toBe(true);
+      expect(plan.some((line) => line.includes("sessions_catalog_activity_idx"))).toBe(false);
+
+      const repo = new SqliteSessionRepository(db);
+      const statsRepo = new SqliteSessionStatsRepository(db);
+      const now = Date.parse("2026-07-05T12:00:00.000Z");
+      const day = Date.parse("2026-07-04T12:00:00.000Z");
+      await repo.upsertIndexedSession(
+        makeSession({ sessionKey: "codex-cli:vis", rawId: "vis", timestamp: day, fileMtimeMs: day }),
+        [{ role: "user", content: "visible", timestamp: new Date(day).toISOString(), index: 0 }],
+        [{ timestamp: day, dedupeKey: "vis:1", model: "gpt-5.4", inputTokens: 100, outputTokens: 20, cachedInputTokens: 0, reasoningOutputTokens: 0, totalTokens: 120 }],
+      );
+      await repo.upsertIndexedSession(
+        makeSession({ sessionKey: "codex-cli:hid", rawId: "hid", timestamp: day, fileMtimeMs: day }),
+        [{ role: "user", content: "hidden", timestamp: new Date(day).toISOString(), index: 0 }],
+        [{ timestamp: day, dedupeKey: "hid:1", model: "gpt-5.4", inputTokens: 500, outputTokens: 100, cachedInputTokens: 0, reasoningOutputTokens: 0, totalTokens: 600 }],
+      );
+      db.run("update sessions set hidden = 1 where session_key = ?", "codex-cli:hid");
+      db.run("insert or replace into daily_token_usage_meta (key, value) values ('tz_signature', 'stale')");
+
+      const stats = await statsRepo.getStats({ period: "sevenDay", origin: "all", dailyHistoryDays: 7, excludeSubagents: true }, now);
+      expect(stats.total.totalTokens).toBe(120);
+      expect(stats.dailyTokenUsage.reduce((sum, entry) => sum + entry.totalTokens, 0)).toBe(120);
     } finally {
       await db.close();
     }

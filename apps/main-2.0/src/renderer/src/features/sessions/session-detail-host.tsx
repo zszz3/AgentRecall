@@ -1,4 +1,5 @@
 import type { Dispatch, ReactElement, SetStateAction } from "react";
+import type { MigrationTargetSettings } from "../../../../core/migration-targets";
 import type { SessionSearchResult } from "../../../../core/types";
 import type { TeamPushDraft } from "../../../../shared/team-push";
 import type { ActionStatus } from "../../app-types";
@@ -24,9 +25,11 @@ export interface SessionDetailHostProps {
   reportSessionDetailError: (error: unknown) => void;
   onMigrate: ReturnType<typeof useSessionMigration>["begin"];
   onDeleteSession: (session: SessionSearchResult) => void;
+  onVisibilityChanged?: () => void;
   setTeamPushDrafts: Dispatch<SetStateAction<TeamPushDraft[]>>;
   setTeamUploadKeys: Dispatch<SetStateAction<string[] | null>>;
   setActionStatus: Dispatch<SetStateAction<ActionStatus | null>>;
+  appSettings?: MigrationTargetSettings | null;
   inline?: boolean;
   mode?: "all" | "local" | "remote-only";
 }
@@ -46,9 +49,11 @@ export function SessionDetailHost(props: SessionDetailHostProps): ReactElement {
     reportSessionDetailError,
     onMigrate,
     onDeleteSession,
+    onVisibilityChanged,
     setTeamPushDrafts,
     setTeamUploadKeys,
     setActionStatus,
+    appSettings,
     inline = false,
     mode = "all",
   } = props;
@@ -57,6 +62,7 @@ export function SessionDetailHost(props: SessionDetailHostProps): ReactElement {
     <SessionDetails
       inline={inline}
       mode={mode}
+      appSettings={appSettings}
       detail={sessionDetail.detail}
       remoteDetail={sessionDetail.remoteDetail}
       turns={sessionDetail.turns}
@@ -100,6 +106,31 @@ export function SessionDetailHost(props: SessionDetailHostProps): ReactElement {
         rename: sessionActions.beginRename,
         addTag: sessionActions.beginAddTag,
         removeTag: (session, tagName) => void sessionActions.removeTag(session, tagName),
+        toggleFavorite: (session) => {
+          const next = !session.favorited;
+          void sessionActions.runAction(
+            next ? t("Adding to favorites", "正在收藏") : t("Removing from favorites", "正在取消收藏"),
+            async () => {
+              await window.sessionSearch.setFavorited(session.sessionKey, next);
+              await sessionDetail.refreshLocal();
+              onVisibilityChanged?.();
+            },
+            next ? t("Added to favorites.", "已收藏。") : t("Removed from favorites.", "已取消收藏。"),
+          );
+        },
+        toggleHidden: (session) => {
+          const next = !session.hidden;
+          void sessionActions.runAction(
+            next ? t("Hiding session", "正在隐藏会话") : t("Unhiding session", "正在取消隐藏"),
+            async () => {
+              await window.sessionSearch.setHidden(session.sessionKey, next);
+              if (next) sessionDetail.closeLocal();
+              else await sessionDetail.refreshLocal();
+              onVisibilityChanged?.();
+            },
+            next ? t("Session hidden.", "已隐藏会话。") : t("Session restored.", "已恢复显示。"),
+          );
+        },
         resume: (session) => void sessionActions.runAction(
           resumeActionLabel(session.source, language),
           () => window.sessionSearch.resumeSession(session.sessionKey),
@@ -109,6 +140,15 @@ export function SessionDetailHost(props: SessionDetailHostProps): ReactElement {
           t("Opening iTerm", "正在打开 iTerm"),
           () => window.sessionSearch.resumeSessionInIterm(session.sessionKey),
           t("Resume command sent to iTerm.", "恢复命令已发送到 iTerm。"),
+        ),
+        openApp: (session) => void sessionActions.runAction(
+          session.source === "antigravity"
+            ? t("Opening Antigravity", "正在打开 Antigravity")
+            : t("Opening native app", "正在打开原生应用"),
+          () => window.sessionSearch.openNativeApp(session.sessionKey),
+          session.source === "antigravity"
+            ? t("Antigravity opened.", "已打开 Antigravity。")
+            : t("Native app opened.", "原生应用已打开。"),
         ),
         migrate: onMigrate,
         shareTurns: (session, turnIds) => {

@@ -75,7 +75,10 @@ function resolveStatsRange(options: SessionStatsOptions, now: number): StatsRang
     return { period, since: date.getTime(), until: now };
   }
   const days = period === "thirtyDay" ? 30 : 7;
-  return { period, since: now - days * 24 * 60 * 60 * 1000, until: now };
+  const start = new Date(now);
+  start.setHours(0, 0, 0, 0);
+  start.setDate(start.getDate() - (days - 1));
+  return { period, since: start.getTime(), until: now };
 }
 
 function resolvePreviousStatsRange(range: StatsRange): StatsRange | null {
@@ -87,11 +90,13 @@ function resolvePreviousStatsRange(range: StatsRange): StatsRange | null {
     until.setDate(until.getDate() - 1);
     return { period: range.period, since: since.getTime(), until: until.getTime() };
   }
-  const until = range.since - 1;
+  const days = range.period === "thirtyDay" ? 30 : 7;
+  const start = new Date(range.since);
+  start.setDate(start.getDate() - days);
   return {
     period: range.period,
-    since: until - (range.until - range.since),
-    until,
+    since: start.getTime(),
+    until: range.since - 1,
   };
 }
 
@@ -216,7 +221,8 @@ function localTimezoneSignature(): string {
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
   const jan = new Date(2026, 0, 1).getTimezoneOffset();
   const jul = new Date(2026, 6, 1).getTimezoneOffset();
-  return `${tz}:${jan}:${jul}`;
+  // Suffix v2 invalidates rollups written before hidden=0 filtering was added.
+  return `${tz}:${jan}:${jul}:v2`;
 }
 
 function dailyRanges(now: number, count: number): DailyRangeBucket[] {
@@ -259,9 +265,14 @@ export class SqliteSessionStatsRepository {
     // Subagent sessions stay out of session and message counts, but their model
     // calls were billed, so token totals always include them. Calls a subagent
     // repeated from its parent share the parent's dedupe key and count once.
-    const tokenPredicates = originPredicate ? [originPredicate] : [];
+    // Unary `+` keeps SQLite from picking `sessions_catalog_activity_idx (hidden)` and
+    // flipping `token_events` / `target_keys` joins into an O(history * today) scan.
+    const tokenPredicates = [
+      "+sessions.hidden = 0",
+      ...(originPredicate ? [originPredicate] : []),
+    ];
     const sessionPredicates = [
-      ...(options.excludeSubagents ? ["sessions.is_subagent = 0"] : []),
+      ...(options.excludeSubagents ? ["+sessions.is_subagent = 0"] : []),
       ...tokenPredicates,
     ];
     const excludeSubagentSessions = Boolean(options.excludeSubagents);
@@ -304,15 +315,19 @@ export class SqliteSessionStatsRepository {
     }));
 
     const previousRange = resolvePreviousStatsRange(range);
-    const previousTotal = previousRange
-      ? this.aggregateStatsAndModelTokensForRange(
-          previousRange,
-          sessionPredicates,
-          tokenPredicates,
-          excludeSubagentSessions,
-          false,
-        ).total
-      : null;
+    let previousTotal: SessionStatsSummary | null = null;
+    if (previousRange) {
+      const prev = this.aggregateStatsAndModelTokensForRange(
+        previousRange,
+        sessionPredicates,
+        tokenPredicates,
+        excludeSubagentSessions,
+        true,
+      );
+      previousTotal = prev.total;
+      const previousCostUsd = this.estimateTotalCostFromTokenRows(prev.modelTokenRows, prev.total.totalTokens);
+      if (previousCostUsd !== null) previousTotal.estimatedCostUsd = previousCostUsd;
+    }
 
     return {
       total,
@@ -338,30 +353,47 @@ export class SqliteSessionStatsRepository {
       session_key: string;
       raw_id: string;
       source: SessionSource;
+      environment_id: string;
       started_at: number | string | null;
       last_active: number | string | null;
     }>(
       `
-        select session_key, raw_id, source, started_at, coalesce(file_mtime_ms, started_at) as last_active
+        select session_key, raw_id, source, environment_id, started_at, coalesce(file_mtime_ms, started_at) as last_active
         from local_sessions
         where is_subagent = 0 and hidden = 0 and total_tokens > 0 and turn_count >= ?
         order by coalesce(file_mtime_ms, started_at) desc
       `,
       minTurns,
     );
-    const byHarness = new Map<string, { sources: Set<SessionSource>; sessionKeys: string[]; rawIds: string[]; since: number }>();
+    const byHarness = new Map<string, {
+      sources: Set<SessionSource>;
+      environmentIds: Set<string>;
+      sessionKeys: string[];
+      rawIds: string[];
+      parentTuples: Set<string>;
+      since: number;
+    }>();
     for (const row of sessionRows) {
       const harnessId = normalizeHarnessFamily(row.source).id;
       let entry = byHarness.get(harnessId);
       if (!entry) {
         if (byHarness.size >= maxAgents) continue;
-        entry = { sources: new Set(), sessionKeys: [], rawIds: [], since: Number.POSITIVE_INFINITY };
+        entry = {
+          sources: new Set(),
+          environmentIds: new Set(),
+          sessionKeys: [],
+          rawIds: [],
+          parentTuples: new Set(),
+          since: Number.POSITIVE_INFINITY,
+        };
         byHarness.set(harnessId, entry);
       }
       if (entry.sessionKeys.length >= sessionsPerAgent) continue;
       entry.sources.add(row.source);
+      entry.environmentIds.add(row.environment_id);
       entry.sessionKeys.push(row.session_key);
       entry.rawIds.push(row.raw_id);
+      entry.parentTuples.add(`${row.environment_id}\u0000${row.source}\u0000${row.raw_id}`);
       const startedAt = timeValue(row.started_at ?? row.last_active);
       if (startedAt > 0) entry.since = Math.min(entry.since, startedAt);
     }
@@ -372,15 +404,25 @@ export class SqliteSessionStatsRepository {
       // token_events, session_turns, and trace_spans queries drive from a single indexed
       // `session_key IN (...)` list instead of an OR predicate that forces multi-month scans.
       const list = (values: Iterable<string>) => [...values].map(sqlStringLiteral).join(", ");
-      const subagentRows = this.database.all<{ session_key: string }>(
+      const subagentRows = this.database.all<{
+        session_key: string;
+        parent_session_id: string | null;
+        source: SessionSource;
+        environment_id: string;
+      }>(
         `
-          select session_key
+          select session_key, parent_session_id, source, environment_id
           from local_sessions
-          where is_subagent = 1
+          where +is_subagent = 1
+            and +hidden = 0
             and parent_session_id is not null
             and parent_session_id in (${list(entry.rawIds)})
             and source in (${list(entry.sources)})
+            and environment_id in (${list(entry.environmentIds)})
         `,
+      ).filter((row) =>
+        row.parent_session_id !== null
+        && entry.parentTuples.has(`${row.environment_id}\u0000${row.source}\u0000${row.parent_session_id}`),
       );
       const scopedSessionKeys = [
         ...entry.sessionKeys,
@@ -388,7 +430,7 @@ export class SqliteSessionStatsRepository {
       ];
       const since = Number.isFinite(entry.since) ? Math.trunc(entry.since) : null;
       const calls = readModelCalls(this.database, {
-        since, until: Math.trunc(now), predicates: [], limit: MAX_RECENT_AGENT_CALLS, sessionKeys: scopedSessionKeys,
+        since, until: Math.trunc(now), predicates: ["+sessions.hidden = 0"], limit: MAX_RECENT_AGENT_CALLS, sessionKeys: scopedSessionKeys,
       });
       agents.push({ harnessId, sessionKeys: entry.sessionKeys, detail: this.recentAgentDetail(since, Math.trunc(now), scopedSessionKeys, calls) });
     }
@@ -401,6 +443,7 @@ export class SqliteSessionStatsRepository {
       `select events.model, max(events.occurred_at) as last_used
        from token_events events join local_sessions sessions on sessions.session_key = events.session_key
        where events.occurred_at >= ? and events.output_tokens > 0 and trim(coalesce(events.model, '')) <> ''
+         and +sessions.hidden = 0
          and sessions.source in (select value from json_each(?))
        group by events.model order by last_used desc`,
       Math.trunc(since), JSON.stringify(sources),
@@ -413,7 +456,8 @@ export class SqliteSessionStatsRepository {
     tokenAnd: string,
   ): DailyUsageAggregateRow[] {
     if (days.length === 0) return [];
-    if (!tokenAnd && this.syncDailyTokenUsage()) {
+    const canUseRollup = !tokenAnd || tokenAnd === "and +sessions.hidden = 0";
+    if (canUseRollup && this.syncDailyTokenUsage()) {
       const rows: DailyUsageAggregateRow[] = [];
       if (days.length > 1) {
         const firstPastKey = days[0].dayKey;
@@ -441,7 +485,7 @@ export class SqliteSessionStatsRepository {
       // historical `now` cutoffs and in-flight writes stay exact.
       const todayBucket = days[days.length - 1];
       if (untilMs >= todayBucket.dayStart) {
-        rows.push(...this.aggregateDailyUsageRange(todayBucket.dayStart, untilMs, "", { dedupeAcrossHistory: true }));
+        rows.push(...this.aggregateDailyUsageRange(todayBucket.dayStart, untilMs, "and +sessions.hidden = 0", { dedupeAcrossHistory: true }));
       }
       return rows;
     }
@@ -586,6 +630,7 @@ export class SqliteSessionStatsRepository {
                 ) as row_rank
               from token_events events
               join local_sessions sessions on sessions.session_key = events.session_key
+              where +sessions.hidden = 0
             )
             insert into daily_token_usage (
               day_key, input_tokens, output_tokens, cached_input_tokens,
@@ -625,11 +670,13 @@ export class SqliteSessionStatsRepository {
                 from token_events events
                 join local_sessions sessions on sessions.session_key = events.session_key
                 where events.occurred_at >= ? and events.occurred_at < ?
+                  and +sessions.hidden = 0
               )
               select distinct date(events.occurred_at / 1000, 'unixepoch', 'localtime') as day_key
               from day_keys keys
               join token_events events on events.dedupe_key = keys.dedupe_key
               join local_sessions sessions on sessions.session_key = events.session_key
+              where +sessions.hidden = 0
             `,
             dayRange.start,
             dayRange.endExclusive,
@@ -649,6 +696,7 @@ export class SqliteSessionStatsRepository {
                   from token_events events
                   join local_sessions sessions on sessions.session_key = events.session_key
                   where events.occurred_at >= ? and events.occurred_at < ?
+                    and +sessions.hidden = 0
                 ),
                 ranked as (
                   select
@@ -666,6 +714,7 @@ export class SqliteSessionStatsRepository {
                   from day_keys keys
                   join token_events events on events.dedupe_key = keys.dedupe_key
                   join local_sessions sessions on sessions.session_key = events.session_key
+                  where +sessions.hidden = 0
                 )
                 select
                   count(*) as event_count,
@@ -885,9 +934,7 @@ export class SqliteSessionStatsRepository {
         }
         summary.reasoningOutputTokens += numberValue(row.reasoning_output_tokens);
         summary.totalTokens += numberValue(row.total_tokens);
-        if (row.model !== "") {
-          modelTokenRows.push(row);
-        }
+        modelTokenRows.push(row);
       }
     } else {
       const sourceTokenRows = this.database.all<{
@@ -1098,7 +1145,7 @@ export class SqliteSessionStatsRepository {
             where turns.synthetic = 0
               and turns.models is not null
               and turns.started_at >= ? and turns.started_at <= ?
-              and sessions.is_subagent = 0
+              and +sessions.is_subagent = 0
               ${tokenAnd}
             union all
             select ${turnProjectionSql}
@@ -1109,7 +1156,7 @@ export class SqliteSessionStatsRepository {
               and turns.started_at is null
               and coalesce(turns.ended_at, sessions.started_at) >= ?
               and coalesce(turns.ended_at, sessions.started_at) <= ?
-              and sessions.is_subagent = 0
+              and +sessions.is_subagent = 0
               ${tokenAnd}
           `,
           since,
@@ -1159,6 +1206,7 @@ export class SqliteSessionStatsRepository {
     // Fallback for any active non-subagent session whose turns have not had `models` populated yet or lack `session_turns` rows.
     const fallbackSessionKeys = new Set<string>();
     for (const row of rows) {
+      if (row.model === "") continue;
       const isSub = row.is_subagent === true || numberValue(row.is_subagent) === 1;
       if (!isSub && !sessionsWithTurnModels.has(row.session_key)) {
         fallbackSessionKeys.add(row.session_key);
@@ -1382,8 +1430,36 @@ export class SqliteSessionStatsRepository {
       );
   }
 
+  private estimateTotalCostFromTokenRows(rows: readonly ModelTokenAggregateRow[], totalTokens: number): number | null {
+    if (rows.length === 0) return totalTokens === 0 ? 0 : null;
+    let totalCost = 0;
+    let hasPriced = false;
+    for (const row of rows) {
+      const reported = numberValue(row.reported_cost_usd);
+      if (reported > 0) {
+        totalCost += reported;
+        hasPriced = true;
+      }
+      const model = row.model ? canonicalModelName(row.model) : null;
+      if (!model) continue;
+      const unpriced = estimateTokenCostBreakdown({
+        inputTokens: numberValue(row.unpriced_input_tokens),
+        outputTokens: numberValue(row.unpriced_output_tokens),
+        cachedInputTokens: numberValue(row.unpriced_cached_input_tokens),
+        cacheCreationInputTokens: numberValue(row.unpriced_cache_creation_input_tokens),
+        reasoningOutputTokens: numberValue(row.unpriced_reasoning_output_tokens),
+      }, model);
+      if (unpriced) {
+        totalCost += unpriced.totalUsd;
+        hasPriced = true;
+      }
+    }
+    return hasPriced ? roundUsd(totalCost) : totalTokens === 0 ? 0 : null;
+  }
+
   /** Totals of the same rows by project; a subagent belongs to the session that started it, wherever it ran. */
   private buildProjectStatsFromTokenRows(rows: readonly ModelTokenAggregateRow[]): SessionPeriodProjectStats[] {
+    if (rows.length === 0) return [];
     const projects = new Map(this.database.all<{ session_key: string; environment_id: string; project_path: string }>(
       `select sessions.session_key, sessions.environment_id, coalesce(parents.project_path, sessions.project_path) as project_path
        from local_sessions sessions
@@ -1392,16 +1468,23 @@ export class SqliteSessionStatsRepository {
        where sessions.session_key in (select value from json_each(?))`,
       JSON.stringify([...new Set(rows.map((row) => row.session_key))]),
     ).map((row) => [row.session_key, row]));
-    const grouped = new Map<string, SessionPeriodProjectStats & { sessions: Set<string> }>();
+    const grouped = new Map<string, SessionPeriodProjectStats & { sessions: Set<string>; allSessions: Set<string> }>();
     for (const row of rows) {
       const project = projects.get(row.session_key);
-      const model = canonicalModelName(row.model);
-      if (!project || !model) continue;
+      if (!project) continue;
+      const model = row.model ? canonicalModelName(row.model) : null;
       const key = JSON.stringify([project.environment_id, project.project_path]);
       const stats = grouped.get(key) ?? {
-        environmentId: project.environment_id, projectPath: project.project_path, sessionCount: 0, ...normalizedTokenUsage(), estimatedCostUsd: 0, sessions: new Set<string>(),
+        environmentId: project.environment_id,
+        projectPath: project.project_path,
+        sessionCount: 0,
+        ...normalizedTokenUsage(),
+        estimatedCostUsd: 0,
+        sessions: new Set<string>(),
+        allSessions: new Set<string>(),
       };
       grouped.set(key, stats);
+      stats.allSessions.add(row.session_key);
       if (numberValue(row.is_subagent) !== 1) stats.sessions.add(row.session_key);
       stats.inputTokens += numberValue(row.input_tokens);
       stats.outputTokens += numberValue(row.output_tokens);
@@ -1409,17 +1492,21 @@ export class SqliteSessionStatsRepository {
       stats.cacheCreationInputTokens = (stats.cacheCreationInputTokens ?? 0) + numberValue(row.cache_creation_input_tokens);
       stats.reasoningOutputTokens += numberValue(row.reasoning_output_tokens);
       stats.totalTokens += numberValue(row.total_tokens);
-      stats.estimatedCostUsd += numberValue(row.reported_cost_usd) + (estimateTokenCostBreakdown({
+      stats.estimatedCostUsd += numberValue(row.reported_cost_usd) + (model ? (estimateTokenCostBreakdown({
         inputTokens: numberValue(row.unpriced_input_tokens),
         outputTokens: numberValue(row.unpriced_output_tokens),
         cachedInputTokens: numberValue(row.unpriced_cached_input_tokens),
         cacheCreationInputTokens: numberValue(row.unpriced_cache_creation_input_tokens),
         reasoningOutputTokens: numberValue(row.unpriced_reasoning_output_tokens),
-      }, model)?.totalUsd ?? 0);
+      }, model)?.totalUsd ?? 0) : 0);
     }
     return [...grouped.values()]
       .filter((stats) => stats.totalTokens > 0 || stats.estimatedCostUsd > 0)
-      .map(({ sessions, ...stats }) => ({ ...stats, sessionCount: sessions.size, estimatedCostUsd: roundUsd(stats.estimatedCostUsd) }))
+      .map(({ sessions, allSessions, ...stats }) => ({
+        ...stats,
+        sessionCount: sessions.size > 0 ? sessions.size : allSessions.size,
+        estimatedCostUsd: roundUsd(stats.estimatedCostUsd),
+      }))
       .sort((left, right) => right.estimatedCostUsd - left.estimatedCostUsd || right.totalTokens - left.totalTokens || left.projectPath.localeCompare(right.projectPath));
   }
 
@@ -1448,6 +1535,7 @@ export class SqliteSessionStatsRepository {
       session_key: string;
       raw_id: string;
       source: SessionSource;
+      environment_id: string;
       custom_title: string | null;
       original_title: string;
       first_question: string;
@@ -1458,7 +1546,7 @@ export class SqliteSessionStatsRepository {
       aborted_turns: number | string;
     }>(
       `
-        select sessions.session_key, sessions.raw_id, sessions.source, sessions.custom_title, sessions.original_title,
+        select sessions.session_key, sessions.raw_id, sessions.source, sessions.environment_id, sessions.custom_title, sessions.original_title,
           sessions.first_question, sessions.started_at, sessions.file_mtime_ms,
           count(turns.id) as turn_count,
           coalesce(sum(turns.status = 'failed' and (turns.error_count = 0 or trim(turns.assistant_text) = '')), 0) as failed_turns,
@@ -1470,8 +1558,13 @@ export class SqliteSessionStatsRepository {
       `,
       ...params,
     );
-    const subagentRows = this.database.all<{ session_key: string; parent_session_id: string | null }>(
-      `select session_key, parent_session_id from local_sessions where +is_subagent = 1 and session_key in (${keysSql})`,
+    const subagentRows = this.database.all<{
+      session_key: string;
+      parent_session_id: string | null;
+      source: SessionSource;
+      environment_id: string;
+    }>(
+      `select session_key, parent_session_id, source, environment_id from local_sessions where +is_subagent = 1 and +hidden = 0 and session_key in (${keysSql})`,
     );
 
     const cacheLifetimes = observeCacheLifetimes(mainCallsBySession.values());
@@ -1480,8 +1573,15 @@ export class SqliteSessionStatsRepository {
       if (summary.promptTokens <= 0) return [];
       const family = normalizeHarnessFamily(meta.source);
       // Subagents launched before the period still exist but spent nothing in it.
-      const subagentCalls = subagentRows.flatMap((sub) => (sub.parent_session_id === meta.raw_id ? [subagentCallsBySession.get(sub.session_key) ?? []] : []))
-        .filter((subCalls) => subCalls.length > 0);
+      const subagentSummaries = subagentRows
+        .filter((sub) =>
+          sub.parent_session_id === meta.raw_id
+          && sub.source === meta.source
+          && sub.environment_id === meta.environment_id,
+        )
+        .map((sub) => subagentCallsBySession.get(sub.session_key) ?? [])
+        .filter((subCalls) => subCalls.length > 0)
+        .map((subCalls) => summarizeSessionPromptCalls(subCalls));
       return [{
         sessionKey: meta.session_key,
         harnessId: family.id,
@@ -1500,6 +1600,7 @@ export class SqliteSessionStatsRepository {
         steadyCacheHitPercent: summary.steadyCacheHitPercent,
         promptTokens: summary.promptTokens,
         cachedPromptTokens: summary.cachedPromptTokens,
+        totalTokens: summary.totalTokens + subagentSummaries.reduce((sum, subSummary) => sum + subSummary.totalTokens, 0),
         cacheBreaks: summary.cacheBreaks,
         estimatedCostUsd: roundUsd(summary.estimatedCostUsd),
         turnCount: numberValue(meta.turn_count),
@@ -1508,8 +1609,8 @@ export class SqliteSessionStatsRepository {
         toolCallCount: 0,
         toolErrorCount: 0,
         repeatedToolCallCount: 0,
-        subagentCount: subagentCalls.length,
-        subagentCostUsd: roundUsd(subagentCalls.reduce((sum, subCalls) => sum + summarizeSessionPromptCalls(subCalls).estimatedCostUsd, 0)),
+        subagentCount: subagentSummaries.length,
+        subagentCostUsd: roundUsd(subagentSummaries.reduce((sum, subSummary) => sum + subSummary.estimatedCostUsd, 0)),
       }];
     }).sort((a, b) => b.lastActivityAt - a.lastActivityAt);
 
@@ -1627,10 +1728,10 @@ export class SqliteSessionStatsRepository {
     if (!window) return { period, granularity: null, buckets: [] };
     const originPredicate = sqliteSessionOriginPredicate(options.origin);
     // Token totals include subagent calls regardless of excludeSubagents; see getStats.
-    const tokenAnd = originPredicate ? `and ${originPredicate}` : "";
+    const tokenAnd = originPredicate ? `and +sessions.hidden = 0 and ${originPredicate}` : "and +sessions.hidden = 0";
 
     const totals = new Map<number, number>();
-    if (!tokenAnd && this.syncDailyTokenUsage()) {
+    if (!originPredicate && this.syncDailyTokenUsage()) {
       const sinceDayKey = localDayKey(new Date(window.since));
       const untilDate = new Date(window.until);
       const todayKey = localDayKey(untilDate);
@@ -1655,7 +1756,7 @@ export class SqliteSessionStatsRepository {
       const liveStartMs = Math.max(Math.trunc(window.since), todayStart.getTime());
       const liveEndMs = Math.trunc(window.until);
       if (liveEndMs >= liveStartMs) {
-        for (const row of this.aggregateDailyUsageRange(liveStartMs, liveEndMs, "", { dedupeAcrossHistory: true })) {
+        for (const row of this.aggregateDailyUsageRange(liveStartMs, liveEndMs, "and +sessions.hidden = 0", { dedupeAcrossHistory: true })) {
           const range = localDayRange(row.day_key);
           if (!range) continue;
           const bucketStart = startOfTrendBucket(range.start, window.granularity);

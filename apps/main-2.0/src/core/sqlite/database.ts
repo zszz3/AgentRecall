@@ -203,7 +203,12 @@ export class SqliteDatabase implements SqliteQueryable {
 
   run(sql: string, ...params: SQLInputValue[]): SqliteRunResult {
     this.assertOpen();
-    const result = this.prepare(sql).run(...params);
+    const statement = this.prepare(sql);
+    // Node 26 `node:sqlite` can return a BigInt-sized FTS5 rowid after VACUUM/DELETE that overflows Number.
+    if (typeof statement.setReadBigInts === "function") {
+      statement.setReadBigInts(true);
+    }
+    const result = statement.run(...params);
     return {
       changes: Number(result.changes),
       lastInsertRowid: result.lastInsertRowid,

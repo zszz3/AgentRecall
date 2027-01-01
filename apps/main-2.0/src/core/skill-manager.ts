@@ -492,9 +492,11 @@ function parseFrontmatter(markdown: string): { name: string; description: string
   const match = markdown.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
   if (!match) return { name: "", description: "" };
 
+  const lines = match[1].split(/\r?\n/);
   let name = "";
   let description = "";
-  for (const line of match[1].split(/\r?\n/)) {
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]!;
     // Top-level keys only. A nested mapping under any other frontmatter key can
     // carry its own `name`, and that one belongs to the nested value rather than
     // to the skill — reading it here renamed the skill after its own metadata.
@@ -502,12 +504,60 @@ function parseFrontmatter(markdown: string): { name: string; description: string
     const separator = line.indexOf(":");
     if (separator === -1) continue;
     const key = line.slice(0, separator).trim();
-    const value = stripYamlScalar(line.slice(separator + 1).trim());
+    const rawValue = line.slice(separator + 1).trim();
+    let value: string;
+    const blockMatch = rawValue.match(/^([>|])([+-]?)(\d*)\s*(?:#.*)?$/);
+    if (blockMatch) {
+      const blockLines: string[] = [];
+      while (index + 1 < lines.length) {
+        const nextLine = lines[index + 1]!;
+        if (nextLine.trim() === "" || /^\s/.test(nextLine)) {
+          blockLines.push(nextLine);
+          index += 1;
+        } else {
+          break;
+        }
+      }
+      value = parseYamlBlockScalar(blockLines, blockMatch[1] === ">");
+    } else {
+      value = stripYamlScalar(rawValue);
+    }
     if (key === "name") name = value;
     else if (key === "description") description = value;
   }
 
   return { name, description };
+}
+
+function parseYamlBlockScalar(lines: string[], folded: boolean): string {
+  const nonEmptyIndents = lines
+    .filter((line) => line.trim() !== "")
+    .map((line) => line.match(/^ */)?.[0].length ?? 0);
+  if (nonEmptyIndents.length === 0) return "";
+  const indent = Math.min(...nonEmptyIndents);
+  const stripped = lines.map((line) => (line.length >= indent ? line.slice(indent) : ""));
+  if (!folded) return stripped.join("\n").trim();
+
+  const paragraphs: string[] = [];
+  let current: string[] = [];
+  const flush = () => {
+    if (current.length > 0) {
+      paragraphs.push(current.join(" "));
+      current = [];
+    }
+  };
+  for (const line of stripped) {
+    if (line.trim() === "") {
+      flush();
+    } else if (/^\s/.test(line)) {
+      flush();
+      paragraphs.push(line.trimEnd());
+    } else {
+      current.push(line.trim());
+    }
+  }
+  flush();
+  return paragraphs.join("\n\n").trim();
 }
 
 function stripYamlScalar(value: string): string {
@@ -592,9 +642,11 @@ function walkForNestedSkillProjectDirs(rootDir: string, maxDepth: number): strin
 }
 
 function hasProjectSkillRoot(projectDir: string): boolean {
-  return AGENT_SKILL_REGISTRY
-    .flatMap((entry) => (entry.hasProjectSource && entry.skillDir ? [entry.skillDir.split("/")[0]] : []))
-    .some((agentDir) => fs.existsSync(path.join(projectDir, agentDir, "skills")));
+  const dirs = new Set([
+    ...AGENT_SKILL_REGISTRY.flatMap((entry) => (entry.hasProjectSource && entry.skillDir ? [entry.skillDir.split("/")[0]] : [])),
+    ".agents",
+  ]);
+  return [...dirs].some((agentDir) => fs.existsSync(path.join(projectDir, agentDir, "skills")));
 }
 
 function shouldSkipProjectSkillSearchDir(name: string): boolean {

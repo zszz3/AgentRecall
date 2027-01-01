@@ -677,7 +677,7 @@
   justify-content: center;
   gap: 12px;
   padding: 16px;
-  color: var(--auto-muted);
+  color: var(--ink-muted);
   font-size: var(--type-sm);
 }
 

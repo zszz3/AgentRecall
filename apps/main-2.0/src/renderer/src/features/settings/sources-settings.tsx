@@ -62,7 +62,7 @@ export function SourcesSettings({
       </label>
       <label className="settings-field settings-toggle">
         <div className="settings-field-text">
-          <span className="settings-field-title">~/.tclaude</span>
+          <span className="settings-field-title">TClaude CLI (~/.tclaude)</span>
           <span className="settings-field-sub">{l("Indexes TClaude CLI sessions and allows migration to that CLI.", "索引 TClaude CLI 会话，并允许迁移到该 CLI。")}</span>
         </div>
         <input
@@ -75,7 +75,7 @@ export function SourcesSettings({
       </label>
       <label className="settings-field settings-toggle">
         <div className="settings-field-text">
-          <span className="settings-field-title">~/.tcodex</span>
+          <span className="settings-field-title">TCodex CLI (~/.tcodex)</span>
           <span className="settings-field-sub">{l("Indexes TCodex CLI sessions and allows migration to that CLI.", "索引 TCodex CLI 会话，并允许迁移到该 CLI。")}</span>
         </div>
         <input
@@ -88,7 +88,7 @@ export function SourcesSettings({
       </label>
       <label className="settings-field settings-toggle">
         <div className="settings-field-text">
-          <span className="settings-field-title">~/.codebuddy</span>
+          <span className="settings-field-title">CodeBuddy CLI (~/.codebuddy)</span>
           <span className="settings-field-sub">{l("Adds a separate CodeBuddy CLI source filter.", "添加独立的 CodeBuddy CLI 来源过滤项。")}</span>
         </div>
         <input
@@ -254,6 +254,19 @@ export function SourcesSettings({
           checked={Boolean(settings?.includeDeepSeekCli)}
           disabled={!settings}
           onChange={(event) => onSettingsChange({ includeDeepSeekCli: event.currentTarget.checked })}
+        />
+      </label>
+      <label className="settings-field settings-toggle">
+        <div className="settings-field-text">
+          <span className="settings-field-title">{l("Archived Codex sessions", "已归档的 Codex 会话")}</span>
+          <span className="settings-field-sub">{l("Includes archived Codex threads from state_5.sqlite and ~/.codex/archived_sessions.", "一并索引 state_5.sqlite 和 ~/.codex/archived_sessions 中已归档的 Codex 会话。")}</span>
+        </div>
+        <input
+          type="checkbox"
+          className="switch"
+          checked={Boolean(settings?.codexIncludeArchived)}
+          disabled={!settings}
+          onChange={(event) => onSettingsChange({ codexIncludeArchived: event.currentTarget.checked })}
         />
       </label>
     </section>

@@ -5,6 +5,7 @@ import type { SessionSyncHookStatus } from "../../../../core/session-sync-queue"
 import type { SessionEnvironment } from "../../../../core/types";
 import type { TeamPushDraft } from "../../../../shared/team-push";
 import { ActionToast } from "../../components/action-toast";
+import { useAnimatedPresence } from "../../ui/use-animated-presence";
 import { reduceIndexFeedback } from "../../index-status-feedback";
 import type { LanguageMode } from "../../language";
 import type { MessageFontSizeScale } from "../../message-font-size";
@@ -92,7 +93,7 @@ export interface SessionOverlaysHostProps {
   settingsInitialSection: SettingsSection;
   setSettingsInitialSection: (section: SettingsSection) => void;
   settingsFeedback: ReturnType<typeof useAppSettings>["feedback"];
-  updateSettings: (update: AppSettingsUpdate) => Promise<void>;
+  updateSettings: (update: AppSettingsUpdate) => Promise<boolean | void>;
   theme: ThemeMode;
   setTheme: (theme: ThemeMode) => void;
   setLanguage: (language: LanguageMode) => void;
@@ -164,6 +165,7 @@ export function SessionOverlaysHost(props: SessionOverlaysHostProps): ReactEleme
     aiAssistantOpen,
     setAiAssistantOpen,
   } = props;
+  const settingsPresence = useAnimatedPresence(settingsOpen, 130);
 
   const {
     contextMenu,
@@ -229,6 +231,32 @@ export function SessionOverlaysHost(props: SessionOverlaysHostProps): ReactEleme
           }}
           onRename={() => beginRename(contextMenu.session)}
           onAddTag={() => beginAddTag(contextMenu.session)}
+          onToggleFavorite={() => {
+            const session = contextMenu.session;
+            const next = !session.favorited;
+            void runAction(
+              next ? t("Adding to favorites", "正在收藏") : t("Removing from favorites", "正在取消收藏"),
+              async () => {
+                await window.sessionSearch.setFavorited(session.sessionKey, next);
+                await Promise.all([load(), loadSidebarMetadata()]);
+                if (sessionDetail.detail?.sessionKey === session.sessionKey) void sessionDetail.refreshLocal();
+              },
+              next ? t("Added to favorites.", "已收藏。") : t("Removed from favorites.", "已取消收藏。"),
+            );
+          }}
+          onToggleHidden={() => {
+            const session = contextMenu.session;
+            const next = !session.hidden;
+            void runAction(
+              next ? t("Hiding session", "正在隐藏会话") : t("Unhiding session", "正在取消隐藏"),
+              async () => {
+                await window.sessionSearch.setHidden(session.sessionKey, next);
+                if (next && sessionDetail.detail?.sessionKey === session.sessionKey) sessionDetail.closeLocal();
+                await Promise.all([load(), loadSidebarMetadata()]);
+              },
+              next ? t("Session hidden.", "已隐藏会话。") : t("Session restored.", "已恢复显示。"),
+            );
+          }}
           onSelectMultiple={() => bulkDelete.begin(contextMenu.session.sessionKey)}
           onResume={() =>
             void runAction(
@@ -330,6 +358,7 @@ export function SessionOverlaysHost(props: SessionOverlaysHostProps): ReactEleme
             dialog={dialog}
             tags={tags}
             language={language}
+            submitting={sessionActions.dialogSubmitting}
             onChange={(value) => setDialog(dialog.kind === "rename"
               ? { ...dialog, value, useDefaultTitle: false }
               : { ...dialog, value })}
@@ -395,9 +424,10 @@ export function SessionOverlaysHost(props: SessionOverlaysHostProps): ReactEleme
         </Suspense>
       ) : null}
 
-      {settingsOpen ? (
+      {settingsPresence.mounted ? (
         <Suspense fallback={null}>
           <SettingsDialog
+            animationState={settingsPresence.state}
             platform={platform}
             initialSection={settingsInitialSection}
             settings={appSettings}

@@ -57,8 +57,8 @@ export function entryAgents({ configs, builtin }: McpEntry): EntryAgent[] {
       const item = agents.get(agent) ?? agents.set(agent, { agent, places: [], isOn: false, switchable: [] }).get(agent)!;
       item.places.push({ ...location, name });
       item.isOn ||= !location.disabled;
-      // Codex is connected to AgentRecall in its own dialog, which would undo a switch set here.
-      if (location.canSwitch && !(builtin.length > 0 && agent === "Codex")) item.switchable.push({ agent, file: location.file, name, project: location.project });
+      // Built-in AgentRecall MCP connections are managed in the Connect agents dialog, not by per-file switches.
+      if (location.canSwitch && builtin.length === 0) item.switchable.push({ agent, file: location.file, name, project: location.project });
     }
   }
   return [...agents.values()];

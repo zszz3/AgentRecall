@@ -71,7 +71,7 @@ describe("ModelGatewayService", () => {
     // Send a Claude Code Anthropic-format request through the gateway.
     const res = await fetch(`${started.status.baseUrl}/agent/claude-code/v1/messages`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", "x-api-key": started.status.localToken },
       body: JSON.stringify({ model: "claude-sonnet-4-6", max_tokens: 128, messages: [{ role: "user", content: "hi" }] }),
     });
     expect(res.status).toBe(200);
@@ -125,6 +125,106 @@ describe("ModelGatewayService", () => {
     const localId = local.config.providers.find((p) => p.name === "Local")!.id;
     await service.setAgentRecallModel({ providerId: localId, model: "llama" });
     expect(await service.resolveAgentRecallRoute()).toMatchObject({ providerName: "Local", apiKey: "" });
+  });
+
+  it("handles disabled providers, port change while stopped, and multi-fallback sanitization", async () => {
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), "gw-svc-edge-"));
+    tempDirs.push(root);
+    const homeDir = path.join(root, "home");
+    const userDataPath = path.join(root, "userdata");
+    await Promise.all([
+      fsp.mkdir(path.join(homeDir, ".claude"), { recursive: true }),
+      fsp.mkdir(userDataPath, { recursive: true }),
+    ]);
+
+    const settingsMap = new Map<string, unknown>();
+    const keyMap = new Map<string, string>();
+    const service = new ModelGatewayService({
+      homeDir,
+      userDataPath,
+      env: {},
+      settings: {
+        get: (k) => settingsMap.get(k),
+        set: (k, v) => { settingsMap.set(k, v); },
+      },
+      keys: {
+        get: async (id) => keyMap.get(id) ?? "",
+        set: async (id, val) => { keyMap.set(id, val); },
+      },
+    });
+    services.push(service);
+
+    const s1 = await service.saveProvider({
+      name: "First",
+      protocol: "openai_chat",
+      baseUrl: "https://api.first.example/v1",
+      defaultModel: "m1",
+      models: ["m1", "m2", "m3"],
+      apiKey: "k1",
+    });
+    const p1 = s1.config.providers[0]!.id;
+
+    // Disabling the sole primary provider clears primary.
+    const disabledOnly = await service.saveProvider({
+      id: p1,
+      name: "First",
+      protocol: "openai_chat",
+      baseUrl: "https://api.first.example/v1",
+      defaultModel: "m1",
+      models: ["m1", "m2", "m3"],
+      enabled: false,
+    });
+    expect(disabledOnly.config.primary).toBeNull();
+
+    // Adding a second enabled provider promotes it, never the disabled one.
+    const s2 = await service.saveProvider({
+      name: "Second",
+      protocol: "openai_chat",
+      baseUrl: "https://api.second.example/v1",
+      defaultModel: "s1",
+      models: ["s1", "s2"],
+      apiKey: "k2",
+    });
+    const p2 = s2.config.providers.find((p) => p.name === "Second")!.id;
+    expect(s2.config.primary).toEqual({ providerId: p2, model: "s1" });
+
+    // Removing primary skips disabled p1 and sets primary to null.
+    const afterRemove = await service.removeProvider(p2);
+    expect(afterRemove.config.primary).toBeNull();
+
+    // Re-enable p1 and verify setRouting dedupes, excludes primary, and drops disabled targets.
+    const reenabled = await service.saveProvider({
+      id: p1,
+      name: "First",
+      protocol: "openai_chat",
+      baseUrl: "https://api.first.example/v1",
+      defaultModel: "m1",
+      models: ["m1", "m2", "m3"],
+      enabled: true,
+    });
+    expect(reenabled.config.primary).toEqual({ providerId: p1, model: "m1" });
+    const routed = await service.setRouting(
+      { providerId: p1, model: "m1" },
+      [
+        { providerId: p1, model: "m1" },
+        { providerId: p1, model: "m2" },
+        { providerId: p1, model: "m2" },
+        { providerId: "missing", model: "x" },
+        { providerId: p1, model: "m3" },
+      ],
+    );
+    expect(routed.config.fallbacks).toEqual([
+      { providerId: p1, model: "m2" },
+      { providerId: p1, model: "m3" },
+    ]);
+
+    // Changing port while stopped and then starting resyncs wired agent config.
+    await service.setEnabled(true, 18431);
+    await service.wireAgent("claude-code");
+    await service.setEnabled(false, 18432);
+    await service.setEnabled(true, 18432);
+    const claudeSettings = JSON.parse(await fsp.readFile(path.join(homeDir, ".claude", "settings.json"), "utf8")) as { env: { ANTHROPIC_BASE_URL: string } };
+    expect(claudeSettings.env.ANTHROPIC_BASE_URL).toBe("http://127.0.0.1:18432/agent/claude-code");
   });
 
   async function serviceAnswering(status: number, body: string) {

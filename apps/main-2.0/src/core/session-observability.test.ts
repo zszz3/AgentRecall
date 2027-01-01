@@ -192,6 +192,28 @@ describe("session-observability", () => {
     expect(report.bySpanId.has("dump-1")).toBe(false);
   });
 
+  it("penalizes failed turns and isolated tool errors in healthScore", () => {
+    const failedTurn = makeTurn({ id: "t-fail", turnIndex: 0, status: "failed", spans: [] });
+    const isolatedErrorTurn = makeTurn({
+      id: "t-err",
+      turnIndex: 1,
+      status: "completed",
+      spans: [
+        makeSpan({ id: "err-1", name: "Bash", status: "failed", error: "exit code 1" }),
+      ],
+    });
+    const failedTurnReport = analyzeSessionAnomalies([failedTurn]);
+    expect(failedTurnReport.anomalies).toEqual([]);
+    expect(failedTurnReport.healthScore).toBe(94);
+
+    const toolErrorReport = analyzeSessionAnomalies([isolatedErrorTurn]);
+    expect(toolErrorReport.anomalies).toEqual([]);
+    expect(toolErrorReport.healthScore).toBe(96);
+
+    const combinedReport = analyzeSessionAnomalies([failedTurn, isolatedErrorTurn]);
+    expect(combinedReport.healthScore).toBe(90);
+  });
+
   it("classifies cache bust root causes: 5m TTL expiry, model switch, prefix mutation, and compaction", () => {
     const samples: SessionContextSample[] = [
       {

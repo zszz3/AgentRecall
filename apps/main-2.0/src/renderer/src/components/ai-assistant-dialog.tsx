@@ -101,8 +101,8 @@ export function AiAssistantDialog({
   const lastUserMessageIndex = messages.map((m) => m.role).lastIndexOf("user");
 
   return (
-    <div className="dialog-backdrop" onMouseDown={onClose}>
-      <section className="command-dialog ai-assistant-dialog" onMouseDown={(event) => event.stopPropagation()}>
+    <div className="dialog-backdrop" onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <section className="command-dialog ai-assistant-dialog" role="dialog" aria-modal="true" aria-label={l("AI session finder", "AI 找会话")}>
         <div className="dialog-title">
           <span className="ai-assistant-title">
             <Sparkles size={15} />

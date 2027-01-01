@@ -82,7 +82,7 @@ describe("useSessionCatalog pagination", () => {
     const modelUsage = { model: "gpt-5", range };
     await act(async () => catalog.showModelSessions(modelUsage));
     expect(searchSessionPage).toHaveBeenLastCalledWith(expect.objectContaining({
-      query: "", modelUsage, offset: 0, source: "codex", tag: "work", origin: "ordinary", dateFrom: undefined, dateTo: undefined,
+      query: "", modelUsage, offset: 0, source: "codex", tag: undefined, origin: "all", dateFrom: undefined, dateTo: undefined,
     }));
     await act(async () => catalog.goToPage(2));
     expect(searchSessionPage).toHaveBeenLastCalledWith(expect.objectContaining({ modelUsage, offset: 30 }));

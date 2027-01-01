@@ -173,4 +173,25 @@ describe("session dialogs", () => {
     await renderBulk({ preview: bulkPreview({ deletableCount: 10, liveSessionCheckFailed: true }) });
     expect(confirmInput()?.value).toBe("");
   });
+
+  it("localizes destructive confirmation token to DELETE in English and uses source-accurate cache copy", async () => {
+    const onConfirm = vi.fn();
+    await renderDelete({
+      session: session("cached-codex", { source: "codex-cli", sourceAvailable: false }),
+      language: "en",
+      hasLiveSession: true,
+      onConfirm,
+    });
+    const dialog = container.querySelector('[role="dialog"]');
+    expect(dialog?.getAttribute("aria-modal")).toBe("true");
+    expect(container.textContent).toContain("Codex");
+    expect(container.textContent).not.toContain("Cursor");
+    expect(dangerBtn()?.disabled).toBe(true);
+    await typeInto(confirmInput(), "确认删除");
+    expect(dangerBtn()?.disabled).toBe(true);
+    await typeInto(confirmInput(), "DELETE");
+    expect(dangerBtn()?.disabled).toBe(false);
+    await act(async () => dangerBtn()?.click());
+    expect(onConfirm).toHaveBeenCalledOnce();
+  });
 });

@@ -50,6 +50,7 @@ export interface AppSettings {
   includeAntigravity: boolean;
   includeAntigravityCli: boolean;
   includeOmp: boolean;
+  codexIncludeArchived: boolean;
   autoCheckUpdates: boolean;
   showInDock: boolean;
   islandEnabled: boolean;
@@ -146,6 +147,7 @@ export const defaultSettings: AppSettings = {
   includeAntigravity: true,
   includeAntigravityCli: true,
   includeOmp: true,
+  codexIncludeArchived: false,
   autoCheckUpdates: true,
   showInDock: true,
   islandEnabled: false,
@@ -268,6 +270,7 @@ export function mergeAppSettings(previous: AppSettings, updates: AppSettingsUpda
     globalShortcut: normalizeGlobalShortcut(merged.globalShortcut),
     antigravityCliBinary: String(merged.antigravityCliBinary ?? "").trim() || defaultSettings.antigravityCliBinary,
     ompBinary: String(merged.ompBinary ?? "").trim() || defaultSettings.ompBinary,
+    codexIncludeArchived: Boolean(merged.codexIncludeArchived),
     compressionConcurrency: normalizeCompressionConcurrency(merged.compressionConcurrency),
     migrationCompleteTokenLimit: normalizeMigrationCompleteTokenLimit(merged.migrationCompleteTokenLimit),
     autoCheckUpdates: Boolean(merged.autoCheckUpdates),

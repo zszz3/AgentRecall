@@ -46,6 +46,7 @@ function cloneServerDraft(server: McpServerDefinition | undefined): McpServerDef
 
 export function useMcpRegistry(initialServers?: readonly McpServerDefinition[] | null) {
   const initiallySeededRef = useRef(Boolean(initialServers));
+  const persistedIdsRef = useRef<Set<string>>(new Set(initialServers?.map((item) => item.id) ?? []));
   const [servers, setServers] = useState<McpServerDefinition[]>(() => (initialServers ? [...initialServers] : []));
   const [selectedId, setSelectedId] = useState<string | undefined>(() =>
     initialServers ? defaultSelectedServer(initialServers)?.id : undefined,
@@ -72,6 +73,7 @@ export function useMcpRegistry(initialServers?: readonly McpServerDefinition[] |
       try {
         const items = await agentRecallAutomationService().listMcpServers();
         if (!active) return;
+        persistedIdsRef.current = new Set(items.map((item) => item.id));
         setServers(items);
         setSelectedId((current) =>
           items.some((item) => item.id === current)
@@ -105,6 +107,35 @@ export function useMcpRegistry(initialServers?: readonly McpServerDefinition[] |
     setDirty(true);
     return value.id;
   }, []);
+  const reload = useCallback(async () => {
+    try {
+      const items = await agentRecallAutomationService().listMcpServers();
+      persistedIdsRef.current = new Set(items.map((item) => item.id));
+      setServers(items);
+      setSelectedId((current) =>
+        items.some((item) => item.id === current)
+          ? current
+          : defaultSelectedServer(items)?.id,
+      );
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
+  }, []);
+  const discard = useCallback(() => {
+    setServers((items) => {
+      const persisted = items.filter((item) => persistedIdsRef.current.has(item.id));
+      if (selectedId && !persistedIdsRef.current.has(selectedId)) {
+        const fallback = defaultSelectedServer(persisted);
+        setSelectedId(fallback?.id);
+        setDraft(cloneServerDraft(fallback));
+      } else {
+        const current = persisted.find((item) => item.id === selectedId);
+        setDraft(cloneServerDraft(current));
+      }
+      return persisted;
+    });
+    setDirty(false);
+  }, [selectedId]);
   const select = useCallback((id: string) => setSelectedId(id), []);
   const save = useCallback(
     async (next?: McpServerDefinition) => {
@@ -117,6 +148,7 @@ export function useMcpRegistry(initialServers?: readonly McpServerDefinition[] |
           ...value,
           updatedAt: Date.now(),
         });
+        persistedIdsRef.current.add(saved.id);
         setServers((items) =>
           sortServers([...items.filter((item) => item.id !== saved.id), saved]),
         );
@@ -151,6 +183,7 @@ export function useMcpRegistry(initialServers?: readonly McpServerDefinition[] |
         if (draft?.id === id) setDirty(false);
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : String(cause));
+        throw cause;
       } finally {
         setBusy(undefined);
       }
@@ -300,7 +333,9 @@ export function useMcpRegistry(initialServers?: readonly McpServerDefinition[] |
   const importServers = useCallback(async (definitions: McpServerDefinition[]) => {
     const saved: McpServerDefinition[] = [];
     for (const definition of definitions) {
-      saved.push(await agentRecallAutomationService().saveMcpServer(definition));
+      const stored = await agentRecallAutomationService().saveMcpServer(definition);
+      persistedIdsRef.current.add(stored.id);
+      saved.push(stored);
     }
     setServers((items) => {
       const ids = new Set(saved.map((item) => item.id));
@@ -328,6 +363,8 @@ export function useMcpRegistry(initialServers?: readonly McpServerDefinition[] |
     authorizeOAuth,
     revokeOAuth,
     remove,
+    reload,
+    discard,
     importServers,
     setDirty,
   };

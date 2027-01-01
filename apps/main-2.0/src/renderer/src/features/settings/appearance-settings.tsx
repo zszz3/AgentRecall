@@ -102,6 +102,10 @@ export function AppearanceSettings({
           ))}
         </div>
       </div>
+      <header className="settings-pane-head settings-subhead">
+        <h3>{l("Desktop behavior & alerts", "桌面行为与提醒")}</h3>
+        <p>{l("Control Dock presence, Dynamic Island alerts, and completion sounds.", "控制程序坞常驻、灵动岛提醒与完成提示音。")}</p>
+      </header>
       {platform === "darwin" ? (
         <label className="settings-field settings-toggle">
           <div className="settings-field-text">
@@ -161,7 +165,7 @@ export function AppearanceSettings({
           <span className="settings-field-sub">
             {l(
               "Stay quiet if you are already looking at DeepSeek Harness Desktop or the active agent app.",
-              "如果你正停留在 DSH Desktop 等对应应用窗口中，仅静默更新不弹出提醒。",
+              "如果你正停留在 DeepSeek Harness Desktop 等对应应用窗口中，仅静默更新不弹出提醒。",
             )}
           </span>
         </div>

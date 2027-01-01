@@ -219,4 +219,12 @@ describe("subscription diagnostics", () => {
   it("offers no Antigravity runner without its command line tool", () => {
     expect(antigravityRunner(home, env)).toBeNull();
   });
+
+  if (process.platform !== "win32") {
+    it("finds agy in ~/.local/bin when GUI PATH omits it", async () => {
+      await put(".local/bin/agy", "#!/bin/sh\nexit 0\n");
+      await chmod(path.join(home, ".local/bin/agy"), 0o755);
+      expect(antigravityRunner(home, { HOME: home, PATH: "/usr/bin:/bin" })).not.toBeNull();
+    });
+  }
 });

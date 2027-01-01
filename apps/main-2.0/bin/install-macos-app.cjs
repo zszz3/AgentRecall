@@ -16,6 +16,7 @@ const BUNDLE_IDENTIFIER = "com.agent-recall.launcher";
 const LEGACY_BUNDLE_IDENTIFIER = "com.agent-recall-v2.launcher";
 const APP_BUNDLE_NAME = "AgentRecall.app";
 const LEGACY_APP_BUNDLE_NAME = "agent-recall-v2.app";
+const APP_ICON_MACOS_RELATIVE_PATH = path.join("assets", "app-icon-macos.png");
 const APP_ICON_RELATIVE_PATH = path.join("assets", "app-icon.png");
 
 function candidateApplicationsDirs(homeDir) {
@@ -207,7 +208,9 @@ function installMacosApp(options = {}) {
   fs.writeFileSync(launcherPath, buildLauncherScript(nodePath, cliPath), "utf8");
   fs.chmodSync(launcherPath, 0o755);
 
-  const sourceIcon = path.join(packagePath, APP_ICON_RELATIVE_PATH);
+  const macosSourceIcon = path.join(packagePath, APP_ICON_MACOS_RELATIVE_PATH);
+  const fallbackSourceIcon = path.join(packagePath, APP_ICON_RELATIVE_PATH);
+  const sourceIcon = fs.existsSync(macosSourceIcon) ? macosSourceIcon : fallbackSourceIcon;
   if (fs.existsSync(sourceIcon)) {
     let workDir = null;
     try {

@@ -293,24 +293,54 @@ export class ModelDiagnosticsService {
   private async runBatch(ids: string[], signal: AbortSignal, progress: (event: DiagnosticProgress) => void) {
     const { channels } = await this.channels();
     if (ids.some((id) => !channels.has(id))) throw new Error("Model selection changed. Refresh before testing.");
+    // Snapshot the validated channels once so mid-batch config/quota changes do not abort later models.
+    const snapshot = ids.map((id) => channels.get(id)!);
     const seed = randomInt(1, 2 ** 31 - 1);
     const reports: DiagnosticReport[] = [];
-    const total = ids.length * FINGERPRINT_REQUESTS;
+    const total = snapshot.length * FINGERPRINT_REQUESTS;
     const gates = new Map<string, AccountGate>();
-    for (const [index, id] of ids.entries()) {
+    for (const [index, channel] of snapshot.entries()) {
       if (signal.aborted) return reports;
-      const channel = (index ? (await this.channels()).channels : channels).get(id);
-      if (!channel) throw new Error("Model selection changed. Refresh before testing.");
       const { target, endpoint, send, account } = channel;
       const gate = gates.get(account) ?? {};
       gates.set(account, gate);
       const offset = index * FINGERPRINT_REQUESTS;
       progress({ targetId: target.id, completed: offset, total, phase: "identity" });
-      const result = await runFingerprint(endpoint, target.model, seed, send(signal, gate), signal, (phase, done) => {
-        if (!signal.aborted) progress({ targetId: target.id, completed: offset + done, total, phase });
-      });
-      if (!result) return reports;
-      const report = diagnosticReport.parse({ ...result, target, finishedAt: Date.now() });
+      let report: DiagnosticReport;
+      try {
+        const result = await runFingerprint(endpoint, target.model, seed, send(signal, gate), signal, (phase, done) => {
+          if (!signal.aborted) progress({ targetId: target.id, completed: offset + done, total, phase });
+        });
+        if (!result) return reports;
+        report = diagnosticReport.parse({ ...result, target, finishedAt: Date.now() });
+      } catch (error) {
+        if (signal.aborted) return reports;
+        const raw = error instanceof Error ? error.message : String(error);
+        const sanitized = (endpoint.apiKey ? raw.replaceAll(endpoint.apiKey, "[redacted]") : raw)
+          .replace(/https?:\/\/\S+/giu, "[url]")
+          .trim()
+          .slice(0, 600) || "Request failed";
+        report = diagnosticReport.parse({
+          target,
+          seed,
+          dataset: "unknown",
+          finishedAt: Date.now(),
+          requests: FINGERPRINT_REQUESTS,
+          failed: FINGERPRINT_REQUESTS,
+          error: "request",
+          identity: null,
+          ability: {
+            level: "questionable",
+            inconclusive: true,
+            score: null,
+            easy: null,
+            medium: null,
+            hard: null,
+            context: null,
+            flags: [{ strong: false, note: false, message: sanitized }],
+          },
+        });
+      }
       this.deps.storage.set("reports", [report, ...this.history().slice(0, 127)]);
       reports.unshift(report);
     }

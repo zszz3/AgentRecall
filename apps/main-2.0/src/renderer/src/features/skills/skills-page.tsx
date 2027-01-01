@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactElement, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import {
   AlertTriangle, ArrowLeft, Cloud, Copy, Download, ExternalLink, FolderCode, FolderInput, FolderOpen, MoreHorizontal, Pencil, Plus, RefreshCw,
   Save, Share2, Trash2, Users, X,
@@ -13,6 +13,7 @@ import type { TeamPayload } from "../../../../shared/ipc/team-workspace";
 import type { TeamWorkspaceApi } from "../../../../preload/team-workspace";
 import type { SkillsFeedback } from "../../app-types";
 import { LIBRARY_DAYS } from "../../components/day-chart";
+import { ResizableSplit } from "../../components/resizable-split";
 import { localize, type LanguageMode } from "../../language";
 import { Markdown } from "../../markdown";
 import { markdownPreview, skillMarkdownBody } from "../../markdown-preview";
@@ -49,14 +50,22 @@ function isMarkdownPath(filePath: string): boolean {
   return /\.(md|markdown|mdx)$/i.test(filePath);
 }
 
+function joinSkillFilePath(directoryPath: string, relativePath: string): string {
+  const sep = directoryPath.includes("\\") && !directoryPath.includes("/") ? "\\" : "/";
+  const base = directoryPath.replace(/[\\/]+$/, "");
+  const rel = relativePath.replace(/^[\\/]+/, "").replace(/[\\/]+/g, sep);
+  return `${base}${sep}${rel}`;
+}
+
 export function SkillsPage({
-  active, snapshot, syncSnapshot, loading, feedback, localSnapshot, localLoading, localError, language, revealLabel,
+  active, sidebarCollapsed = false, snapshot, syncSnapshot, loading, feedback, localSnapshot, localLoading, localError, language, revealLabel,
   onRefresh, onEnsureLocalLoaded, onRefreshLoadedLocal, onRefreshLocal, onUpload, onInstallRemote, onFetchVersion,
   onRefreshRemote, onCopySetupSql, onOpenSqlEditor, onCopyPath, onReveal, onDelete, onOpenTrigger,
-  initialDiscoveryOpen, onInitialDiscoveryConsumed, onOpenTeamSpace, teamApi = window.sessionSearch.teamWorkspace,
+  initialDiscoveryOpen, onInitialDiscoveryConsumed, discoveryOpen: controlledDiscoveryOpen, onDiscoveryOpenChange, onOpenTeamSpace, teamApi = window.sessionSearch.teamWorkspace,
 }: {
   /** Whether the page is the one shown; uses are read again each time it is opened. */
   active: boolean;
+  sidebarCollapsed?: boolean;
   snapshot: InstalledSkillsSnapshot;
   syncSnapshot: SkillSyncSnapshot;
   loading: boolean;
@@ -82,11 +91,18 @@ export function SkillsPage({
   onOpenTrigger: (trigger: SkillTrigger) => void;
   initialDiscoveryOpen?: boolean;
   onInitialDiscoveryConsumed?: () => void;
+  discoveryOpen?: boolean;
+  onDiscoveryOpenChange?: (open: boolean) => void;
   onOpenTeamSpace?: () => void;
   teamApi?: TeamWorkspaceApi;
 }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
-  const [discovering, setDiscovering] = useState(Boolean(initialDiscoveryOpen));
+  const [internalDiscovering, setInternalDiscovering] = useState(Boolean(initialDiscoveryOpen));
+  const discovering = controlledDiscoveryOpen ?? internalDiscovering;
+  const setDiscovering = (next: boolean) => {
+    if (onDiscoveryOpenChange) onDiscoveryOpenChange(next);
+    else setInternalDiscovering(next);
+  };
   const [triggers, setTriggers] = useState<SkillTrigger[] | null>(null);
   const [triggersError, setTriggersError] = useState<string | null>(null);
   const [selection, setSelection] = useState<SkillSelection | null>(null);
@@ -97,7 +113,7 @@ export function SkillsPage({
   const [confirmingDelete, setConfirmingDelete] = useState<InstalledSkill | null>(null);
   const [showSyncSetup, setShowSyncSetup] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<{ kind: "status" | "alert"; text: string; action?: { label: string; run(): void } } | null>(null);
+  const [notice, setNotice] = useState<{ kind: "status" | "warning" | "alert"; text: string; action?: { label: string; run(): void } } | null>(null);
   const [teamRefresh, setTeamRefresh] = useState(0);
   const [teamPreview, setTeamPreview] = useState<{ key: string; value: TeamPreview | null; error: string | null } | null>(null);
   const [packageFiles, setPackageFiles] = useState<{ path: string; files: SkillPackageFileEntry[] } | null>(null);
@@ -105,7 +121,29 @@ export function SkillsPage({
   const [loadedFile, setLoadedFile] = useState<{ skillPath: string; file: SkillPackageFileContent | null; error: string | null } | null>(null);
   const [editing, setEditing] = useState(false);
   const [editDraft, setEditDraft] = useState("");
+  const [editBaseline, setEditBaseline] = useState("");
+  const [pendingNav, setPendingNav] = useState<(() => void) | null>(null);
   const team = useTeamCatalogs(teamApi, teamRefresh);
+  const teamPreviewRequestRef = useRef(0);
+  const isEditDirty = editing && editDraft !== editBaseline;
+
+  function guardEdit(action: () => void): void {
+    if (!isEditDirty) {
+      action();
+      return;
+    }
+    setPendingNav(() => action);
+  }
+
+  useEffect(() => {
+    if (!isEditDirty) return;
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, [isEditDirty]);
 
   useEffect(() => {
     if (!active) return;
@@ -152,11 +190,14 @@ export function SkillsPage({
   const targets = useMemo(() => skillInstallChoices([], agents).map(({ target }) => target), [agents]);
 
   function select(next: SkillSelection): void {
-    setSelection(next);
-    setTab(null);
-    setNotice(null);
-    setConfirmingDelete(null);
-    setDiscovering(false);
+    guardEdit(() => {
+      setSelection(next);
+      setTab(null);
+      setNotice(null);
+      setConfirmingDelete(null);
+      setDiscovering(false);
+      setPendingNav(null);
+    });
   }
 
   useEffect(() => {
@@ -184,6 +225,7 @@ export function SkillsPage({
     setActiveFile("SKILL.md");
     setLoadedFile(null);
     setEditing(false);
+    setPendingNav(null);
     if (!currentSkillPath || !window.sessionSearch.listSkillFiles) {
       setPackageFiles(null);
       return;
@@ -214,7 +256,7 @@ export function SkillsPage({
   // Load Team Skill preview when viewing a Team Skill.
   useEffect(() => {
     if (!currentTeamSkill) return;
-    let active = true;
+    const requestId = ++teamPreviewRequestRef.current;
     const key = currentTeamSkill.key;
     setTeamPreview({ key, value: null, error: null });
     teamApi.request({
@@ -223,17 +265,18 @@ export function SkillsPage({
       id: currentTeamSkill.id,
     }).then(
       (reply) => {
-        if (!active) return;
+        if (requestId !== teamPreviewRequestRef.current) return;
         setTeamPreview(reply.ok && reply.data.kind === "skill-preview"
           ? { key, value: reply.data.value, error: null }
           : { key, value: null, error: reply.ok ? l("Could not open this Skill.", "无法打开这个 Skill。") : reply.error.message });
       },
-      () => { if (active) setTeamPreview({ key, value: null, error: l("Could not open this Skill.", "无法打开这个 Skill。") }); },
+      () => { if (requestId === teamPreviewRequestRef.current) setTeamPreview({ key, value: null, error: l("Could not open this Skill.", "无法打开这个 Skill。") }); },
     );
-    return () => { active = false; };
+    return () => { teamPreviewRequestRef.current += 1; };
   }, [currentTeamSkill?.key, teamApi]);
 
   async function openTeamFile(item: TeamSkillItem, file: string) {
+    const requestId = ++teamPreviewRequestRef.current;
     const key = item.key;
     setTeamPreview({ key, value: null, error: null });
     try {
@@ -243,10 +286,12 @@ export function SkillsPage({
         id: item.id,
         file,
       });
+      if (requestId !== teamPreviewRequestRef.current) return;
       setTeamPreview(reply.ok && reply.data.kind === "skill-preview"
         ? { key, value: reply.data.value, error: null }
         : { key, value: null, error: reply.ok ? l("Could not open this file.", "无法打开该文件。") : reply.error.message });
     } catch {
+      if (requestId !== teamPreviewRequestRef.current) return;
       setTeamPreview({ key, value: null, error: l("Could not open this file.", "无法打开该文件。") });
     }
   }
@@ -359,17 +404,20 @@ export function SkillsPage({
     }
   }
 
-  async function saveInlineEdit(skill: ManagedSkill) {
-    if (!window.sessionSearch.updateManagedSkillFile) return;
+  async function saveInlineEdit(skill: ManagedSkill): Promise<boolean> {
+    if (!window.sessionSearch.updateManagedSkillFile) return false;
+    let savedOk = false;
     await run(async () => {
       const saved = await window.sessionSearch.updateManagedSkillFile(skill.managedId, activeFile, editDraft);
       setEditing(false);
       if (activeFile !== "SKILL.md") {
         setLoadedFile({ skillPath: skill.path, file: saved, error: null });
       }
+      savedOk = true;
       onRefresh();
       return l(`Saved ${activeFile}.`, `已保存 ${activeFile}。`);
     });
+    return savedOk;
   }
 
   async function confirmDelete(skill: InstalledSkill) {
@@ -395,7 +443,7 @@ export function SkillsPage({
   };
 
   const noticeLine = notice ? (
-    <Notice kind={notice.kind === "alert" ? "error" : "success"} className="skill-notice-bar">
+    <Notice kind={notice.kind === "alert" ? "error" : notice.kind === "warning" ? "warning" : "success"} className="skill-notice-bar">
       <span>{notice.text}</span>
       {notice.action ? (
         <Button size="sm" variant="secondary" onClick={notice.action.run}>{notice.action.label}</Button>
@@ -433,6 +481,9 @@ export function SkillsPage({
       ? skill.markdown
       : (loadedFile?.skillPath === skill.path ? loadedFile.file?.content ?? "" : "");
     const isBinary = activeFile !== "SKILL.md" && loadedFile?.skillPath === skill.path && loadedFile.file?.encoding === "binary";
+    const isTruncated = activeFile === "SKILL.md"
+      ? new TextEncoder().encode(skill.markdown).byteLength >= 256 * 1024
+      : Boolean(loadedFile?.skillPath === skill.path && loadedFile.file?.truncated);
     const fileError = activeFile !== "SKILL.md" && loadedFile?.skillPath === skill.path ? loadedFile.error : null;
     const isLoadingFile = activeFile !== "SKILL.md" && loadedFile?.skillPath === skill.path && !loadedFile.file && !loadedFile.error;
 
@@ -445,15 +496,22 @@ export function SkillsPage({
               activeFile={activeFile}
               ariaLabel={l("Skill files", "Skill 文件")}
               language={language}
-              onSelect={(filePath) => { setActiveFile(filePath); setEditing(false); }}
+              onSelect={(filePath) => {
+                if (filePath === activeFile) return;
+                guardEdit(() => {
+                  setActiveFile(filePath);
+                  setEditing(false);
+                  setPendingNav(null);
+                });
+              }}
             />
           ) : (
             <h4>{activeFile}</h4>
           )}
-          {managed && !isBinary && !isLoadingFile && !fileError && typeof window.sessionSearch.updateManagedSkillFile === "function" ? (
+          {managed && !isBinary && !isTruncated && !isLoadingFile && !fileError && typeof window.sessionSearch.updateManagedSkillFile === "function" ? (
             editing ? (
               <div className="skill-inline-editor-actions">
-                <Button size="sm" icon={<X size={13} />} disabled={busy} onClick={() => setEditing(false)}>
+                <Button size="sm" icon={<X size={13} />} disabled={busy} onClick={() => { setEditing(false); setPendingNav(null); }}>
                   {l("Cancel", "取消")}
                 </Button>
                 <Button size="sm" variant="primary" icon={<Save size={13} />} disabled={busy} onClick={() => void saveInlineEdit(managed)}>
@@ -461,12 +519,40 @@ export function SkillsPage({
                 </Button>
               </div>
             ) : (
-              <Button size="sm" variant="ghost" icon={<Pencil size={13} />} onClick={() => { setEditDraft(currentText); setEditing(true); }}>
+              <Button size="sm" variant="ghost" icon={<Pencil size={13} />} onClick={() => { setEditDraft(currentText); setEditBaseline(currentText); setEditing(true); }}>
                 {l("Edit", "编辑")}
               </Button>
             )
+          ) : managed && isTruncated && !isBinary ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<ExternalLink size={13} />}
+              onClick={() => void openExternalEditor(activeFile === "SKILL.md" ? skill.path : joinSkillFilePath(skill.directoryPath, activeFile))}
+            >
+              {l("Open full file", "在编辑器中打开完整文件")}
+            </Button>
           ) : null}
         </div>
+        {isTruncated && !isBinary ? (
+          <Notice kind="info">{l("This file exceeds 256 KB and is read-only inline to prevent truncation. Open it in your default editor to modify it.", "该文件超过 256 KB，为防止截断覆写已禁用在线编辑，请用默认编辑器打开修改。")}</Notice>
+        ) : null}
+        {pendingNav ? (
+          <div className="catalog-confirm" role="group" aria-label={l("Unsaved changes", "未保存的修改")}>
+            <span>{l("You have unsaved edits to this file.", "当前文件有未保存的修改。")}</span>
+            <Button size="sm" onClick={() => setPendingNav(null)}>{l("Keep editing", "继续编辑")}</Button>
+            <Button size="sm" variant="danger" onClick={() => { const next = pendingNav; setPendingNav(null); setEditing(false); next(); }}>{l("Discard", "放弃修改")}</Button>
+            <Button size="sm" variant="primary" disabled={busy} onClick={() => {
+              const next = pendingNav;
+              if (!managed) return;
+              void saveInlineEdit(managed).then((saved) => {
+                if (!saved) return;
+                setPendingNav(null);
+                next();
+              });
+            }}>{l("Save", "保存")}</Button>
+          </div>
+        ) : null}
 
         {fileError ? (
           <Notice kind="error">{fileError}</Notice>
@@ -580,8 +666,8 @@ export function SkillsPage({
     return (
       <>
         {header(skill.name, skill.description, <>
-          {managed && shownTab === "history" ? (
-            <Button size="sm" icon={<Pencil size={14} />} onClick={() => { setTab("content"); setActiveFile("SKILL.md"); setEditDraft(skill.markdown); setEditing(true); }}>{l("Edit", "编辑")}</Button>
+          {managed && shownTab === "history" && new TextEncoder().encode(skill.markdown).byteLength < 256 * 1024 ? (
+            <Button size="sm" icon={<Pencil size={14} />} onClick={() => { setTab("content"); setActiveFile("SKILL.md"); setEditDraft(skill.markdown); setEditBaseline(skill.markdown); setEditing(true); }}>{l("Edit", "编辑")}</Button>
           ) : null}
           {isReadOnly || project ? null : renderShareButton(from)}
           <MenuButton label={l("More actions", "更多操作")} icon={<MoreHorizontal size={15} />} className={buttonClass("secondary", "sm", true)} items={more} />
@@ -589,12 +675,17 @@ export function SkillsPage({
         {noticeLine}
         {deleteConfirm(skill)}
         {renderPlaces(from)}
-        {entry!.triggers.length > 0 ? <SkillTriggerChart triggers={entry!.triggers} language={language} /> : null}
         <section className="skill-card skill-body">
-          <Segmented<Tab>
-            label={l("Skill details", "Skill 详情")} value={shownTab} onChange={setTab}
-            options={[{ value: "history", label: l("Uses", "触发记录") }, { value: "content", label: l("Content", "内容") }]}
-          />
+          <div className="skill-body-head">
+            <Segmented<Tab>
+              label={l("Skill details", "Skill 详情")} value={shownTab} onChange={(next) => {
+                if (next === shownTab) return;
+                guardEdit(() => { setTab(next); setEditing(false); setPendingNav(null); });
+              }}
+              options={[{ value: "history", label: l("Uses", "触发记录") }, { value: "content", label: l("Content", "内容") }]}
+            />
+            {entry!.triggers.length > 0 ? <SkillTriggerChart triggers={entry!.triggers} language={language} /> : null}
+          </div>
           {shownTab === "history" ? (
             <SkillTriggerList key={entry!.key} triggers={entry!.triggers} language={language} onOpen={onOpenTrigger} />
           ) : (
@@ -681,46 +772,70 @@ export function SkillsPage({
   }
 
   const addItems: MenuItem[] = [
-    { key: "discover", label: l("Find on skills.sh…", "从 skills.sh 查找…"), icon: <Download size={14} />, onSelect: () => setDiscovering(true) },
-    { key: "folder", label: l("Import a folder…", "从本地目录导入…"), icon: <FolderInput size={14} />, onSelect: () => void importFromFolder() },
-    { key: "new", label: l("Write a new Skill…", "新建 Skill…"), icon: <Plus size={14} />, onSelect: () => setCreateOpen(true) },
-    { key: "refresh", label: l("Look for Skills again", "重新查找"), icon: <RefreshCw size={14} />, disabled: loading || localLoading, onSelect: refreshAll },
+    { key: "discover", label: l("Find on skills.sh…", "从 skills.sh 查找…"), icon: <Download size={14} />, onSelect: () => guardEdit(() => setDiscovering(true)) },
+    { key: "folder", label: l("Import a folder…", "从本地目录导入…"), icon: <FolderInput size={14} />, onSelect: () => guardEdit(() => void importFromFolder()) },
+    { key: "new", label: l("Write a new Skill…", "新建 Skill…"), icon: <Plus size={14} />, onSelect: () => guardEdit(() => setCreateOpen(true)) },
+    { key: "refresh", label: l("Look for Skills again", "重新查找"), icon: <RefreshCw size={14} />, disabled: loading || localLoading, onSelect: () => guardEdit(refreshAll) },
   ];
+
+  const detailPane = (
+    <div className="skill-detail">
+      {feedback ? <Notice kind={feedback.kind}>{feedback.message}</Notice> : null}
+      {[localError, triggersError].map((message) => message ? <Notice key={message} kind="error">{message}</Notice> : null)}
+      {team.problems.map((problem) => <Notice key={problem.team} kind="error">{problem.team ? `${problem.team}: ` : ""}{problem.message}</Notice>)}
+      {discovering ? (
+        <>
+          <Button size="sm" variant="ghost" icon={<ArrowLeft size={14} />} onClick={() => setDiscovering(false)}>{l("Back", "返回")}</Button>
+          {noticeLine}
+          <div className="skill-card skill-discover">
+            <SkillDiscoveryPane
+              language={language}
+              availableTargets={targets}
+              targetLabels={TARGET_LABELS}
+              onImported={(managedId, installedTargets, installError) => {
+                libraryChanged(managedId);
+                setNotice(installError
+                  ? {
+                      kind: "warning",
+                      text: l(
+                        `Added to the Skill library, but enabling in the selected agents failed: ${installError}`,
+                        `已加入 Skill 库，但启用到所选 Agent 失败：${installError}`,
+                      ),
+                    }
+                  : {
+                      kind: "status",
+                      text: installedTargets.length
+                        ? l(`Installed to ${installedTargets.map((t) => TARGET_LABELS[t]).join(", ")}.`, `已安装并启用到 ${installedTargets.map((t) => TARGET_LABELS[t]).join("、")}。`)
+                        : l("Added to the Skill library.", "已加入 Skill 库。"),
+                    });
+              }}
+            />
+          </div>
+        </>
+      ) : detail}
+    </div>
+  );
 
   return (
     <section className="skill-page" aria-label="Skills">
-      <SkillList
-        entries={isReady ? entries : []} teamSkills={teamSkills} selection={discovering ? null : shownSelection} language={language}
-        loading={!isReady || loading || localLoading} onSelect={select}
-        action={<MenuButton label={l("Add a Skill", "添加 Skill")} icon={<Plus size={15} />} className={buttonClass("secondary", "sm", true)} items={addItems} />}
-      />
-      <div className="skill-detail">
-        {feedback ? <Notice kind={feedback.kind}>{feedback.message}</Notice> : null}
-        {[localError, triggersError].map((message) => message ? <Notice key={message} kind="error">{message}</Notice> : null)}
-        {team.problems.map((problem) => <Notice key={problem.team} kind="error">{problem.team ? `${problem.team}: ` : ""}{problem.message}</Notice>)}
-        {discovering ? (
-          <>
-            <Button size="sm" variant="ghost" icon={<ArrowLeft size={14} />} onClick={() => setDiscovering(false)}>{l("Back", "返回")}</Button>
-            {noticeLine}
-            <div className="skill-card skill-discover">
-        <SkillDiscoveryPane
-          language={language}
-          availableTargets={targets}
-          targetLabels={TARGET_LABELS}
-          onImported={(managedId, installedTargets) => {
-            libraryChanged(managedId);
-            setNotice({
-              kind: "status",
-              text: installedTargets.length
-                ? l(`Installed to ${installedTargets.map((t) => TARGET_LABELS[t]).join(", ")}.`, `已安装并启用到 ${installedTargets.map((t) => TARGET_LABELS[t]).join("、")}。`)
-                : l("Added to the Skill library.", "已加入 Skill 库。"),
-            });
-          }}
-        />
-            </div>
-          </>
-        ) : detail}
-      </div>
+      {discovering ? detailPane : (
+        <ResizableSplit
+          className="skill-split"
+          label={l("Resize the Skill list", "调整 Skill 列表宽度")}
+          storageKey="agent-recall-library-split"
+          initialWidth={280}
+          minWidth={220}
+          maxWidth={380}
+          collapsed={sidebarCollapsed}
+        >
+          <SkillList
+            entries={isReady ? entries : []} teamSkills={teamSkills} selection={shownSelection} language={language}
+            loading={!isReady || loading || localLoading} onSelect={select}
+            action={<MenuButton label={l("Add a Skill", "添加 Skill")} icon={<Plus size={15} />} className={buttonClass("secondary", "sm", true)} items={addItems} />}
+          />
+          {detailPane}
+        </ResizableSplit>
+      )}
 
       {targetSkill ? (
         <SkillTargetDialog
@@ -748,14 +863,22 @@ export function SkillsPage({
         availableTargets={targets}
         targetLabels={TARGET_LABELS}
         onClose={() => setCreateOpen(false)}
-        onCreated={(managedId, installedTargets) => {
+        onCreated={(managedId, installedTargets, installError) => {
           libraryChanged(managedId);
-          setNotice({
-            kind: "status",
-            text: installedTargets.length
-              ? l(`Created “${managedId}” and enabled in ${installedTargets.map((t) => TARGET_LABELS[t]).join(", ")}.`, `已创建「${managedId}」并启用到 ${installedTargets.map((t) => TARGET_LABELS[t]).join("、")}。`)
-              : l(`Created “${managedId}”.`, `已创建「${managedId}」。`),
-          });
+          setNotice(installError
+            ? {
+                kind: "warning",
+                text: l(
+                  `Created “${managedId}”, but enabling in the selected agents failed: ${installError}`,
+                  `已创建「${managedId}」，但启用到所选 Agent 失败：${installError}`,
+                ),
+              }
+            : {
+                kind: "status",
+                text: installedTargets.length
+                  ? l(`Created “${managedId}” and enabled in ${installedTargets.map((t) => TARGET_LABELS[t]).join(", ")}.`, `已创建「${managedId}」并启用到 ${installedTargets.map((t) => TARGET_LABELS[t]).join("、")}。`)
+                  : l(`Created “${managedId}”.`, `已创建「${managedId}」。`),
+              });
         }}
       />
     </section>

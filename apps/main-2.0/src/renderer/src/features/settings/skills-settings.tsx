@@ -22,6 +22,17 @@ export function SkillsSettings({
   onOpenAgentModel: () => void;
 }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
+  const validateSupabaseUrl = (raw: string): string | null => {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    try {
+      const parsed = new URL(trimmed);
+      if ((parsed.protocol === "https:" || parsed.protocol === "http:") && parsed.hostname) return null;
+    } catch {
+      // Invalid URL syntax reported inline below.
+    }
+    return l("Enter a valid http(s) Supabase URL.", "请输入有效的 http(s) Supabase URL。");
+  };
   const skillModel = gatewayModelLabel || agentModelLabel(settings?.agentModel);
 
   return (
@@ -57,6 +68,7 @@ export function SkillsSettings({
           value={settings?.skillSyncSupabaseUrl ?? ""}
           disabled={!settings || hasPendingSetting("skillSyncSupabaseUrl")}
           placeholder="https://your-project.supabase.co"
+          validate={validateSupabaseUrl}
           onCommit={(value) => onSettingsChange({ skillSyncSupabaseUrl: value })}
         />
       </label>

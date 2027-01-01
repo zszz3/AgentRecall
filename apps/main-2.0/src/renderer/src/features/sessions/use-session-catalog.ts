@@ -285,6 +285,11 @@ export function useSessionCatalog({
     setDateRange("all");
     setCustomDateRange(null);
     setLiveStatus("all");
+    setOrigin("all");
+    setInvocationSurface("all");
+    setVisibility("default");
+    setTag(undefined);
+    setEnvironmentId("all");
     setSearch(filter);
   }, []);
 

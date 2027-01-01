@@ -55,6 +55,7 @@ export function useSessionMigration({
   const dialogRef = useRef<SessionMigrationDialogState>(null);
   const [progress, setProgress] = useState<SessionMigrationProgress | null>(null);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   dialogRef.current = dialog;
 
   useEffect(() => api.onMigrationProgress((next) => {
@@ -82,8 +83,9 @@ export function useSessionMigration({
     targetEnvironmentId: string,
     selectedTargetProjectPath?: string,
   ): Promise<void> {
-    if (!dialog || dialog.kind !== "select") return;
+    if (busyRef.current || !dialog || dialog.kind !== "select") return;
     const { session, throughTurnId } = dialog;
+    const activeSessionKey = session.sessionKey;
     const targetEnvironment = environments.find((environment) => environment.id === targetEnvironmentId);
     let targetProjectPath: string | undefined;
     if (withoutProjectPath) {
@@ -103,13 +105,14 @@ export function useSessionMigration({
       }
       if (!targetProjectPath) return;
     }
+    busyRef.current = true;
     setBusy(true);
     onStarted();
     setProgress(null);
     setStatus({ kind: "running", message: t("Preparing migration...", "正在准备迁移...") });
     try {
       const result = await api.migrateSession({
-        sessionKey: session.sessionKey,
+        sessionKey: activeSessionKey,
         target,
         ...(targetProjectPath !== undefined ? { targetProjectPath } : {}),
         ...(throughTurnId ? { throughTurnId } : {}),
@@ -121,7 +124,8 @@ export function useSessionMigration({
         `Migrated to ${migrationAgentLabel(result.target)} (${strategyLabel}): ${result.targetSessionId}`,
         `已迁移到 ${migrationAgentLabel(result.target)}（${strategyLabel}）：${result.targetSessionId}`,
       );
-      const dialogStillOpen = dialogRef.current?.kind === "select";
+      const dialogStillOpen = dialogRef.current?.kind === "select"
+        && dialogRef.current.session.sessionKey === activeSessionKey;
       const backgroundLaunchFailure = !result.launched && !dialogStillOpen;
       const detail = result.warning || (!result.launched ? result.resumeCommand : "");
       setStatus({ kind: backgroundLaunchFailure ? "error" : "success", message: detail ? `${summary}\n${detail}` : summary });
@@ -134,6 +138,7 @@ export function useSessionMigration({
     } catch (error) {
       setStatus({ kind: "error", message: errorText(error) });
     } finally {
+      busyRef.current = false;
       setBusy(false);
       setProgress(null);
     }

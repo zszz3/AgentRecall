@@ -1,6 +1,7 @@
 import { useState, type ReactElement, type ReactNode } from "react";
 import { ChevronRight, Search } from "lucide-react";
 import { localize, type LanguageMode } from "../language";
+import { Collapsible } from "../ui/collapsible";
 
 export interface ListSection { id: string; title: string; count: number; /** Says what the numbers in the open section mean. */ unit?: string; content: ReactNode }
 
@@ -35,10 +36,17 @@ export function SectionList({ label, searchLabel, language, action, sections, se
 }): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
   const [query, setQuery] = useState("");
-  /** Undefined until the user picks a section, null when the open one was folded. */
-  const [chosen, setChosen] = useState<string | null>();
+  /** Null until the user toggles a section; initially only the first non-empty section opens. */
+  const [openIds, setOpenIds] = useState<ReadonlySet<string> | null>(null);
   const shown = sections.filter(({ count }) => count > 0);
-  const open = chosen === null || shown.some(({ id }) => id === chosen) ? chosen : shown[0]?.id;
+  const activeOpenIds = openIds ?? new Set(shown[0] ? [shown[0].id] : []);
+  const toggleSection = (id: string) => {
+    setOpenIds((current) => {
+      const next = new Set(current ?? (shown[0] ? [shown[0].id] : []));
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  };
   const needle = query.trim().toLowerCase();
   const found = needle ? search(needle) : null;
   return (
@@ -58,17 +66,26 @@ export function SectionList({ label, searchLabel, language, action, sections, se
         <div className="skill-list-scroll">
           {found.length ? <ul>{found}</ul> : <p className="skill-empty-note">{l("Nothing matches.", "没有匹配的结果。")}</p>}
         </div>
-      ) : shown.map(({ id, title, count, unit, content }) => (
-        <section key={id} className={`skill-list-section${id === open ? " is-open" : ""}`} aria-label={title}>
-          <button type="button" className="skill-section-head" aria-expanded={id === open} onClick={() => setChosen(id === open ? null : id)}>
-            <ChevronRight size={13} aria-hidden="true" />
-            <span>{title}</span>
-            <em>{id === open && unit ? unit : count}</em>
-          </button>
-          {id === open ? <div className="skill-list-scroll">{content}</div> : null}
-        </section>
-      ))}
-      {!found && shown.length === 0 ? <p className="skill-empty-note">{emptyText}</p> : null}
+      ) : (
+        <div className="skill-list-scroll">
+          {shown.map(({ id, title, count, unit, content }) => {
+            const isOpen = activeOpenIds.has(id);
+            return (
+              <section key={id} className={`skill-list-section${isOpen ? " is-open" : ""}`} aria-label={title}>
+                <button type="button" className="skill-section-head" aria-expanded={isOpen} title={unit} onClick={() => toggleSection(id)}>
+                  <ChevronRight size={13} aria-hidden="true" />
+                  <span>{title}</span>
+                  <em>{count}</em>
+                </button>
+                <Collapsible open={isOpen} animate={openIds !== null}>
+                  {content}
+                </Collapsible>
+              </section>
+            );
+          })}
+          {shown.length === 0 ? <p className="skill-empty-note">{emptyText}</p> : null}
+        </div>
+      )}
     </nav>
   );
 }

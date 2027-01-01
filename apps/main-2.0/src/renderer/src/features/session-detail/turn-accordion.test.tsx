@@ -338,4 +338,42 @@ describe("large Turn list virtualization", () => {
     await act(async () => { container.querySelector(".turn-list")!.dispatchEvent(new Event("scroll")); });
     expect(items()).toEqual([]);
   });
+
+  it("hides reasoning spans when tools are hidden and omits status unknown on non-tool events", async () => {
+    const turn = createTurn("turn-agy", 0);
+    const detail: SessionTurnDetail = {
+      ...turn,
+      spanCount: 2,
+      messages: [
+        { messageIndex: 0, sourceMessageIndex: 0, role: "user", content: "Hello", timestamp: turn.startedAt ?? "" },
+        { messageIndex: 1, sourceMessageIndex: 1, role: "assistant", content: "Hi there", timestamp: turn.endedAt ?? "" },
+      ],
+      spans: [
+        {
+          id: "span-thought", parentSpanId: null, spanIndex: 0, kind: "event", name: "Thinking", status: "unknown",
+          startedAt: turn.startedAt, endedAt: turn.startedAt, callId: null, input: null, output: { text: "Plan step" }, error: null,
+          attributes: { traceKind: "event", eventType: "antigravity.thought" },
+        },
+        {
+          id: "span-collab", parentSpanId: null, spanIndex: 1, kind: "event", name: "Agent message", status: "unknown",
+          startedAt: turn.endedAt, endedAt: turn.endedAt, callId: null, input: null, output: { text: "Done notice" }, error: null,
+          attributes: { traceKind: "event", eventType: "antigravity.collaboration.message" },
+        },
+      ],
+    };
+
+    await act(async () => {
+      root.render(<TurnAccordion sessionKey="antigravity:s1" turns={[turn]} loading={false} matchedTurnId={null} matchedMessageIndex={null} showTools={false} query="" language="zh" onLoadTurn={async () => detail} />);
+    });
+    await act(async () => { container.querySelector<HTMLButtonElement>(".turn-card-summary")?.click(); });
+    await vi.waitFor(() => expect(container.textContent).toContain("Agent message"));
+    expect(container.textContent).not.toContain("Thinking");
+    expect(container.textContent).not.toContain("状态未知");
+
+    await act(async () => {
+      root.render(<TurnAccordion sessionKey="antigravity:s1" turns={[turn]} loading={false} matchedTurnId={null} matchedMessageIndex={null} showTools query="" language="zh" onLoadTurn={async () => detail} />);
+    });
+    await vi.waitFor(() => expect(container.textContent).toContain("Thinking"));
+    expect(container.textContent).not.toContain("状态未知");
+  });
 });

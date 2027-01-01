@@ -13,10 +13,12 @@ import { agentRecallAutomationService } from "../../app/services/agent-recall-se
 export function McpClientConnectionsDialog({
   language,
   servers = [],
+  onChanged,
   onClose,
 }: {
   language: Language;
   servers?: McpServerDefinition[];
+  onChanged?: () => void;
   onClose: () => void;
 }) {
   const zh = language === "zh";
@@ -32,6 +34,14 @@ export function McpClientConnectionsDialog({
       .catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)));
   }, []);
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
   const updateClient = async (
     clientId: McpExternalClientId,
     patch: {
@@ -44,6 +54,7 @@ export function McpClientConnectionsDialog({
     setError(undefined);
     try {
       setSnapshot(await agentRecallAutomationService().setMcpClientConnection({ clientId, ...patch }));
+      onChanged?.();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -163,7 +174,7 @@ export function McpClientConnectionsDialog({
                             className={client.transport === "http" ? "is-active" : ""}
                             disabled={Boolean(busy)}
                             onClick={() => void updateClient(client.clientId, {
-                              enabled: connected,
+                              enabled: client.enabled,
                               transport: "http",
                             })}
                           >
@@ -174,7 +185,7 @@ export function McpClientConnectionsDialog({
                             className={client.transport === "stdio" ? "is-active" : ""}
                             disabled={Boolean(busy)}
                             onClick={() => void updateClient(client.clientId, {
-                              enabled: connected,
+                              enabled: client.enabled,
                               transport: "stdio",
                             })}
                           >
@@ -258,7 +269,7 @@ export function McpClientConnectionsDialog({
                             type="checkbox"
                             checked={checked}
                             disabled={Boolean(busy)}
-                            onChange={() => toggleAllowedServer(client, server.id, connected)}
+                            onChange={() => toggleAllowedServer(client, server.id, client.enabled)}
                           />
                           <span>{serverLabel(server)}</span>
                         </label>
@@ -270,7 +281,7 @@ export function McpClientConnectionsDialog({
                         className="control-btn compact secondary"
                         disabled={Boolean(busy)}
                         onClick={() => void updateClient(client.clientId, {
-                          enabled: connected,
+                          enabled: client.enabled,
                           transport: client.transport,
                           allowedServerIds: null,
                         })}

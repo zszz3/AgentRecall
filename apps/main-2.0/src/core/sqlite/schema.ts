@@ -1671,4 +1671,36 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
         WHERE source IN ('pi-cli', 'omp-cli') AND storage_environment_id = 'local' AND team_snapshot_key IS NULL`,
     ],
   },
+  {
+    version: 30,
+    name: "Reread compacted Codex rollouts for tokens",
+    statements: [
+      `UPDATE sessions SET content_indexed_mtime_ms = 0
+        WHERE source IN ('codex-cli', 'codex-app') AND total_tokens = 0
+          AND storage_environment_id = 'local' AND team_snapshot_key IS NULL`,
+    ],
+  },
+  {
+    version: 31,
+    name: "Reread Antigravity sessions whose project_path pointed at a transcript file",
+    statements: [
+      `UPDATE sessions SET content_indexed_mtime_ms = 0
+        WHERE source IN ('antigravity', 'antigravity-cli') AND project_path LIKE '%transcript%.jsonl'
+          AND storage_environment_id = 'local' AND team_snapshot_key IS NULL`,
+    ],
+  },
+  {
+    version: 32,
+    name: "Index single-turn prompt templates for recurring automation detection",
+    statements: [
+      `CREATE INDEX IF NOT EXISTS sessions_recurring_auto_idx
+        ON sessions (
+          environment_id,
+          project_path,
+          substr(ltrim(first_question, char(32, 9, 10, 13)), 1, 96),
+          started_at
+        )
+        WHERE team_snapshot_key IS NULL AND hidden = 0 AND is_subagent = 0 AND turn_count <= 1`,
+    ],
+  },
 ];

@@ -8,7 +8,7 @@ const PLOT_HEIGHT = 56;
 const TOP_GAP = 4;
 const LABEL_HEIGHT = 14;
 /** Turn numbers under the line stay at least this far apart. */
-const TURN_LABEL_GAP = 64;
+const TURN_LABEL_GAP = 84;
 
 /**
  * The context every model call sent, squeezed to the width of the trajectory: where the Session
@@ -40,9 +40,26 @@ export const ContextLine = memo(function ContextLine({
     if (!plot) return;
     setWidth(plot.clientWidth);
     if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => setWidth(plot.clientWidth));
+    let frame: number | null = null;
+    let timer: number | null = null;
+    const flush = () => {
+      timer = null;
+      if (frame !== null) window.cancelAnimationFrame(frame);
+      frame = window.requestAnimationFrame(() => {
+        frame = null;
+        setWidth(plot.clientWidth);
+      });
+    };
+    const observer = new ResizeObserver(() => {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(flush, 100);
+    });
     observer.observe(plot);
-    return () => observer.disconnect();
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      if (frame !== null) window.cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
   }, []);
 
   const { points, summary } = chart;
@@ -81,14 +98,29 @@ export const ContextLine = memo(function ContextLine({
   }, [firstVisibleTurnId, lastVisibleTurnId, turnRanges, width, xOf]);
 
   const labelledTurns = useMemo(() => {
+    if (width <= 0) return [];
+    const picked: Array<{ index: number; turnIndex: number; x: number; anchor: "start" | "middle" | "end" }> = [];
     let lastX = -Infinity;
-    return chart.turns.filter((turn) => {
-      const x = xOf(turn.index);
-      if (turn.turnIndex === null || x - lastX < TURN_LABEL_GAP) return false;
+    let lastCandidate: { index: number; turnIndex: number; x: number } | null = null;
+    const anchorFor = (x: number): "start" | "middle" | "end" => (x < 24 ? "start" : x > width - 32 ? "end" : "middle");
+    for (const turn of chart.turns) {
+      if (turn.turnIndex === null) continue;
+      const x = Math.min(Math.max(xOf(turn.index), 0), width);
+      lastCandidate = { index: turn.index, turnIndex: turn.turnIndex, x };
+      if (x - lastX < TURN_LABEL_GAP || x > width - 56) continue;
+      picked.push({ index: turn.index, turnIndex: turn.turnIndex, x, anchor: anchorFor(x) });
       lastX = x;
-      return true;
-    });
-  }, [chart.turns, xOf]);
+    }
+    if (
+      width >= 120
+      && lastCandidate
+      && picked[picked.length - 1]?.index !== lastCandidate.index
+      && lastCandidate.x - lastX >= TURN_LABEL_GAP
+    ) {
+      picked.push({ ...lastCandidate, anchor: anchorFor(lastCandidate.x) });
+    }
+    return picked;
+  }, [chart.turns, width, xOf]);
 
   const indexAt = (clientX: number, rect: DOMRect): number | null => {
     if (rect.width === 0 || points.length === 0) return null;
@@ -132,13 +164,20 @@ export const ContextLine = memo(function ContextLine({
             <rect className="trajectory-context-window" x={visibleWindow.left} y={0} width={visibleWindow.width} height={PLOT_HEIGHT} />
           ) : null}
           <polygon className="trajectory-context-area" points={`0,${PLOT_HEIGHT} ${line} ${xOf(points.length - 1)},${PLOT_HEIGHT}`} />
+          <line className="trajectory-context-baseline" x1={0} x2={width} y1={PLOT_HEIGHT} y2={PLOT_HEIGHT} />
           <polyline className="trajectory-context-line" points={line} />
           {chart.compactionIndices.map((index) => (
-            <circle key={index} className="trajectory-context-compaction" cx={xOf(index)} cy={yOf(points[index].total)} r={2.5} />
+            <circle key={index} className="trajectory-context-compaction" cx={xOf(index)} cy={yOf(points[index].total)} r={3} />
           ))}
           {labelledTurns.map((turn) => (
-            <text key={turn.index} className="context-turn-label" x={xOf(turn.index)} y={PLOT_HEIGHT + LABEL_HEIGHT - 2}>
-              {l(`Turn ${turn.turnIndex! + 1}`, `第 ${turn.turnIndex! + 1} 轮`)}
+            <text
+              key={turn.index}
+              className="context-turn-label"
+              x={turn.x}
+              y={PLOT_HEIGHT + LABEL_HEIGHT - 2}
+              textAnchor={turn.anchor}
+            >
+              {l(`Turn ${turn.turnIndex + 1}`, `第 ${turn.turnIndex + 1} 轮`)}
             </text>
           ))}
           {hovered !== null ? (

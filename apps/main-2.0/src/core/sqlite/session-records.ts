@@ -107,6 +107,7 @@ export interface SqliteSessionRow extends Record<string, unknown> {
   best_turn_search_text?: string | null;
   turn_match_count?: number | string | null;
   created_by_agent_recall: number | boolean;
+  is_automatic?: number | boolean;
   runtime_invocations: unknown;
 }
 
@@ -230,6 +231,7 @@ export const AUTOMATION_PREFIXES = [
   "[Orca:", "You are working inside Orca", "──── From: ", "[AgentHerd]",
   "[Your SOUL.md was updated", "[Wait interrupted by message", "<send_user_message_question_",
   "Call the herd_report tool", "Complete assignment thoroughly",
+  "[Scheduled", "[Automation", "[Cron", "[Heartbeat", "Automated scheduled task:",
 ];
 
 function automationPrefixSql(column: string): string {
@@ -237,21 +239,48 @@ function automationPrefixSql(column: string): string {
     `substr(${column}, 1, ${prefix.length}) = '${prefix.replaceAll("'", "''")}'`).join(" or ");
 }
 
-// Only inspect messages for likely tasks. A later user request makes the conversation regular.
-const automaticTaskSql = `(
-  sessions.environment_id = 'local' and sessions.source in ('codex-cli', 'codex-app', 'tcodex-cli')
-  and sessions.is_subagent = 0 and (${automationPrefixSql("sessions.first_question")})
-  and not exists (
-    select 1 from session_turns t join turn_messages m on m.turn_id = t.id
-    where t.session_key = sessions.session_key and m.role = 'user'
-      and not (${automationPrefixSql("ltrim(m.content, char(32,9,10,13))")})
+// Identify automated tasks via explicit prompt prefixes, /automations/ paths, or
+// single-turn prompt templates repeating >= 3 times in the same project at distinct timestamps.
+// A later user turn always promotes the conversation back to ordinary.
+export const sqliteAutomaticTaskSql = `(
+  sessions.environment_id = 'local'
+  and sessions.is_subagent = 0
+  and (
+    (
+      (${automationPrefixSql("sessions.first_question")} or lower(sessions.file_path) like '%/automations/%')
+      and not exists (
+        select 1 from session_turns t join turn_messages m on m.turn_id = t.id
+        where t.session_key = sessions.session_key and m.role = 'user'
+          and not (${automationPrefixSql("ltrim(m.content, char(32,9,10,13))")})
+      )
+    )
+    or (
+      trim(sessions.project_path) <> ''
+      and sessions.turn_count = 1
+      and length(trim(sessions.first_question)) >= 20
+      and exists (
+        select 1
+        from sessions peer
+        where peer.team_snapshot_key is null
+          and peer.hidden = 0
+          and peer.is_subagent = 0
+          and peer.turn_count <= 1
+          and peer.environment_id = sessions.environment_id
+          and peer.project_path = sessions.project_path
+          and substr(ltrim(peer.first_question, char(32, 9, 10, 13)), 1, 96)
+            = substr(ltrim(sessions.first_question, char(32, 9, 10, 13)), 1, 96)
+          and peer.session_key <> sessions.session_key
+          and peer.started_at <> sessions.started_at
+        limit 1 offset 1
+      )
+    )
   )
 )`;
 
 export function sqliteSessionOriginPredicate(origin: SessionOriginFilter | undefined): string | undefined {
   if (origin === "agentrecall") return SQLITE_AGENTRECALL_CREATED_SESSION_SQL;
-  if (origin === "ordinary") return `not (${SQLITE_AGENTRECALL_CREATED_SESSION_SQL}) and not ${automaticTaskSql}`;
-  if (origin === "automatic") return `${automaticTaskSql} and not (${SQLITE_AGENTRECALL_CREATED_SESSION_SQL})`;
+  if (origin === "ordinary") return `not (${SQLITE_AGENTRECALL_CREATED_SESSION_SQL}) and not ${sqliteAutomaticTaskSql}`;
+  if (origin === "automatic") return `${sqliteAutomaticTaskSql} and not (${SQLITE_AGENTRECALL_CREATED_SESSION_SQL})`;
   return undefined;
 }
 
@@ -366,7 +395,8 @@ function sessionSelectSql(runtimeInvocationLimit?: number, includeRuntimeInvocat
       where session_tags.session_key = sessions.session_key
     ),
     '[]'
-  ) as tag_names,${runtimeColumnsSql}
+  ) as tag_names,
+  case when ${sqliteAutomaticTaskSql} and not (${SQLITE_AGENTRECALL_CREATED_SESSION_SQL}) then 1 else 0 end as is_automatic,${runtimeColumnsSql}
 `;
 }
 
@@ -722,6 +752,7 @@ export function hydrateSqliteSession(
     bestTurn,
     turnMatchCount: numberValue(row.turn_match_count),
     createdByAgentRecall: Boolean(row.created_by_agent_recall),
+    ...(numberValue(row.is_automatic) === 1 ? { isAutomatic: true } : {}),
     runtimeInvocations: runtimeInvocationSummaries(row.runtime_invocations),
   };
   if (queryTerms.length > 0 && !bestTurn) result.metadataMatch = metadataMatch(result, queryTerms);

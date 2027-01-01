@@ -85,14 +85,6 @@ export function McpSourceEditor({ language, model }: { language: Language; model
   const zh = language === "zh";
   const [jsonEditOpen, setJsonEditOpen] = useState(false);
   useEffect(() => {
-    const handler = (event: BeforeUnloadEvent) => {
-      if (!model.dirty) return;
-      event.preventDefault();
-    };
-    window.addEventListener("beforeunload", handler);
-    return () => window.removeEventListener("beforeunload", handler);
-  }, [model.dirty]);
-  useEffect(() => {
     const save = () => {
       if (model.dirty && model.draft) void model.save();
     };

@@ -135,3 +135,35 @@ it("avoids double-fetching quotas on generatedAt updates and skips session reloa
   expect(api.searchSessionPage).toHaveBeenCalledTimes(initialSearches);
   expect(api.getQuotas).toHaveBeenCalledTimes(1);
 });
+
+it("caches stats per period and keeps previous stats visible while switching periods", async () => {
+  const stats7d: SessionStats = { ...stats, total: { ...stats.total, sessionCount: 7 }, range: { period: "sevenDay", since: 0, until: 100 } };
+  const stats30d: SessionStats = { ...stats, total: { ...stats.total, sessionCount: 30 }, range: { period: "thirtyDay", since: 0, until: 100 } };
+  let resolve30d!: (value: SessionStats) => void;
+  api.getStats.mockImplementation(((opts?: { period?: string }) => {
+    if (opts?.period === "thirtyDay") {
+      return new Promise<SessionStats>((done) => { resolve30d = done; });
+    }
+    return Promise.resolve(stats7d);
+  }) as () => Promise<SessionStats>);
+  await render(true);
+  await advance(1);
+  expect(current.stats?.range.period).toBe("sevenDay");
+
+  await act(async () => current.setStatsPeriod("thirtyDay"));
+  await advance(1);
+  // While thirtyDay is loading, sevenDay remains displayed instead of blanking.
+  expect(current.stats?.range.period).toBe("sevenDay");
+  await act(async () => { resolve30d(stats30d); });
+  expect(current.stats?.range.period).toBe("thirtyDay");
+
+  // Switching back to sevenDay shows cached sevenDay immediately before revalidation finishes.
+  let resolve7dRefresh!: (value: SessionStats) => void;
+  api.getStats.mockImplementationOnce(() => new Promise((done) => { resolve7dRefresh = done; }));
+  await act(async () => current.setStatsPeriod("sevenDay"));
+  await advance(1);
+  expect(current.stats?.range.period).toBe("sevenDay");
+  expect(current.stats?.total.sessionCount).toBe(7);
+  await act(async () => { resolve7dRefresh({ ...stats7d, total: { ...stats7d.total, sessionCount: 8 } }); });
+  expect(current.stats?.total.sessionCount).toBe(8);
+});

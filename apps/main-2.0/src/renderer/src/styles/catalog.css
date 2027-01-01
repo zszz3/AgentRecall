@@ -1,4 +1,10 @@
 /* Helpers shared by the catalog pages (see ui/catalog.tsx for the page, list and detail parts). */
+.catalog-head-title h2 {
+  font-size: var(--type-xl);
+  line-height: var(--leading-xl);
+  font-weight: 600;
+}
+
 .catalog-error {
   margin: var(--space-3) var(--space-5) 0;
 }

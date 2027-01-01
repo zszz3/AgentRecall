@@ -17,7 +17,7 @@ export function cardSkill(card: MemoryCard, l: Localize): LibrarySkillDraft {
 function skillId(card: MemoryCard): string {
   for (const text of [card.keywords.slice(0, 3).join(" "), card.problem]) {
     const slug = text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60).replace(/-+$/, "");
-    if (slug) return slug;
+    if (slug.length >= 3) return slug;
   }
   return `experience-${card.id.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 8) || "card"}`;
 }

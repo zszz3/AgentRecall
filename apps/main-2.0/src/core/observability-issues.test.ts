@@ -10,7 +10,7 @@ import {
 } from "./observability-issues";
 
 const DAY = 86_400_000;
-const now = Date.UTC(2026, 11, 26, 12);
+const now = new Date(2026, 11, 26, 18).getTime();
 
 function event(overrides: Partial<IssueEvent> & { daysAgo?: number; sessionKey?: string; cost?: number } = {}): IssueEvent {
   const { daysAgo = 1, sessionKey = "pi:a", cost = 0, ...rest } = overrides;

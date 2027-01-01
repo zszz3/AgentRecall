@@ -1,6 +1,77 @@
 /* Memory: experience cards as a catalog. Layout comes from catalog.css; these rules cover the
    header switch, the extraction status line, failures and the card detail. */
 
+.memory-page {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  flex-direction: column;
+  background: var(--canvas);
+}
+
+.memory-toolbar {
+  display: flex;
+  min-height: 40px;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 6px var(--space-5);
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface) 60%, var(--canvas));
+}
+
+.memory-toolbar-meta {
+  color: var(--ink);
+  font-size: var(--type-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.memory-toolbar-status {
+  min-width: 0;
+  flex: 1 1 200px;
+  overflow: hidden;
+  color: var(--ink-muted);
+  font-size: var(--type-xs);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.memory-toolbar-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.memory-list-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.memory-list-head > .catalog-search {
+  margin-left: 0;
+  min-width: 0;
+  flex: 1;
+}
+
+.memory-page .catalog-list {
+  border-right: 1px solid var(--border);
+}
+
+.memory-page .catalog-detail {
+  width: 100%;
+  max-width: 1200px;
+  gap: var(--space-3);
+  margin-inline: auto;
+}
+
 .memory-extraction {
   display: inline-flex;
   align-items: center;
@@ -92,8 +163,8 @@
 
 .memory-detail-section {
   display: grid;
-  gap: var(--space-2);
-  padding: var(--space-4) var(--space-5);
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-4);
   border-radius: var(--corner-card);
   background: var(--surface);
   box-shadow: var(--card-shadow);
@@ -177,4 +248,31 @@
   min-height: 160px;
   font-family: var(--font-mono);
   font-size: var(--type-sm);
+}
+
+@media (max-width: 960px) {
+  .memory-toolbar {
+    gap: 4px 10px;
+    padding: 6px var(--space-3);
+  }
+
+  .memory-toolbar-status {
+    flex: 1 1 100%;
+    order: 3;
+    white-space: nowrap;
+  }
+
+  .memory-extraction {
+    margin-right: var(--space-1);
+  }
+}
+
+@media (min-width: 1280px) {
+  .memory-page .catalog-detail {
+    padding: var(--space-4) var(--space-6) var(--space-6);
+  }
+
+  .memory-detail-section {
+    padding: var(--space-3) var(--space-5);
+  }
 }

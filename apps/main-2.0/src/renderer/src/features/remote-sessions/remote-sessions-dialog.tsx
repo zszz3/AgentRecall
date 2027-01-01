@@ -326,8 +326,14 @@ export function RemoteSessionsDialog({
   }
 
   return (
-    <div className="dialog-backdrop" onMouseDown={closeRemoteSessionsDialog}>
-      <section className="command-dialog remote-sessions-dialog" onMouseDown={(event) => { event.stopPropagation(); setOpenActionsId(null); }}>
+    <div className="dialog-backdrop" onClick={(event) => { if (event.target === event.currentTarget) closeRemoteSessionsDialog(); }}>
+      <section
+        className="command-dialog remote-sessions-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label={l("Session sync", "会话同步")}
+        onMouseDown={() => setOpenActionsId(null)}
+      >
         <div className="dialog-title remote-sessions-title">
           <span>{l("Session sync", "会话同步")}</span>
           <span className="remote-sessions-count">{l(`${items.length} sessions`, `${items.length} 个会话`)}</span>

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { ChevronDown, ChevronRight, Layers } from "lucide-react";
+import { ChevronRight, Layers } from "lucide-react";
+import { Collapsible } from "../../ui/collapsible";
 import type {
   ContextComponent,
   SessionContextComponents,
@@ -153,11 +154,11 @@ export function SessionContextComponentsPanel({
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
       >
-        {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+        <ChevronRight size={14} className={`motion-chevron${open ? " is-open" : ""}`} />
         <Layers size={13} />
         <span>{l("Context composition", "上下文构成")}</span>
       </button>
-      {open ? (
+      <Collapsible open={open} animate>
         <div className="detail-context-components-body">
           {loading ? <p className="detail-context-components-empty">{l("Loading…", "加载中…")}</p> : null}
           {!loading && error ? (
@@ -192,7 +193,7 @@ export function SessionContextComponentsPanel({
             />
           )) : null}
         </div>
-      ) : null}
+      </Collapsible>
     </div>
   );
 }

@@ -12,6 +12,7 @@ import {
   Cloud,
   FolderSearch,
   MessageSquareText,
+  PanelLeftClose,
   RefreshCw,
   Sparkles,
   Trash2,
@@ -51,6 +52,7 @@ import {
 } from "../../session-ui";
 import { ProjectFolderTree } from "./project-folder-sessions";
 import { SessionsViewPopover } from "./sessions-view-popover";
+import type { SessionVisibility } from "./use-session-catalog";
 
 const GROUP_MODE_STORAGE_KEY = "agent-recall-sessions-group-mode";
 
@@ -83,6 +85,7 @@ export interface SessionsPageModel {
   collapsedProjectGroups: ReadonlySet<string>;
   expandedTreeProjects: ReadonlySet<string>;
   source: SearchOptions["source"];
+  visibility?: SessionVisibility;
   origin: NonNullable<SearchOptions["origin"]>;
   originCounts: SessionSearchPage["originCounts"];
   invocationSurface: NonNullable<SearchOptions["invocationSurface"]>;
@@ -126,6 +129,7 @@ export interface SessionsPageActions {
   toggleProjectTag(project: ProjectSummary, tagName: string): void;
   deleteTag(tagName: string): void;
   setSource(source: SearchOptions["source"]): void;
+  setVisibility?(visibility: SessionVisibility): void;
   setOrigin(origin: NonNullable<SearchOptions["origin"]>): void;
   setInvocationSurface(surface: NonNullable<SearchOptions["invocationSurface"]>): void;
   setTag(tag: string | undefined): void;
@@ -177,10 +181,14 @@ export function SessionsPage({
   model,
   actions,
   detailPane = null,
+  sidebarCollapsed = false,
+  onToggleSidebar,
 }: {
   model: SessionsPageModel;
   actions: SessionsPageActions;
   detailPane?: ReactNode;
+  sidebarCollapsed?: boolean;
+  onToggleSidebar?: () => void;
 }): ReactElement {
   const [groupMode, setGroupModeState] = useState<GroupMode>(readStoredGroupMode);
   const [projectSearchOpen, setProjectSearchOpen] = useState(false);
@@ -225,9 +233,10 @@ export function SessionsPage({
     if (model.projectPath) count++;
     if (model.tag) count++;
     if (model.source !== "all") count++;
+    if (model.visibility && model.visibility !== "default") count++;
     if (model.liveStatus !== "all") count++;
     if (model.customDateRange || model.dateRange !== "all") count++;
-    if (model.origin !== "ordinary") count++;
+    if (model.origin !== "ordinary" && model.origin !== "all") count++;
     return count;
   }, [
     model.customDateRange,
@@ -239,6 +248,7 @@ export function SessionsPage({
     model.projectPath,
     model.source,
     model.tag,
+    model.visibility,
   ]);
 
   const hasFilters = activeFilterCount > 0;
@@ -246,6 +256,7 @@ export function SessionsPage({
   const clearFilters = useCallback((): void => {
     actions.selectAllSessions();
     actions.setSource("all");
+    actions.setVisibility?.("default");
     actions.setLiveStatus("all");
     actions.setInvocationSurface("all");
     actions.setOrigin("ordinary");
@@ -256,6 +267,7 @@ export function SessionsPage({
   const applySavedSearch = useCallback((saved: SavedSearch): void => {
     if (saved.options.query !== undefined) actions.search(saved.options.query);
     actions.setSource(saved.options.source ?? "all");
+    actions.setVisibility?.(saved.options.visibility ?? "default");
     actions.setOrigin(saved.options.origin ?? "ordinary");
     actions.setInvocationSurface(saved.options.invocationSurface ?? "all");
     actions.setTag(saved.options.tag);
@@ -302,7 +314,8 @@ export function SessionsPage({
   const showProjectFolderTree = groupMode === "project"
     && hasSidebarProjects
     && !model.query.trim()
-    && !model.projectPath;
+    && !model.projectPath
+    && (!model.visibility || model.visibility === "default");
 
   const canLoadMore = Boolean(
     !showProjectFolderTree
@@ -352,6 +365,9 @@ export function SessionsPage({
         minWidth={248}
         maxWidth={520}
         minContentWidth={420}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={onToggleSidebar}
+        expandLabel={l("Show session list (⌘B)", "展开会话列表 (⌘B)")}
         label={l("Resize session sidebar", "调整会话侧栏宽度")}
       >
         <aside className="sessions-sidebar">
@@ -408,6 +424,17 @@ export function SessionsPage({
             </button>
 
             <div className="sessions-section-tools">
+              {onToggleSidebar ? (
+                <button
+                  type="button"
+                  className="sessions-mini-trigger"
+                  aria-label={l("Hide session list (⌘B)", "收起会话列表 (⌘B)")}
+                  title={l("Hide session list (⌘B)", "收起会话列表 (⌘B)")}
+                  onClick={onToggleSidebar}
+                >
+                  <PanelLeftClose size={14} />
+                </button>
+              ) : null}
               {showProjectFolderTree ? (
                 <button
                   type="button"
@@ -435,6 +462,8 @@ export function SessionsPage({
                 source={model.source}
                 sourceFilters={model.sourceFilters}
                 onSourceChange={actions.setSource}
+                visibility={model.visibility}
+                onVisibilityChange={actions.setVisibility}
                 liveStatus={model.liveStatus}
                 onLiveStatusChange={actions.setLiveStatus}
                 dateRange={model.dateRange}
@@ -524,6 +553,16 @@ export function SessionsPage({
                   <span aria-hidden="true">×</span>
                 </button>
               ) : null}
+              {model.visibility && model.visibility !== "default" ? (
+                <button
+                  type="button"
+                  className="sessions-filter-chip"
+                  onClick={() => actions.setVisibility?.("default")}
+                >
+                  <span>{model.visibility === "favorites" ? l("Favorites", "收藏") : l("Hidden", "已隐藏")}</span>
+                  <span aria-hidden="true">×</span>
+                </button>
+              ) : null}
               {model.liveStatus !== "all" ? (
                 <button
                   type="button"
@@ -554,7 +593,7 @@ export function SessionsPage({
                   <span aria-hidden="true">×</span>
                 </button>
               ) : null}
-              {model.origin !== "ordinary" ? (
+              {model.origin === "agentrecall" || model.origin === "automatic" ? (
                 <button
                   type="button"
                   className="sessions-filter-chip"
@@ -566,9 +605,7 @@ export function SessionsPage({
                   <span>
                     {model.origin === "agentrecall"
                       ? l("AgentRecall calls", "AgentRecall 调用")
-                      : model.origin === "automatic"
-                        ? l("Automated tasks", "自动任务")
-                        : l("All origins", "全部来源")}
+                      : l("Automated only", "仅自动任务")}
                   </span>
                   <span aria-hidden="true">×</span>
                 </button>
@@ -643,6 +680,7 @@ export function SessionsPage({
                 selectedKey={model.selectedKey}
                 selectedSession={model.selected}
                 source={model.source}
+                visibility={model.visibility}
                 origin={model.origin}
                 invocationSurface={model.invocationSurface}
                 dateRange={model.dateRange}

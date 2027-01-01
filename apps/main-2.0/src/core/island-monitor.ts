@@ -53,7 +53,7 @@ const DEFAULT_FALLBACK_POLL_MS = 30_000;
 const DEFAULT_LEGACY_POLL_MS = 3_000;
 const DEEPSEEK_LOG_NAME_SET = new Set<string>(DEEPSEEK_HARNESS_LOG_NAMES);
 
-type WatchRootKind = "deepseek" | "claude" | "codex" | "pi" | "omp";
+type WatchRootKind = "deepseek" | "claude" | "codex" | "pi" | "omp" | "antigravity";
 
 /** Pi-format logs share one parser; omp differs in where subagents live and in titles. */
 interface PiFamilyIslandVariant {
@@ -86,6 +86,10 @@ function matchesWatchFile(kind: WatchRootKind, root: string, filePath: string): 
   if (kind === "claude") return base.endsWith(".jsonl") && !base.startsWith("agent-");
   // omp keeps subagent transcripts under `<bucket>/<session-stem>/`; only `<bucket>/<session>.jsonl` are parents.
   if (kind === "omp") return base.endsWith(".jsonl") && path.relative(root, filePath).split(/[\\/]/).length === 2;
+  if (kind === "antigravity") {
+    return (base === "transcript_full.jsonl" || base === "transcript.jsonl")
+      && filePath.includes(`${path.sep}.system_generated${path.sep}logs${path.sep}`);
+  }
   return base.endsWith(".jsonl");
 }
 
@@ -451,6 +455,7 @@ export class LocalSessionActivityMonitor {
         this.scanCodexFiles(cutoff, emit),
         this.scanPiFiles(cutoff, emit),
         this.scanOmpFiles(cutoff, emit),
+        this.scanAntigravityFiles(cutoff, emit),
       ]);
       this.initialized = true;
     } catch (error) {
@@ -475,6 +480,9 @@ export class LocalSessionActivityMonitor {
       { kind: "codex", root: path.join(codexHome, "sessions") },
       { kind: "pi", root: path.join(piRoot, "sessions") },
       { kind: "omp", root: this.ompSessionsRoot() },
+      { kind: "antigravity", root: path.join(this.options.homeDir, ".gemini", "antigravity", "brain") },
+      { kind: "antigravity", root: path.join(this.options.homeDir, ".gemini", "antigravity-ide", "brain") },
+      { kind: "antigravity", root: path.join(this.options.homeDir, ".gemini", "antigravity-cli", "brain") },
     ];
   }
 
@@ -572,6 +580,8 @@ export class LocalSessionActivityMonitor {
         await this.processCodexFile(filePath, stat.size, stat.mtimeMs, emit);
       } else if (kind === "pi") {
         await this.processPiFamilyFile(filePath, stat.size, stat.mtimeMs, emit, PI_ISLAND_VARIANT);
+      } else if (kind === "antigravity") {
+        await this.processAntigravityFile(filePath, stat.size, stat.mtimeMs, emit);
       } else {
         await this.processPiFamilyFile(filePath, stat.size, stat.mtimeMs, emit, OMP_ISLAND_VARIANT);
       }
@@ -770,7 +780,21 @@ export class LocalSessionActivityMonitor {
               summary: errMsg,
               timestamp: time,
             });
-          } else if (kind !== "cancelled" && kind !== "aborted") {
+          } else if (kind === "cancelled" || kind === "aborted") {
+            if (turnNumber === undefined || current.lastTurnCompleted !== turnNumber) {
+              current.lastTurnCompleted = turnNumber;
+              emitted.push({
+                source: "deepseek-cli",
+                sessionId: current.sessionId,
+                status: "completed",
+                signalSource: "log",
+                projectPath: current.projectPath,
+                title: current.title,
+                summary: "本轮已中断",
+                timestamp: time,
+              });
+            }
+          } else {
             if (turnNumber === undefined || current.lastTurnCompleted !== turnNumber) {
               current.lastTurnCompleted = turnNumber;
               emitted.push({
@@ -1008,6 +1032,105 @@ export class LocalSessionActivityMonitor {
     const files = await collectRecentJsonl(this.ompSessionsRoot(), cutoffMs, 1);
     for (const { filePath, size, mtimeMs } of files) {
       await this.processSingleFile("omp", filePath, emit, { size, mtimeMs });
+    }
+  }
+
+  private async scanAntigravityFiles(cutoffMs: number, emit: boolean): Promise<void> {
+    for (const dirName of ["antigravity", "antigravity-ide", "antigravity-cli"]) {
+      const brainRoot = path.join(this.options.homeDir, ".gemini", dirName, "brain");
+      const conversationDirs = await listSubdirs(brainRoot);
+      for (const conversationDir of conversationDirs) {
+        const logsDir = path.join(conversationDir, ".system_generated", "logs");
+        const fullPath = path.join(logsDir, "transcript_full.jsonl");
+        const shortPath = path.join(logsDir, "transcript.jsonl");
+        const fullStat = await safeStat(fullPath);
+        const target = fullStat ? { filePath: fullPath, stat: fullStat } : (() => null)();
+        const chosen = target ?? await (async () => {
+          const shortStat = await safeStat(shortPath);
+          return shortStat ? { filePath: shortPath, stat: shortStat } : null;
+        })();
+        if (!chosen || chosen.stat.mtimeMs < cutoffMs) continue;
+        await this.processSingleFile("antigravity", chosen.filePath, emit, chosen.stat);
+      }
+    }
+  }
+
+  private async processAntigravityFile(filePath: string, size: number, mtimeMs: number, emit: boolean): Promise<void> {
+    const logsDir = path.dirname(filePath);
+    const conversationDir = path.dirname(path.dirname(logsDir));
+    const rootName = path.basename(path.dirname(path.dirname(conversationDir)));
+    const source: SessionSource = rootName === "antigravity-cli" ? "antigravity-cli" : "antigravity";
+    const sessionId = path.basename(conversationDir);
+    const delta = await this.readJsonlDelta(filePath, size, mtimeMs, sessionId, emit);
+    if (!delta) return;
+    const { state, lines, allowEmit } = delta;
+    const emitted: IslandSignalEvent[] = [];
+    for (const record of lines) {
+      const type = typeof record.type === "string" ? record.type : "";
+      const time = parseIsoTime(record.created_at, mtimeMs);
+      const content = typeof record.content === "string" ? record.content : "";
+      if (type === "USER_INPUT") {
+        const reqMatch = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i.exec(content);
+        const prompt = compactText(reqMatch ? reqMatch[1] : content, 80);
+        if (!state.title && prompt) state.title = compactText(prompt, 64);
+        if (!allowEmit) continue;
+        emitted.push({
+          source,
+          sessionId: state.sessionId,
+          status: "running",
+          signalSource: "log",
+          appKind: source === "antigravity" ? "desktop" : "terminal",
+          projectPath: state.projectPath,
+          title: state.title,
+          summary: prompt ? `处理中：${prompt}` : "模型思考中…",
+          timestamp: time,
+        });
+      } else if (type === "PLANNER_RESPONSE" && allowEmit) {
+        const toolCalls = Array.isArray(record.tool_calls) ? record.tool_calls : [];
+        if (toolCalls.length > 0) {
+          const first = asRecord(toolCalls[0]);
+          const toolName = typeof first?.name === "string" && first.name ? first.name : "tool";
+          emitted.push({
+            source,
+            sessionId: state.sessionId,
+            status: "running",
+            signalSource: "log",
+            appKind: source === "antigravity" ? "desktop" : "terminal",
+            projectPath: state.projectPath,
+            title: state.title,
+            activeTool: toolName,
+            summary: `正在执行 ${toolName}`,
+            timestamp: time,
+          });
+        } else if (content.trim()) {
+          emitted.push({
+            source,
+            sessionId: state.sessionId,
+            status: "completed",
+            signalSource: "log",
+            appKind: source === "antigravity" ? "desktop" : "terminal",
+            projectPath: state.projectPath,
+            title: state.title,
+            summary: compactText(content, 90),
+            timestamp: time,
+          });
+        }
+      } else if (type === "ERROR_MESSAGE" && allowEmit) {
+        emitted.push({
+          source,
+          sessionId: state.sessionId,
+          status: "error",
+          signalSource: "log",
+          appKind: source === "antigravity" ? "desktop" : "terminal",
+          projectPath: state.projectPath,
+          title: state.title,
+          summary: compactText(content, 90) || "Antigravity 执行出错",
+          timestamp: time,
+        });
+      }
+    }
+    if (allowEmit) {
+      for (const item of coalesceEvents(emitted)) this.options.onEvent(item);
     }
   }
 

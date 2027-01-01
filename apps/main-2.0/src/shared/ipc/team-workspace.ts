@@ -29,6 +29,7 @@ const selectedAsset = { scope: selectedScope, id, target };
 export const teamRequestSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("workspace-changes"), scope: teamScope.pick({ teamId: true, repository: true }) }).strict(),
   z.object({ action: z.literal("workspace-stage"), scope: teamScope.pick({ teamId: true, repository: true }), items: z.array(teamPushItemSchema).min(1).max(500) }).strict(),
+  z.object({ action: z.literal("workspace-unstage"), scope: teamScope.pick({ teamId: true, repository: true }), keys: z.array(z.string().min(1).max(512)).min(1).max(64) }).strict(),
   z.object({ action: z.literal("snapshot") }).strict(),
   z.object({ action: z.literal("push-inspect"), scope: teamScope.pick({ teamId: true, repository: true }), revision: revision.optional(), item: teamPushItemSchema }).strict(),
   z.object({ action: z.literal("push-preview"), scope: teamScope.pick({ teamId: true, repository: true }), revision: revision.optional(), items: z.array(teamPushItemSchema).min(1).max(64).refine(items => new Set(items.map(item => item.key)).size === items.length) }).strict(),
@@ -41,6 +42,7 @@ export const teamRequestSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("choose-folder") }).strict(),
   z.object({ action: z.literal("enable"), enabled: z.boolean() }).strict(),
   z.object({ action: z.literal("add-team"), id: id.optional(), name: text.optional(), repository, transport: z.enum(["https", "ssh"]).optional(), makeDefault: z.boolean().optional() }).strict(),
+  z.object({ action: z.literal("remove-team"), teamId: id, repository }).strict(),
   z.object({ action: z.literal("team-transport"), id, transport: z.enum(["https", "ssh"]) }).strict(),
   z.object({ action: z.literal("sync-status"), scope: teamScope }).strict(),
   z.object({ action: z.literal("activity"), scope: teamScope }).strict(),

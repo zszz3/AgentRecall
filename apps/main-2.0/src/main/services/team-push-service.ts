@@ -49,19 +49,57 @@ export class TeamPushService {
       subtitle: entry.conflict ? "本地与远端均已修改，请编辑核对后保存" : `${({ agentRoles: "Agent 角色", outcomes: "运行成果", instructions: "共享指令", mcp: "MCP", environment: "Env", skills: "Skill", documents: "文档" } as Record<string, string>)[entry.change.kind] ?? entry.change.kind} · ${entry.status === "added" ? "新增" : "已修改"}` })),
       ...sessions.map(item => ({ teamId: scope.teamId, item: { kind: "local-session" as const, key: `session:${item.id}`, id: item.id }, title: item.title, subtitle: `${item.source ?? "Session"} · 本地待上传` }))];
   }
+  async unstage(owner: number, scope: Scope, keys: string[], signal: AbortSignal): Promise<TeamPushDraft[]> {
+    this.cancel(owner);
+    const workspace = new WorkspaceService(this.directory), current = await workspace.teamContext(scope.teamId);
+    if (current.team.repository !== scope.repository) throw new WorkspaceError("TEAM_CHANGED", "团队已改变，请重新选择。");
+    const sessionIds: number[] = [];
+    const assetKeys: string[] = [];
+    for (const key of keys) {
+      if (key.startsWith("session:")) {
+        const parsed = Number(key.slice("session:".length));
+        if (Number.isInteger(parsed) && parsed < 0) sessionIds.push(parsed);
+      } else {
+        assetKeys.push(key);
+      }
+    }
+    if (assetKeys.length > 0) {
+      const assets = new TeamAssetService(workspace, undefined, scope);
+      await assets.unstage(this.directory, assetKeys, signal);
+    }
+    if (sessionIds.length > 0 && this.sharing) {
+      const context = this.context(scope, current.team.name);
+      for (const id of sessionIds) {
+        signal.throwIfAborted();
+        await this.sharing.discardLocal(context, id);
+      }
+    }
+    return this.changes(scope);
+  }
   async stage(owner: number, scope: Scope, items: TeamPushItem[], signal: AbortSignal) {
     const workspace = new WorkspaceService(this.directory), current = await workspace.teamContext(scope.teamId);
     if (current.team.repository !== scope.repository) throw new WorkspaceError("TEAM_CHANGED", "团队已改变，请重新选择。");
     const assets = new TeamAssetService(workspace, undefined, scope), changes: SingleChange[] = [], keys: string[] = [];
+    const turnIdsBySession = new Map<string, string[]>();
     for (const item of items) {
       signal.throwIfAborted();
       if (item.kind === "resource" || item.kind === "library-skill") changes.push(await this.sourcedChange(workspace, scope, item, "update", signal));
       else if (item.kind === "configuration") changes.push(item.change);
-      else if (item.kind === "session" || item.kind === "turn") {
+      else if (item.kind === "session") {
         if (!this.sharing) throw new WorkspaceError("TEAM_SESSION_UNAVAILABLE", "会话服务不可用。");
-        const saved = await this.sharing.stage(owner, this.context(scope, current.team.name), item.sessionKey, signal, item.kind === "turn" ? [item.turnId] : undefined);
+        const saved = await this.sharing.stage(owner, this.context(scope, current.team.name), item.sessionKey, signal, undefined);
         keys.push(`session:${saved.id}`);
+      } else if (item.kind === "turn") {
+        const list = turnIdsBySession.get(item.sessionKey) ?? [];
+        if (!list.includes(item.turnId)) list.push(item.turnId);
+        turnIdsBySession.set(item.sessionKey, list);
       }
+    }
+    for (const [sessionKey, turnIds] of turnIdsBySession) {
+      signal.throwIfAborted();
+      if (!this.sharing) throw new WorkspaceError("TEAM_SESSION_UNAVAILABLE", "会话服务不可用。");
+      const saved = await this.sharing.stage(owner, this.context(scope, current.team.name), sessionKey, signal, turnIds);
+      keys.push(`session:${saved.id}`);
     }
     if (changes.length) await assets.stage(this.directory, changes, signal);
     keys.push(...changes.map(change => `${change.kind}:${change.kind === "environment" ? change.value.name : change.value.id}`));

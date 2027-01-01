@@ -69,7 +69,11 @@ export function useSessionDetail(onLoadError: (error: unknown) => void) {
     const revision = cache.details.revision;
     try {
       const snapshot = await readSnapshot(session.sessionKey);
-      if (requestId !== loadSequence.current || revision !== cache.details.revision) return;
+      if (requestId !== loadSequence.current) return;
+      if (revision !== cache.details.revision) {
+        setTurnsLoading(false);
+        return;
+      }
       if (!snapshot) {
         setDetail(null); setTurns([]); setTurnsLoading(false);
         return;
@@ -79,7 +83,11 @@ export function useSessionDetail(onLoadError: (error: unknown) => void) {
       if (matchHit && !turnId && fresh.environmentKind === "ssh") {
         const key = JSON.stringify([fresh.sessionKey, JSON.stringify([fresh.fileMtimeMs, fresh.fileSize])]);
         const trajectory = await cache.trajectories.read(key, () => window.sessionSearch.getSessionTrajectory(fresh.sessionKey));
-        if (requestId !== loadSequence.current || revision !== cache.details.revision) return;
+        if (requestId !== loadSequence.current) return;
+        if (revision !== cache.details.revision) {
+          setTurnsLoading(false);
+          return;
+        }
         turnId = trajectory.find(turn => turn.messages.some(message => message.sourceMessageIndex === matchHit.messageIndex))?.id ?? null;
       }
       setDetail(fresh);
@@ -88,8 +96,9 @@ export function useSessionDetail(onLoadError: (error: unknown) => void) {
       setMatchedMessageIndex(matchHit?.messageIndex ?? null);
       setTurnsLoading(false);
     } catch (error) {
-      if (requestId !== loadSequence.current || revision !== cache.details.revision) return;
+      if (requestId !== loadSequence.current) return;
       setTurnsLoading(false);
+      if (revision !== cache.details.revision) return;
       onLoadError(error);
     }
   }, [cache, readSnapshot, onLoadError]);

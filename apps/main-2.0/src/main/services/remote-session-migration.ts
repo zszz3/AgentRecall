@@ -533,8 +533,17 @@ export function createSessionMigrationCoordinator(deps: {
       if (request.targetEnvironmentId && !targetEnvironment) {
         throw new Error("Migration target environment is not configured.");
       }
+      if (targetEnvironment && !["local", "wsl", "ssh"].includes(targetEnvironment.kind)) {
+        throw new Error(`Unsupported migration target environment kind: ${String(targetEnvironment.kind)}.`);
+      }
       if (targetEnvironment && targetEnvironment.kind !== "local" && !targetEnvironment.enabled) {
         throw new Error(`Migration target environment ${targetEnvironment.label} is disabled.`);
+      }
+      if (targetEnvironment?.kind === "ssh" && !["claude", "codex"].includes(request.target)) {
+        throw new Error(`Migration target ${request.target} is not supported on SSH hosts.`);
+      }
+      if (targetEnvironment?.kind === "wsl" && !["claude", "codex", "codebuddy", "cursor"].includes(request.target)) {
+        throw new Error(`Migration target ${request.target} is not supported in WSL.`);
       }
       const sourceEnvironmentId = migrationSource.source.environmentId;
       const crossEnvironment = targetEnvironment !== null && targetEnvironment.id !== sourceEnvironmentId;

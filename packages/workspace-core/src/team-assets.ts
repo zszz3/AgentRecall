@@ -5,7 +5,7 @@ import { inspectAssetChange } from "./asset-inspection.js";
 import fs from "node:fs/promises";
 import { MAX_CONFIGURATION_PREVIEW_BYTES, type ConfigurationPreview } from "./configuration-format.js";
 import { revision as assetRevision } from "./asset-paths.js";
-import { renameSync } from "node:fs";
+import { renameSync, rmSync } from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { WorkspaceService, sameOptionalLocalPath } from "./workspace.js";
@@ -327,6 +327,40 @@ export class TeamAssetService {
       if (diff.status === "unchanged") return [];
       const change = { ...entry.change, operation: diff.status === "added" ? "create" as const : "update" as const };
       return [{ change, key: diff.key, name: diff.name, status: diff.status, conflict: !isDeepStrictEqual(entry.before, this.previous(baseline, entry.change)) }];
+    });
+  }
+
+  /** Removes selected staged local asset edits while keeping the remaining workspace valid. */
+  async unstage(directory: string, keys: string[], signal?: AbortSignal) {
+    const keySet = new Set(keys);
+    const context = await this.currentTeam(directory);
+    return withAssetLock(this.cacheDirectory, `.${context.team.id}.lock`, async assertOwned => {
+      const baseline = await this.snapshot(context);
+      const entries = await this.readLocal(context);
+      const remaining = entries.filter(entry => !keySet.has(localAssetKey(entry.change)));
+      if (remaining.length === entries.length) return;
+      // Validate before writing so dropping a Skill/MCP referenced by another staged role fails loudly.
+      this.applyLocal(baseline, remaining);
+      const targetPath = path.join(this.cacheDirectory, `${context.team.id}.working.json`);
+      if (remaining.length === 0) {
+        await this.commitForTeam(directory, context, () => {
+          if (signal?.aborted) throw new WorkspaceError("CANCELLED", "操作已取消。");
+          assertOwned();
+          rmSync(targetPath, { force: true });
+        });
+        return;
+      }
+      const data = JSON.stringify({ schemaVersion: 1, repository: context.team.repository, entries: remaining });
+      const temporary = path.join(this.cacheDirectory, `.working-${randomUUID()}.tmp`);
+      try {
+        const handle = await fs.open(temporary, "wx", 0o600);
+        try { await handle.writeFile(data); await handle.sync(); } finally { await handle.close(); }
+        await this.commitForTeam(directory, context, () => {
+          if (signal?.aborted) throw new WorkspaceError("CANCELLED", "操作已取消。");
+          assertOwned();
+          renameSync(temporary, targetPath);
+        });
+      } finally { await fs.rm(temporary, { force: true }); }
     });
   }
 

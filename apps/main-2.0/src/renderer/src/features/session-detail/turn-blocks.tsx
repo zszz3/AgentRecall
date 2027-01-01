@@ -1,9 +1,9 @@
 import { createContext, useContext, useCallback, useMemo, useState } from "react";
 import type { ReactElement } from "react";
-import { AlertCircle, BotMessageSquare, ChevronDown, ChevronRight, Paperclip, Wrench, X } from "lucide-react";
+import { AlertCircle, BotMessageSquare, Brain, ChevronRight, Paperclip, Wrench, X } from "lucide-react";
 
 import { formatMessageTime } from "../../../../core/format-session";
-import { traceCompactionSummary } from "../../../../core/trace-presentation";
+import { traceCompactionSummary, tracePresentation } from "../../../../core/trace-presentation";
 import type {
   SessionTraceSpan,
   SessionTurnDetail,
@@ -24,6 +24,7 @@ import {
   payloadText,
   spanDisplayName,
   spanExecutionEvidence,
+  shouldShowSpanStatus,
   spanStatusLabel,
   spanStatusSymbol,
   type TurnMessageRoleFilter,
@@ -76,14 +77,21 @@ function TurnSpanPayload({
     const tail = text.slice(previewLimit).toLowerCase();
     return terms.some((term) => tail.includes(term));
   }, [truncated, previewLimit, text, terms]);
-  const effectiveExpanded = expanded || (target && matchPastPreview);
-  const effectiveOpen = open || (target && matchInPayload);
+  const autoExpanded = Boolean(target && matchPastPreview);
+  const autoOpened = Boolean(target && matchInPayload);
+  const effectiveExpanded = expanded || autoExpanded;
+  const effectiveOpen = open || autoOpened;
   const visibleText = truncated && !effectiveExpanded
     ? `${text.slice(0, previewLimit)}${localize(language, "...(truncated)", "...（已截断）")}`
     : text;
 
   return (
-    <details className="msg-tool-payload" open={effectiveOpen} onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <details
+      className="msg-tool-payload"
+      open={effectiveOpen}
+      data-no-animate={autoOpened ? "true" : undefined}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
       <summary>{label}</summary>
       <pre>
         {terms.length > 0 && matchInPayload
@@ -97,7 +105,7 @@ function TurnSpanPayload({
           aria-expanded={effectiveExpanded}
           onClick={() => setExpanded(!effectiveExpanded)}
         >
-          {effectiveExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+          <ChevronRight size={14} className={`motion-chevron${effectiveExpanded ? " is-open" : ""}`} />
           {effectiveExpanded
             ? localize(language, "Collapse detail", "收起详情")
             : localize(language, "Show full detail", "展开详情")}
@@ -197,7 +205,7 @@ function TurnMessageBlock({
       ) : null}
       {truncated ? (
         <button className="expand-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-          {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+          <ChevronRight size={14} className={`motion-chevron${expanded ? " is-open" : ""}`} />
           {expanded ? localize(language, "Collapse", "收起") : localize(language, "Show full content", "展开全文")}
         </button>
       ) : null}
@@ -241,26 +249,39 @@ function TurnSpanBlock({
   const elapsed = durationLabel(durationMs(span.startedAt, span.endedAt));
   const collaboration = collaborationMessageMetadata(span.attributes);
   const compactionSummary = traceCompactionSummary(span.attributes);
-  const eventType = typeof span.attributes.eventType === "string" ? span.attributes.eventType : "";
-  const agentRelated = eventType.startsWith("codex.collaboration.") || span.name.startsWith("collaboration.");
-  const SpanIcon = agentRelated ? BotMessageSquare : Wrench;
+  const eventType = typeof span.attributes.eventType === "string" ? span.attributes.eventType : null;
+  const traceKind = span.attributes.traceKind;
+  const kind = traceKind === "tool_call" || traceKind === "tool_result" ? traceKind : "event";
+  const category = tracePresentation({ kind, eventType }).category;
+  const agentRelated = category === "collaboration" || span.name.startsWith("collaboration.");
+  const reasoningRelated = category === "reasoning";
+  const SpanIcon = agentRelated ? BotMessageSquare : reasoningRelated ? Brain : Wrench;
+  const showStatus = shouldShowSpanStatus(span);
   const evidence = spanExecutionEvidence(span);
   const terminal = span.status === "completed" || span.status === "failed" || span.status === "aborted";
   const evidenceClass = evidence === "static-only" || (evidence === "recorded-request" && !terminal)
     ? `evidence-${evidence}`
     : "";
-  const effectiveOpen = open || Boolean(target && query);
+  const autoOpened = Boolean(target && query);
+  const effectiveOpen = open || autoOpened;
   return (
-    <details className={`msg tool ${span.status} ${children.length > 0 ? "msg-tool-group" : ""} ${evidenceClass} ${target ? "match-target" : ""}`} open={effectiveOpen} onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <details
+      className={`msg tool ${span.status} ${children.length > 0 ? "msg-tool-group" : ""} ${evidenceClass} ${target ? "match-target" : ""}`}
+      open={effectiveOpen}
+      data-no-animate={autoOpened ? "true" : undefined}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
       <summary className="msg-tool-summary">
         <span className="msg-avatar" aria-hidden>
-          <SpanIcon size={agentRelated ? 13 : 11} />
+          <SpanIcon size={agentRelated || reasoningRelated ? 13 : 11} />
         </span>
         <span className="msg-head">
           <strong>{spanDisplayName(span)}</strong>
-          <span className="msg-tool-status">
-            {spanStatusSymbol(span)} {spanStatusLabel(span, language)}
-          </span>
+          {showStatus ? (
+            <span className="msg-tool-status">
+              {spanStatusSymbol(span)} {spanStatusLabel(span, language)}
+            </span>
+          ) : null}
           <span className="msg-time">
             {elapsed ? <span>{elapsed}</span> : null}
             {span.startedAt ? <span>{formatMessageTime(span.startedAt, language)}</span> : null}

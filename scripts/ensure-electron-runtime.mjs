@@ -1,7 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants, createReadStream } from "node:fs";
-import { access, copyFile, cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { access, copyFile, cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -61,7 +61,10 @@ function run(command, args, options = {}) {
 }
 
 const plistBuddyPath = "/usr/libexec/PlistBuddy";
+const lsregisterPath = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 const macOSBundleNameKeys = ["CFBundleName", "CFBundleDisplayName", "CFBundleExecutable"];
+const macOSBundleId = "dev.zszz3.agent-recall-v2";
+const macOSIconFile = "AppIcon.icns";
 
 async function readBundleInfoValue(plistPath, key) {
   try {
@@ -73,15 +76,56 @@ async function readBundleInfoValue(plistPath, key) {
   }
 }
 
+async function setBundleInfoValue(plistPath, key, value) {
+  const existing = await readBundleInfoValue(plistPath, key);
+  const command = existing === null ? `Add :${key} string "${value}"` : `Set :${key} "${value}"`;
+  await run(plistBuddyPath, ["-c", command, plistPath], { stdio: ["ignore", "inherit", "pipe"] });
+}
+
+async function fileExists(targetPath) {
+  try {
+    await access(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function buildIcnsFromPng(sourceIconPath, destinationIcnsPath) {
+  const workDir = await mkdtemp(path.join(os.tmpdir(), "agent-recall-icns-"));
+  const iconsetDir = path.join(workDir, "AppIcon.iconset");
+  try {
+    await mkdir(iconsetDir, { recursive: true });
+    for (const size of [16, 32, 64, 128, 256, 512, 1024]) {
+      await run("/usr/bin/sips", ["-z", String(size), String(size), sourceIconPath, "--out", path.join(iconsetDir, `icon_${size}x${size}.png`)], {
+        stdio: ["ignore", "ignore", "pipe"],
+      });
+    }
+    for (const size of [16, 32, 128, 256, 512]) {
+      await copyFile(
+        path.join(iconsetDir, `icon_${size * 2}x${size * 2}.png`),
+        path.join(iconsetDir, `icon_${size}x${size}@2x.png`),
+      );
+    }
+    await rm(path.join(iconsetDir, "icon_64x64.png"), { force: true });
+    await rm(path.join(iconsetDir, "icon_1024x1024.png"), { force: true });
+    await run("/usr/bin/iconutil", ["-c", "icns", iconsetDir, "-o", destinationIcnsPath], {
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+  } finally {
+    await rm(workDir, { recursive: true, force: true });
+  }
+}
+
 export function developmentExecutable(platform, productName) {
   if (platform !== "darwin" && platform !== "mas") return null;
   return `${productName}.app/Contents/MacOS/${productName}`;
 }
 
-// macOS labels the Dock from the bundle directory, the executable and Info.plist, so a runtime
-// launched from Electron.app always shows "Electron". A branded copy keeps the downloaded bundle
-// intact for packaging while path.txt launches the renamed one.
-async function ensureDevelopmentBundle({ electronDirectory, executable, productName, platform }) {
+// macOS labels the Dock, Stage Manager badges, and Mission Control from the bundle directory,
+// executable, Info.plist, and static .icns icon, ignoring runtime `app.dock.setIcon()`.
+// A branded copy keeps the downloaded bundle intact for packaging while path.txt launches it.
+async function ensureDevelopmentBundle({ absoluteAppDirectory, electronDirectory, executable, productName, platform }) {
   const relativeExecutable = developmentExecutable(platform, productName);
   if (!relativeExecutable) return;
   if (typeof productName !== "string" || !/^[\w .-]+$/.test(productName)) {
@@ -92,6 +136,17 @@ async function ensureDevelopmentBundle({ electronDirectory, executable, productN
   const bundlePath = path.join(distDirectory, `${productName}.app`);
   const executablePath = path.join(distDirectory, ...relativeExecutable.split("/"));
   const plistPath = path.join(bundlePath, "Contents", "Info.plist");
+  const resourcesPath = path.join(bundlePath, "Contents", "Resources");
+  const appIconPath = path.join(resourcesPath, macOSIconFile);
+  const oldElectronIconPath = path.join(resourcesPath, "electron.icns");
+  const macosSourceIconPath = absoluteAppDirectory ? path.join(absoluteAppDirectory, "assets", "app-icon-macos.png") : null;
+  const fallbackSourceIconPath = absoluteAppDirectory ? path.join(absoluteAppDirectory, "assets", "app-icon.png") : null;
+  const sourceIconPath = macosSourceIconPath && (await fileExists(macosSourceIconPath))
+    ? macosSourceIconPath
+    : fallbackSourceIconPath && (await fileExists(fallbackSourceIconPath))
+      ? fallbackSourceIconPath
+      : null;
+  const hasSourceIcon = sourceIconPath !== null;
 
   const isBranded = async () => {
     try {
@@ -102,6 +157,17 @@ async function ensureDevelopmentBundle({ electronDirectory, executable, productN
     }
     for (const key of macOSBundleNameKeys) {
       if ((await readBundleInfoValue(plistPath, key)) !== productName) return false;
+    }
+    if ((await readBundleInfoValue(plistPath, "CFBundleIdentifier")) !== macOSBundleId) return false;
+    if (hasSourceIcon && sourceIconPath) {
+      if ((await readBundleInfoValue(plistPath, "CFBundleIconFile")) !== macOSIconFile) return false;
+      if (!(await fileExists(appIconPath)) || (await fileExists(oldElectronIconPath))) return false;
+      try {
+        const [sourceStat, iconStat] = await Promise.all([stat(sourceIconPath), stat(appIconPath)]);
+        if (sourceStat.mtimeMs > iconStat.mtimeMs) return false;
+      } catch {
+        return false;
+      }
     }
     return true;
   };
@@ -118,7 +184,18 @@ async function ensureDevelopmentBundle({ electronDirectory, executable, productN
   await cp(sourceBundlePath, bundlePath, { recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE });
   await rename(path.join(bundlePath, "Contents", "MacOS", path.basename(executable)), executablePath);
   for (const key of macOSBundleNameKeys) {
-    await run(plistBuddyPath, ["-c", `Set :${key} "${productName}"`, plistPath], { stdio: ["ignore", "inherit", "pipe"] });
+    await setBundleInfoValue(plistPath, key, productName);
+  }
+  await setBundleInfoValue(plistPath, "CFBundleIdentifier", macOSBundleId);
+  if (hasSourceIcon && sourceIconPath) {
+    await mkdir(resourcesPath, { recursive: true });
+    await buildIcnsFromPng(sourceIconPath, appIconPath);
+    await rm(oldElectronIconPath, { force: true });
+    await setBundleInfoValue(plistPath, "CFBundleIconFile", macOSIconFile);
+    const now = new Date();
+    await utimes(bundlePath, now, now).catch(() => undefined);
+    // Refresh LaunchServices so Stage Manager and Finder drop any cached Electron icon immediately.
+    await execFileAsync(lsregisterPath, ["-f", bundlePath]).catch(() => undefined);
   }
   await writeFile(pathFile, relativeExecutable);
 }
@@ -307,6 +384,7 @@ export async function ensureElectronRuntime(appDirectory, options = {}) {
     arch: runtimeArch,
   });
   const developmentBundle = {
+    absoluteAppDirectory,
     electronDirectory,
     executable,
     productName: applicationPackage.productName,

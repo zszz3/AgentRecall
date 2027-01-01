@@ -192,7 +192,7 @@ function loadGeminiCliSessionFile(
           timestamp: timestampString(thoughtTimestamp),
           callId: null,
           eventType: "gemini.thought",
-          status: "unknown",
+          status: "completed",
         });
       }
     }

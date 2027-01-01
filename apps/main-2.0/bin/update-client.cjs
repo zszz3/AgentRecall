@@ -1340,6 +1340,81 @@ function isElectronRuntimeReady(packagePath = packageRoot()) {
   }
 }
 
+async function brandMacosElectronRuntime(packagePath) {
+  if (process.platform !== "darwin") return;
+  const electronModulePath = path.join(packagePath, "node_modules", "electron");
+  const distPath = path.join(electronModulePath, "dist");
+  const sourceBundle = path.join(distPath, "Electron.app");
+  const macosSourceIcon = path.join(packagePath, "assets", "app-icon-macos.png");
+  const fallbackSourceIcon = path.join(packagePath, "assets", "app-icon.png");
+  const sourceIcon = fs.existsSync(macosSourceIcon) ? macosSourceIcon : fallbackSourceIcon;
+  const bundlePath = path.join(distPath, "AgentRecall.app");
+  const plistPath = path.join(bundlePath, "Contents", "Info.plist");
+  const executablePath = path.join(bundlePath, "Contents", "MacOS", "AgentRecall");
+  const resourcesPath = path.join(bundlePath, "Contents", "Resources");
+  const appIconPath = path.join(resourcesPath, "AppIcon.icns");
+  const oldElectronIcon = path.join(resourcesPath, "electron.icns");
+  const pathFile = path.join(electronModulePath, "path.txt");
+  const relativeExecutable = "AgentRecall.app/Contents/MacOS/AgentRecall";
+  const bundleId = "dev.zszz3.agent-recall-v2";
+  if (!fs.existsSync(path.join(sourceBundle, "Contents", "MacOS", "Electron")) || !fs.existsSync(sourceIcon)) return;
+
+  const plistBuddy = "/usr/libexec/PlistBuddy";
+  const readKey = (key) => {
+    try {
+      return execFileSync(plistBuddy, ["-c", `Print :${key}`, plistPath], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    } catch {
+      return null;
+    }
+  };
+  const setKey = (key, value) => {
+    const existing = readKey(key);
+    execFileSync(plistBuddy, ["-c", `${existing === null ? "Add" : "Set"} :${key} ${existing === null ? "string " : ""}"${value}"`, plistPath], { stdio: "ignore" });
+  };
+  const alreadyBranded = fs.existsSync(executablePath)
+    && fs.existsSync(appIconPath)
+    && !fs.existsSync(oldElectronIcon)
+    && (() => {
+      try { return fs.statSync(sourceIcon).mtimeMs <= fs.statSync(appIconPath).mtimeMs; } catch { return false; }
+    })()
+    && (() => {
+      try { return fs.readFileSync(pathFile, "utf8").trim() === relativeExecutable; } catch { return false; }
+    })()
+    && readKey("CFBundleName") === "AgentRecall"
+    && readKey("CFBundleDisplayName") === "AgentRecall"
+    && readKey("CFBundleExecutable") === "AgentRecall"
+    && readKey("CFBundleIdentifier") === bundleId
+    && readKey("CFBundleIconFile") === "AppIcon.icns";
+  if (alreadyBranded) return;
+
+  const { generateIcnsFile } = require("./install-macos-app.cjs");
+  let workDir = null;
+  try {
+    await fsp.rm(bundlePath, { recursive: true, force: true });
+    await fsp.cp(sourceBundle, bundlePath, { recursive: true, verbatimSymlinks: true });
+    await fsp.rename(path.join(bundlePath, "Contents", "MacOS", "Electron"), executablePath);
+    for (const key of ["CFBundleName", "CFBundleDisplayName", "CFBundleExecutable"]) {
+      setKey(key, "AgentRecall");
+    }
+    setKey("CFBundleIdentifier", bundleId);
+    workDir = await fsp.mkdtemp(path.join(os.tmpdir(), "agent-recall-cli-icns-"));
+    const generated = generateIcnsFile(sourceIcon, workDir);
+    if (generated) {
+      await fsp.copyFile(generated, appIconPath);
+      await fsp.rm(oldElectronIcon, { force: true });
+      setKey("CFBundleIconFile", "AppIcon.icns");
+    }
+    await fsp.writeFile(pathFile, relativeExecutable, "utf8");
+    const now = new Date();
+    await fsp.utimes(bundlePath, now, now).catch(() => undefined);
+    await execFileAsync("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister", ["-f", bundlePath]).catch(() => undefined);
+  } catch {
+    // Non-fatal fallback: keep the existing Electron runtime runnable if icon branding cannot run in this environment.
+  } finally {
+    if (workDir) await fsp.rm(workDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
 async function ensureElectronRuntimeForLaunch(options = {}) {
   const lockPath = options.lockPath || electronRuntimeLockPath(options.homeDir);
   let lock = null;
@@ -1368,6 +1443,9 @@ async function ensureElectronRuntimeForLaunch(options = {}) {
       env: options.env,
       nodePath: options.nodePath,
     });
+    if (!options.ensureElectronImpl && (options.platform ?? process.platform) === "darwin") {
+      await brandMacosElectronRuntime(packagePath);
+    }
   } finally {
     await lock.release().catch(() => undefined);
   }

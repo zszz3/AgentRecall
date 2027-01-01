@@ -204,23 +204,49 @@ describe("local model diagnostics", () => {
     expect(JSON.stringify(reports)).not.toContain("confidential");
   });
 
-  it("rechecks later selections and preserves completed reports when an account changes", async () => {
+  it("snapshots batch channels before run so mid-batch account changes do not abort later models", async () => {
     const { service, config, keys } = fixture();
     config.providers[0].protocol = "openai_responses";
     service.recordRelay({ ...first, protocol: "openai_responses" });
     service.recordRelay(second);
     const { targets } = await service.snapshot();
-    fetchMock.mockImplementation(async () => {
+    fetchMock.mockImplementation(async (url) => {
       keys[1] = "changed";
-      return Response.json({ id: "resp_1", status: "completed", model: first.apiKey, output: [{ type: "message", content: [{ type: "output_text", text: "0" }] }] });
+      return String(url).includes("first.test")
+        ? Response.json({ id: "resp_1", status: "completed", model: first.apiKey, output: [{ type: "message", content: [{ type: "output_text", text: "0" }] }] })
+        : Response.json({ id: "msg_1", stop_reason: "end_turn", content: [{ type: "text", text: "0" }], model: first.model });
     });
     const ids = targets.sort((left, right) => left.name.localeCompare(right.name)).map((target) => target.id);
-    await expect(service.run(ids, vi.fn())).rejects.toThrow(/Refresh/);
-    expect(fetchMock).toHaveBeenCalledTimes(STANDARD_REQUESTS);
+    const reports = await service.run(ids, vi.fn());
+    expect(reports).toHaveLength(2);
+    expect(fetchMock).toHaveBeenCalledTimes(2 * STANDARD_REQUESTS);
     expect(fetchMock.mock.calls[0][0]).toBe("https://first.test/v1/responses");
     const { history } = await service.snapshot();
-    expect(history).toHaveLength(1);
-    expect(history[0].identity?.returnedModels).toEqual([]);
+    expect(history).toHaveLength(2);
+    expect(history.find((item) => item.target.name === "Provider 0")?.identity?.returnedModels).toEqual([]);
+  });
+
+  it("preserves per-model error details and finishes remaining checks in the batch", async () => {
+    const { service } = fixture();
+    service.recordRelay(first);
+    service.recordRelay(second);
+    const { targets } = await service.snapshot();
+    const ids = targets.sort((left, right) => left.name.localeCompare(right.name)).map((target) => target.id);
+    fetchMock.mockImplementation(async (url) => {
+      if (String(url).includes("first.test")) {
+        return new Response(`boom ${first.apiKey} https://first.test/secret`, { status: 400 });
+      }
+      return Response.json({ id: "msg_1", stop_reason: "end_turn", content: [{ type: "text", text: "0" }], model: first.model });
+    });
+    const reports = await service.run(ids, vi.fn());
+    expect(reports).toHaveLength(2);
+    const failed = reports.find((item) => item.target.name === "Provider 0")!;
+    expect(failed.error).toBe("unsupported");
+    expect(failed.failed).toBeGreaterThan(0);
+    expect(JSON.stringify(failed)).not.toContain(first.apiKey);
+    expect(JSON.stringify(failed)).not.toContain("https://first.test/secret");
+    const ok = reports.find((item) => item.target.name === "Provider 1")!;
+    expect(ok.error).toBeNull();
   });
 
   it("aborts active requests, rejects concurrent batches and saves no unfinished report", async () => {

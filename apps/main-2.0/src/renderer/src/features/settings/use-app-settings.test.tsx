@@ -97,8 +97,8 @@ describe("useAppSettings", () => {
   it("waits for an earlier save, even a failed one, before saving the next update", async () => {
     const firstSave = deferred<AppSettings>();
     api.setSettings.mockReturnValueOnce(firstSave.promise);
-    let first!: Promise<void>;
-    let second!: Promise<void>;
+    let first!: Promise<boolean>;
+    let second!: Promise<boolean>;
     await act(async () => {
       first = controller.update({ showInDock: false });
       second = controller.update({ autoCheckUpdates: true });

@@ -6,6 +6,7 @@ import type { ObservabilityIssueReport, ObservabilityIssueScope } from "../../..
 import type { SessionStatsPeriod } from "../../../../core/types";
 import { localize, type LanguageMode } from "../../language";
 import { statsPeriodLabel } from "../../session-ui";
+import { Segmented } from "../../ui/primitives";
 import { ModelDiagnostics } from "./model-diagnostics";
 import { ObservabilityIssues, type LoadIssueSteps, type TurnFocus } from "./observability-issues";
 
@@ -22,6 +23,11 @@ export interface AgentObservabilityPageProps {
   loadIssueSteps?: LoadIssueSteps;
   /** Shows one agent's problems, or everyone's for `all`. */
   focusRequest?: { harnessId: string; requestId: number };
+  view?: (typeof VIEWS)[number];
+  onViewChange?: (view: (typeof VIEWS)[number]) => void;
+  selectedIssueKey?: string | null;
+  onSelectIssueKey?: (key: string | null) => void;
+  onBackFromIssue?: () => void;
 }
 
 const defaultLoadIssues = (scope: ObservabilityIssueScope) => window.sessionSearch.listObservabilityIssues(scope);
@@ -83,16 +89,53 @@ export function AgentObservabilityPage({
   loadIssues = defaultLoadIssues,
   loadIssueSteps = defaultLoadIssueSteps,
   focusRequest,
+  view: controlledView,
+  onViewChange,
+  selectedIssueKey,
+  onSelectIssueKey,
+  onBackFromIssue,
 }: AgentObservabilityPageProps): ReactElement {
   const l = (en: string, zh: string) => localize(language, en, zh);
   const [period, setPeriod] = useState<SessionStatsPeriod>("sevenDay");
-  const [view, setView] = useState<(typeof VIEWS)[number]>("issues");
+  const [internalView, setInternalView] = useState<(typeof VIEWS)[number]>("issues");
+  const view = controlledView ?? internalView;
+  const setView = (next: (typeof VIEWS)[number]) => {
+    if (onViewChange) onViewChange(next);
+    else setInternalView(next);
+  };
   const [harnessId, setHarnessId] = useState<string | null>(null);
   const revision = indexStatus?.lastIndexedAt ?? null;
   // Shorter periods are parts of the same 30 days, so choosing one needs no new request.
   const issues = useViewData<ObservabilityIssueReport, ObservabilityIssueScope>(
     active && view === "issues", period === "allTime" ? "allTime" : "thirtyDay", revision, loadIssues, true,
   );
+
+  const [viewNow, setViewNow] = useState(() => Date.now());
+  const loadedAtRef = useRef(0);
+  loadedAtRef.current = issues.loadedAt;
+  const reloadIssues = issues.reload;
+  useEffect(() => {
+    if (active) setViewNow(Date.now());
+  }, [active, issues.loadedAt]);
+
+  useEffect(() => {
+    if (!active || view !== "issues") return;
+    const STALE_IDLE_MS = 5 * 60_000;
+    const refreshIfStale = () => {
+      if (document.visibilityState === "hidden") return;
+      const now = Date.now();
+      setViewNow(now);
+      if (loadedAtRef.current > 0 && now - loadedAtRef.current > STALE_IDLE_MS) {
+        void reloadIssues();
+      }
+    };
+    window.addEventListener("focus", refreshIfStale);
+    document.addEventListener("visibilitychange", refreshIfStale);
+    return () => {
+      window.removeEventListener("focus", refreshIfStale);
+      document.removeEventListener("visibilitychange", refreshIfStale);
+    };
+  }, [active, reloadIssues, view]);
 
   useEffect(() => {
     if (!focusRequest) return;
@@ -154,13 +197,16 @@ export function AgentObservabilityPage({
         ) : null}
         <ObservabilityIssues
           report={issues.data}
-          loadedAt={issues.loadedAt}
+          loadedAt={Math.max(issues.loadedAt, viewNow)}
           period={period}
           harnessId={harnessId}
           onHarnessChange={setHarnessId}
           language={language}
           loadSteps={loadIssueSteps}
           onOpenSession={onOpenSessionByKey}
+          selectedKey={selectedIssueKey}
+          onSelectedKeyChange={onSelectIssueKey}
+          onBackFromIssue={onBackFromIssue}
         />
       </>
     );
@@ -169,47 +215,55 @@ export function AgentObservabilityPage({
   return (
     <div className="obs-page">
       <header className="app-page-head obs-page-head">
-        <section className="obs-head-controls">
-          <h2>{l("Observability", "观测")}</h2>
-          <div className="workbench-period-segmented" role="group" aria-label={l("Observability view", "观测视图")}>
-            {VIEWS.map((tab) => (
-              <button key={tab} type="button" className={view === tab ? "workbench-period-option is-active" : "workbench-period-option"}
-                aria-pressed={view === tab} onClick={() => setView(tab)}>
-                {viewLabels[tab]}
-              </button>
-            ))}
-          </div>
-        </section>
-        {view !== "models" && <div className="obs-head-controls">
-          <div className="workbench-period-segmented" role="group" aria-label={l("Period", "时间范围")}>
-            {PERIODS.map((value) => (
+        <div className="app-page-head-inner">
+          <section className="obs-head-controls">
+            <h2>{l("Observability", "观测")}</h2>
+            <Segmented<(typeof VIEWS)[number]>
+              mode="group"
+              label={l("Observability view", "观测视图")}
+              value={view}
+              onChange={setView}
+              options={VIEWS.map((tab) => ({
+                value: tab,
+                label: viewLabels[tab],
+              }))}
+            />
+          </section>
+          <div className="obs-head-controls">
+            {view !== "models" ? (
+              <Segmented<SessionStatsPeriod>
+                mode="group"
+                label={l("Period", "时间范围")}
+                value={period}
+                onChange={setPeriod}
+                options={PERIODS.map((value) => ({
+                  value,
+                  label: statsPeriodLabel(value, language),
+                }))}
+              />
+            ) : null}
+            {view !== "models" ? (
               <button
-                key={value}
                 type="button"
-                className={`workbench-period-option${period === value ? " is-active" : ""}`}
-                aria-pressed={period === value}
-                onClick={() => setPeriod(value)}
+                className="workbench-icon-button"
+                disabled={issues.isLoading}
+                onClick={() => void issues.reload()}
+                aria-label={l("Refresh", "刷新")}
+                title={l("Refresh", "刷新")}
               >
-                {statsPeriodLabel(value, language)}
+                <RefreshCw size={14} className={issues.isLoading ? "obs-spin" : undefined} />
               </button>
-            ))}
+            ) : null}
           </div>
-          <button
-            type="button"
-            className="workbench-icon-button"
-            disabled={issues.isLoading}
-            onClick={() => void issues.reload()}
-            aria-label={l("Refresh", "刷新")}
-            title={l("Refresh", "刷新")}
-          >
-            <RefreshCw size={14} className={issues.isLoading ? "obs-spin" : undefined} />
-          </button>
-        </div>}
+        </div>
       </header>
-      {view === "models" ? active && <ModelDiagnostics language={language} /> : <>
-        {renderNotice()}
-        {renderData()}
-      </>}
+      {view === "models" ? <ModelDiagnostics active={active} language={language} /> : null}
+      {view === "issues" ? (
+        <>
+          {renderNotice()}
+          {renderData()}
+        </>
+      ) : null}
     </div>
   );
 }

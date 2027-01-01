@@ -333,6 +333,7 @@ describe("Problem detail", () => {
     expect(loadIssueSteps).toHaveBeenLastCalledWith({ turnId: "pi:a:turn", spanId: "pi:a:2" });
     await act(async () => occurrences(page)[0]!.click());
     expect(opened(page)).toEqual([1]);
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 250)); });
     expect(hits(page)).toHaveLength(1);
     await act(async () => buttonWithText(page, "在轨迹中打开").click());
     // The trajectory steps on through the later calls of this session, then the earlier ones.
@@ -554,7 +555,7 @@ describe("Model diagnostics", () => {
     const page = await renderPage();
     expect(api.getModelDiagnostics).not.toHaveBeenCalled();
     await act(async () => buttonWithText(page, "模型检测").click());
-    expect(buttonWithText(page, "模型检测").classList.contains("is-active")).toBe(true);
+    expect(buttonWithText(page, "模型检测").getAttribute("aria-pressed")).toBe("true");
     expect(buttonWithText(page, "问题").getAttribute("aria-pressed")).toBe("false");
     await act(async () => buttonWithText(page, "检测全部").click());
     const dialog = page.querySelector("dialog")!;
@@ -622,5 +623,20 @@ describe("Model diagnostics", () => {
     expect(api.cancelModelDiagnostics).toHaveBeenCalledTimes(1);
     expect(api.onModelDiagnosticProgress.mock.results[0].value).toHaveBeenCalledTimes(1);
     expect(buttonWithText(page, "今天").getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("cancels running model checks when the Observability page becomes inactive under KeepAlive", async () => {
+    const api = bridge();
+    api.runModelDiagnostics.mockReturnValue(new Promise(() => undefined));
+    const page = await renderPage();
+    await act(async () => buttonWithText(page, "模型检测").click());
+    await act(async () => buttonWithText(page, "检测全部").click());
+    await act(async () => buttonWithText(page, "确认检测").click());
+    expect(api.cancelModelDiagnostics).not.toHaveBeenCalled();
+
+    await act(async () => {
+      root!.render(<AgentObservabilityPage active={false} language="zh" onOpenSessionByKey={vi.fn()} />);
+    });
+    expect(api.cancelModelDiagnostics).toHaveBeenCalledTimes(1);
   });
 });

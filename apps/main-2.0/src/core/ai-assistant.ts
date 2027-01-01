@@ -12,6 +12,7 @@
 // injectable so the tool-call loop is unit-testable without a real provider.
 
 import { httpTransportFailureReason } from "./http-transport-error";
+import { buildUpstreamUrl } from "./model-gateway";
 import {
   isTemperatureUnsupported,
   requestSummaryCompletion,
@@ -431,7 +432,7 @@ async function openaiToolCompletion(
 ): Promise<{ content: string; toolCalls: AiToolCall[] }> {
   const request = (includeTemperature: boolean) =>
     postJson(
-      `${endpoint.baseUrl}/chat/completions`,
+      buildUpstreamUrl(endpoint.baseUrl, "/chat/completions"),
       { Authorization: `Bearer ${endpoint.apiKey}` },
       { model: endpoint.model, messages: toOpenAiMessages(messages), tools: openaiTools(), ...(includeTemperature ? { temperature: 0.2 } : {}), stream: false },
       signal,
@@ -509,7 +510,7 @@ async function anthropicToolCompletion(
 ): Promise<{ content: string; toolCalls: AiToolCall[] }> {
   const { system, messages: anthropicMessages } = toAnthropicMessages(messages);
   const response = await postJson(
-    `${endpoint.baseUrl}/v1/messages`,
+    buildUpstreamUrl(endpoint.baseUrl, "/messages"),
     { "x-api-key": endpoint.apiKey, Authorization: `Bearer ${endpoint.apiKey}`, "anthropic-version": "2023-06-01" },
     { model: endpoint.model, max_tokens: 1024, system, messages: anthropicMessages, tools: anthropicTools() },
     signal,

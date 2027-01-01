@@ -74,8 +74,9 @@ export function buildTurnTimeline(
         const traceKind = span.attributes.traceKind;
         const kind = traceKind === "tool_call" || traceKind === "tool_result" ? traceKind : "event";
         const eventType = typeof span.attributes.eventType === "string" ? span.attributes.eventType : null;
-        // A DeepSeek Harness model step only leads to the calls after it, so it hides with them.
-        return tracePresentation({ kind, eventType }).category !== "tool" && eventType !== "deepseek.step";
+        const category = tracePresentation({ kind, eventType }).category;
+        // Reasoning and DeepSeek Harness model steps only lead to the calls after them, so they hide with them.
+        return category !== "tool" && category !== "reasoning" && eventType !== "deepseek.step";
       });
   const spanNodes = new Map<string, TurnTimelineSpanNode>(
     visibleSpans.map((span) => [span.id, { span, children: [] }]),
@@ -197,6 +198,14 @@ export function turnTitle(
   return localize(language, `Turn ${displayTurnNumber}`, `第 ${displayTurnNumber} 轮`);
 }
 
+export function shouldShowSpanStatus(span: SessionTraceSpan): boolean {
+  const traceKind = span.attributes.traceKind;
+  const kind = traceKind === "tool_call" || traceKind === "tool_result" ? traceKind : "event";
+  const eventType = typeof span.attributes.eventType === "string" ? span.attributes.eventType : null;
+  if (tracePresentation({ kind, eventType }).category === "tool") return true;
+  return span.status === "failed" || span.status === "aborted" || span.status === "running";
+}
+
 export function spanStatusSymbol(span: SessionTraceSpan): string {
   const evidence = spanExecutionEvidence(span);
   if (evidence === "static-only") return "◇";
@@ -239,17 +248,52 @@ export function spanDisplayName(span: SessionTraceSpan): string {
 const PARSED_TOOL_SUMMARY_LIMIT = 240;
 
 export function parsedToolSummary(span: SessionTraceSpan): string {
-  const preferredKeys = ["cmd", "command", "query", "path", "file_path", "url"];
-  let summary = "";
-  for (const key of preferredKeys) {
-    const value = span.input?.[key];
-    if (typeof value === "string" && value.trim()) {
-      summary = value.trim();
-      break;
+  const preferredKeys = [
+    "cmd",
+    "command",
+    "CommandLine",
+    "query",
+    "queries",
+    "path",
+    "Path",
+    "file_path",
+    "filePath",
+    "TargetPath",
+    "url",
+    "Url",
+    "focus",
+    "toolSummary",
+    "description",
+    "Prompt",
+    "prompt",
+    "reason",
+  ];
+  let sourceRecord: Record<string, unknown> | null = span.input;
+  if (sourceRecord && Object.keys(sourceRecord).length === 1 && typeof sourceRecord.text === "string") {
+    const trimmed = sourceRecord.text.trim();
+    if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+      try {
+        const parsed: unknown = JSON.parse(trimmed);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          sourceRecord = parsed as Record<string, unknown>;
+        }
+      } catch {
+        // Keep raw text when JSON is truncated or malformed.
+      }
     }
-    if (Array.isArray(value) && value.every((item) => typeof item === "string")) {
-      summary = value.join(" ");
-      break;
+  }
+  let summary = "";
+  if (sourceRecord) {
+    for (const key of preferredKeys) {
+      const value = sourceRecord[key];
+      if (typeof value === "string" && value.trim()) {
+        summary = value.trim();
+        break;
+      }
+      if (Array.isArray(value) && value.every((item) => typeof item === "string")) {
+        summary = value.join(" ");
+        break;
+      }
     }
   }
   if (!summary && span.input) summary = payloadText(span.input).replace(/\s+/g, " ").trim();

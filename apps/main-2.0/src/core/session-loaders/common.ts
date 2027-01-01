@@ -41,6 +41,7 @@ export interface SessionLoadOptions {
   includeAntigravityCli?: boolean;
   includeOmp?: boolean;
   includeDeepSeekCli?: boolean;
+  codexIncludeArchived?: boolean;
   cursorStateDbPath?: string;
   cursorWorkspacePathMap?: ReadonlyMap<string, string>;
   shouldSkipFile?: (
@@ -376,6 +377,7 @@ export function createIndexedSession(input: {
     | "gemini"
     | "deepseek"
     | "antigravity"
+    | "antigravity-ide"
     | "antigravity-cli"
     | "omp";
   rawId: string;

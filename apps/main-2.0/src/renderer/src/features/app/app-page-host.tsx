@@ -14,9 +14,12 @@ import type {
 } from "../../../../core/types";
 import type { TeamPushDraft } from "../../../../shared/team-push";
 import type { AppPage } from "../../components/app-navigation";
+import { PageErrorBoundary } from "../../components/page-error-boundary";
 import { localize, type LanguageMode } from "../../language";
 import { KeepAlivePane } from "../navigation/keep-alive-pane";
-import type { PageNavigation, PageRequest } from "../navigation/use-page-navigation";
+import type { NavigationHistoryEntry, ObservabilitySubview, PageNavigation, PageRequest } from "../navigation/use-page-navigation";
+import type { ProviderView } from "../providers/provider-page";
+import type { TeamTab } from "../team-workspace/team-workspace-page";
 import { SessionsPage, type SessionScopeFilter, type SessionSidebarGroup } from "../sessions/sessions-page";
 import type { useBulkSessionDelete } from "../sessions/use-bulk-session-delete";
 import type { useSessionActions } from "../sessions/use-session-actions";
@@ -53,6 +56,20 @@ export interface AppPageHostProps {
   pageRequest: PageRequest | null;
   consumePageRequest: () => void;
   navigateToPage: PageNavigation["navigate"];
+  drillDownToPage?: (page: AppPage, targetSeed?: Partial<NavigationHistoryEntry>) => void;
+  obsView?: ObservabilitySubview;
+  onObsViewChange?: (view: ObservabilitySubview) => void;
+  obsIssueKey?: string | null;
+  onObsIssueKeyChange?: (key: string | null) => void;
+  onBackFromObsIssue?: () => void;
+  providerView?: ProviderView;
+  onProviderViewChange?: (view: ProviderView) => void;
+  skillDiscoveryOpen?: boolean;
+  onSkillDiscoveryOpenChange?: (open: boolean) => void;
+  teamTab?: TeamTab;
+  onTeamTabChange?: (tab: TeamTab) => void;
+  secondarySidebarCollapsed?: boolean;
+  onToggleSecondarySidebar?: () => void;
   appSettings: AppSettings | null;
   updateSettings: AppSettingsController["update"];
   settingsOpen: boolean;
@@ -102,6 +119,20 @@ export function AppPageHost({
   pageRequest,
   consumePageRequest,
   navigateToPage,
+  drillDownToPage,
+  obsView,
+  onObsViewChange,
+  obsIssueKey,
+  onObsIssueKeyChange,
+  onBackFromObsIssue,
+  providerView,
+  onProviderViewChange,
+  skillDiscoveryOpen,
+  onSkillDiscoveryOpenChange,
+  teamTab,
+  onTeamTabChange,
+  secondarySidebarCollapsed = false,
+  onToggleSecondarySidebar,
   appSettings,
   updateSettings,
   settingsOpen,
@@ -149,13 +180,27 @@ export function AppPageHost({
     void workbench.loadQuotas("manual");
     void feeds.refreshPoolQuotas();
   }, [feeds.refreshPoolQuotas, workbench.loadQuotas]);
+  const goDrillDown = drillDownToPage ?? ((page: AppPage) => navigateToPage(page));
   const handleShowModelSessions = useCallback((filter: SessionModelFilter) => {
     catalog.showModelSessions(filter);
-    navigateToPage("sessions");
-  }, [catalog.showModelSessions, navigateToPage]);
+    goDrillDown("sessions");
+  }, [catalog.showModelSessions, goDrillDown]);
   const showSessionsActiveIn = useCallback((days: Pick<SessionDailyTokenUsage, "dayStart" | "dayEndExclusive"> | null, project?: ProjectLocation) => {
+    const openDetail = sessionDetail.detail;
+    if (openDetail) {
+      const activityTs = openDetail.lastActivityAt || openDetail.timestamp;
+      const outOfDays = days !== null && (activityTs < days.dayStart || activityTs >= days.dayEndExclusive);
+      const outOfProject = Boolean(project && (openDetail.projectPath !== project.path || openDetail.environmentId !== project.environmentId));
+      if (outOfDays || outOfProject) {
+        sessionDetail.closeLocal();
+        catalog.setSelectedKey(null);
+      }
+    }
     catalog.setQuery("");
     catalog.setSource("all");
+    catalog.setOrigin("ordinary");
+    catalog.setInvocationSurface("all");
+    catalog.clearModelUsage();
     catalog.selectEnvironment("all");
     if (project) catalog.selectProject(project);
     else catalog.clearProjectFilter();
@@ -164,19 +209,23 @@ export function AppPageHost({
     catalog.setLiveStatus("all");
     catalog.setDateRange("all");
     catalog.setCustomDateRange(days);
-    navigateToPage("sessions");
+    goDrillDown("sessions");
   }, [
     catalog.clearProjectFilter,
     catalog.selectEnvironment,
     catalog.selectProject,
     catalog.setCustomDateRange,
     catalog.setDateRange,
+    catalog.setInvocationSurface,
     catalog.setLiveStatus,
     catalog.setQuery,
+    catalog.setSelectedKey,
     catalog.setSource,
     catalog.setTag,
     catalog.setVisibility,
-    navigateToPage,
+    goDrillDown,
+    sessionDetail.closeLocal,
+    sessionDetail.detail,
   ]);
   const handleSelectTrendDay = useCallback(({ dayStart, dayEndExclusive }: SessionDailyTokenUsage) => {
     showSessionsActiveIn({ dayStart, dayEndExclusive });
@@ -186,15 +235,15 @@ export function AppPageHost({
     showSessionsActiveIn(since === null ? null : { dayStart: since, dayEndExclusive: new Date(until).setHours(24, 0, 0, 0) }, project);
   }, [showSessionsActiveIn]);
   const handleShowGateway = useCallback(() => {
-    navigateToPage("providers");
-  }, [navigateToPage]);
+    goDrillDown("providers", { providerView: "gateway-overview" });
+  }, [goDrillDown]);
   const handleOpenObservability = useCallback((harnessId?: string) => {
     setObservabilityFocus((current) => ({
       harnessId: harnessId ?? "all",
       requestId: (current?.requestId ?? 0) + 1,
     }));
-    navigateToPage("observability");
-  }, [navigateToPage]);
+    goDrillDown("observability", { obsView: "issues", obsIssueKey: null });
+  }, [goDrillDown]);
   const handleFocusIslandTask = useCallback((taskId: string) => {
     void window.sessionSearch.focusIslandTask?.(taskId).catch(() => undefined);
   }, []);
@@ -220,22 +269,24 @@ export function AppPageHost({
     }
     void sessionDetail.openLocal(session, hit, spanIds);
   };
-  const openIndexedSessionByKey = (sessionKey: string, focus?: readonly string[] | TurnFocus): void => {
+  const openIndexedSessionByKey = (sessionKey: string, focus?: readonly string[] | TurnFocus, openTrajectory = false): void => {
     void (async () => {
       const session = await window.sessionSearch.getSession(sessionKey);
       if (!session) throw new Error(localize(language, "This Session is no longer indexed. Refresh and try again.", "该会话已不在索引中，请刷新后重试。"));
       const isSpanFocus = Array.isArray(focus);
       const hit = focus && !isSpanFocus ? turnHit(focus as TurnFocus) : undefined;
-      openTargetSession(session, hit, isSpanFocus ? focus : undefined);
+      openTargetSession(session, hit, isSpanFocus ? focus : openTrajectory ? [] : undefined);
     })().catch(reportSessionDetailError);
   };
   return (
     <div className="app-page-host">
       {visitedPages.has("workbench") || activePage === "workbench" ? (
         <KeepAlivePane active={activePage === "workbench"}>
+          <PageErrorBoundary pageName={t("Workbench", "工作台")} language={language}>
           <WorkbenchPage
             stats={workbench.stats}
             statsPeriod={workbench.statsPeriod}
+            indexStatus={indexStatus}
             recentAgents={workbench.recentAgents}
             recentAgentsFailed={workbench.recentAgentsFailed}
             statsRefreshing={workbench.statsRefreshing}
@@ -263,13 +314,17 @@ export function AppPageHost({
             onOpenIslandTrajectory={handleOpenIslandTrajectory}
             onShareIslandTaskToTeam={handleShareIslandTaskToTeam}
           />
+          </PageErrorBoundary>
         </KeepAlivePane>
       ) : null}
 
       {visitedPages.has("sessions") || activePage === "sessions" ? (
         <KeepAlivePane active={activePage === "sessions"}>
+          <PageErrorBoundary pageName={t("Sessions", "会话")} language={language}>
           <SessionsPage
             detailPane={inlineSessionDetail}
+            sidebarCollapsed={secondarySidebarCollapsed}
+            onToggleSidebar={onToggleSecondarySidebar}
             model={{
               active: activePage === "sessions",
               language,
@@ -286,6 +341,7 @@ export function AppPageHost({
               collapsedProjectGroups: sessionTree.collapsedEnvironments,
               expandedTreeProjects: sessionTree.expandedProjects,
               source: catalog.source,
+              visibility: catalog.visibility,
               origin: catalog.origin,
               originCounts: catalog.originCounts,
               invocationSurface: catalog.invocationSurface,
@@ -333,6 +389,7 @@ export function AppPageHost({
               toggleProjectTag: catalog.toggleProjectTag,
               deleteTag: sessionActions.setDeleteTagName,
               setSource: catalog.setSource,
+              setVisibility: catalog.setVisibility,
               setOrigin: catalog.setOrigin,
               setInvocationSurface: catalog.setInvocationSurface,
               setTag: catalog.setTag,
@@ -375,26 +432,36 @@ export function AppPageHost({
               openOrphanCleanup: () => void bulkDelete.openOrphanCleanup(),
             }}
           />
+          </PageErrorBoundary>
         </KeepAlivePane>
       ) : null}
 
       {/* Its first list takes a while to read, so it starts once the sessions are indexed instead of on the first visit. */}
       {visitedPages.has("observability") || activePage === "observability" || typeof indexStatus?.lastIndexedAt === "number" ? (
         <KeepAlivePane active={activePage === "observability"} fallback={pageLoadingFallback}>
+          <PageErrorBoundary pageName={t("Observability", "观测")} language={language}>
           <AgentObservabilityPage
             active={activePage === "observability"}
             language={language}
             indexStatus={indexStatus}
-            onOpenSessionByKey={openIndexedSessionByKey}
+            onOpenSessionByKey={(sessionKey, focus) => openIndexedSessionByKey(sessionKey, focus, true)}
             focusRequest={observabilityFocus}
+            view={obsView}
+            onViewChange={onObsViewChange}
+            selectedIssueKey={obsIssueKey}
+            onSelectIssueKey={onObsIssueKeyChange}
+            onBackFromIssue={onBackFromObsIssue}
           />
+          </PageErrorBoundary>
         </KeepAlivePane>
       ) : null}
 
       {visitedPages.has("skills") || activePage === "skills" ? (
         <KeepAlivePane active={activePage === "skills"} fallback={pageLoadingFallback}>
+          <PageErrorBoundary pageName={t("Skills", "Skills")} language={language}>
           <SkillsPage
             active={activePage === "skills"}
+            sidebarCollapsed={secondarySidebarCollapsed}
             onOpenTeamSpace={openTeamSpace}
             snapshot={skills.snapshot}
             syncSnapshot={skills.syncSnapshot}
@@ -427,52 +494,68 @@ export function AppPageHost({
             })}
             initialDiscoveryOpen={pageRequest?.page === "skills"}
             onInitialDiscoveryConsumed={consumePageRequest}
+            discoveryOpen={skillDiscoveryOpen}
+            onDiscoveryOpenChange={onSkillDiscoveryOpenChange}
           />
+          </PageErrorBoundary>
         </KeepAlivePane>
       ) : null}
 
       {visitedPages.has("mcp") || activePage === "mcp" ? (
         <KeepAlivePane active={activePage === "mcp"} fallback={pageLoadingFallback}>
+          <PageErrorBoundary pageName="MCP" language={language}>
           <McpPage
-            active={activePage === "mcp"} language={language} revealLabel={revealLabel} initialServers={feeds.workbenchMcpServers}
+            active={activePage === "mcp"} sidebarCollapsed={secondarySidebarCollapsed} language={language} revealLabel={revealLabel} initialServers={feeds.workbenchMcpServers}
             onOpenStep={(sessionKey, spanId) => openIndexedSessionByKey(sessionKey, [spanId])} onOpenTeamSpace={openTeamSpace}
           />
+          </PageErrorBoundary>
         </KeepAlivePane>
       ) : null}
 
       {visitedPages.has("memories") || activePage === "memories" ? (
         <KeepAlivePane active={activePage === "memories"} fallback={pageLoadingFallback}>
+          <PageErrorBoundary pageName={t("Memory", "经验卡")} language={language}>
           <MemoryPage
+            active={activePage === "memories"}
+            sidebarCollapsed={secondarySidebarCollapsed}
             language={language}
             settings={appSettings}
             gatewayModelLabel={feeds.gatewayBuiltInModelLabel}
             onSettingsChange={updateSettings}
             onOpenAgentModel={openAgentModel}
+            onSkillCreated={() => void skills.load({ silent: true })}
             onViewSource={(sessionKey, turnIndex) => {
               void (async () => {
                 const session = await window.sessionSearch.getSession(sessionKey);
                 if (!session) throw new Error(localize(language, "The source Session is no longer indexed.", "来源会话已不在索引中。"));
                 const turn = (await window.sessionSearch.listSessionTurns(sessionKey)).find((item) => item.turnIndex === turnIndex);
-                navigateToPage("sessions");
+                goDrillDown("sessions", { sessionKey: session.sessionKey });
                 window.requestAnimationFrame(() => void sessionDetail.openLocal(session, turn ? turnHit(turn) : undefined));
               })().catch(reportSessionDetailError);
             }}
           />
+          </PageErrorBoundary>
         </KeepAlivePane>
       ) : null}
 
       {visitedPages.has("providers") || activePage === "providers" ? (
         <KeepAlivePane active={activePage === "providers"} fallback={pageLoadingFallback}>
+          <PageErrorBoundary pageName={t("Models & Gateway", "模型网关")} language={language}>
           <ProviderPage
             language={language}
             requestedView={pageRequest?.page === "providers" ? pageRequest.view : null}
             onRequestedViewConsumed={consumePageRequest}
+            onOpenMcp={() => goDrillDown("mcp")}
+            view={providerView}
+            onViewChange={onProviderViewChange}
           />
+          </PageErrorBoundary>
         </KeepAlivePane>
       ) : null}
 
       {visitedPages.has("team-space") || activePage === "team-space" ? (
         <KeepAlivePane active={activePage === "team-space"} fallback={<p role="status">{t("Loading team space…", "正在读取团队空间…")}</p>}>
+          <PageErrorBoundary pageName={t("Team Space", "团队空间")} language={language}>
           <TeamWorkspacePage
             drafts={teamPushDrafts}
             onPushed={(keys) => setTeamPushDrafts((previous) => previous.filter((item) => !keys.includes(item.item.key)))}
@@ -480,7 +563,10 @@ export function AppPageHost({
             language={language}
             settingsOpen={settingsOpen}
             onOpenSettings={() => { setSettingsInitialSection("team"); setSettingsOpen(true); }}
+            tab={teamTab}
+            onTabChange={onTeamTabChange}
           />
+          </PageErrorBoundary>
         </KeepAlivePane>
       ) : null}
     </div>

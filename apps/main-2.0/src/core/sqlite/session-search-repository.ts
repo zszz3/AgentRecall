@@ -12,7 +12,7 @@ import type {
 import { AGENT_RECALL_INVOCATION_SURFACES } from "../../shared/runtime-invocation";
 import { LIVE_SESSION_INACTIVITY_TIMEOUT_MS } from "../refresh-policy";
 import { escapeLike, parseSearchClauses } from "../session-search-query";
-import { isSessionSource } from "../session-sources";
+import { isSessionSource, SESSION_SOURCE_DESCRIPTORS } from "../session-sources";
 import { canonicalModelName } from "../model-pricing";
 import { rankedModelEvents } from "./model-events";
 import type { SqliteDatabase } from "./database";
@@ -31,6 +31,7 @@ import {
   projectPathMatchVariants,
   searchSnippet,
   searchTerms,
+  sqliteAutomaticTaskSql,
   sqliteAvailableSourcesSql,
   sqliteSessionOriginPredicate,
   type SqliteSessionRow,
@@ -43,15 +44,12 @@ const TITLE_TERMS_SCORE = 400;
 
 const LIVE_SESSION_KEY_SQL = `
   case
-    when sessions.source in ('claude-cli', 'claude-app', 'claude-internal') then 'claude:' || sessions.raw_id
-    when sessions.source in ('codex-cli', 'codex-app', 'codex-internal') then 'codex:' || sessions.raw_id
-    when sessions.source = 'tclaude-cli' then 'tclaude:' || sessions.raw_id
-    when sessions.source = 'tcodex-cli' then 'tcodex:' || sessions.raw_id
-    when sessions.source = 'codebuddy-cli' then 'codebuddy:' || sessions.raw_id
-    when sessions.source = 'workbuddy-cli' then 'workbuddy:' || sessions.raw_id
-    when sessions.source = 'codewiz-cli' then 'codewiz:' || sessions.raw_id
-    when sessions.source = 'trae' then 'trae:' || sessions.raw_id
-    when sessions.source = 'qoder' then 'qoder:' || sessions.raw_id
+    when sessions.source = 'claude-internal' then 'claude:' || sessions.raw_id
+    when sessions.source = 'codex-internal' then 'codex:' || sessions.raw_id
+${SESSION_SOURCE_DESCRIPTORS
+  .filter((descriptor) => descriptor.liveFamily !== null)
+  .map((descriptor) => `    when sessions.source = '${descriptor.id}' then '${descriptor.liveFamily}:' || sessions.raw_id`)
+  .join("\n")}
     else null
   end
 `;
@@ -322,7 +320,9 @@ export class SqliteSessionSearchRepository {
       baseFilterParams.push(JSON.stringify(this.modelSessionKeys(options.modelUsage)));
     }
 
-    if (options.projectPath) {
+    if (options.projectPath === "") {
+      baseFilters.push("trim(sessions.project_path) = ''");
+    } else if (options.projectPath) {
       const matches = options.agentSearch ? agentProjectMatcher(options.projectPath) : null;
       const variants = matches
         ? this.database.all<{ project_path: string }>("select distinct project_path from sessions")
@@ -351,13 +351,50 @@ export class SqliteSessionSearchRepository {
       }
     }
 
-    if (Number.isFinite(options.dateFrom)) {
-      baseFilters.push(`${SQLITE_SESSION_ACTIVITY_SQL} >= ?`);
-      baseFilterParams.push(Math.trunc(options.dateFrom as number));
-    }
-    if (Number.isFinite(options.dateTo)) {
-      baseFilters.push(`${SQLITE_SESSION_ACTIVITY_SQL} <= ?`);
-      baseFilterParams.push(Math.trunc(options.dateTo as number));
+    const hasDateFrom = Number.isFinite(options.dateFrom);
+    const hasDateTo = Number.isFinite(options.dateTo);
+    if (hasDateFrom || hasDateTo) {
+      const activityConds: string[] = [];
+      const activityParams: SQLInputValue[] = [];
+      const tokenConds: string[] = [];
+      const tokenParams: SQLInputValue[] = [];
+      if (hasDateFrom) {
+        const fromMs = Math.trunc(options.dateFrom as number);
+        activityConds.push(`${SQLITE_SESSION_ACTIVITY_SQL} >= ?`);
+        activityParams.push(fromMs);
+        tokenConds.push("te.occurred_at >= ?");
+        tokenParams.push(fromMs);
+      }
+      if (hasDateTo) {
+        const toMs = Math.trunc(options.dateTo as number);
+        activityConds.push(`${SQLITE_SESSION_ACTIVITY_SQL} <= ?`);
+        activityParams.push(toMs);
+        tokenConds.push("te.occurred_at <= ?");
+        tokenParams.push(toMs);
+      }
+      const childClause = options.excludeSubagents
+        ? ` or exists (
+            select 1
+            from sessions child
+            join token_events te on te.session_key = child.session_key
+            where child.environment_id = sessions.environment_id
+              and child.source = sessions.source
+              and child.parent_session_id = sessions.raw_id
+              and child.is_subagent = 1
+              and child.hidden = 0
+              and ${tokenConds.join(" and ")}
+          )`
+        : "";
+      baseFilters.push(`(
+        (${activityConds.join(" and ")})
+        or exists (
+          select 1 from token_events te
+          where te.session_key = sessions.session_key
+            and ${tokenConds.join(" and ")}
+        )${childClause}
+      )`);
+      baseFilterParams.push(...activityParams, ...tokenParams);
+      if (options.excludeSubagents) baseFilterParams.push(...tokenParams);
     }
 
     if (options.tag) {
@@ -436,6 +473,9 @@ export class SqliteSessionSearchRepository {
     }
     const originFilter = sqliteSessionOriginPredicate(options.origin);
     if (originFilter) pageFilters.push(originFilter);
+    if (options.excludeAutomatic && options.origin !== "automatic") {
+      pageFilters.push(`not (${sqliteAutomaticTaskSql} and not (${SQLITE_AGENTRECALL_CREATED_SESSION_SQL}))`);
+    }
 
     const sortBy = options.sortBy ?? "smart";
     let rankingColumns = "";

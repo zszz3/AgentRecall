@@ -65,6 +65,13 @@ describe("LocalModelGateway", () => {
     const status = await gateway.start();
     expect(status.running).toBe(true);
 
+    const healthResponse = await fetch(`${status.baseUrl}/health`);
+    expect(healthResponse.status).toBe(200);
+    const healthBody = await healthResponse.json() as { ok: boolean; status: Record<string, unknown> };
+    expect(healthBody.ok).toBe(true);
+    expect(healthBody.status.running).toBe(true);
+    expect(healthBody.status.localToken).toBeUndefined();
+
     const response = await fetch(`${status.baseUrl}/agent/claude-code/v1/messages`, {
       method: "POST",
       headers: {
@@ -124,7 +131,7 @@ describe("LocalModelGateway", () => {
 
     const response = await fetch(`${status.baseUrl}/v1/chat/completions`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", authorization: "Bearer ar-gw-local-test" },
       body: JSON.stringify({ model: "m1", messages: [{ role: "user", content: "hi" }] }),
     });
     expect(response.status).toBe(401);
@@ -151,7 +158,7 @@ describe("LocalModelGateway", () => {
     const { baseUrl } = await gateway.start();
     for (const route of ["responses", "chat/completions", "messages"]) {
       const response = await fetch(`${baseUrl}/agent/codex/v1/${route}`, {
-        method: "POST", headers: { "content-type": "application/json" },
+        method: "POST", headers: { "content-type": "application/json", authorization: "Bearer ar-gw-test" },
         body: JSON.stringify({ model: "gpt-5", stream: true, messages: [{ role: "user", content: "Hello" }] }),
       });
       expect(await response.text()).toContain("partial");
@@ -191,7 +198,7 @@ describe("LocalModelGateway", () => {
 
     const response = await fetch(`${status.baseUrl}/agent/codex/v1/responses`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", authorization: "Bearer ar-gw-local-test" },
       body: JSON.stringify({
         model: "gpt-5",
         stream: true,
@@ -248,7 +255,7 @@ describe("LocalModelGateway", () => {
 
     const res = await fetch(`${status.baseUrl}/agent/claude-code/v1/messages`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", "x-api-key": "ar-gw-local-test" },
       body: JSON.stringify({
         model: "claude-opus-5-5",
         metadata: { user_id: "user_abc_account_def_session_8f3e92a1-1234-4567-89ab-cdef01234567" },
@@ -280,5 +287,98 @@ describe("LocalModelGateway", () => {
     });
     expect(rec.wirePrompt!.toolSchemaChars).toBeGreaterThan(120);
     expect(rec.wirePrompt!.toolResultChars).toBeGreaterThanOrEqual(4_000);
+  });
+
+  it("rejects unauthenticated requests to /v1/models and inference routes with 401", async () => {
+    const gateway = new LocalModelGateway({
+      port: 0,
+      localToken: "ar-gw-secret-token",
+      resolveRoutes: async () => [],
+      listModels: async () => [{ id: "m1", ownedBy: "test" }],
+    });
+    runningGateways.push(gateway);
+    const status = await gateway.start();
+
+    const modelsRes = await fetch(`${status.baseUrl}/v1/models`);
+    expect(modelsRes.status).toBe(401);
+    const chatRes = await fetch(`${status.baseUrl}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "text/plain" },
+      body: JSON.stringify({ model: "m1", messages: [{ role: "user", content: "hi" }] }),
+    });
+    expect(chatRes.status).toBe(401);
+    const authedModels = await fetch(`${status.baseUrl}/v1/models`, {
+      headers: { authorization: "Bearer ar-gw-secret-token" },
+    });
+    expect(authedModels.status).toBe(200);
+  });
+  it("records mid-stream SSE errors via onRequestRecord and emits a live error event", async () => {
+    const records: GatewayRequestRecord[] = [];
+    const liveEvents: GatewayLiveEvent[] = [];
+
+    const fakeFetch: typeof fetch = vi.fn(async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode("data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n"));
+        },
+        pull() {
+          throw new Error("upstream stream reset sk-stream-secret");
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { "content-type": "text/event-stream" },
+      });
+    });
+
+    const gateway = new LocalModelGateway({
+      port: 0,
+      localToken: "ar-gw-local-test",
+      resolveRoutes: async () => [{
+        providerId: "p1",
+        providerName: "StreamProvider",
+        protocol: "openai_chat",
+        baseUrl: "https://stream.test/v1",
+        apiKey: "sk-stream-secret",
+        model: "gpt-stream",
+      }],
+      listModels: async () => [{ id: "gpt-stream", ownedBy: "StreamProvider" }],
+      onRequestRecord: (record) => records.push(record),
+      onLiveEvent: (event) => liveEvents.push(event),
+      fetchImpl: fakeFetch,
+    });
+    runningGateways.push(gateway);
+    const status = await gateway.start();
+
+    const response = await fetch(`${status.baseUrl}/agent/codex/v1/chat/completions`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: "Bearer ar-gw-local-test",
+      },
+      body: JSON.stringify({
+        model: "gpt-stream",
+        stream: true,
+        messages: [{ role: "user", content: "hi" }],
+      }),
+    });
+    expect(response.status).toBe(200);
+    await response.text().catch(() => "");
+
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({
+      agentId: "codex",
+      upstreamProviderName: "StreamProvider",
+      upstreamModel: "gpt-stream",
+      statusCode: 502,
+    });
+    expect(records[0]!.error).toContain("upstream stream reset");
+    expect(records[0]!.error).not.toContain("sk-stream-secret");
+    expect(liveEvents.map((event) => event.phase)).toEqual(["start", "error"]);
+    expect(liveEvents[1]).toMatchObject({
+      agentId: "codex",
+      model: "gpt-stream",
+    });
+    expect(liveEvents[1]!.summary).not.toContain("sk-stream-secret");
   });
 });

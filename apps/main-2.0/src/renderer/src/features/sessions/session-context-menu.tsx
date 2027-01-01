@@ -5,11 +5,14 @@ import {
   Copy,
   Download,
   Ellipsis,
+  Eye,
+  EyeOff,
   FolderOpen,
   ListChecks,
   Pencil,
   Play,
   Share2,
+  Star,
   Tag,
   Terminal,
   Trash2,
@@ -40,6 +43,8 @@ export function SessionContextMenu({
   onShareTeam,
   onRename,
   onAddTag,
+  onToggleFavorite,
+  onToggleHidden,
   onSelectMultiple,
   onResume,
   onResumeIterm,
@@ -64,6 +69,8 @@ export function SessionContextMenu({
   onShareTeam(): void;
   onRename(): void;
   onAddTag(): void;
+  onToggleFavorite?(): void;
+  onToggleHidden?(): void;
   onSelectMultiple(): void;
   onResume(): void;
   onResumeIterm(): void;
@@ -84,11 +91,16 @@ export function SessionContextMenu({
   const cached = session.sourceAvailable === false;
   const sourceLabel = SOURCE_LABEL[session.source];
 
+  const promoteOpenApp = !canResume && canOpenApp && showMacActions;
+  const openAppLabel = session.source === "antigravity"
+    ? l("Open in Antigravity", "在 Antigravity 中打开")
+    : l(`Open in ${sourceLabel}`, `在 ${sourceLabel} 中打开`);
+
   const more: ContextMenuAction[] = [
     ...(canResume && showMacActions && session.source !== "codex-app"
       ? [{ key: "iterm", label: l("Resume in iTerm", "在 iTerm 中恢复"), icon: <Terminal size={ICON_SIZE} />, onSelect: onResumeIterm }]
       : []),
-    ...(canOpenApp && showMacActions
+    ...(canOpenApp && showMacActions && !promoteOpenApp
       ? [{ key: "app", label: l("Open native app", "打开原生应用"), icon: <AppWindow size={ICON_SIZE} />, unavailable: remote ? remoteOpenAppTitle(language) : undefined, onSelect: onOpenApp }]
       : []),
     {
@@ -117,17 +129,41 @@ export function SessionContextMenu({
       label={l("Session actions", "会话操作")}
       onClose={onClose}
       items={[
-        {
-          key: "resume",
-          label: session.source === "codex-app"
-            ? l("Open in Codex", "在 Codex 中打开")
-            : canResume ? l("Resume in terminal", "在终端恢复") : l("Resume", "恢复"),
-          icon: <Play size={ICON_SIZE} />,
-          unavailable: canResume ? undefined : l(`${sourceLabel} sessions cannot be resumed`, `暂不支持恢复 ${sourceLabel} 会话`),
-          onSelect: onResume,
-        },
+        promoteOpenApp
+          ? {
+              key: "open-app",
+              label: openAppLabel,
+              icon: <AppWindow size={ICON_SIZE} />,
+              unavailable: remote ? remoteOpenAppTitle(language) : undefined,
+              onSelect: onOpenApp,
+            }
+          : {
+              key: "resume",
+              label: session.source === "codex-app"
+                ? l("Open in Codex", "在 Codex 中打开")
+                : canResume ? l("Resume in terminal", "在终端恢复") : l("Resume", "恢复"),
+              icon: <Play size={ICON_SIZE} />,
+              unavailable: canResume ? undefined : l(`${sourceLabel} sessions cannot be resumed`, `暂不支持恢复 ${sourceLabel} 会话`),
+              onSelect: onResume,
+            },
         { key: "rename", label: l("Rename…", "重命名…"), icon: <Pencil size={ICON_SIZE} />, onSelect: onRename },
         { key: "tag", label: l("Add tag…", "添加标签…"), icon: <Tag size={ICON_SIZE} />, onSelect: onAddTag },
+        ...(onToggleFavorite
+          ? [{
+              key: "favorite",
+              label: session.favorited ? l("Remove favorite", "取消收藏") : l("Favorite", "收藏"),
+              icon: <Star size={ICON_SIZE} />,
+              onSelect: onToggleFavorite,
+            }]
+          : []),
+        ...(onToggleHidden
+          ? [{
+              key: "hidden",
+              label: session.hidden ? l("Unhide session", "取消隐藏") : l("Hide session", "隐藏会话"),
+              icon: session.hidden ? <Eye size={ICON_SIZE} /> : <EyeOff size={ICON_SIZE} />,
+              onSelect: onToggleHidden,
+            }]
+          : []),
         "separator",
         {
           key: "copy", label: l("Copy", "复制"), icon: <Copy size={ICON_SIZE} />,
