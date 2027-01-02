@@ -22,7 +22,6 @@ const request = z.strictObject({
 
 export type SimilarRequest = z.infer<typeof request>;
 export interface SimilarMatch { session: SessionSearchResult; hit: SessionMatchHit }
-export interface SimilarResult { matches: SimilarMatch[]; semantic: boolean }
 export interface SimilarProgress { done: number; total: number }
 /** Private to a single background run. Only a reconciled count can complete the run. */
 export interface SimilarIndexBatch extends SimilarProgress { cursor?: number }
@@ -36,7 +35,7 @@ export interface SemanticIndexStatus extends SimilarProgress {
 }
 export type SimilarWorkerRequest =
   | { type: "index"; limit: number; previous?: SimilarIndexBatch }
-  | { type: "search"; request: SimilarRequest; semantic: boolean };
+  | { type: "search"; request: SimilarRequest };
 export const SIMILAR = {
   search: defineIpcRequest("similar:search", z.tuple([request])),
   index: defineIpcRequest("similar:index", z.tuple([z.enum(["status", "retry", "remove"])])),

@@ -9,12 +9,12 @@ import type { SemanticIndexStatus, SimilarRequest } from "../../shared/ipc/simil
 import { encoderVersion, type ModelFetch } from "./bge-model";
 import { SimilarSessionService } from "./similar-session-service";
 
-// Stands in for the built worker: 40 questions indexed in requested batches, searches echo their mode.
+// Stands in for the built worker: 40 questions indexed in requested batches, searches answer with a marker.
 const fakeWorker = `const { parentPort } = require("node:worker_threads");
 let done = 0;
 parentPort.on("message", (message) => parentPort.postMessage(message.type === "index"
   ? { result: { done: done = Math.min(40, done + message.limit), total: 40 } }
-  : { result: [message.semantic] }));`;
+  : { result: ["match"] }));`;
 
 let root: string;
 let db: SqliteDatabase;
@@ -55,19 +55,19 @@ it("reports a failed download, then indexes in the background once the model is 
   expect(statuses.map(status => status.phase)).toEqual(["downloading", "failed"]);
   expect(statuses.at(-1)).toMatchObject({ failure: "download", installed: false });
   expect(await readdir(model())).toEqual([]);
-  expect(await service.search(request)).toEqual({ matches: [false], semantic: false });
+  expect(await service.search(request)).toEqual([]);
 
   await mkdir(join(model(), encoderVersion.split(":")[1]));
   service.indexPending();
   await settled("ready");
   expect(statuses.at(-1)).toEqual({ phase: "ready", done: 40, total: 40, installed: true });
   expect(statuses.filter(status => status.phase === "indexing").length).toBeGreaterThan(1);
-  expect(await service.search(request)).toEqual({ matches: [true], semantic: true });
+  expect(await service.search(request)).toEqual(["match"]);
 
   enabled = false;
   service.settingsChanged();
   expect(statuses.at(-1)).toEqual({ phase: "off", done: 0, total: 0, installed: true });
-  expect(await service.search(request)).toEqual({ matches: [false], semantic: false });
+  expect(await service.search(request)).toEqual([]);
   await service.remove();
   expect(statuses.at(-1)).toEqual({ phase: "off", done: 0, total: 0, installed: false });
   expect(db.get("SELECT * FROM question_embeddings")).toBeUndefined();
@@ -107,8 +107,8 @@ it("serves a queued search before rechecking a refresh during the final batch", 
     let batches = 0;
     parentPort.on("message", message => {
       if (message.type === "search") return parentPort.postMessage({ result: [batches] });
-      const reply = () => parentPort.postMessage({ result: { done: batches, total: batches } });
-      if (++batches > 1) return reply();
+      const reply = () => parentPort.postMessage({ result: { done: batches, total: Math.max(2, batches) } });
+      if (++batches !== 2) return reply();
       gate.onmessage = reply;
       gate.postMessage("snapshot");
     });`);
@@ -120,9 +120,9 @@ it("serves a queued search before rechecking a refresh during the final batch", 
     service.indexPending();
     const search = service.search(request);
     gate.postMessage("finish");
-    expect((await search).matches).toEqual([1]);
+    expect(await search).toEqual([2]);
     await settled("ready");
-    expect(statuses.filter(status => status.phase === "ready").map(status => status.done)).toEqual([2]);
+    expect(statuses.filter(status => status.phase === "ready").map(status => status.done)).toEqual([3]);
   } finally {
     gate.close();
   }

@@ -56,7 +56,7 @@ import { createAgentModelApi } from "./agent-model";
 import { createAgentMcpApi } from "./agent-mcp";
 import { createExperienceCardsApi } from "./experience-cards";
 import { createDiscoveryApi } from "./discovery";
-import { SIMILAR, type SemanticIndexStatus, type SimilarRequest, type SimilarResult } from "../shared/ipc/similar-sessions";
+import { SIMILAR, type SemanticIndexStatus, type SimilarMatch, type SimilarRequest } from "../shared/ipc/similar-sessions";
 import { createTeamWorkspaceApi } from "./team-workspace";
 import { createSkillsApi } from "./skills";
 import { createIslandApi } from "./island";
@@ -76,7 +76,7 @@ const api = {
   askAiAssistant: (messages: AiChatMessage[]): Promise<AiAssistantReply> => ipcRenderer.invoke("ai:assistant-chat", messages),
   searchSessions: (options: SearchOptions): Promise<SessionSearchResult[]> => ipcRenderer.invoke("search:sessions", options),
   searchSessionPage: (options: SearchOptions): Promise<SessionSearchPage> => ipcRenderer.invoke("search:session-page", options),
-  similarSessions: (request: SimilarRequest): Promise<SimilarResult> => ipcRenderer.invoke(SIMILAR.search.channel, request),
+  similarSessions: (request: SimilarRequest): Promise<SimilarMatch[]> => ipcRenderer.invoke(SIMILAR.search.channel, request),
   semanticIndex: (action: "status" | "retry" | "remove"): Promise<SemanticIndexStatus> =>
     ipcRenderer.invoke(SIMILAR.index.channel, action),
   onSemanticIndexStatus: (callback: (status: SemanticIndexStatus) => void) => {

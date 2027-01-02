@@ -307,6 +307,7 @@ export function AppPageHost({
               contextMenuKey: sessionActions.contextMenu?.session.sessionKey ?? null,
               sessions: catalog.displayedResults,
               partialMatches: catalog.partialMatches,
+              semanticSearch: Boolean(appSettings?.semanticIndexEnabled),
               hasMore: catalog.hasMore,
               loadingMore: catalog.loadingMore,
               currentPage: catalog.currentPage,
