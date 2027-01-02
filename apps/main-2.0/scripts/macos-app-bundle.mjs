@@ -65,7 +65,16 @@ export async function verifyMacosApp(appPath) {
 export async function assembleMacosApp(packageRoot) {
   if (process.platform !== "darwin") throw new Error("Local macOS packaging requires macOS.");
   packageRoot = await fs.realpath(packageRoot);
-  for (const file of ["package.json", "out/main/index.js", "out/preload/index.mjs", "out/renderer/index.html", "out/mcp/skill-entry.js", "assets/app-icon.png"]) await fs.access(path.join(packageRoot, file));
+  const macosIconPath = path.join(packageRoot, "assets/app-icon-macos.png");
+  const fallbackIconPath = path.join(packageRoot, "assets/app-icon.png");
+  let sourceIconPath = fallbackIconPath;
+  try {
+    await fs.access(macosIconPath);
+    sourceIconPath = macosIconPath;
+  } catch {
+    await fs.access(fallbackIconPath);
+  }
+  for (const file of ["package.json", "out/main/index.js", "out/preload/index.mjs", "out/renderer/index.html", "out/mcp/skill-entry.js"]) await fs.access(path.join(packageRoot, file));
   const runtime = path.join(packageRoot, "node_modules/electron/dist/Electron.app");
   await fs.access(path.join(runtime, "Contents/MacOS/Electron"));
   const manifest = JSON.parse(await fs.readFile(path.join(packageRoot, "package.json"), "utf8"));
@@ -98,7 +107,7 @@ export async function assembleMacosApp(packageRoot) {
     execFileSync("/usr/bin/plutil", ["-remove", "ElectronAsarIntegrity", plist]);
     await fs.rm(path.join(resources, "default_app.asar"));
     await fs.rm(path.join(resources, "electron.icns"));
-    const icon = generateIcnsFile(path.join(packageRoot, "assets/app-icon.png"), outputRoot);
+    const icon = generateIcnsFile(sourceIconPath, outputRoot);
     if (!icon) throw new Error("Could not generate the app icon.");
     await fs.copyFile(icon, path.join(resources, "AppIcon.icns"));
     const signing = await signMacosAppAdHoc(appPath);
