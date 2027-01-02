@@ -110,6 +110,15 @@ export function SessionDetailHost(props: SessionDetailHostProps): ReactElement {
           () => window.sessionSearch.resumeSessionInIterm(session.sessionKey),
           t("Resume command sent to iTerm.", "恢复命令已发送到 iTerm。"),
         ),
+        openApp: (session) => void sessionActions.runAction(
+          session.source === "antigravity"
+            ? t("Opening Antigravity", "正在打开 Antigravity")
+            : t("Opening native app", "正在打开原生应用"),
+          () => window.sessionSearch.openNativeApp(session.sessionKey),
+          session.source === "antigravity"
+            ? t("Antigravity opened.", "已打开 Antigravity。")
+            : t("Native app opened.", "原生应用已打开。"),
+        ),
         migrate: onMigrate,
         shareTurns: (session, turnIds) => {
           const entries: TeamPushDraft[] = sessionDetail.turns

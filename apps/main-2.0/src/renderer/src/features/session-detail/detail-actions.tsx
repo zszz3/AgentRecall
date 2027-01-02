@@ -1,5 +1,5 @@
 import type { ReactElement, ReactNode } from "react";
-import { ArrowRightLeft, ChevronDown, CloudUpload, Copy, Download, FolderOpen, Play, Tag, Terminal as TerminalIcon, Trash2 } from "lucide-react";
+import { ArrowRightLeft, ChevronDown, CloudUpload, Copy, Download, ExternalLink, FolderOpen, Play, Tag, Terminal as TerminalIcon, Trash2 } from "lucide-react";
 import { canDeleteSessionLocally } from "../../../../core/session-environment";
 import { isSessionSource, sessionSourceDescriptor } from "../../../../core/session-sources";
 import type { SessionSearchResult } from "../../../../core/types";
@@ -19,11 +19,13 @@ export function DetailActions({
   revealLabel,
   showItermAction,
   canResume,
+  canOpenApp = false,
   canMigrate,
   migrationTitle,
   remoteUploadDisabled,
   onResume,
   onResumeIterm,
+  onOpenApp,
   onReveal,
   onAddTag,
   onMigrate,
@@ -42,11 +44,13 @@ export function DetailActions({
   revealLabel: string;
   showItermAction: boolean;
   canResume: boolean;
+  canOpenApp?: boolean;
   canMigrate: boolean;
   migrationTitle: string;
   remoteUploadDisabled: boolean;
   onResume: () => void;
   onResumeIterm: () => void;
+  onOpenApp?: () => void;
   onReveal: () => void;
   onAddTag: () => void;
   onMigrate: () => void;
@@ -70,12 +74,22 @@ export function DetailActions({
       ? `${l(`Show session file in ${revealLabel}`, `在 ${revealLabel} 中定位会话文件`)}\n${session.filePath}`
       : l(`Show in ${revealLabel}`, `在 ${revealLabel} 中显示`);
 
+  const openAppLabel = session.source === "antigravity"
+    ? l("Open in Antigravity", "在 Antigravity 中打开")
+    : session.source === "claude-app"
+      ? l("Open in Claude", "在 Claude 中打开")
+      : l("Open App", "打开应用");
+
   return (
     <div className="detail-actions">
       <div className="detail-action-group">
         {canResume ? (
           <button className="primary" onClick={onResume} disabled={actionRunning}>
             <Play size={12} /> {session.source === "codex-app" ? l("Open in Codex", "在 Codex 中打开") : l("Resume", "恢复")}
+          </button>
+        ) : canOpenApp && onOpenApp ? (
+          <button className="primary" onClick={onOpenApp} disabled={actionRunning}>
+            <ExternalLink size={12} /> {openAppLabel}
           </button>
         ) : null}
         {canResume && showItermAction ? (

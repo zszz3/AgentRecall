@@ -84,11 +84,16 @@ export function SessionContextMenu({
   const cached = session.sourceAvailable === false;
   const sourceLabel = SOURCE_LABEL[session.source];
 
+  const promoteOpenApp = !canResume && canOpenApp && showMacActions;
+  const openAppLabel = session.source === "antigravity"
+    ? l("Open in Antigravity", "在 Antigravity 中打开")
+    : l(`Open in ${sourceLabel}`, `在 ${sourceLabel} 中打开`);
+
   const more: ContextMenuAction[] = [
     ...(canResume && showMacActions && session.source !== "codex-app"
       ? [{ key: "iterm", label: l("Resume in iTerm", "在 iTerm 中恢复"), icon: <Terminal size={ICON_SIZE} />, onSelect: onResumeIterm }]
       : []),
-    ...(canOpenApp && showMacActions
+    ...(canOpenApp && showMacActions && !promoteOpenApp
       ? [{ key: "app", label: l("Open native app", "打开原生应用"), icon: <AppWindow size={ICON_SIZE} />, unavailable: remote ? remoteOpenAppTitle(language) : undefined, onSelect: onOpenApp }]
       : []),
     {
@@ -117,15 +122,23 @@ export function SessionContextMenu({
       label={l("Session actions", "会话操作")}
       onClose={onClose}
       items={[
-        {
-          key: "resume",
-          label: session.source === "codex-app"
-            ? l("Open in Codex", "在 Codex 中打开")
-            : canResume ? l("Resume in terminal", "在终端恢复") : l("Resume", "恢复"),
-          icon: <Play size={ICON_SIZE} />,
-          unavailable: canResume ? undefined : l(`${sourceLabel} sessions cannot be resumed`, `暂不支持恢复 ${sourceLabel} 会话`),
-          onSelect: onResume,
-        },
+        promoteOpenApp
+          ? {
+              key: "open-app",
+              label: openAppLabel,
+              icon: <AppWindow size={ICON_SIZE} />,
+              unavailable: remote ? remoteOpenAppTitle(language) : undefined,
+              onSelect: onOpenApp,
+            }
+          : {
+              key: "resume",
+              label: session.source === "codex-app"
+                ? l("Open in Codex", "在 Codex 中打开")
+                : canResume ? l("Resume in terminal", "在终端恢复") : l("Resume", "恢复"),
+              icon: <Play size={ICON_SIZE} />,
+              unavailable: canResume ? undefined : l(`${sourceLabel} sessions cannot be resumed`, `暂不支持恢复 ${sourceLabel} 会话`),
+              onSelect: onResume,
+            },
         { key: "rename", label: l("Rename…", "重命名…"), icon: <Pencil size={ICON_SIZE} />, onSelect: onRename },
         { key: "tag", label: l("Add tag…", "添加标签…"), icon: <Tag size={ICON_SIZE} />, onSelect: onAddTag },
         "separator",

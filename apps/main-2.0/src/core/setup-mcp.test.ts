@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const require = createRequire(import.meta.url);
 const childProcess = require("node:child_process") as typeof import("node:child_process");
 const {
+  applyAntigravityConfig,
   applyClaudeConfig,
   applyClaudeSettings,
   applyCodexConfig,
@@ -18,6 +19,7 @@ const {
   serverDefinition,
   setClientEnabled,
 } = require(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../bin/setup-mcp.cjs")) as {
+  applyAntigravityConfig: (config: unknown, scriptPath: string, remove: boolean, command?: string, bridgePath?: string, hub?: { url: string; token?: string }) => Record<string, unknown>;
   applyClaudeConfig: (config: unknown, scriptPath: string, remove: boolean, command?: string, bridgePath?: string) => Record<string, unknown>;
   applyClaudeSettings: (settings: unknown, remove: boolean) => Record<string, unknown>;
   applyCodexConfig: (toml: string, scriptPath: string, remove: boolean, command?: string, bridgePath?: string) => string;
@@ -309,7 +311,7 @@ describe("setup-mcp client connections", () => {
       xdg: process.env.XDG_CONFIG_HOME,
     };
     const hub = { url: "http://127.0.0.1:4326/mcp", token: "secret-token-123" };
-    const allClients = ["codex", "claude", "cursor", "gemini", "opencode", "qwen", "zcode"] as const;
+    const allClients = ["codex", "claude", "cursor", "gemini", "opencode", "qwen", "zcode", "antigravity"] as const;
     try {
       process.env.AGENT_RECALL_TEST_HOME = home;
       delete process.env.CODEX_HOME;
@@ -360,9 +362,14 @@ describe("setup-mcp client connections", () => {
           url: "http://127.0.0.1:4326/mcp/zcode",
           headers: { Authorization: "Bearer secret-token-123" },
         });
+      expect(JSON.parse(readFileSync(path.join(home, ".gemini", "config", "mcp_config.json"), "utf8")).mcpServers["agent-recall"])
+        .toEqual({
+          url: "http://127.0.0.1:4326/mcp/antigravity",
+          headers: { Authorization: "Bearer secret-token-123" },
+        });
 
       const snapshot = clientConnections({ codex: true, claude: true }, home);
-      expect(snapshot.clients.filter((c) => c.configured).length).toBe(7);
+      expect(snapshot.clients.filter((c) => c.configured).length).toBe(8);
 
       // When the expected transport does not match what is on disk (e.g. HTTP written, STDIO expected),
       // clientConnections must report configured: false rather than stale true.
@@ -393,6 +400,66 @@ describe("setup-mcp client connections", () => {
       restoreEnvironment("CLAUDE_CONFIG_DIR", previous.claudeConfig);
       restoreEnvironment("QWEN_HOME", previous.qwenHome);
       restoreEnvironment("XDG_CONFIG_HOME", previous.xdg);
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("setup-mcp Antigravity config", () => {
+  it("adds, re-applies idempotently, and removes only agent-recall while preserving existing servers", () => {
+    const decisionServer = {
+      command: "/opt/venv/bin/python",
+      args: ["/tools/decision/server.py"],
+      disabled: false,
+      tools: { gemini_decide: { eager: true } },
+    };
+    const once = applyAntigravityConfig({ mcpServers: { decision: decisionServer }, extraKey: "keep" }, "/abs/gateway.js", false, "/usr/bin/node", "/data/bridge.json");
+    expect(once).toEqual({
+      extraKey: "keep",
+      mcpServers: {
+        decision: decisionServer,
+        "agent-recall": {
+          command: "/usr/bin/node",
+          args: ["/abs/gateway.js"],
+          env: { AGENT_RECALL_MCP_BRIDGE: "/data/bridge.json" },
+        },
+      },
+    });
+    const twice = applyAntigravityConfig(once, "/abs/gateway.js", false, "/usr/bin/node", "/data/bridge.json");
+    expect(twice).toEqual(once);
+    const removed = applyAntigravityConfig(twice, "/abs/gateway.js", true);
+    expect(removed).toEqual({ extraKey: "keep", mcpServers: { decision: decisionServer } });
+  });
+
+  it("writes stdio by default in an isolated HOME, detects antigravity, and preserves decision on disk", () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), "agent-recall-antigravity-mcp-"));
+    const previousTestHome = process.env.AGENT_RECALL_TEST_HOME;
+    try {
+      process.env.AGENT_RECALL_TEST_HOME = home;
+      const configPath = path.join(home, ".gemini", "config", "mcp_config.json");
+      mkdirSync(path.dirname(configPath), { recursive: true });
+      const decisionServer = { command: "python3", args: ["server.py"], disabled: false };
+      writeFileSync(configPath, `${JSON.stringify({ mcpServers: { decision: decisionServer } }, null, 2)}\n`, "utf8");
+
+      (setClientEnabled as unknown as (id: string, enabled: boolean, opts: unknown) => void)("antigravity", true, { homeDir: home });
+      const firstText = readFileSync(configPath, "utf8");
+      const firstJson = JSON.parse(firstText);
+      expect(firstJson.mcpServers.decision).toEqual(decisionServer);
+      expect(firstJson.mcpServers["agent-recall"]).toMatchObject({ args: [expect.stringContaining("gateway-entry.js")] });
+
+      // Idempotent second enable keeps file identical.
+      (setClientEnabled as unknown as (id: string, enabled: boolean, opts: unknown) => void)("antigravity", true, { homeDir: home });
+      expect(readFileSync(configPath, "utf8")).toBe(firstText);
+
+      const connection = (clientConnections as unknown as (prefs: Record<string, boolean>, h: string) => {
+        clients: Array<{ clientId: string; detected: boolean; configured: boolean; transport?: string; supportsStdio?: boolean }>;
+      })({ codex: false, claude: false, antigravity: true }, home).clients.find((c) => c.clientId === "antigravity");
+      expect(connection).toMatchObject({ detected: true, configured: true, transport: "stdio", supportsStdio: true });
+
+      (setClientEnabled as unknown as (id: string, enabled: boolean, opts: unknown) => void)("antigravity", false, { homeDir: home });
+      expect(JSON.parse(readFileSync(configPath, "utf8"))).toEqual({ mcpServers: { decision: decisionServer } });
+    } finally {
+      restoreEnvironment("AGENT_RECALL_TEST_HOME", previousTestHome);
       rmSync(home, { recursive: true, force: true });
     }
   });

@@ -39,6 +39,7 @@ const AGENT_SOURCE_ICON: Record<GatewayAgentId, SessionSource> = {
   "deepseek-harness": "deepseek-cli",
   pi: "pi-cli",
   opencode: "opencode-cli",
+  antigravity: "antigravity",
 };
 
 const GATEWAY_PRESETS: ReadonlyArray<{
@@ -842,64 +843,80 @@ export function GatewayPanel({
                 </div>
               </div>
               <div className="gateway-agent-controls">
-                {routeOptions.length > 0 ? (
-                  <select
-                    aria-label={l(`${agent.label} model`, `${agent.label} 使用的模型`)}
-                    className="gateway-route-select"
-                    disabled={busy}
-                    value={encodeRoute(agent.routeOverride)}
-                    onChange={(event) => void onSetAgentModel(agent.agentId, decodeRoute(event.target.value))}
+                {agent.wireable === false ? (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled
+                    title={l(
+                      "Antigravity uses its built-in Google language server directly and does not support custom model gateway proxy; connect MCP in Library → MCP.",
+                      "Antigravity 使用内置 Google 语言服务直连，不支持自定义模型网关代理（MCP 可在「资产库 → MCP」一键接入）",
+                    )}
                   >
-                    <option value="">
-                      {l("Follow default", "跟随默认")}
-                    </option>
-                    {routeOptions.map((opt) => (
-                      <option key={opt.value} value={opt.value}>{opt.label}</option>
-                    ))}
-                  </select>
-                ) : null}
-                {agent.wired ? (
+                    {l("Built-in direct", "内置直连")}
+                  </Button>
+                ) : (
                   <>
-                    {agent.hasBackup ? (
+                    {routeOptions.length > 0 ? (
+                      <select
+                        aria-label={l(`${agent.label} model`, `${agent.label} 使用的模型`)}
+                        className="gateway-route-select"
+                        disabled={busy}
+                        value={encodeRoute(agent.routeOverride)}
+                        onChange={(event) => void onSetAgentModel(agent.agentId, decodeRoute(event.target.value))}
+                      >
+                        <option value="">
+                          {l("Follow default", "跟随默认")}
+                        </option>
+                        {routeOptions.map((opt) => (
+                          <option key={opt.value} value={opt.value}>{opt.label}</option>
+                        ))}
+                      </select>
+                    ) : null}
+                    {agent.wired ? (
+                      <>
+                        {agent.hasBackup ? (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            icon={<RotateCcw size={13} />}
+                            disabled={busy}
+                            onClick={() => void onRestoreAgent(agent.agentId)}
+                          >
+                            {l("Restore", "还原")}
+                          </Button>
+                        ) : null}
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={busy}
+                          onClick={() => void onWireAgent(agent.agentId)}
+                        >
+                          {l("Rewrite", "重写")}
+                        </Button>
+                      </>
+                    ) : (
                       <Button
                         size="sm"
-                        variant="secondary"
-                        icon={<RotateCcw size={13} />}
-                        disabled={busy}
-                        onClick={() => void onRestoreAgent(agent.agentId)}
+                        variant="primary"
+                        disabled={busy || !hasProviders}
+                        title={!hasProviders ? l("Add a model service in step 1 first", "请先在步骤 1 导入或添加模型服务") : undefined}
+                        onClick={() => void onWireAgent(agent.agentId)}
                       >
-                        {l("Restore", "还原")}
+                        {l("Connect", "一键接入")}
                       </Button>
-                    ) : null}
+                    )}
                     <Button
                       size="sm"
                       variant="ghost"
-                      disabled={busy}
-                      onClick={() => void onWireAgent(agent.agentId)}
+                      icon={copiedId === agent.agentId ? <Check size={13} /> : <Copy size={13} />}
+                      title={l("Copy shell env snippet", "复制环境变量命令")}
+                      onClick={() => copyText(agent.agentId, agent.snippet)}
                     >
-                      {l("Rewrite", "重写")}
+                      {copiedId === agent.agentId ? l("Copied", "已复制") : l("Env", "Env")}
                     </Button>
                   </>
-                ) : (
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    disabled={busy || !hasProviders}
-                    title={!hasProviders ? l("Add a model service in step 1 first", "请先在步骤 1 导入或添加模型服务") : undefined}
-                    onClick={() => void onWireAgent(agent.agentId)}
-                  >
-                    {l("Connect", "一键接入")}
-                  </Button>
                 )}
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  icon={copiedId === agent.agentId ? <Check size={13} /> : <Copy size={13} />}
-                  title={l("Copy shell env snippet", "复制环境变量命令")}
-                  onClick={() => copyText(agent.agentId, agent.snippet)}
-                >
-                  {copiedId === agent.agentId ? l("Copied", "已复制") : l("Env", "Env")}
-                </Button>
               </div>
             </div>
           ))}

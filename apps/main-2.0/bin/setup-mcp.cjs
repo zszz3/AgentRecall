@@ -25,6 +25,7 @@ const CLIENT_CATALOG = [
   { clientId: "opencode", label: "OpenCode", executable: "opencode", supportsStdio: false, defaultEnabled: false },
   { clientId: "qwen", label: "Qwen Code", executable: "qwen", supportsStdio: false, defaultEnabled: false },
   { clientId: "zcode", label: "ZCode", executable: "zcode", supportsStdio: false, defaultEnabled: false },
+  { clientId: "antigravity", label: "Antigravity", executable: "agy", supportsStdio: true, defaultEnabled: false },
 ];
 
 const CLIENT_BY_ID = new Map(CLIENT_CATALOG.map((item) => [item.clientId, item]));
@@ -103,6 +104,10 @@ function zcodeConfigPath(home = homeDir()) {
   return path.join(home, ".zcode", "cli", "config.json");
 }
 
+function antigravityConfigPath(home = homeDir()) {
+  return path.join(home, ".gemini", "config", "mcp_config.json");
+}
+
 function configPathForClient(clientId, home = homeDir()) {
   switch (clientId) {
     case "codex": return codexConfigPath(home);
@@ -113,6 +118,7 @@ function configPathForClient(clientId, home = homeDir()) {
     case "opencode": return opencodeConfigPath(home);
     case "qwen": return qwenConfigPath(home);
     case "zcode": return zcodeConfigPath(home);
+    case "antigravity": return antigravityConfigPath(home);
     default: throw new Error(`Unsupported MCP client: ${clientId}`);
   }
 }
@@ -148,6 +154,13 @@ function homeExecutableCandidates(clientId, home) {
 function hasHomeClientEvidence(clientId, home) {
   if (clientId === "claude") {
     if (fs.existsSync(claudeConfigPath(home)) || fs.existsSync(path.join(home, ".claude"))) return true;
+  } else if (clientId === "antigravity") {
+    if (
+      fs.existsSync(antigravityConfigPath(home))
+      || fs.existsSync(path.join(home, ".gemini", "antigravity"))
+      || fs.existsSync(path.join(home, ".gemini", "antigravity-ide"))
+      || fs.existsSync(path.join(home, ".gemini", "antigravity-cli"))
+    ) return true;
   } else {
     const configPath = configPathForClient(clientId, home);
     if (fs.existsSync(configPath) || fs.existsSync(path.dirname(configPath))) return true;
@@ -429,6 +442,33 @@ function applyOmpConfig(config, scriptPath, remove, command = "node", bridgePath
   return next;
 }
 
+// --- Antigravity (~/.gemini/config/mcp_config.json, JSON) -------------------
+
+function applyAntigravityConfig(config, scriptPath, remove, command = "node", bridgePath, hub) {
+  const next = config && typeof config === "object" && !Array.isArray(config) ? { ...config } : {};
+  const servers = next.mcpServers && typeof next.mcpServers === "object" && !Array.isArray(next.mcpServers)
+    ? { ...next.mcpServers }
+    : {};
+  delete servers[LEGACY_SERVER_NAME];
+  if (remove) delete servers[SERVER_NAME];
+  else if (hub?.url) {
+    const headers = hubAuthHeaders(hub);
+    servers[SERVER_NAME] = {
+      url: clientHubUrl(hub, "antigravity"),
+      ...(headers ? { headers } : {}),
+    };
+  } else {
+    servers[SERVER_NAME] = {
+      command,
+      args: [scriptPath],
+      ...(bridgePath ? { env: { AGENT_RECALL_MCP_BRIDGE: bridgePath } } : {}),
+    };
+  }
+  if (Object.keys(servers).length > 0) next.mcpServers = servers;
+  else delete next.mcpServers;
+  return next;
+}
+
 // --- HTTP-native JSON clients (Cursor, Gemini CLI, Qwen Code, OpenCode, ZCode) ---
 
 function applyHttpClientConfig(clientId, config, remove, hub) {
@@ -522,7 +562,7 @@ function clientDetected(clientId, home = homeDir()) {
 function detectWrittenTransport(clientId, home = homeDir()) {
   home = resolveClientHome(clientId, home);
   try {
-    if (clientId === "claude" || clientId === "omp") {
+    if (clientId === "claude" || clientId === "omp" || clientId === "antigravity") {
       const entry = readJson(configPathForClient(clientId, home))?.mcpServers?.[SERVER_NAME];
       if (!entry || typeof entry !== "object") return undefined;
       if (entry.type === "http" || typeof entry.url === "string") return "http";
@@ -600,6 +640,13 @@ function clientConfigured(clientId, home = homeDir(), expectedTransport) {
       if (expectedTransport === "stdio") return typeof entry.command === "string";
       return true;
     }
+    if (clientId === "antigravity") {
+      const entry = doc?.mcpServers?.[SERVER_NAME];
+      if (!entry || typeof entry !== "object") return false;
+      if (expectedTransport === "http") return typeof entry.url === "string";
+      if (expectedTransport === "stdio") return typeof entry.command === "string";
+      return true;
+    }
     return Boolean(doc?.mcpServers?.[SERVER_NAME]);
   } catch {
     return false;
@@ -653,7 +700,9 @@ function setClientEnabled(clientId, enabled, options = {}) {
   const current = fs.existsSync(configPath) ? fs.readFileSync(configPath, "utf8") : "";
   const updated = clientId === "omp"
     ? applyOmpConfig(readJson(configPath), scriptPath, !enabled, command, bridgePath, hub)
-    : applyHttpClientConfig(clientId, readJson(configPath), !enabled, hub);
+    : clientId === "antigravity"
+      ? applyAntigravityConfig(readJson(configPath), scriptPath, !enabled, command, bridgePath, hub)
+      : applyHttpClientConfig(clientId, readJson(configPath), !enabled, hub);
   const next = `${JSON.stringify(updated, null, 2)}\n`;
   if (current !== next) writeFileAtomic(configPath, next);
 }
@@ -693,7 +742,8 @@ function clientConnections(preferences = { codex: true, claude: true }, home = h
 function run(remove, options = {}) {
   const home = options.homeDir || homeDir();
   const messages = [];
-  for (const clientId of ["claude", "codex"]) {
+  const targets = remove ? ["claude", "codex", "antigravity"] : ["claude", "codex"];
+  for (const clientId of targets) {
     if (!remove && !clientDetected(clientId, home)) {
       messages.push(`Skipped ${clientId} (not detected).`);
       continue;
@@ -725,6 +775,7 @@ function serverDefinition() {
 }
 
 module.exports = {
+  applyAntigravityConfig,
   applyClaudeConfig,
   applyClaudeSettings,
   applyCodexConfig,

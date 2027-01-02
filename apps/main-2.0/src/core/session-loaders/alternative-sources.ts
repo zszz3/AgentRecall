@@ -6,6 +6,7 @@ export { normalizeProjectPath } from "./alternative-helpers";
 export {
   ANTIGRAVITY_CLI_DIR,
   ANTIGRAVITY_DIR,
+  ANTIGRAVITY_IDE_DIR,
   ANTIGRAVITY_METADATA_SQL,
   ANTIGRAVITY_STEPS_SQL,
   loadAntigravitySessionRows,

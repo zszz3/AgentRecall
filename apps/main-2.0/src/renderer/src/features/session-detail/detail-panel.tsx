@@ -83,10 +83,12 @@ export function DetailPanel({
   onAddTag,
   onRemoveTag,
   canResume,
+  canOpenApp,
   canMigrate,
   migrationTitle,
   onResume,
   onResumeIterm,
+  onOpenApp,
   onMigrate,
   onUploadRemote,
   remoteUploadDisabled = false,
@@ -135,10 +137,12 @@ export function DetailPanel({
   onAddTag: () => void;
   onRemoveTag: (tagName: string) => void;
   canResume: boolean;
+  canOpenApp?: boolean;
   canMigrate: boolean;
   migrationTitle: string;
   onResume: () => void;
   onResumeIterm: () => void;
+  onOpenApp?: () => void;
   onMigrate: () => void;
   onUploadRemote?: () => void;
   remoteUploadDisabled?: boolean;
@@ -513,11 +517,13 @@ export function DetailPanel({
               revealLabel={revealLabel}
               showItermAction={showItermAction}
               canResume={canResume}
+              canOpenApp={canOpenApp}
               canMigrate={canMigrate}
               migrationTitle={migrationTitle}
               remoteUploadDisabled={remoteUploadDisabled}
               onResume={onResume}
               onResumeIterm={onResumeIterm}
+              onOpenApp={onOpenApp}
               onReveal={onReveal}
               onAddTag={onAddTag}
               onMigrate={onMigrate}

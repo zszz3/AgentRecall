@@ -97,4 +97,34 @@ describe("gateway-agent-wiring", () => {
     expect(desktopPatch).toContain("http://127.0.0.1:4325/agent/deepseek-harness/v1");
     expect(desktopPatch).toContain("id: deepseek-chat");
   });
+
+  it("inspects Antigravity installation state as non-wireable built-in direct", async () => {
+    const ctx = await makeCtx();
+    const before = await inspectGatewayAgents(ctx);
+    const missing = before.find((a) => a.agentId === "antigravity");
+    expect(missing).toMatchObject({
+      agentId: "antigravity",
+      label: "Antigravity",
+      detected: false,
+      wired: false,
+      wireable: false,
+      currentSummary: "未检测到 ~/.gemini/antigravity",
+    });
+
+    const agyDir = path.join(ctx.homeDir, ".gemini", "antigravity");
+    await fsp.mkdir(agyDir, { recursive: true });
+    const after = await inspectGatewayAgents(ctx);
+    const present = after.find((a) => a.agentId === "antigravity");
+    expect(present).toMatchObject({
+      agentId: "antigravity",
+      detected: true,
+      wired: false,
+      wireable: false,
+      configPath: agyDir,
+      currentSummary: "官方账号 / 默认配置",
+    });
+
+    await expect(wireAgentToGateway("antigravity", ctx)).rejects.toThrow("Antigravity");
+    await expect(restoreAgentFromGateway("antigravity", ctx)).rejects.toThrow("Antigravity");
+  });
 });

@@ -53,6 +53,28 @@ export function sessionSourceDeletionPaths(
       }
       continue;
     }
+    if (target.source === "antigravity" || target.source === "antigravity-cli") {
+      // Removing only transcript_full.jsonl would let the next scan fall back to transcript.jsonl.
+      const logsDir = pathOperations.dirname(filePath);
+      const systemGenerated = pathOperations.dirname(logsDir);
+      const conversationDir = pathOperations.dirname(systemGenerated);
+      const brainDir = pathOperations.dirname(conversationDir);
+      if (
+        target.rawId
+        && pathOperations.basename(logsDir) === "logs"
+        && pathOperations.basename(systemGenerated) === ".system_generated"
+        && pathOperations.basename(conversationDir) === target.rawId
+        && pathOperations.basename(brainDir) === "brain"
+      ) {
+        const root = pathOperations.dirname(brainDir);
+        directories.add(conversationDir);
+        files.add(pathOperations.join(root, "conversations", `${target.rawId}.db`));
+        files.add(pathOperations.join(root, "conversations", `${target.rawId}.db-wal`));
+        files.add(pathOperations.join(root, "conversations", `${target.rawId}.db-shm`));
+        files.add(pathOperations.join(root, "annotations", `${target.rawId}.pbtxt`));
+      }
+      continue;
+    }
     if (!CLAUDE_SESSION_FILE_SOURCES.has(target.source)) continue;
 
     const extension = pathOperations.extname(filePath);
