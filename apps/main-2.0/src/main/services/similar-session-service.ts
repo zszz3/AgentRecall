@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import type { SqliteDatabase } from "../../core/sqlite/database";
 import type {
-  SemanticIndexStatus, SimilarIndexBatch, SimilarMatch, SimilarRequest, SimilarResult, SimilarWorkerRequest,
+  SemanticIndexStatus, SimilarIndexBatch, SimilarMatch, SimilarRequest, SimilarWorkerRequest,
 } from "../../shared/ipc/similar-sessions";
 import { hasBge, installBge, type ModelFetch } from "./bge-model";
 
@@ -78,11 +78,11 @@ export class SimilarSessionService {
     this.indexRun = { controller, finished };
   }
 
-  search(request: SimilarRequest): Promise<SimilarResult> {
+  /** Finds nothing while the index is off or still empty. */
+  search(request: SimilarRequest): Promise<SimilarMatch[]> {
     return this.enqueue(async () => {
-      const semantic = !this.removal && this.deps.isEnabled() && this.status.installed && this.status.done > 0;
-      const matches = await this.send<SimilarMatch[]>({ type: "search", request, semantic });
-      return { matches, semantic };
+      if (this.removal || !this.deps.isEnabled() || !this.status.installed || this.status.done === 0) return [];
+      return this.send<SimilarMatch[]>({ type: "search", request });
     });
   }
 

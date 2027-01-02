@@ -1383,35 +1383,22 @@
   font-variant-numeric: tabular-nums;
 }
 
-.similar-sessions {
-  padding: 6px 8px;
-  margin-bottom: 4px;
-  border-bottom: 1px solid var(--border-subtle);
-  color: var(--text-muted);
-  font-size: var(--type-xs);
-}
-
-.similar-sessions button {
-  color: var(--text);
-  background: transparent;
-  border: 0;
-  border-radius: 6px;
-  padding: 5px 8px;
-  text-align: left;
-  cursor: pointer;
-}
-
-.similar-sessions button:hover { background: var(--panel-subtle); }
-.similar-controls { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0; }
-.similar-controls button { border: 1px solid var(--border-subtle); }
-.similar-match { display: grid; gap: 3px; width: 100%; margin-top: 4px; }
-.similar-match > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.similar-match span { color: var(--text-muted); }
-
-.partial-matches-head {
+.partial-matches-head,
+.semantic-matches-head {
   padding: 14px 10px 6px;
   color: var(--text-muted);
   font-size: var(--type-xs);
+}
+
+/* Sessions with a similar meaning arrive later and then replace the message that nothing was found. */
+.sessions-sidebar-body > .empty:has(+ .semantic-matches .session-row) { display: none; }
+
+.semantic-matches-head button {
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--accent-indigo);
+  cursor: pointer;
 }
 
 /* ============================================================

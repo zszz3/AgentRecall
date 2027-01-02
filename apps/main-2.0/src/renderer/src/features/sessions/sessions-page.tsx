@@ -42,7 +42,7 @@ import { ResizableSplit } from "../../components/resizable-split";
 import type { SidebarSectionId, SidebarSectionsState } from "../../sidebar-sections";
 import type { LanguageMode } from "../../language";
 import { SearchBox } from "../search/search-box";
-import { SimilarSessions } from "../search/similar-sessions";
+import { SemanticMatches } from "../search/semantic-matches";
 import { GroupedResults } from "../search/grouped-results";
 import type { GroupMode } from "../search/group-logic";
 import {
@@ -107,6 +107,8 @@ export interface SessionsPageModel {
   sessions: SessionSearchResult[];
   /** Listed after `sessions` when few contain every word; not part of counts, pages or bulk selection. */
   partialMatches?: SessionSearchResult[];
+  /** The local semantic index is on, so sessions with a similar meaning can be added. */
+  semanticSearch?: boolean;
   hasMore?: boolean;
   loadingMore?: boolean;
   currentPage: number;
@@ -282,6 +284,23 @@ export function SessionsPage({
       model.liveDetectionFailed,
     ),
     [model.liveSessionKeys, model.liveDetectionFailed],
+  );
+
+  const renderAddedRows = (sessions: SessionSearchResult[]) => (
+    <GroupedResults
+      sessions={sessions}
+      groupMode="flat"
+      sortBy={model.sortBy}
+      selectedKey={model.selectedKey}
+      liveStateFor={liveStateFor}
+      language={model.language}
+      onOpenMatch={actions.openMatch}
+      onSelect={actions.selectSession}
+      onOpen={actions.openSession}
+      onRename={actions.renameSession}
+      onContextMenu={actions.openContextMenu}
+      contextMenuKey={model.contextMenuKey}
+    />
   );
 
   const listRef = useRef<HTMLDivElement>(null);
@@ -668,9 +687,6 @@ export function SessionsPage({
               />
             ) : (
               <>
-                {model.active && model.query.trim() && !model.bulkSelectionActive ? (
-                  <SimilarSessions model={model} openMatch={actions.openMatch} />
-                ) : null}
                 <GroupedResults
                   sessions={model.sessions}
                   groupMode={groupMode}
@@ -695,24 +711,12 @@ export function SessionsPage({
                         ? l("These contain only some of the words", "以下会话只包含部分关键词")
                         : l("No session contains every word. These contain some of them.", "没有会话包含全部关键词，以下包含其中一部分")}
                     </div>
-                    <GroupedResults
-                      sessions={model.partialMatches}
-                      groupMode="flat"
-                      sortBy={model.sortBy}
-                      selectedKey={model.selectedKey}
-                      liveStateFor={liveStateFor}
-                      language={model.language}
-                      onOpenMatch={actions.openMatch}
-                      onSelect={actions.selectSession}
-                      onOpen={actions.openSession}
-                      onRename={actions.renameSession}
-                      onContextMenu={actions.openContextMenu}
-                      contextMenuKey={model.contextMenuKey}
-                    />
+                    {renderAddedRows(model.partialMatches)}
                   </section>
                 ) : model.sessions.length === 0 ? (
                   <div className="empty">{l("No sessions found.", "没有找到会话。")}</div>
                 ) : null}
+                {model.active && model.semanticSearch ? <SemanticMatches model={model} renderRows={renderAddedRows} /> : null}
                 {canLoadMore ? (
                   <button
                     type="button"

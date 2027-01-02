@@ -185,26 +185,28 @@ describe("SessionsPage Codex 2-pane workspace & popover", () => {
     expect(actions.openSession).toHaveBeenCalledTimes(1);
   });
 
-  it("only searches for similar local sessions on demand and opens the suggested turn separately", async () => {
-    const model = { ...createModel(), query: "download", projectPath: "app", tag: "important" };
+  it("adds local sessions with the same meaning when the semantic index is on and few results match", async () => {
+    const model = { ...createModel(), query: "download", projectPath: "app", tag: "important", partialMatches: [session("partial", false)] };
     const actions = createActions();
-    const hit = { messageIndex: 6, turnIndex: 3, snippet: "resume transfer", matchedTerms: [] };
-    const suggestion = session("nearby", false);
-    const similarSessions = vi.fn(async () => ({ matches: [{ session: suggestion, hit }], semantic: false }));
-    const semanticIndex = vi.fn(async () => ({ phase: "indexing", done: 3, total: 9, installed: true }));
-    Object.assign(window.sessionSearch, { similarSessions, semanticIndex, onSemanticIndexStatus: () => vi.fn() });
+    const hit = { messageIndex: 6, turnId: "t3", turnIndex: 3, role: "user" as const, timestamp: "", snippet: "resume transfer", matchedTerms: [] };
+    const similarSessions = vi.fn(async () => [{ session: session("nearby", false), hit }]);
+    Object.assign(window.sessionSearch, { similarSessions });
     await act(async () => root.render(<SessionsPage model={model} actions={actions} />));
     expect(similarSessions).not.toHaveBeenCalled();
-    await act(async () => container.querySelector<HTMLButtonElement>(".similar-sessions > button")!.click());
-    expect(similarSessions).toHaveBeenCalledWith(expect.objectContaining({
-      query: "download", projectPath: "app", tag: "important", exclude: ["ordinary", "agentrecall"],
+    await act(async () => root.render(<SessionsPage model={{ ...model, semanticSearch: true }} actions={actions} />));
+    expect(similarSessions).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      query: "download", projectPath: "app", tag: "important", exclude: ["ordinary", "agentrecall", "partial"],
     }));
-    expect(container.querySelector(".similar-controls")?.textContent).toContain("3/9");
-    await act(async () => container.querySelector<HTMLButtonElement>(".similar-match")!.click());
-    expect(actions.openMatch).toHaveBeenCalledWith(suggestion, hit);
-    expect(container.querySelectorAll(".session-row")).toHaveLength(2);
-    await act(async () => root.render(<SessionsPage model={{ ...model, environmentId: "ssh" }} actions={actions} />));
-    expect(container.querySelector(".similar-sessions")).toBeNull();
+    const group = container.querySelector(".semantic-matches")!;
+    expect(group.textContent).toContain("Sessions with a similar meaning");
+    await act(async () => group.querySelector<HTMLButtonElement>(".search-match-hit")!.click());
+    expect(actions.openMatch).toHaveBeenCalledWith(expect.objectContaining({ sessionKey: "nearby" }), hit);
+
+    for (const change of [{ environmentId: "ssh" }, { sessionTotalCount: 5 }, { query: "" }, { bulkSelectionActive: true }]) {
+      await act(async () => root.render(<SessionsPage model={{ ...model, semanticSearch: true, ...change }} actions={actions} />));
+      expect(container.querySelector(".semantic-matches")).toBeNull();
+    }
+    expect(similarSessions).toHaveBeenCalledOnce();
   });
 
   it("lists sessions with only some of the words apart from the results and says which words they lack", async () => {
@@ -228,19 +230,18 @@ describe("SessionsPage Codex 2-pane workspace & popover", () => {
     expect(container.querySelector(".partial-matches")).toBeNull();
   });
 
-  it("ignores a late suggestion reply after the scope changes", async () => {
-    const model = { ...createModel(), query: "first" };
-    const actions = createActions();
-    let finish!: () => void;
-    Object.assign(window.sessionSearch, {
-      semanticIndex: async () => ({ phase: "off", done: 0, total: 0, installed: false }), onSemanticIndexStatus: () => vi.fn(),
-      similarSessions: () => new Promise(resolve => { finish = () => resolve({ matches: [], semantic: false }); }),
-    });
-    await act(async () => root.render(<SessionsPage model={model} actions={actions} />));
-    await act(async () => container.querySelector<HTMLButtonElement>(".similar-sessions > button")!.click());
-    await act(async () => root.render(<SessionsPage model={{ ...model, query: "second" }} actions={actions} />));
-    await act(async () => finish());
-    expect(container.querySelector(".similar-sessions button")?.getAttribute("aria-expanded")).toBe("false");
+  it("ignores a late reply for an earlier query and says when matching by meaning failed", async () => {
+    const model = { ...createModel(), query: "first", semanticSearch: true };
+    const replies: Array<{ resolve(value: unknown): void; reject(error: Error): void }> = [];
+    Object.assign(window.sessionSearch, { similarSessions: () => new Promise((resolve, reject) => { replies.push({ resolve, reject }); }) });
+    await act(async () => root.render(<SessionsPage model={model} actions={createActions()} />));
+    await act(async () => root.render(<SessionsPage model={{ ...model, query: "second" }} actions={createActions()} />));
+    await act(async () => replies[0]!.resolve([{ session: session("stale", false), hit: {} }]));
+    expect(container.querySelector(".semantic-matches")).toBeNull();
+    await act(async () => replies[1]!.reject(new Error("worker stopped")));
+    await act(async () => container.querySelector<HTMLButtonElement>(".semantic-matches [role=alert] button")!.click());
+    await act(async () => replies[2]!.resolve([{ session: session("found", false), hit: { messageIndex: 0, role: "user", timestamp: "", snippet: "", matchedTerms: [] } }]));
+    expect(container.querySelector(".semantic-matches .session-row")?.getAttribute("data-session-key")).toBe("found");
   });
 
   it("drives Group By, Sort By, Active Only switch, Filters, Saved Searches, Multi-select, and Cleanups from the popover", async () => {

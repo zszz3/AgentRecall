@@ -55,7 +55,7 @@ port.on("message", async (request: SimilarWorkerRequest) => {
   try {
     const result = request.type === "index"
       ? await indexQuestions(database, encoderVersion, loadOnce, request.limit, request.previous)
-      : await similarSessions(database, request.request, request.semantic ? await loadOnce() : null);
+      : await similarSessions(database, request.request, await loadOnce());
     port.postMessage({ result });
   } catch (error) {
     port.postMessage({ error: error instanceof Error ? error.message : String(error) });

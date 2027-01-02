@@ -15,11 +15,15 @@ function add(key: string, text: string, project = "app") {
     VALUES (?, ?, 2, 6, ?, 1)`, key, key, text);
 }
 
-/** Download queries point the same way as "断点续传"; other queries and questions are orthogonal to both. */
+/** Download queries mean "断点续传", and "恢复下载" comes close; other queries and questions are unrelated. */
 const encode = vi.fn(async (text: string, query: boolean) => {
   const vector = new Int8Array(512);
-  vector[query ? (text.includes("下载") ? 0 : 2) : (text === "断点续传" ? 0 : 1)] = 1;
-  return { vector, norm: 1 };
+  if (query) vector[text.includes("下载") ? 0 : 2] = 1;
+  else {
+    if (text !== "断点续传") vector[1] = 1;
+    if (text === "断点续传" || text === "恢复下载") vector[0] = 1;
+  }
+  return { vector, norm: Math.hypot(...vector) };
 });
 const encoder = { version: "test", encode };
 const load = async () => encoder;
@@ -31,50 +35,45 @@ beforeEach(async () => {
 });
 afterEach(async () => { await db.close(); });
 
-it("leads with term matches, fills with indexed semantic matches and abstains on unrelated queries", async () => {
+it("finds indexed questions with the same meaning inside the filters and abstains on unrelated queries", async () => {
+  for (const key of ["meaning", "excluded", "hidden", "child"]) add(key, "断点续传");
+  add("other", "断点续传", "elsewhere");
   add("words", "下载异常怎么处理");
-  add("meaning", "断点续传");
-  add("excluded", "下载异常");
-  add("hidden", "下载异常");
-  add("other", "下载异常", "elsewhere");
-  add("child", "下载异常");
-  add("weak", "怎么处理");
   db.exec(`UPDATE sessions SET hidden=1 WHERE session_key='hidden';
     UPDATE sessions SET is_subagent=1 WHERE session_key='child';`);
   const options = { ...request, projectPath: "app", exclude: ["excluded"] };
-  expect((await similarSessions(db, options, null)).map(match => match.session.sessionKey)).toEqual(["words"]);
+  expect(await similarSessions(db, options, encoder)).toEqual([]);
 
-  await expect(indexQuestions(db, "test", load, 100)).resolves.toEqual({ done: 6, total: 6 });
+  await expect(indexQuestions(db, "test", load, 100)).resolves.toEqual({ done: 5, total: 5 });
   encode.mockClear();
   const matches = await similarSessions(db, options, encoder);
-  expect(matches.map(match => match.session.sessionKey)).toEqual(["words", "meaning"]);
-  expect(matches[1].hit).toMatchObject({ turnId: "meaning", turnIndex: 2, messageIndex: 6, matchedTerms: [] });
+  expect(matches.map(match => match.session.sessionKey)).toEqual(["meaning"]);
+  expect(matches[0].hit).toMatchObject({ turnId: "meaning", turnIndex: 2, messageIndex: 6, matchedTerms: [] });
   expect(encode.mock.calls).toEqual([["下载异常", true]]);
   await expect(similarSessions(db, { ...options, query: "红烧肉怎么处理" }, encoder)).resolves.toEqual([]);
 });
 
 it("skips agent automation prompts and matches the request inside known envelopes", async () => {
-  add("orca", "[Orca: your live work now] 下载异常");
-  add("ide", "# Files mentioned by the user:\n\n## a.ts\n\n## My request for Codex:\n下载异常");
-  add("side", "你是专注解答旁问的独立专家。下载异常不要重复。\n为什么卡住了");
-  add("broken", "# Files mentioned by the user:\n下载异常");
-  const matches = await similarSessions(db, request, null);
-  expect(matches.map(match => [match.session.sessionKey, match.hit.snippet])).toEqual([["ide", "下载异常"]]);
+  add("orca", "[Orca: your live work now] 断点续传");
+  add("ide", "# Files mentioned by the user:\n\n## a.ts\n\n## My request for Codex:\n断点续传");
+  add("side", "你是专注解答旁问的独立专家。断点续传不要重复。\n为什么卡住了");
+  add("broken", "# Files mentioned by the user:\n断点续传");
   await expect(indexQuestions(db, "test", load, 100)).resolves.toEqual({ done: 2, total: 2 });
-  expect(encode.mock.calls.map(([text]) => text).sort()).toEqual(["下载异常", "为什么卡住了"]);
+  expect(encode.mock.calls.map(([text]) => text).sort()).toEqual(["为什么卡住了", "断点续传"]);
+  const matches = await similarSessions(db, request, encoder);
+  expect(matches.map(match => [match.session.sessionKey, match.hit.snippet])).toEqual([["ide", "断点续传"]]);
 });
 
 it("uses only the user request following a complete Orca handoff", async () => {
   const history = "[Conversation context carried over from an earlier agent in this chat.]\n历史内容";
   const handoff = history + "\n[End of prior conversation context. Respond to the user’s message below.]\r\n\r\n";
-  add("orca", handoff + "下载异常");
-  add("broken", history + "\n下载异常");
+  add("orca", handoff + "断点续传");
+  add("broken", history + "\n断点续传");
   add("empty", handoff + " \t");
-  add("notice", handoff + "[Orca: 下载异常]");
-  expect((await similarSessions(db, request, null)).map(row => row.hit.snippet)).toEqual(["下载异常"]);
-  expect(await similarSessions(db, { ...request, query: "历史内容" }, null)).toEqual([]);
+  add("notice", handoff + "[Orca: 断点续传]");
   expect(await indexQuestions(db, "test", load, 16)).toEqual({ done: 1, total: 1 });
-  expect(encode.mock.calls).toEqual([["下载异常", false]]);
+  expect(encode.mock.calls).toEqual([["断点续传", false]]);
+  expect((await similarSessions(db, request, encoder)).map(row => row.hit.snippet)).toEqual(["断点续传"]);
 });
 
 it("removes team vectors and rechecks local scope after inference", async () => {
@@ -95,26 +94,24 @@ it("removes team vectors and rechecks local scope after inference", async () => 
 });
 
 it("keeps row order for ties and refills after questions or visibility change during ranking", async () => {
-  for (const key of ["edited", "hidden", "z", "a", "c", "b", "y", "x"]) add(key, "下载异常");
+  for (const key of ["edited", "hidden", "z", "a", "c", "b", "y", "x"]) add(key, "断点续传");
+  await indexQuestions(db, "test", load, 100);
   const read = db.all.bind(db);
   vi.spyOn(db, "all").mockImplementationOnce((sql, ...params) => {
-    db.exec(`UPDATE session_turns SET user_text='下载异常 新问题' WHERE id='edited';
+    db.exec(`UPDATE session_turns SET user_text='断点续传 新问题' WHERE id='edited';
       UPDATE sessions SET hidden=1 WHERE session_key='hidden'`);
     return read(sql, ...params);
   });
-  const matches = await similarSessions(db, request, null);
+  const matches = await similarSessions(db, request, encoder);
   expect(matches.map(match => match.hit.turnId)).toEqual(["z", "a", "c", "b", "y"]);
 });
 
-it("returns the strongest matching question once per session across many turns", async () => {
-  add("words", "下载异常和恢复代码");
-  db.exec(`WITH RECURSIVE numbers(idx) AS (SELECT 3 UNION ALL SELECT idx+1 FROM numbers WHERE idx<300)
-    INSERT INTO session_turns(id,session_key,turn_index,user_text,derivation_version)
-    SELECT idx,'words',idx,'下载异常和恢复代码',1 FROM numbers`);
+it("returns the closest question once per session", async () => {
+  add("session", "恢复下载");
   db.exec(`INSERT INTO session_turns(id,session_key,turn_index,user_text,derivation_version)
-    VALUES ('best','words',301,'下载异常',1)`);
-  const matches = await similarSessions(db, request, null);
-  expect(matches.map(match => match.hit.turnId)).toEqual(["best"]);
+    VALUES ('best','session',3,'断点续传',1), ('later','session',4,'恢复下载',1)`);
+  await indexQuestions(db, "test", load, 100);
+  expect((await similarSessions(db, request, encoder)).map(match => match.hit.turnId)).toEqual(["best"]);
 });
 
 it("indexes only missing questions and re-embeds changed questions or encoders", async () => {

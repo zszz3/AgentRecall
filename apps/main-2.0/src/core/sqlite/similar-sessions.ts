@@ -51,32 +51,14 @@ const inputSql = `CASE WHEN length(question) > 4096 THEN substr(question,1,2048)
 const indexedTurnsSql = `FROM session_turns turns NOT INDEXED JOIN local_sessions sessions ON sessions.session_key = turns.session_key
   AND sessions.environment_id = 'local' AND sessions.is_subagent = 0 WHERE turns.synthetic = 0`;
 
-/**
- * Minimum share of the query's IDF weight a question must contain. Below it the overlap is made of
- * common words ("怎么", "一下") and is not evidence of the same topic.
- */
-const MIN_TERM_COVERAGE = 0.5;
 /** Minimum cosine similarity for a semantic suggestion; unrelated questions score below it. */
 const MIN_COSINE = 0.6;
 const RESULT_LIMIT = 5;
 
 type Candidate = { key: string; id: string; score: number; digest: string };
 
-function terms(text: string): Set<string> {
-  const result = new Set<string>();
-  for (const token of new Set(text.toLowerCase().match(/[\p{Script=Han}]+|[a-z0-9_]+/gu) ?? [])) {
-    if (!/^\p{Script=Han}/u.test(token)) result.add(token);
-    else for (let pos = 1; pos < token.length; pos++) result.add(token.slice(pos - 1, pos + 1));
-  }
-  return result;
-}
-
 function fingerprint(text: string): string {
   return createHash("sha256").update(text).digest("base64");
-}
-
-function ranked(best: Map<string, Candidate>): Candidate[] {
-  return [...best.values()].sort((left, right) => right.score - left.score);
 }
 
 function questionIndexProgress(db: SqliteDatabase, version: string): SimilarProgress {
@@ -129,12 +111,11 @@ export async function indexQuestions(
 }
 
 /**
- * Suggests up to five sessions outside the keyword page. Term matches lead and semantic matches
- * fill alternate slots; either kind must clear its confidence floor, so unrelated queries return
- * nothing. Only cached vectors are scored: questions are embedded by the background index.
+ * Finds up to five sessions outside `exclude` that asked something with the same meaning. Only cached
+ * vectors are compared: questions are embedded by the background index.
  */
 export async function similarSessions(
-  db: SqliteDatabase, request: SimilarRequest, encoder: QuestionEncoder | null,
+  db: SqliteDatabase, request: SimilarRequest, encoder: QuestionEncoder,
 ): Promise<SimilarMatch[]> {
   const { query, exclude, ...filters } = request;
   const repository = new SqliteSessionSearchRepository(db);
@@ -142,77 +123,34 @@ export async function similarSessions(
   db.exec("CREATE TEMP TABLE IF NOT EXISTS similar_scope (key TEXT PRIMARY KEY); DELETE FROM similar_scope");
   db.run(`INSERT INTO similar_scope SELECT sessions.session_key ${scope.sql}
     AND sessions.session_key NOT IN (SELECT value FROM json_each(?))`, ...scope.params, JSON.stringify(exclude));
-  const embedding = encoder && await encoder.encode(query, true);
-  const queryTerms = terms(query);
-  const frequencies = new Map<string, number>();
-  const shortestByOverlap = new Map<string, Omit<Candidate, "score"> & { size: number; overlaps: string[] }>();
-  const vectors = new Map<string, Candidate>();
-  let lengthSum = 0;
-  let count = 0;
+  const embedding = await encoder.encode(query, true);
+  const best = new Map<string, Candidate>();
   // Sort only scoped rowids. OFFSET prevents SQLite from flattening the question expression
-  // into every use in inputSql. Rowid order breaks ties in both rankings.
-  const rows = db.iterate<{
-    key: string; id: string; text: string | null; vector: Uint8Array | null; norm: number;
-  }>(`SELECT key, id, ${inputSql} AS text, vector, norm FROM (
-      SELECT turns.session_key AS key, turns.id, ${questionSql} AS question,
-        ${embedding ? "cache.vector, cache.norm" : "NULL AS vector, NULL AS norm"}
-      FROM session_turns turns NOT INDEXED
-      ${embedding ? "LEFT JOIN question_embeddings cache ON cache.turn_id = turns.id AND cache.encoder = ?" : ""}
+  // into every use in inputSql. Rowid order breaks ties.
+  const rows = db.iterate<{ key: string; id: string; text: string | null; vector: Uint8Array; norm: number }>(`
+    SELECT key, id, ${inputSql} AS text, vector, norm FROM (
+      SELECT turns.session_key AS key, turns.id, ${questionSql} AS question, cache.vector, cache.norm
+      FROM session_turns turns NOT INDEXED CROSS JOIN question_embeddings cache ON cache.turn_id = turns.id AND cache.encoder = ?
       WHERE turns.synthetic = 0 AND turns.rowid IN (
         SELECT t.rowid FROM similar_scope CROSS JOIN session_turns t ON t.session_key = similar_scope.key WHERE t.rowid > 0
-      ) ORDER BY turns.rowid LIMIT -1 OFFSET 0)`, ...(embedding ? [encoder.version] : []));
+      ) ORDER BY turns.rowid LIMIT -1 OFFSET 0)`, encoder.version);
   for (const row of rows) {
     if (!row.text?.trim()) continue;
-    count++;
-    const words = terms(row.text);
-    lengthSum += words.size;
-    const overlaps: string[] = [];
-    const [smaller, larger] = queryTerms.size < words.size ? [queryTerms, words] : [words, queryTerms];
-    for (const term of smaller) if (larger.has(term)) overlaps.push(term);
-    for (const word of overlaps) frequencies.set(word, (frequencies.get(word) ?? 0) + 1);
-    let digest: string | undefined;
-    if (overlaps.length) {
-      const group = `${row.key}\0${overlaps.sort().join(" ")}`;
-      if (words.size < (shortestByOverlap.get(group)?.size ?? Infinity)) {
-        digest = fingerprint(row.text);
-        shortestByOverlap.set(group, { key: row.key, id: row.id, digest, size: words.size, overlaps });
-      }
-    }
-    if (embedding && row.vector) {
-      const vector = new Int8Array(row.vector.buffer, row.vector.byteOffset, row.vector.length);
-      let dot = 0;
-      for (let dim = 0; dim < vector.length; dim++) dot += vector[dim] * embedding.vector[dim];
-      const score = dot / (row.norm * embedding.norm);
-      if (score >= MIN_COSINE && score > (vectors.get(row.key)?.score ?? -Infinity)) {
-        vectors.set(row.key, { key: row.key, id: row.id, digest: digest ?? fingerprint(row.text), score });
-      }
+    const vector = new Int8Array(row.vector.buffer, row.vector.byteOffset, row.vector.length);
+    let dot = 0;
+    for (let dim = 0; dim < vector.length; dim++) dot += vector[dim] * embedding.vector[dim];
+    const score = dot / (row.norm * embedding.norm);
+    if (score >= MIN_COSINE && score > (best.get(row.key)?.score ?? -Infinity)) {
+      best.set(row.key, { key: row.key, id: row.id, digest: fingerprint(row.text), score });
     }
   }
-  const idf = (term: string) => Math.log((count + 1) / ((frequencies.get(term) ?? 0) + 0.5));
-  const queryWeight = [...queryTerms].reduce((sum, term) => sum + idf(term), 0);
-  const words = new Map<string, Candidate>();
-  for (const { key, id, digest, size, overlaps } of shortestByOverlap.values()) {
-    const weight = overlaps.reduce((sum, term) => sum + idf(term), 0);
-    if (weight < MIN_TERM_COVERAGE * queryWeight) continue;
-    const score = weight / (1 + 1.2 * (0.7 + 0.3 * size * count / lengthSum));
-    if (score > (words.get(key)?.score ?? -Infinity)) words.set(key, { key, id, digest, score });
-  }
-  const termList = ranked(words);
-  const vectorList = ranked(vectors);
-  if (!termList.length && !vectorList.length) return [];
+  const ranked = [...best.values()].sort((left, right) => right.score - left.score);
+  if (!ranked.length) return [];
   const latest = repository.localQuestionScope(filters);
   const results: SimilarMatch[] = [];
-  const seen = new Set<string>();
-  const page: Candidate[] = [];
-  const ranks = Math.max(termList.length, vectorList.length);
   // Scope ranking runs over all local sessions, so recheck a page together and refill after edits.
-  for (let index = 0; index < ranks; index++) {
-    for (const candidate of [termList[index], vectorList[index]]) {
-      if (!candidate || seen.has(candidate.key)) continue;
-      seen.add(candidate.key);
-      page.push(candidate);
-    }
-    if (page.length < RESULT_LIMIT && index + 1 < ranks) continue;
+  for (let start = 0; start < ranked.length; start += RESULT_LIMIT) {
+    const page = ranked.slice(start, start + RESULT_LIMIT);
     const current = new Map(db.all<SqliteSessionRow>(`SELECT ${SQLITE_SESSION_SELECT_SQL} ${latest.sql}
       AND sessions.session_key IN (SELECT value FROM json_each(?))`, ...latest.params,
       JSON.stringify(page.map(row => row.key))).map(row => [row.session_key, row]));
@@ -230,7 +168,6 @@ export async function similarSessions(
         role: "user", timestamp: new Date(turn.time ?? session.timestamp).toISOString(), snippet: turn.snippet, matchedTerms: [] } });
       if (results.length === RESULT_LIMIT) return results;
     }
-    page.length = 0;
   }
   return results;
 }
