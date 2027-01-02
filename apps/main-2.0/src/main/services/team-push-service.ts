@@ -53,15 +53,26 @@ export class TeamPushService {
     const workspace = new WorkspaceService(this.directory), current = await workspace.teamContext(scope.teamId);
     if (current.team.repository !== scope.repository) throw new WorkspaceError("TEAM_CHANGED", "团队已改变，请重新选择。");
     const assets = new TeamAssetService(workspace, undefined, scope), changes: SingleChange[] = [], keys: string[] = [];
+    const turnIdsBySession = new Map<string, string[]>();
     for (const item of items) {
       signal.throwIfAborted();
       if (item.kind === "resource" || item.kind === "library-skill") changes.push(await this.sourcedChange(workspace, scope, item, "update", signal));
       else if (item.kind === "configuration") changes.push(item.change);
-      else if (item.kind === "session" || item.kind === "turn") {
+      else if (item.kind === "session") {
         if (!this.sharing) throw new WorkspaceError("TEAM_SESSION_UNAVAILABLE", "会话服务不可用。");
-        const saved = await this.sharing.stage(owner, this.context(scope, current.team.name), item.sessionKey, signal, item.kind === "turn" ? [item.turnId] : undefined);
+        const saved = await this.sharing.stage(owner, this.context(scope, current.team.name), item.sessionKey, signal, undefined);
         keys.push(`session:${saved.id}`);
+      } else if (item.kind === "turn") {
+        const list = turnIdsBySession.get(item.sessionKey) ?? [];
+        if (!list.includes(item.turnId)) list.push(item.turnId);
+        turnIdsBySession.set(item.sessionKey, list);
       }
+    }
+    for (const [sessionKey, turnIds] of turnIdsBySession) {
+      signal.throwIfAborted();
+      if (!this.sharing) throw new WorkspaceError("TEAM_SESSION_UNAVAILABLE", "会话服务不可用。");
+      const saved = await this.sharing.stage(owner, this.context(scope, current.team.name), sessionKey, signal, turnIds);
+      keys.push(`session:${saved.id}`);
     }
     if (changes.length) await assets.stage(this.directory, changes, signal);
     keys.push(...changes.map(change => `${change.kind}:${change.kind === "environment" ? change.value.name : change.value.id}`));

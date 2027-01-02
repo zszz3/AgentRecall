@@ -235,7 +235,9 @@ export class SkillService {
 
   updateManagedSkillFile(managedId: string, relativePath: string, content: string): SkillPackageFileContent {
     if (!this.managedLibrary?.updateManagedFile) throw new Error("The managed Skill library is unavailable.");
-    return this.managedLibrary.updateManagedFile(managedId, relativePath, content);
+    const result = this.managedLibrary.updateManagedFile(managedId, relativePath, content);
+    this.importCandidatesCache = null;
+    return result;
   }
 
   async openSkillFile(skillPath: string): Promise<void> {
@@ -300,7 +302,9 @@ export class SkillService {
   /** Adds Skill files that come from elsewhere in AgentRecall, such as a team Skill, to the managed library. Never replaces a different Skill with the same ID. */
   importSkillFiles(input: ManagedSkillFileImport): ManagedSkillImportResult {
     if (!this.managedLibrary) throw new Error("The managed Skill library is unavailable.");
-    return this.managedLibrary.importFiles(input);
+    const result = this.managedLibrary.importFiles(input);
+    this.importCandidatesCache = null;
+    return result;
   }
 
   /**
@@ -318,6 +322,7 @@ export class SkillService {
         origin: { kind: "local", label: draft.originLabel?.trim() || "经验卡" },
         files: [{ relativePath: "SKILL.md", contents, mode: 0o644 }],
       });
+      this.importCandidatesCache = null;
       return { status: result.status === "existing" ? "existing" : "imported", managedId: result.managedId };
     } catch (error) {
       // Only an ID already in the library can collide; any other failure is a real error.
@@ -337,7 +342,7 @@ export class SkillService {
   async importDiscoveredSkill(id: string): Promise<ManagedSkillImportResult> {
     if (!this.managedLibrary) throw new Error("The managed Skill library is unavailable.");
     const detail = await this.getDiscoveredSkill(id);
-    return this.managedLibrary.importFiles({
+    const result = this.managedLibrary.importFiles({
       suggestedId: detail.entry.skillId,
       origin: {
         kind: "skills-sh",
@@ -347,10 +352,13 @@ export class SkillService {
       },
       files: detail.files,
     });
+    this.importCandidatesCache = null;
+    return result;
   }
 
   ensureBuiltinSkills(bundledSkillsPath: string): void {
     this.managedLibrary?.ensureBuiltinSkills(bundledSkillsPath);
+    this.importCandidatesCache = null;
   }
 
   async getSyncSnapshot(): Promise<SkillSyncSnapshot> {
@@ -451,6 +459,7 @@ export class SkillService {
       files: [{ relativePath: "SKILL.md", contents: remoteSkill.markdown }, ...files],
     };
     const imported = existing ? this.managedLibrary.replaceFiles(input) : this.managedLibrary.importFiles(input);
+    this.importCandidatesCache = null;
     const identity = `agent-recall/${imported.managedId}`;
     const binding = await this.persistBinding(imported.skill.path, identity, remoteSkill.id, remoteSkill.updatedAt, remoteSkill.version, remoteSkill.contentHash, "download");
     return { remoteSkill, binding, installedPath: imported.skill.path, overwritten: existing };
@@ -558,7 +567,11 @@ export class SkillService {
       const normalized = path.resolve(skillPath);
       const skill = this.managedLibrary.list().skills.find((item) =>
         path.resolve(item.path) === normalized || path.resolve(item.directoryPath) === normalized);
-      if (skill) return this.managedLibrary.delete(skill.managedId);
+      if (skill) {
+        const result = this.managedLibrary.delete(skill.managedId);
+        this.importCandidatesCache = null;
+        return result;
+      }
     }
     const projectDirs = this.operations.skillProjectDirsFromIndexedProjects(
       await this.dependencies.getStore().listProjects(),

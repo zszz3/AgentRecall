@@ -112,17 +112,22 @@ export function McpPage({ active, language, revealLabel, initialServers, onOpenS
   }, [active, isReady, answers, entry, entries]);
   useEffect(() => { if (nextToAsk) void ask(nextToAsk.key, askableRef(nextToAsk)!, false); }, [nextToAsk, ask]);
 
-  const { select: selectSource, setDirty } = model;
+  const { select: selectSource, discard: discardSourceDraft, reload: reloadSources } = model;
   const sourceId = entry?.source?.id;
-  useEffect(() => { if (sourceId) selectSource(sourceId); }, [sourceId, selectSource]);
+  useEffect(() => { if (sourceId && !model.dirty) selectSource(sourceId); }, [sourceId, model.dirty, selectSource]);
+
+  useEffect(() => {
+    if (!active || model.dirty) return;
+    void reloadSources();
+  }, [active, model.dirty, refreshKey, reloadSources]);
 
   /** Leaving an edited connection drops the edits, so the user decides. */
   const mayLeave = useCallback((): boolean => {
     if (!model.dirty) return true;
     if (!window.confirm(localize(language, "Unsaved MCP changes will be lost. Continue?", "当前 MCP 修改尚未保存，确定离开吗？"))) return false;
-    setDirty(false);
+    discardSourceDraft();
     return true;
-  }, [language, model.dirty, setDirty]);
+  }, [discardSourceDraft, language, model.dirty]);
   function select(next: Selection, nextTab: Tab | null = null): void {
     if (!mayLeave()) return;
     setSelection(next);
@@ -418,7 +423,11 @@ export function McpPage({ active, language, revealLabel, initialServers, onOpenS
     return (
       <>
         {header(server.name, l(`Shared by team ${owner.name}`, `团队 ${owner.name} 共享`), <>
-          <Button size="sm" variant="primary" icon={<Copy size={14} />} disabled={busy} onClick={() => void run(() => copy.run({ kind: "mcp", operation: "update", value: server }, owner))}>{copy.label}</Button>
+          <Button size="sm" variant="primary" icon={<Copy size={14} />} disabled={busy} onClick={() => void run(async () => {
+            const msg = await copy.run({ kind: "mcp", operation: "update", value: server }, owner);
+            await reloadSources();
+            return msg;
+          })}>{copy.label}</Button>
           {onOpenTeamSpace ? <Button size="sm" onClick={onOpenTeamSpace}>{l("Edit in Team Space", "去团队空间编辑")}</Button> : null}
         </>)}
         <section className="skill-body"><div className="mcp-configs"><section className="mcp-config">
@@ -433,6 +442,7 @@ export function McpPage({ active, language, revealLabel, initialServers, onOpenS
     { key: "new", label: l("Add an MCP server…", "新建 MCP…"), icon: <Plus size={14} />, onSelect: () => { if (!mayLeave()) return; setSelection({ kind: "server", key: "", sourceId: model.create() }); setTab("config"); setNotice(null); } },
     { key: "json", label: l("Import from JSON…", "从 JSON 导入…"), icon: <FileJson size={14} />, onSelect: () => { if (mayLeave()) setImportOpen(true); } },
     { key: "refresh", label: l("Look again", "重新查找"), icon: <RefreshCw size={14} />, onSelect: () => { setAnswers({}); setRefreshKey((value) => value + 1); } },
+    { key: "clients", label: l("Connect agents…", "连接客户端…"), icon: <Radio size={14} />, onSelect: () => { if (mayLeave()) setClientsOpen(true); } },
   ];
 
   return (
@@ -462,7 +472,7 @@ export function McpPage({ active, language, revealLabel, initialServers, onOpenS
       </div>
       <div className="automation-page is-inline">
         {importOpen ? <McpJsonImport language={language} onClose={() => setImportOpen(false)} onImport={model.importServers} /> : null}
-        {clientsOpen ? <McpClientConnectionsDialog language={language} servers={model.servers} onClose={() => { setClientsOpen(false); setRefreshKey((value) => value + 1); }} /> : null}
+        {clientsOpen ? <McpClientConnectionsDialog language={language} servers={model.servers} onChanged={() => setRefreshKey((value) => value + 1)} onClose={() => { setClientsOpen(false); setRefreshKey((value) => value + 1); }} /> : null}
       </div>
     </section>
   );

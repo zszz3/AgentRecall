@@ -86,7 +86,7 @@ async function readObject(file: string): Promise<Record<string, unknown>> {
 /** Reads the same settings files as Electron without loading Electron or writing defaults. */
 export async function readSessionBackendSettings(userDataPath: string): Promise<AppSettings> {
   const raw = await readObject(path.join(userDataPath, "config.json"));
-  for (const key of ["sessionSearchMcpEnabled", "skillMcpEnabled", ...OPTIONAL_SESSION_SOURCE_DESCRIPTORS.map((item) => item.optionalSetting)]) {
+  for (const key of ["sessionSearchMcpEnabled", "skillMcpEnabled", "codexIncludeArchived", ...OPTIONAL_SESSION_SOURCE_DESCRIPTORS.map((item) => item.optionalSetting)]) {
     if (raw[key] !== undefined && typeof raw[key] !== "boolean") throw new Error(`搜索设置 ${key} 必须为布尔值。`);
   }
   return mergeAppSettings(defaultSettings, raw);
@@ -152,7 +152,7 @@ export async function createSessionBackend(options: { userDataPath: string; home
       const indexUpdatedAt = new Date().toISOString();
       const settings = await readSessionBackendSettings(options.userDataPath);
       await prune(settings);
-      const loadOptions: SessionIndexWorkerOptions = { homeDir: options.homeDir };
+      const loadOptions: SessionIndexWorkerOptions = { homeDir: options.homeDir, codexIncludeArchived: settings.codexIncludeArchived };
       for (const item of OPTIONAL_SESSION_SOURCE_DESCRIPTORS) loadOptions[item.optionalSetting] = settings[item.optionalSetting];
       current = { running: true, indexed: 0, skipped: 0, total: 0, lastIndexedAt: current.lastIndexedAt, error: null };
       try {

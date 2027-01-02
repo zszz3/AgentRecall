@@ -1,7 +1,6 @@
 import { deleteDeepSeekCliSessionDirectory } from "./deepseek-harness";
 import { deleteHermesSessions } from "./hermes-session-writer";
 import {
-  canDeleteSessionLocally,
   isCodexSqliteSession,
   isLocalSessionStorage,
   isSharedSessionSourceDatabase,
@@ -265,7 +264,7 @@ export class SessionStore {
     if (isCodexSqliteSession(target) || target.source === "workbuddy-cli" || target.source === "kimi-cli" || target.source === "qwen-code" || target.source === "gemini-cli" || target.source === "antigravity" || target.source === "antigravity-cli") {
       throw new Error(`${sessionSourceDescriptor(target.source).label} session source files are read-only.`);
     }
-    if (!canDeleteSessionLocally(target)) {
+    if (target.environmentKind === "ssh" && target.sourceAvailable !== false) {
       throw new Error("Cannot delete sessions stored on SSH remote environments.");
     }
     if (
@@ -276,7 +275,7 @@ export class SessionStore {
       throw new Error("Cannot delete shared source databases on WSL by removing the database file.");
     }
     for (const item of targets) {
-      if (!canDeleteSessionLocally(item)) {
+      if (item.environmentKind === "ssh" && item.sourceAvailable !== false) {
         throw new Error("Cannot delete sessions stored on SSH remote environments.");
       }
       if (

@@ -105,7 +105,18 @@ export function SkillsPage({
   const [loadedFile, setLoadedFile] = useState<{ skillPath: string; file: SkillPackageFileContent | null; error: string | null } | null>(null);
   const [editing, setEditing] = useState(false);
   const [editDraft, setEditDraft] = useState("");
+  const [editBaseline, setEditBaseline] = useState("");
+  const [pendingNav, setPendingNav] = useState<(() => void) | null>(null);
   const team = useTeamCatalogs(teamApi, teamRefresh);
+  const isEditDirty = editing && editDraft !== editBaseline;
+
+  function guardEdit(action: () => void): void {
+    if (!isEditDirty) {
+      action();
+      return;
+    }
+    setPendingNav(() => action);
+  }
 
   useEffect(() => {
     if (!active) return;
@@ -152,11 +163,14 @@ export function SkillsPage({
   const targets = useMemo(() => skillInstallChoices([], agents).map(({ target }) => target), [agents]);
 
   function select(next: SkillSelection): void {
-    setSelection(next);
-    setTab(null);
-    setNotice(null);
-    setConfirmingDelete(null);
-    setDiscovering(false);
+    guardEdit(() => {
+      setSelection(next);
+      setTab(null);
+      setNotice(null);
+      setConfirmingDelete(null);
+      setDiscovering(false);
+      setPendingNav(null);
+    });
   }
 
   useEffect(() => {
@@ -184,6 +198,7 @@ export function SkillsPage({
     setActiveFile("SKILL.md");
     setLoadedFile(null);
     setEditing(false);
+    setPendingNav(null);
     if (!currentSkillPath || !window.sessionSearch.listSkillFiles) {
       setPackageFiles(null);
       return;
@@ -433,6 +448,9 @@ export function SkillsPage({
       ? skill.markdown
       : (loadedFile?.skillPath === skill.path ? loadedFile.file?.content ?? "" : "");
     const isBinary = activeFile !== "SKILL.md" && loadedFile?.skillPath === skill.path && loadedFile.file?.encoding === "binary";
+    const isTruncated = activeFile === "SKILL.md"
+      ? new TextEncoder().encode(skill.markdown).byteLength >= 256 * 1024
+      : Boolean(loadedFile?.skillPath === skill.path && loadedFile.file?.truncated);
     const fileError = activeFile !== "SKILL.md" && loadedFile?.skillPath === skill.path ? loadedFile.error : null;
     const isLoadingFile = activeFile !== "SKILL.md" && loadedFile?.skillPath === skill.path && !loadedFile.file && !loadedFile.error;
 
@@ -445,15 +463,22 @@ export function SkillsPage({
               activeFile={activeFile}
               ariaLabel={l("Skill files", "Skill 文件")}
               language={language}
-              onSelect={(filePath) => { setActiveFile(filePath); setEditing(false); }}
+              onSelect={(filePath) => {
+                if (filePath === activeFile) return;
+                guardEdit(() => {
+                  setActiveFile(filePath);
+                  setEditing(false);
+                  setPendingNav(null);
+                });
+              }}
             />
           ) : (
             <h4>{activeFile}</h4>
           )}
-          {managed && !isBinary && !isLoadingFile && !fileError && typeof window.sessionSearch.updateManagedSkillFile === "function" ? (
+          {managed && !isBinary && !isTruncated && !isLoadingFile && !fileError && typeof window.sessionSearch.updateManagedSkillFile === "function" ? (
             editing ? (
               <div className="skill-inline-editor-actions">
-                <Button size="sm" icon={<X size={13} />} disabled={busy} onClick={() => setEditing(false)}>
+                <Button size="sm" icon={<X size={13} />} disabled={busy} onClick={() => { setEditing(false); setPendingNav(null); }}>
                   {l("Cancel", "取消")}
                 </Button>
                 <Button size="sm" variant="primary" icon={<Save size={13} />} disabled={busy} onClick={() => void saveInlineEdit(managed)}>
@@ -461,12 +486,27 @@ export function SkillsPage({
                 </Button>
               </div>
             ) : (
-              <Button size="sm" variant="ghost" icon={<Pencil size={13} />} onClick={() => { setEditDraft(currentText); setEditing(true); }}>
+              <Button size="sm" variant="ghost" icon={<Pencil size={13} />} onClick={() => { setEditDraft(currentText); setEditBaseline(currentText); setEditing(true); }}>
                 {l("Edit", "编辑")}
               </Button>
             )
+          ) : managed && isTruncated && !isBinary ? (
+            <Button size="sm" variant="ghost" icon={<ExternalLink size={13} />} onClick={() => void openExternalEditor(skill.path)}>
+              {l("Open full file", "在编辑器中打开完整文件")}
+            </Button>
           ) : null}
         </div>
+        {isTruncated && !isBinary ? (
+          <Notice kind="info">{l("This file exceeds 256 KB and is read-only inline to prevent truncation. Open it in your default editor to modify it.", "该文件超过 256 KB，为防止截断覆写已禁用在线编辑，请用默认编辑器打开修改。")}</Notice>
+        ) : null}
+        {pendingNav ? (
+          <div className="catalog-confirm" role="group" aria-label={l("Unsaved changes", "未保存的修改")}>
+            <span>{l("You have unsaved edits to this file.", "当前文件有未保存的修改。")}</span>
+            <Button size="sm" onClick={() => setPendingNav(null)}>{l("Keep editing", "继续编辑")}</Button>
+            <Button size="sm" variant="danger" onClick={() => { const next = pendingNav; setPendingNav(null); setEditing(false); next(); }}>{l("Discard", "放弃修改")}</Button>
+            <Button size="sm" variant="primary" disabled={busy} onClick={() => { const next = pendingNav; void saveInlineEdit(managed!).then(() => { setPendingNav(null); next(); }); }}>{l("Save", "保存")}</Button>
+          </div>
+        ) : null}
 
         {fileError ? (
           <Notice kind="error">{fileError}</Notice>
@@ -580,8 +620,8 @@ export function SkillsPage({
     return (
       <>
         {header(skill.name, skill.description, <>
-          {managed && shownTab === "history" ? (
-            <Button size="sm" icon={<Pencil size={14} />} onClick={() => { setTab("content"); setActiveFile("SKILL.md"); setEditDraft(skill.markdown); setEditing(true); }}>{l("Edit", "编辑")}</Button>
+          {managed && shownTab === "history" && new TextEncoder().encode(skill.markdown).byteLength < 256 * 1024 ? (
+            <Button size="sm" icon={<Pencil size={14} />} onClick={() => { setTab("content"); setActiveFile("SKILL.md"); setEditDraft(skill.markdown); setEditBaseline(skill.markdown); setEditing(true); }}>{l("Edit", "编辑")}</Button>
           ) : null}
           {isReadOnly || project ? null : renderShareButton(from)}
           <MenuButton label={l("More actions", "更多操作")} icon={<MoreHorizontal size={15} />} className={buttonClass("secondary", "sm", true)} items={more} />
@@ -592,7 +632,10 @@ export function SkillsPage({
         {entry!.triggers.length > 0 ? <SkillTriggerChart triggers={entry!.triggers} language={language} /> : null}
         <section className="skill-card skill-body">
           <Segmented<Tab>
-            label={l("Skill details", "Skill 详情")} value={shownTab} onChange={setTab}
+            label={l("Skill details", "Skill 详情")} value={shownTab} onChange={(next) => {
+              if (next === shownTab) return;
+              guardEdit(() => { setTab(next); setEditing(false); setPendingNav(null); });
+            }}
             options={[{ value: "history", label: l("Uses", "触发记录") }, { value: "content", label: l("Content", "内容") }]}
           />
           {shownTab === "history" ? (

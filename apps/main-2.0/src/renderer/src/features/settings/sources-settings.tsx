@@ -256,6 +256,19 @@ export function SourcesSettings({
           onChange={(event) => onSettingsChange({ includeDeepSeekCli: event.currentTarget.checked })}
         />
       </label>
+      <label className="settings-field settings-toggle">
+        <div className="settings-field-text">
+          <span className="settings-field-title">{l("Archived Codex sessions", "已归档的 Codex 会话")}</span>
+          <span className="settings-field-sub">{l("Includes archived Codex threads from state_5.sqlite and ~/.codex/archived_sessions.", "一并索引 state_5.sqlite 和 ~/.codex/archived_sessions 中已归档的 Codex 会话。")}</span>
+        </div>
+        <input
+          type="checkbox"
+          className="switch"
+          checked={Boolean(settings?.codexIncludeArchived)}
+          disabled={!settings}
+          onChange={(event) => onSettingsChange({ codexIncludeArchived: event.currentTarget.checked })}
+        />
+      </label>
     </section>
   );
 }

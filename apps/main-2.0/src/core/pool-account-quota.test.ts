@@ -1,10 +1,12 @@
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { probePoolAccountQuotas } from "./pool-account-quota";
-import { loadUsageQuotaSnapshot } from "./quota";
+import { doCodexUsagePythonRequest, loadUsageQuotaSnapshot } from "./quota";
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -730,6 +732,43 @@ describe("probePoolAccountQuotas", () => {
       });
     } finally {
       rmSync(tempHome, { recursive: true, force: true });
+    }
+  });
+
+  it("loads Codex quota via Python urllib with strict SSL context fallback and forwards auth headers", async () => {
+    const hasPython = process.platform !== "win32" && spawnSync("python3", ["--version"]).status === 0;
+    if (!hasPython) return;
+
+    let capturedAuth: string | undefined;
+    let capturedAccountId: string | undefined;
+    const server = http.createServer((req, res) => {
+      capturedAuth = req.headers.authorization;
+      const accountHeader = req.headers["chatgpt-account-id"];
+      capturedAccountId = Array.isArray(accountHeader) ? accountHeader[0] : accountHeader;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        plan_type: "plus",
+        rate_limit: {
+          primary_window: { used_percent: 12 },
+          secondary_window: { used_percent: 28 },
+        },
+      }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const { port } = server.address() as AddressInfo;
+      const usage = await doCodexUsagePythonRequest(`http://127.0.0.1:${port}/wham/usage`, "tok-test", "acct-42");
+      expect(usage).toMatchObject({
+        plan_type: "plus",
+        rate_limit: {
+          primary_window: { used_percent: 12 },
+          secondary_window: { used_percent: 28 },
+        },
+      });
+      expect(capturedAuth).toBe("Bearer tok-test");
+      expect(capturedAccountId).toBe("acct-42");
+    } finally {
+      await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
     }
   });
 });

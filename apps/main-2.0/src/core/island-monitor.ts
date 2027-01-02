@@ -770,7 +770,21 @@ export class LocalSessionActivityMonitor {
               summary: errMsg,
               timestamp: time,
             });
-          } else if (kind !== "cancelled" && kind !== "aborted") {
+          } else if (kind === "cancelled" || kind === "aborted") {
+            if (turnNumber === undefined || current.lastTurnCompleted !== turnNumber) {
+              current.lastTurnCompleted = turnNumber;
+              emitted.push({
+                source: "deepseek-cli",
+                sessionId: current.sessionId,
+                status: "completed",
+                signalSource: "log",
+                projectPath: current.projectPath,
+                title: current.title,
+                summary: "本轮已中断",
+                timestamp: time,
+              });
+            }
+          } else {
             if (turnNumber === undefined || current.lastTurnCompleted !== turnNumber) {
               current.lastTurnCompleted = turnNumber;
               emitted.push({

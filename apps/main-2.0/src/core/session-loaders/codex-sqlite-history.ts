@@ -91,6 +91,8 @@ export interface CodexSqliteHistory {
   projectionOffset: number | null;
   skipped?: boolean;
   archived?: boolean;
+  tokensUsed?: number;
+  model?: string;
   rows: unknown[];
   /** Version of this thread alone: `size` starts from a content hash because all threads share one database file. */
   stat: { mtimeMs: number; size: number };
@@ -181,7 +183,10 @@ function compressedHeader(file: string, size: number, id: string): Record<string
  * so a single-session operation never reads or publishes the whole database.
  */
 export function* readCodexSqliteHistory(
-  codexDir: string, rawId?: string, shouldSkip?: (history: CodexSqliteHistory) => boolean,
+  codexDir: string,
+  rawId?: string,
+  shouldSkip?: (history: CodexSqliteHistory) => boolean,
+  options?: { includeArchived?: boolean },
 ): Generator<CodexSqliteHistory> {
   const filePath = path.join(codexDir, "thread_history_1.sqlite");
   if (!fs.existsSync(filePath)) return;
@@ -238,8 +243,20 @@ export function* readCodexSqliteHistory(
         forked_from_ordinal_exclusive: thread.forked_from_ordinal_exclusive,
       };
       const rows: unknown[] = [{ type: "session_meta", timestamp: timestamp(createdAt), payload }];
-      const snapshot = { filePath, rawId: id, rolloutPath: text(thread.rollout_path), updatedAt: timestamp(updatedAt), projectionOffset: null, rows, stat: { mtimeMs: updatedAt, size: 0 } };
-      if (number(thread.archived) !== 0 || isGuardianReview) {
+      const tokensUsed = number(thread.tokens_used, 0);
+      const threadModel = text(thread.model).trim() || undefined;
+      const snapshot: CodexSqliteHistory = {
+        filePath,
+        rawId: id,
+        rolloutPath: text(thread.rollout_path),
+        updatedAt: timestamp(updatedAt),
+        projectionOffset: null,
+        tokensUsed: tokensUsed > 0 ? tokensUsed : undefined,
+        model: threadModel,
+        rows,
+        stat: { mtimeMs: updatedAt, size: 0 },
+      };
+      if ((number(thread.archived) !== 0 && !options?.includeArchived) || isGuardianReview) {
         // Suppress surviving rollout files too, without marking this thread as indexed.
         yield { ...snapshot, archived: true };
         continue;

@@ -246,7 +246,7 @@ export async function listTags(
   options: TagListOptions = {},
 ): Promise<string[]> {
   const values: SQLInputValue[] = [];
-  const conditions: string[] = [];
+  const conditions: string[] = ["sessions.hidden = 0"];
   if (options.environmentId && options.environmentId !== "all") {
     values.push(options.environmentId);
     conditions.push("sessions.environment_id = ?");
@@ -302,6 +302,7 @@ export async function listTagsByProject(
       join session_tags on session_tags.tag_id = tags.id
       join local_sessions sessions on sessions.session_key = session_tags.session_key
       where trim(sessions.project_path) <> ''
+        and sessions.hidden = 0
         ${options.excludeSubagents ? "and sessions.is_subagent = 0" : ""}
       order by sessions.environment_id, ${normalizedPathSql}, lower(tags.name)
     `,
@@ -326,7 +327,7 @@ export async function listProjects(
   options: ProjectQueryOptions = {},
 ): Promise<ProjectSummary[]> {
   const values: SQLInputValue[] = [];
-  const conditions = ["trim(sessions.project_path) <> ''"];
+  const conditions = ["trim(sessions.project_path) <> ''", "sessions.hidden = 0"];
   if (options.excludeSubagents) conditions.push("sessions.is_subagent = 0");
   const originPredicate = sqliteSessionOriginPredicate(options.origin);
   if (originPredicate) conditions.push(originPredicate);

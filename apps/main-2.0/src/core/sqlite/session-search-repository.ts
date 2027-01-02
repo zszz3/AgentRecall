@@ -12,7 +12,7 @@ import type {
 import { AGENT_RECALL_INVOCATION_SURFACES } from "../../shared/runtime-invocation";
 import { LIVE_SESSION_INACTIVITY_TIMEOUT_MS } from "../refresh-policy";
 import { escapeLike, parseSearchClauses } from "../session-search-query";
-import { isSessionSource } from "../session-sources";
+import { isSessionSource, SESSION_SOURCE_DESCRIPTORS } from "../session-sources";
 import { canonicalModelName } from "../model-pricing";
 import { rankedModelEvents } from "./model-events";
 import { partialSessionMatches } from "./partial-session-matches";
@@ -46,15 +46,12 @@ const TITLE_TERMS_SCORE = 400;
 
 const LIVE_SESSION_KEY_SQL = `
   case
-    when sessions.source in ('claude-cli', 'claude-app', 'claude-internal') then 'claude:' || sessions.raw_id
-    when sessions.source in ('codex-cli', 'codex-app', 'codex-internal') then 'codex:' || sessions.raw_id
-    when sessions.source = 'tclaude-cli' then 'tclaude:' || sessions.raw_id
-    when sessions.source = 'tcodex-cli' then 'tcodex:' || sessions.raw_id
-    when sessions.source = 'codebuddy-cli' then 'codebuddy:' || sessions.raw_id
-    when sessions.source = 'workbuddy-cli' then 'workbuddy:' || sessions.raw_id
-    when sessions.source = 'codewiz-cli' then 'codewiz:' || sessions.raw_id
-    when sessions.source = 'trae' then 'trae:' || sessions.raw_id
-    when sessions.source = 'qoder' then 'qoder:' || sessions.raw_id
+    when sessions.source = 'claude-internal' then 'claude:' || sessions.raw_id
+    when sessions.source = 'codex-internal' then 'codex:' || sessions.raw_id
+${SESSION_SOURCE_DESCRIPTORS
+  .filter((descriptor) => descriptor.liveFamily !== null)
+  .map((descriptor) => `    when sessions.source = '${descriptor.id}' then '${descriptor.liveFamily}:' || sessions.raw_id`)
+  .join("\n")}
     else null
   end
 `;

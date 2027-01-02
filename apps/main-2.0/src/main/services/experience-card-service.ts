@@ -83,10 +83,15 @@ export class ExperienceCardService implements ExperienceCardsIpcService {
     return done;
   }
 
-  /** Aborts the active run when extraction was turned off. */
+  /** Aborts the active run when turned off; clears prior error and triggers a run when turned on. */
   settingsChanged(): void {
     const settings = this.dependencies.settings();
-    if (!this.enabled(settings)) this.current?.controller.abort();
+    if (!this.enabled(settings)) {
+      this.current?.controller.abort();
+      return;
+    }
+    this.lastRunError = null;
+    void this.afterIndexRun();
   }
 
   async stop(): Promise<void> {
